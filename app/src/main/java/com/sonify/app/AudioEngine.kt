@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -450,6 +451,7 @@ class AudioEngine(private val context: Context) {
     @Volatile private var lastMetaTrack: Track? = null
     @Volatile private var lastMetaBitmap: Bitmap? = null
     @Volatile private var lastKnownDurationMs: Long = 0L
+    @Volatile private var lastWebPlaying: Boolean = false
 
     @Volatile private var pendingExoSeekMs: Long = -1L
     @Volatile private var exoSeekLockUntilMs: Long = 0L
@@ -467,8 +469,11 @@ class AudioEngine(private val context: Context) {
     private var fadeInJob: Job? = null
 
     var onProgressUpdate: ((pos: Long, dur: Long, playing: Boolean, buffering: Boolean) -> Unit)? = null
+    var onPlayingStateChanged: ((playing: Boolean) -> Unit)? = null
     var onTrackEnded: (() -> Unit)? = null
     var onPlaybackError: ((code: String) -> Unit)? = null
+    var onMediaPlay: (() -> Unit)? = null
+    var onMediaPause: (() -> Unit)? = null
     var onMediaPlayPause: (() -> Unit)? = null
     var onMediaNext: (() -> Unit)? = null
     var onMediaPrevious: (() -> Unit)? = null
@@ -487,7 +492,13 @@ class AudioEngine(private val context: Context) {
                     lastKnownDurationMs = dur
                     lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                 }
-                updateMediaSessionPlayback(playing, buffering, pos, force = false)
+                val changed = (playing != lastWebPlaying)
+                if (changed) {
+                    lastWebPlaying = playing
+                    if (playing) acquireLocksIfAllowed() else releaseLocks()
+                    onPlayingStateChanged?.invoke(playing)
+                }
+                updateMediaSessionPlayback(playing, buffering, pos, force = changed)
                 onProgressUpdate?.invoke(pos, dur, playing, buffering)
             }
         }
@@ -529,13 +540,20 @@ class AudioEngine(private val context: Context) {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) acquireLocksIfAllowed() else releaseLocks()
+                if (webEngine.isActive()) return
+                if (isPlaying) {
+                    acquireLocksIfAllowed()
+                    runCatching { mediaSession?.isActive = true }
+                } else {
+                    releaseLocks()
+                }
                 updateMediaSessionPlayback(
                     isPlaying,
                     player.playbackState == Player.STATE_BUFFERING,
                     player.currentPosition,
                     force = true
                 )
+                onPlayingStateChanged?.invoke(isPlaying)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -595,8 +613,9 @@ class AudioEngine(private val context: Context) {
     }
 
     /**
-     * Platform MediaSession integrated with MediaPillBridge so HyperOS HyperIsland,
-     * Samsung Now Bar, and Android lockscreen media pills display crisp artwork & live scrubbing!
+     * Platform MediaSession integrated with MediaPillBridge.
+     * Uses explicit onPlay / onPause commands (never an ambiguous toggle) and live elapsedRealtime
+     * timestamps so HyperIsland / Now Bar NEVER gets stuck on paused!
      */
     private fun initMediaSession() {
         runCatching {
@@ -604,16 +623,13 @@ class AudioEngine(private val context: Context) {
             session.setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
                     mainHandler.post {
-                        if (!isCurrentlyPlaying()) {
-                            onMediaPlayPause?.invoke() ?: setPlaying(true)
-                        }
+                        runCatching { session.isActive = true }
+                        onMediaPlay?.invoke() ?: setPlaying(true)
                     }
                 }
                 override fun onPause() {
                     mainHandler.post {
-                        if (isCurrentlyPlaying()) {
-                            onMediaPlayPause?.invoke() ?: setPlaying(false)
-                        }
+                        onMediaPause?.invoke() ?: setPlaying(false)
                     }
                 }
                 override fun onSkipToNext() { mainHandler.post { onMediaNext?.invoke() } }
@@ -638,6 +654,7 @@ class AudioEngine(private val context: Context) {
         if (artworkBitmap != null) lastMetaBitmap = artworkBitmap
         else if (MediaPillBridge.currentArtworkUrl != track.artworkUrl) lastMetaBitmap = null
         lastKnownDurationMs = track.durationMs.coerceAtLeast(0L)
+        runCatching { mediaSession?.isActive = true }
         pushMediaSessionMetadata(track, lastMetaBitmap, lastKnownDurationMs)
     }
 
@@ -663,11 +680,20 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    fun forceRefreshMediaSessionState() {
+        val pos = if (webEngine.isActive()) webEngine.currentPositionMs() else player.currentPosition.coerceAtLeast(0L)
+        val playing = isCurrentlyPlaying()
+        val buffering = if (webEngine.isActive()) false else player.playbackState == Player.STATE_BUFFERING
+        runCatching { mediaSession?.isActive = true }
+        updateMediaSessionPlayback(playing, buffering, pos, force = true)
+    }
+
     private fun updateMediaSessionPlayback(isPlaying: Boolean, isBuffering: Boolean, posMs: Long, force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastSessionStatePushMs < 900L && isPlaying) return
         lastSessionStatePushMs = now
         runCatching {
+            if (isPlaying) mediaSession?.isActive = true
             val actions = PlaybackState.ACTION_PLAY or
                 PlaybackState.ACTION_PAUSE or
                 PlaybackState.ACTION_PLAY_PAUSE or
@@ -681,7 +707,12 @@ class AudioEngine(private val context: Context) {
             }
             val pbState = PlaybackState.Builder()
                 .setActions(actions)
-                .setState(stateCode, posMs.coerceAtLeast(0L), if (isPlaying) currentSettings.playbackSpeed else 0f)
+                .setState(
+                    stateCode,
+                    posMs.coerceAtLeast(0L),
+                    if (isPlaying) currentSettings.playbackSpeed else 0f,
+                    SystemClock.elapsedRealtime()
+                )
                 .build()
             mediaSession?.setPlaybackState(pbState)
         }
@@ -877,6 +908,7 @@ class AudioEngine(private val context: Context) {
         autoPlay: Boolean = true
     ) {
         webEngine.stopAndDeactivate()
+        lastWebPlaying = false
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = if (startPositionMs > 0L) startPositionMs else -1L
         exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 2_000L else 0L
@@ -987,13 +1019,28 @@ class AudioEngine(private val context: Context) {
         }
     }
 
-    fun setPlaying(playing: Boolean) {
+    fun setPlaying(playing: Boolean, onNeedRetry: () -> Unit = {}) {
         if (webEngine.isActive()) {
             if (playing) webEngine.play() else webEngine.pause()
             updateMediaSessionPlayback(playing, false, webEngine.currentPositionMs(), force = true)
+            return
+        }
+        if (playing) {
+            when {
+                player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0 -> onNeedRetry()
+                player.playbackState == Player.STATE_ENDED -> {
+                    player.seekTo(0L)
+                    player.play()
+                    updateMediaSessionPlayback(true, false, 0L, force = true)
+                }
+                else -> {
+                    player.play()
+                    updateMediaSessionPlayback(true, false, player.currentPosition, force = true)
+                }
+            }
         } else {
-            if (playing) player.play() else player.pause()
-            updateMediaSessionPlayback(playing, false, player.currentPosition, force = true)
+            player.pause()
+            updateMediaSessionPlayback(false, false, player.currentPosition, force = true)
         }
     }
 
