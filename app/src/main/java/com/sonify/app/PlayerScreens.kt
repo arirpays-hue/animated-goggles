@@ -10,6 +10,7 @@ import android.net.Uri
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.Spring
@@ -550,7 +551,8 @@ private fun SpotifyAnimatedLyricLine(
     isPodcastTranscript: Boolean = false,
     onClick: () -> Unit
 ) {
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val lineHasRtl = remember(line.text) { line.text.any { it in '\u0590'..'\u06FF' } }
+    val transHasRtl = remember(line.translatedText) { line.translatedText?.any { it in '\u0590'..'\u06FF' } ?: lineHasRtl }
     val density = LocalDensity.current
 
     val lineColor by animateColorAsState(
@@ -577,50 +579,54 @@ private fun SpotifyAnimatedLyricLine(
         label = "sp_lyric_nudge"
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
-                scaleX = lineScale
-                scaleY = lineScale
-                translationY = nudgeY
-            }
-            .clickable(onClick = onClick)
-            .padding(vertical = if (isPodcastTranscript) 8.dp else 7.dp)
-    ) {
-        if (isPodcastTranscript) {
-            Text(
-                text = formatTime(line.timeMs),
-                color = palette.headerText.copy(alpha = 0.72f),
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(2.dp))
-        }
-        Text(
-            text = line.text,
-            color = lineColor,
-            fontWeight = FontWeight.ExtraBold,
-            fontFamily = FontFamily.SansSerif,
-            letterSpacing = (-0.3).sp,
-            lineHeight = ((if (isCurrent) activeFontSp else baseFontSp) * 1.32f * fontScale).sp,
-            fontSize = ((if (isCurrent) activeFontSp else baseFontSp) * fontScale).sp
-        )
-        AnimatedVisibility(
-            visible = showTranslation && !line.translatedText.isNullOrBlank(),
-            enter = fadeIn(tween(240)) + expandVertically(tween(240)),
-            exit = fadeOut(tween(180)) + shrinkVertically(tween(180))
+    CompositionLocalProvider(LocalLayoutDirection provides if (lineHasRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(if (lineHasRtl) 1f else 0f, 0.5f)
+                    scaleX = lineScale
+                    scaleY = lineScale
+                    translationY = nudgeY
+                }
+                .clickable(onClick = onClick)
+                .padding(vertical = if (isPodcastTranscript) 8.dp else 7.dp)
         ) {
+            if (isPodcastTranscript) {
+                Text(
+                    text = formatTime(line.timeMs),
+                    color = palette.headerText.copy(alpha = 0.72f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(2.dp))
+            }
             Text(
-                text = line.translatedText.orEmpty(),
-                color = if (isCurrent) palette.translationActive else palette.translationInactive,
-                fontWeight = FontWeight.Medium,
+                text = line.text,
+                color = lineColor,
+                fontWeight = FontWeight.ExtraBold,
                 fontFamily = FontFamily.SansSerif,
-                fontSize = (translationFontSp * fontScale).sp,
-                lineHeight = ((translationFontSp * 1.34f) * fontScale).sp,
-                modifier = Modifier.padding(top = 2.dp)
+                letterSpacing = (-0.3).sp,
+                lineHeight = ((if (isCurrent) activeFontSp else baseFontSp) * 1.32f * fontScale).sp,
+                fontSize = ((if (isCurrent) activeFontSp else baseFontSp) * fontScale).sp
             )
+            AnimatedVisibility(
+                visible = showTranslation && !line.translatedText.isNullOrBlank(),
+                enter = fadeIn(tween(240)) + expandVertically(tween(240)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(180))
+            ) {
+                CompositionLocalProvider(LocalLayoutDirection provides if (transHasRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                    Text(
+                        text = line.translatedText.orEmpty(),
+                        color = if (isCurrent) palette.translationActive else palette.translationInactive,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = (translationFontSp * fontScale).sp,
+                        lineHeight = ((translationFontSp * 1.34f) * fontScale).sp,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -739,6 +745,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showFullLyrics by remember { mutableStateOf(false) }
     var showAllCreditsSheet by remember { mutableStateOf(false) }
     var showPodcastCommentsSheet by remember { mutableStateOf(false) }
+
+    // Click-to-expand states for Podcast Bio, Episode Description & Artist Bio
+    var expandPodcastBio by remember(track.id) { mutableStateOf(false) }
+    var expandEpisodeDesc by remember(track.id) { mutableStateOf(false) }
+    var expandArtistBio by remember(track.id) { mutableStateOf(false) }
 
     LaunchedEffect(state.isVideoMode) {
         if (state.isVideoMode) showFullLyrics = false
@@ -1274,16 +1285,19 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 3. About the Podcast Card
+                // 3. About the Podcast Card (Tap bio to expand full text, tap header to open show page)
                 Card(
-                    modifier = Modifier.fillMaxWidth().spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) },
+                    modifier = Modifier.fillMaxWidth().animateContentSize(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(str.t("מידע כללי על הפודקאסט", "About the podcast"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                         Spacer(Modifier.height(12.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { vm.openArtistPage(track.artist, realArtistPhoto) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             ArtworkImage(realArtistPhoto, track.artist, Modifier.size(56.dp))
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -1305,21 +1319,52 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         val showBio = extras?.artistBio?.takeIf { it.isNotBlank() }
                         if (!showBio.isNullOrBlank()) {
                             Spacer(Modifier.height(10.dp))
-                            Text(showBio, color = SpotifySubtle, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clickable { expandPodcastBio = !expandPodcastBio }
+                            ) {
+                                Text(
+                                    text = showBio,
+                                    color = SpotifySubtle,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    maxLines = if (expandPodcastBio) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (showBio.length > 90) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (expandPodcastBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
+                                        color = SpotifyGreen,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 Spacer(Modifier.height(14.dp))
 
-                // 4. About the Episode Card
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+                // 4. About the Episode Card (Tap anywhere on card to expand full title & full description)
+                Card(
+                    modifier = Modifier.fillMaxWidth().animateContentSize().clickable { expandEpisodeDesc = !expandEpisodeDesc },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(str.t("מידע כללי על הפרק", "About the episode"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                         Spacer(Modifier.height(10.dp))
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(track.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = track.title,
+                                    color = SpotifyWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    maxLines = if (expandEpisodeDesc) Int.MAX_VALUE else 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 val metaLine = buildList {
                                     extras?.episodePublishDate?.takeIf { it.isNotBlank() }?.let { add(it) }
                                     if (track.durationMs > 0) add(formatTime(track.durationMs))
@@ -1336,7 +1381,23 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         val epDesc = extras?.episodeDescription?.takeIf { it.isNotBlank() }
                         if (!epDesc.isNullOrBlank()) {
                             Spacer(Modifier.height(8.dp))
-                            Text(epDesc, color = SpotifySubtle, fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = epDesc,
+                                color = SpotifySubtle,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                maxLines = if (expandEpisodeDesc) Int.MAX_VALUE else 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (epDesc.length > 110 || track.title.length > 55) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = if (expandEpisodeDesc) str.t("הצג פחות", "Show less") else str.t("הצג עוד", "See more"),
+                                    color = SpotifyGreen,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -1515,14 +1576,17 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(14.dp))
                 }
 
-                // 3. About the Artist Card
+                // 3. About the Artist Card (Tap photo/name to open Artist Page, tap bio text to expand full bio)
                 Card(
-                    modifier = Modifier.fillMaxWidth().spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) },
+                    modifier = Modifier.fillMaxWidth().animateContentSize(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
                 ) {
                     Column {
-                        Box(modifier = Modifier.fillMaxWidth().height(205.dp)) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(205.dp)
+                                .spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) }
+                        ) {
                             ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize())
                             Box(
                                 modifier = Modifier.fillMaxSize().background(
@@ -1547,7 +1611,10 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f).clickable { vm.openArtistPage(track.artist, realArtistPhoto) }
+                                ) {
                                     Text(track.artist, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.width(6.dp))
                                     SpotifyVerifiedBadge(size = 18.dp)
@@ -1570,7 +1637,30 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             val playsCount = state.stats.artistPlayCounts[track.artist] ?: 1
                             val bioText = extras?.artistBio?.takeIf { it.isNotBlank() }
                                 ?: str.t("לחץ לצפייה באלבומים, שירים אחרונים ודיסקוגרפיה מלאה • $playsCount השמעות אצלך", "Tap for full albums, latest releases & discography • $playsCount plays by you")
-                            Text(bioText, color = SpotifySubtle, fontSize = 12.5.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    if (!extras?.artistBio.isNullOrBlank()) expandArtistBio = !expandArtistBio
+                                    else vm.openArtistPage(track.artist, realArtistPhoto)
+                                }
+                            ) {
+                                Text(
+                                    text = bioText,
+                                    color = SpotifySubtle,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.5.sp,
+                                    maxLines = if (expandArtistBio) Int.MAX_VALUE else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!extras?.artistBio.isNullOrBlank() && extras!!.artistBio.length > 100) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (expandArtistBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
+                                        color = SpotifyGreen,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                             if (!state.settings.offlineMode) {
                                 Spacer(Modifier.height(10.dp))
                                 Button(onClick = { vm.startSongOrArtistRadio(track) }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard, contentColor = SpotifyWhite), shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
@@ -2225,3 +2315,4 @@ private fun formatTime(ms: Long): String {
     val totalSec = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(totalSec / 60, totalSec % 60)
 }
+
