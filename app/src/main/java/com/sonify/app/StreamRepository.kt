@@ -90,7 +90,7 @@ class StreamRepository(private val context: Context) {
     private val probeClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -249,7 +249,7 @@ class StreamRepository(private val context: Context) {
 
     // ---------- 1A. Vertical Song Samples Feed ("דומה ל..." / "שירים של...") ----------
     suspend fun fetchSamplesForCard(
-        mode: String, // "ARTIST_SONGS", "SIMILAR_ARTIST", "SIMILAR_SONG"
+        mode: String,
         track: Track,
         settings: AppSettings
     ): List<Track> = withContext(Dispatchers.IO) {
@@ -1453,7 +1453,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 3. Ultra-Fast Parallel Stream Resolution (4KB Probe + Non-Blocking Race) ----------
+    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution (2KB Probe) ----------
     suspend fun resolveStreams(track: Track, settings: AppSettings, attemptIndex: Int = 0, forDownload: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
         val offlineFile = getOfflineFile(track.id)
         if (!forDownload && offlineFile.exists() && offlineFile.length() > 4096) {
@@ -1503,18 +1503,18 @@ class StreamRepository(private val context: Context) {
             }
             val probeUrl = if (url.contains("googlevideo.com") && !url.contains("range=")) {
                 val sep = if (url.contains("?")) "&" else "?"
-                "${url}${sep}range=0-4095"
+                "${url}${sep}range=0-2047"
             } else url
             val rb = Request.Builder().url(probeUrl).header("User-Agent", userAgent)
-            if (!probeUrl.contains("range=")) rb.header("Range", "bytes=0-4095")
+            if (!probeUrl.contains("range=")) rb.header("Range", "bytes=0-2047")
             if (!cookie.isNullOrBlank()) rb.header("Cookie", cookie)
             probeClient.newCall(rb.build()).execute().use { resp ->
                 if (resp.code !in listOf(200, 206)) return false
                 val ct = resp.header("Content-Type").orEmpty().lowercase()
                 if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) return false
                 if (strictAudioOnly && ct.startsWith("video/")) return false
-                val buf = ByteArray(512)
-                (resp.body?.byteStream()?.read(buf) ?: 0) > 64
+                val buf = ByteArray(256)
+                (resp.body?.byteStream()?.read(buf) ?: 0) > 32
             }
         }.getOrDefault(false)
     }
@@ -1529,6 +1529,7 @@ class StreamRepository(private val context: Context) {
     private fun youtubeStrategies(videoId: String, quality: AudioQuality, strictAudioOnly: Boolean = false): List<() -> ResolvedStreams?> = listOf(
         { fetchInnerTubeClient(videoId, "ANDROID_VR", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchInnerTubeClient(videoId, "IOS", quality, preferHls = true, strictAudioOnly = strictAudioOnly) },
+        { fetchInnerTubeClient(videoId, "TV_SIMPLY", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchInnerTubeClient(videoId, "ANDROID_VR_LEGACY", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchCobaltAudio(videoId) },
         { fetchPipedStream(videoId, quality, strictAudioOnly = strictAudioOnly) },
@@ -1541,11 +1542,11 @@ class StreamRepository(private val context: Context) {
         startAttempt: Int,
         strictAudioOnly: Boolean = false
     ): ResolvedStreams? {
-        // Attempt 0: True non-blocking parallel race between ANDROID_VR & IOS — returns immediately on first winner!
+        // Attempt 0: 3-client non-blocking parallel race — prevents falling back to WebView!
         if (startAttempt == 0) {
             val winner = CompletableDeferred<ResolvedStreams?>()
             val finished = AtomicBoolean(false)
-            val remaining = AtomicInteger(2)
+            val remaining = AtomicInteger(3)
 
             fun launchRacer(clientType: String, preferHls: Boolean) {
                 raceScope.launch {
@@ -1562,8 +1563,9 @@ class StreamRepository(private val context: Context) {
 
             launchRacer("ANDROID_VR", preferHls = false)
             launchRacer("IOS", preferHls = true)
+            launchRacer("TV_SIMPLY", preferHls = false)
 
-            val fastWinner = withTimeoutOrNull(4_500L) { winner.await() }
+            val fastWinner = withTimeoutOrNull(4_800L) { winner.await() }
             if (fastWinner != null) {
                 finished.set(true)
                 return fastWinner
@@ -1572,7 +1574,7 @@ class StreamRepository(private val context: Context) {
         }
 
         val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
-        val fallbackStart = if (startAttempt == 0) 2 else startAttempt
+        val fallbackStart = if (startAttempt == 0) 3 else startAttempt
         for (i in fallbackStart until strategies.size) {
             val res = runCatching { strategies[i]() }.getOrNull()
             if (res != null) return res
@@ -1607,6 +1609,14 @@ class StreamRepository(private val context: Context) {
                 },
                 "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
                 "5", "20.14.2"
+            )
+            "TV_SIMPLY" -> Quad(
+                JSONObject().apply {
+                    put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER"); put("clientVersion", "2.0")
+                    put("hl", "he"); put("gl", "IL")
+                },
+                "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                "85", "2.0"
             )
             else -> Quad(
                 JSONObject().apply {
@@ -1778,7 +1788,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 4. Upgraded Multi-Provider AI Engine ----------
+    // ---------- 4. Upgraded Multi-Provider AI Engine (Clean Editorial Naming) ----------
     private fun computeWeightedTasteArtists(
         likedTracks: List<Track>,
         recentTracks: List<Track>,
@@ -1836,14 +1846,14 @@ class StreamRepository(private val context: Context) {
             val remotePls = fetchReadyYoutubePlaylists(ytQueries, maxTotal = 12)
             if (remotePls.isNotEmpty()) {
                 val secTitle = if (a1 != null) {
-                    if (isEn) "YouTube Playlists • Made for your $a1 vibe" else "פלייליסטים מיוטיוב • לפי הטעם שלך ב-$a1"
+                    if (isEn) "YouTube Playlists • $a1" else "פלייליסטים מיוטיוב • $a1"
                 } else {
                     if (isEn) "Ready YouTube Playlists" else "פלייליסטים מוכנים מיוטיוב"
                 }
                 return@withContext HomeFeedSection(
                     id = "inf_yt_$pageIndex",
                     title = secTitle,
-                    subtitle = if (isEn) "Matched to your taste from YouTube Music" else "נבחר מ-YouTube Music לפי היסטוריית ההאזנה שלך",
+                    subtitle = if (isEn) "Matched to your taste from YouTube Music" else "נבחר מ-YouTube Music לפי ההאזנות שלך",
                     remotePlaylists = remotePls
                 )
             }
@@ -1858,10 +1868,20 @@ class StreamRepository(private val context: Context) {
         val playlists = coroutineScope {
             cardsPlan.mapIndexed { idx, (title, query, styleTag) ->
                 async {
-                    val found = runCatching { searchTracks(query, settings, isPod, isBook, maxResults = 18) }
+                    var found = runCatching { searchTracks(query, settings, isPod, isBook, maxResults = 18) }
                         .getOrDefault(emptyList())
                         .filterNot { t -> excludedArtists.any { ex -> t.artist.contains(ex, true) } }
-                    if (found.isEmpty()) null
+                    if (found.size < 5 && !isPod && !isBook) {
+                        val fallbackSeed = tasteArtists.getOrNull((pageIndex + idx) % tasteArtists.size.coerceAtLeast(1))
+                            ?: query.split(" ").firstOrNull().orEmpty()
+                        if (fallbackSeed.isNotBlank()) {
+                            val extra = runCatching { searchTracks("$fallbackSeed hits", settings, maxResults = 16) }
+                                .getOrDefault(emptyList())
+                                .filterNot { t -> excludedArtists.any { ex -> t.artist.contains(ex, true) } }
+                            found = (found + extra).distinctBy { it.id }.take(18)
+                        }
+                    }
+                    if (found.size < 4) null
                     else {
                         val mainArt = found.firstOrNull()?.artist.orEmpty()
                         val artPhoto = if (!isPod && !isBook && mainArt.isNotBlank()) runCatching { fetchArtistPhotoUrl(mainArt) }.getOrDefault("") else ""
@@ -1875,7 +1895,7 @@ class StreamRepository(private val context: Context) {
                             creator = when {
                                 isBook -> "Audiobooks"
                                 isPod -> "Podcasts"
-                                else -> "Sonify AI"
+                                else -> "Sonify"
                             },
                             description = query,
                             coverUrl = found.first().artworkUrl,
@@ -1914,15 +1934,15 @@ class StreamRepository(private val context: Context) {
     ): Triple<String, String, List<Triple<String, String, String>>> {
         if (homeFilter == HomeFilter.PODCASTS) {
             val podThemes = listOf(
-                Triple(if (isEn) "Deep Dive Podcasts" else "פודקאסטים להעמקה", if (isEn) "AI Picks" else "בחירת AI", listOf(
-                    Triple(if (isEn) "True Crime" else "פשע אמיתי וחקירות", "true crime podcast", "PODCAST"),
-                    Triple(if (isEn) "AI & Future Tech" else "בינה מלאכותית ועתיד", "AI technology podcast", "PODCAST"),
-                    Triple(if (isEn) "Psychology & Mind" else "פסיכולוגיה ומוח", "psychology mind podcast", "PODCAST")
+                Triple(if (isEn) "Deep Dive Podcasts" else "פודקאסטים להעמקה", if (isEn) "Curated Picks" else "מומלצים להיום", listOf(
+                    Triple(if (isEn) "True Crime" else "פשע אמיתי", "true crime podcast", "POD"),
+                    Triple(if (isEn) "Tech & AI" else "טכנולוגיה ו-AI", "AI technology podcast", "POD"),
+                    Triple(if (isEn) "Mind & Psychology" else "פסיכולוגיה ומוח", "psychology mind podcast", "POD")
                 )),
-                Triple(if (isEn) "Stories & Culture" else "סיפורים ותרבות", if (isEn) "Endless Feed" else "פיד אינסופי", listOf(
-                    Triple(if (isEn) "World History" else "היסטוריה עולמית", "history stories podcast", "PODCAST"),
-                    Triple(if (isEn) "Sports & Fitness" else "ספורט וכושר", "fitness sports podcast", "PODCAST"),
-                    Triple(if (isEn) "Israeli Talks" else "שיחות וראיונות בישראל", "פודקאסט ראיונות ישראלי", "PODCAST")
+                Triple(if (isEn) "Stories & Culture" else "סיפורים ותרבות", if (isEn) "For You" else "בשבילך", listOf(
+                    Triple(if (isEn) "World History" else "היסטוריה עולמית", "history stories podcast", "POD"),
+                    Triple(if (isEn) "Sports & Fitness" else "ספורט וכושר", "fitness sports podcast", "POD"),
+                    Triple(if (isEn) "Israeli Talks" else "ראיונות בישראל", "פודקאסט ראיונות ישראלי", "POD")
                 ))
             )
             return podThemes[pageIndex % podThemes.size]
@@ -1930,10 +1950,10 @@ class StreamRepository(private val context: Context) {
 
         if (homeFilter == HomeFilter.AUDIOBOOKS) {
             val bookThemes = listOf(
-                Triple(if (isEn) "More Audiobooks For You" else "עוד ספרי שמע בשבילך", "AI Picks", listOf(
-                    Triple(if (isEn) "Productivity & Habits" else "הרגלים והצלחה", "atomic habits productivity audiobook", "AUDIOBOOK"),
-                    Triple(if (isEn) "Classic Novels" else "רומנים קלאסיים", "classic novel full audiobook", "AUDIOBOOK"),
-                    Triple(if (isEn) "Space & Sci-Fi" else "חלל ומדע בדיוני", "sci fi space full audiobook", "AUDIOBOOK")
+                Triple(if (isEn) "More Audiobooks" else "עוד ספרי שמע", "Sonify", listOf(
+                    Triple(if (isEn) "Habits & Growth" else "הרגלים והצלחה", "atomic habits productivity audiobook", "BOOK"),
+                    Triple(if (isEn) "Classic Novels" else "רומנים קלאסיים", "classic novel full audiobook", "BOOK"),
+                    Triple(if (isEn) "Sci-Fi Worlds" else "מדע בדיוני", "sci fi space full audiobook", "BOOK")
                 ))
             )
             return bookThemes[pageIndex % bookThemes.size]
@@ -1942,32 +1962,32 @@ class StreamRepository(private val context: Context) {
         if (tasteArtists.isNotEmpty() && pageIndex % 2 == 0) {
             val anchor = tasteArtists[(pageIndex / 2) % tasteArtists.size]
             val second = tasteArtists[((pageIndex / 2) + 1) % tasteArtists.size]
-            val title = if (isEn) "Because you like $anchor" else "כי אהבת את $anchor"
-            val sub = if (isEn) "AI Curated for your taste" else "הותאם אישית על ידי ה-AI"
+            val title = if (isEn) "More like $anchor" else "בסגנון של $anchor"
+            val sub = if (isEn) "Based on your listening" else "מבוסס על ההאזנות שלך"
             val cards = listOf(
-                Triple(if (isEn) "$anchor Radio" else "רדיו $anchor", "$anchor similar artists best songs", "RADIO"),
-                Triple(if (isEn) "This Is $anchor" else "המיטב של $anchor", "$anchor top hits essential", "ARTIST"),
-                Triple(if (isEn) "$anchor & $second Mix" else "מיקס $anchor ו-$second", "$anchor $second hits", "AI MIX"),
-                Triple(if (isEn) "$anchor Late Night" else "$anchor ללילה", "$anchor chill acoustic slow", "CHILL")
+                Triple(if (isEn) "$anchor Radio" else "רדיו $anchor", "$anchor similar artists hits", "RADIO"),
+                Triple(if (isEn) "This Is $anchor" else "המיטב של $anchor", "$anchor top hits", "ARTIST"),
+                Triple(if (isEn) "$anchor & $second" else "$anchor ו-$second", "$anchor $second hits", "MIX"),
+                Triple(if (isEn) "Chill $anchor" else "$anchor ללילה", "$anchor chill acoustic", "CHILL")
             )
             return Triple(title, sub, cards)
         }
 
         val discoveryPool = listOf(
-            Triple(if (isEn) "High Energy & Focus" else "אנרגיה, אימון וריכוז", "Sonify AI", listOf(
-                Triple(if (isEn) "Beast Mode Gym" else "אימון כוח מקסימלי", "gym workout phonk rap energy", "ENERGY"),
-                Triple(if (isEn) "Coding & Focus Flow" else "פוקוס, קוד ולימודים", "synthwave lofi coding focus", "FOCUS"),
-                Triple(if (isEn) "Night Drive Bass" else "נסיעת לילה ובאס", "night drive electronic bass", "DRIVE")
+            Triple(if (isEn) "Energy & Focus" else "אנרגיה וריכוז", if (isEn) "For your day" else "לשגרה שלך", listOf(
+                Triple(if (isEn) "Gym Energy" else "אימון כוח", "gym workout hip hop energy", "GYM"),
+                Triple(if (isEn) "Focus Flow" else "פוקוס ולימודים", "lofi synthwave focus", "FOCUS"),
+                Triple(if (isEn) "Night Drive" else "דרייב לילה", "night drive electronic bass", "DRIVE")
             )),
-            Triple(if (isEn) "Hidden Gems & Moods" else "גילויים חדשים ומצבי רוח", "Sonify AI", listOf(
-                Triple(if (isEn) "Anime & Gaming OST" else "אנימה וגיימינג", "Arcane Cyberpunk anime soundtrack", "OST"),
-                Triple(if (isEn) "Israeli Chill Sunset" else "שקיעה ישראלית רגועה", "עידן רייכל נתן גושן אקוסטי", "IL MIX"),
-                Triple(if (isEn) "Modern Rock Anthems" else "המנוני רוק מודרני", "Imagine Dragons Linkin Park Arctic Monkeys", "ROCK")
+            Triple(if (isEn) "Moods & Vibes" else "אווירה ומצב רוח", if (isEn) "Picked for you" else "נבחר בשבילך", listOf(
+                Triple(if (isEn) "Gaming OST" else "גיימינג ואנימה", "Arcane anime soundtrack", "OST"),
+                Triple(if (isEn) "Israeli Sunset" else "ישראלי שקט", "עידן רייכל נתן גושן", "IL"),
+                Triple(if (isEn) "Alt Rock" else "רוק מודרני", "Imagine Dragons Linkin Park", "ROCK")
             )),
-            Triple(if (isEn) "Throwbacks & Global Beats" else "קלאסיקות ולהיטי עולם", "Sonify AI", listOf(
-                Triple(if (isEn) "2010s Golden Hits" else "להיטי הזהב של שנות ה-2010", "2010s pop rap biggest hits", "HITS"),
-                Triple(if (isEn) "Hip-Hop Heavyweights" else "היפ הופ וראפ כבד", "Kendrick Lamar Travis Scott Drake", "HIP-HOP"),
-                Triple(if (isEn) "Midnight R&B" else "R&B לחצות הלילה", "The Weeknd Frank Ocean SZA", "FEELS")
+            Triple(if (isEn) "Global Hits" else "להיטי עולם", if (isEn) "Popular mixes" else "מיקסים פופולריים", listOf(
+                Triple(if (isEn) "2010s Pop" else "להיטי 2010s", "2010s pop hits", "HITS"),
+                Triple(if (isEn) "Hip-Hop Mix" else "היפ הופ וראפ", "Kendrick Lamar Travis Scott", "RAP"),
+                Triple(if (isEn) "Late Night R&B" else "לילה של R&B", "The Weeknd Frank Ocean", "NIGHT")
             ))
         )
         return discoveryPool[pageIndex % discoveryPool.size]
@@ -1980,35 +2000,26 @@ class StreamRepository(private val context: Context) {
         isEn: Boolean,
         settings: AppSettings
     ): Triple<String, String, List<Triple<String, String, String>>>? {
-        val likedStr = likedTracks.take(10).joinToString(", ") { "${it.artist} - ${it.title}" }
-        val topStr = topArtists.take(10).joinToString(", ")
-        val avoidList = existingTitles.take(15).joinToString(", ")
-        val langHint = if (isEn) "English" else "Hebrew"
-        val prompt = """
-            You are Sonify's personal music taste AI.
-            User's top artists (weighted by plays & likes): [$topStr].
-            Recent liked songs: [$likedStr].
-            Avoid repeating titles: [$avoidList].
-            Design ONE fresh, highly personalized shelf in $langHint with 3 distinct playlist cards that match their taste and introduce 1 closely related discovery.
-            Return ONLY valid JSON:
-            {"sectionTitle": "...", "subtitle": "...", "cards": [{"title": "...", "searchQuery": "precise youtube music query", "styleTag": "SHORT_EN_TAG"}]}
-        """.trimIndent()
-
+        val prompt = AiPlaylistPrompts.buildHomeShelfPrompt(topArtists, likedTracks, existingTitles, isEn)
         val (text, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 700)
         if (text.isNullOrBlank()) return null
         return runCatching {
             val jsonBody = text.substringAfter("{").substringBeforeLast("}")
             val parsed = JSONObject("{$jsonBody}")
-            val secTitle = parsed.optString("sectionTitle").takeIf { it.isNotBlank() } ?: return null
-            val secSub = parsed.optString("subtitle", "${settings.aiProvider.labelHe} AI")
+            val defaultSecTitle = if (isEn) "Made For Your Mood" else "מותאם לאווירה שלך"
+            val defaultSub = if (isEn) "Curated for your taste" else "מבוסס על ההאזנות שלך"
+            val secTitle = AiPlaylistPrompts.sanitizeTitle(parsed.optString("sectionTitle"), defaultSecTitle)
+            val secSub = AiPlaylistPrompts.sanitizeSubtitle(parsed.optString("subtitle"), defaultSub)
             val cardsArr = parsed.optJSONArray("cards") ?: return null
             val cards = buildList {
                 for (i in 0 until cardsArr.length().coerceAtMost(4)) {
                     val c = cardsArr.optJSONObject(i) ?: continue
-                    val t = c.optString("title")
-                    val q = c.optString("searchQuery")
-                    val tag = c.optString("styleTag", "AI MIX").take(10).uppercase()
-                    if (t.isNotBlank() && q.isNotBlank()) add(Triple(t, q, tag))
+                    val rawT = c.optString("title")
+                    val q = c.optString("searchQuery").trim()
+                    val tag = AiPlaylistPrompts.sanitizeTag(c.optString("styleTag", "MIX"))
+                    val fallbackCardTitle = if (isEn) "Mix #${i + 1}" else "מיקס אישי ${i + 1}"
+                    val t = AiPlaylistPrompts.sanitizeTitle(rawT, fallbackCardTitle)
+                    if (q.isNotBlank()) add(Triple(t, q, tag))
                 }
             }
             if (cards.isEmpty()) null else Triple(secTitle, secSub, cards)
@@ -2116,29 +2127,20 @@ class StreamRepository(private val context: Context) {
         likedContext.map { lyricsEngine.cleanArtist(it.artist) }.distinct().take(2).forEach { fav ->
             queries.add("$fav$energySuffix")
         }
-        return "AI • ${prompt.take(26)}" to queries.distinct()
+        val cleanTitle = AiPlaylistPrompts.sanitizeTitle(prompt, "מיקס אישי")
+        return cleanTitle to queries.distinct()
     }
 
     private suspend fun requestAiSongList(config: AiPlaylistConfig, likedContext: List<Track>, settings: AppSettings): Pair<String, List<String>>? {
-        val favs = likedContext.take(10).joinToString(", ") { "${it.artist} - ${it.title}" }
-        val countInstruction = if (config.autoCountByAi) {
-            "Choose the ideal number of songs yourself (between 14 and 35 songs) that best fits this vibe or activity."
-        } else {
-            "Build a ${config.targetCount}-song playlist."
-        }
-        val sysPrompt = """
-            $countInstruction
-            Request: "${config.prompt}".
-            User's known favorite songs for taste calibration: [$favs].
-            Preferences: language=${config.languagePref}, energy=${config.energyPref}, era=${config.eraPref}.
-            Reply ONLY with valid JSON: {"title": "Short catchy title", "songs": ["Artist - Song", ...]}
-        """.trimIndent()
+        val isEn = settings.language == AppLanguage.ENGLISH
+        val sysPrompt = AiPlaylistPrompts.buildCustomPlaylistPrompt(config, likedContext, isEn)
         val (text, _) = aiClient.generateText(sysPrompt, settings, expectJson = true, maxTokens = 2048)
         if (text.isNullOrBlank()) return null
         return runCatching {
             val jsonBody = text.substringAfter("{").substringBeforeLast("}")
             val parsed = JSONObject("{$jsonBody}")
-            val title = parsed.optString("title", "AI • ${config.prompt.take(24)}")
+            val fallbackTitle = config.prompt.trim().split(" ").take(3).joinToString(" ").ifBlank { if (isEn) "Personal Mix" else "מיקס אישי" }
+            val title = AiPlaylistPrompts.sanitizeTitle(parsed.optString("title"), fallbackTitle)
             val songsArr = parsed.optJSONArray("songs") ?: return null
             title to buildList { for (i in 0 until songsArr.length()) songsArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) } }
         }.getOrNull()
