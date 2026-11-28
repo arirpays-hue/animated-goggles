@@ -2,6 +2,7 @@ package com.sonify.app
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -220,6 +221,8 @@ data class UiState(
     val showRecoverSheet: Boolean = false,
     val showCodeSheetFor: Pair<String, String>? = null,
     val editingCoverPlaylistId: String? = null,
+    val isGeneratingCover: Boolean = false,
+    val coverRefreshKey: Int = 0,
     val openedPlaylist: Playlist? = null,
     val openedArtist: ArtistPageState? = null,
     val openedArtistProfile: ArtistProfileDetails? = null,
@@ -345,6 +348,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastWidgetPushMs = 0L
     private var lastWidgetTrackId = ""
     private var lastWidgetPlaying = false
+    private var lastPillTrackId = ""
+    private var lastPillPlaying = false
+    private var lastPillLiked = false
     private var lastStatsTickMs = 0L
     private var lastCompletedDlVersion = -1
     private var searchJob: Job? = null
@@ -438,10 +444,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         WidgetActionBridge.onNext = { skipNext() }
         WidgetActionBridge.onLike = { _uiState.value.currentTrack?.let { toggleLike(it) } }
 
-        // Wire Bluetooth headset, car stereo & lock-screen MediaSession buttons
+        // Wire Top Media Pill (HyperIsland / Now Bar), Lockscreen & Bluetooth controls
         audioEngine.onMediaPlayPause = { togglePlayPause() }
         audioEngine.onMediaNext = { skipNext() }
         audioEngine.onMediaPrevious = { skipPrevious() }
+        audioEngine.onMediaSeekTo = { pos -> seekTo(pos) }
+
+        MediaPillBridge.onPlayPause = { viewModelScope.launch { togglePlayPause() } }
+        MediaPillBridge.onNext = { viewModelScope.launch { skipNext() } }
+        MediaPillBridge.onPrevious = { viewModelScope.launch { skipPrevious() } }
+        MediaPillBridge.onToggleLike = { viewModelScope.launch { _uiState.value.currentTrack?.let { toggleLike(it) } } }
+        MediaPillBridge.onBitmapReady = { bmp ->
+            _uiState.value.currentTrack?.let { trk -> audioEngine.updateMediaSessionArtwork(trk, bmp) }
+        }
 
         audioEngine.onProgressUpdate = { rawPos, dur, playing, buffering ->
             val prevState = _uiState.value
@@ -449,7 +464,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val effectiveDur = if (dur > 0) dur else track?.durationMs ?: 0L
             val now = System.currentTimeMillis()
 
-            // Protect against brief snap-back right after seeking to the end of a stream
             val pos = if (pendingUiSeekMs >= 0L && now < uiSeekLockUntilMs) {
                 if (abs(rawPos - pendingUiSeekMs) <= 2_200L) {
                     pendingUiSeekMs = -1L
@@ -462,15 +476,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 rawPos
             }
 
-            if (track != null && prevState.samplesFeed == null &&
-                (track.id != lastWidgetTrackId || playing != lastWidgetPlaying || now - lastWidgetPushMs >= 5000L)
-            ) {
-                lastWidgetTrackId = track.id
-                lastWidgetPlaying = playing
-                lastWidgetPushMs = now
-                val permille = if (effectiveDur > 0) ((pos * 1000L) / effectiveDur).toInt() else 0
+            if (track != null && prevState.samplesFeed == null) {
                 val isLiked = prevState.likedTracks.any { it.id == track.id }
-                pushWidgetAsync(track.title, track.artist, track.artworkUrl, playing, isLiked, permille)
+                if (track.id != lastWidgetTrackId || playing != lastWidgetPlaying || now - lastWidgetPushMs >= 5000L) {
+                    lastWidgetTrackId = track.id
+                    lastWidgetPlaying = playing
+                    lastWidgetPushMs = now
+                    val permille = if (effectiveDur > 0) ((pos * 1000L) / effectiveDur).toInt() else 0
+                    pushWidgetAsync(track.title, track.artist, track.artworkUrl, playing, isLiked, permille)
+                }
+                if (prevState.settings.enableTopMediaPill &&
+                    (track.id != lastPillTrackId || playing != lastPillPlaying || isLiked != lastPillLiked)
+                ) {
+                    lastPillTrackId = track.id
+                    lastPillPlaying = playing
+                    lastPillLiked = isLiked
+                    MediaPillBridge.sync(getApplication(), track, playing, isLiked)
+                }
             }
 
             _uiState.update { state ->
@@ -502,6 +524,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
+    private fun syncTopMediaPill(track: Track, playing: Boolean, bitmap: Bitmap? = null) {
+        val st = _uiState.value
+        if (!st.settings.enableTopMediaPill || st.samplesFeed != null) return
+        val liked = st.likedTracks.any { it.id == track.id }
+        lastPillTrackId = track.id
+        lastPillPlaying = playing
+        lastPillLiked = liked
+        MediaPillBridge.sync(getApplication(), track, playing, liked, bitmap)
+    }
+
     private fun pushWidgetAsync(title: String, artist: String, artworkUrl: String, isPlaying: Boolean, isLiked: Boolean, permille: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             WidgetActionBridge.updateWidget(getApplication(), title, artist, artworkUrl, isPlaying, isLiked, permille)
@@ -513,8 +545,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val st = _uiState.value
             val tiles = buildList {
                 st.playlists.take(2).forEach { pl ->
-                    val art = pl.artistCoverUrl.ifBlank { pl.coverUrl }
-                    add(WidgetQuickTile("pl_${pl.id}", pl.name, art, playlistId = pl.id))
+                    add(WidgetQuickTile("pl_${pl.id}", pl.name, pl.effectiveCoverUri, playlistId = pl.id))
                 }
                 st.recentTracks.take(4).forEach { trk ->
                     if (size < 4) add(WidgetQuickTile("tr_${trk.id}", trk.title, trk.artworkUrl, trackId = trk.id))
@@ -563,6 +594,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             language = lang,
             showCreateNavButton = prefs.getBoolean("show_create_nav", true),
             showUnplayableSongs = prefs.getBoolean("show_unplayable", true),
+            enableTopMediaPill = prefs.getBoolean("enable_top_media_pill", true),
             streamSource = source,
             ytEngineMode = ytMode,
             wifiQuality = wifiQ,
@@ -575,6 +607,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             subsonicPass = prefs.getString("subsonic_pass", "") ?: "",
             aiProvider = aiProvider,
             aiModelId = prefs.getString("ai_model_id", "") ?: "",
+            aiImageModelId = prefs.getString("ai_image_model_id", "") ?: "",
+            aiGenerateCoversApi = prefs.getBoolean("ai_generate_covers_api", false),
             aiCustomEndpoint = prefs.getString("ai_custom_endpoint", "") ?: "",
             geminiApiKey = prefs.getString("gemini_key", "") ?: "",
             djVoiceEnabled = prefs.getBoolean("dj_voice", true),
@@ -782,6 +816,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     daylistPlaylist = dayPlaylist,
                     trendingSongs = (list1.take(10) + list2.take(10)).distinctBy { it.id },
                     recentTracks = if (state.recentTracks.isEmpty() && !isPod && !isBook) list1.take(8) else state.recentTracks
+                )
+            }
+
+            // Opt-in local notifications for New Releases / Podcasts (throttled to max 1 per 6h)
+            if (!isPod && !isBook && s.notifyNewReleases && stNow.followedArtists.isNotEmpty()) {
+                val matchRel = list5.firstOrNull { trk -> stNow.followedArtists.any { fa -> trk.artist.contains(fa, true) } }
+                if (matchRel != null) {
+                    SonifyNotificationHelper.postUpdateIfAllowed(
+                        context = getApplication(),
+                        title = if (isEn) "New Release • ${matchRel.artist}" else "שחרור חדש • ${matchRel.artist}",
+                        body = matchRel.title,
+                        deepLinkUri = SonifyShareLinks.trackUrl(matchRel)
+                    )
+                }
+            } else if (isPod && s.notifyPodcasts && list1.isNotEmpty()) {
+                val ep = list1.first()
+                SonifyNotificationHelper.postUpdateIfAllowed(
+                    context = getApplication(),
+                    title = if (isEn) "New Podcast Episode" else "פרק פודקאסט מומלץ",
+                    body = "${ep.title} • ${ep.artist}",
+                    deepLinkUri = SonifyShareLinks.trackUrl(ep),
+                    notificationId = 22002
                 )
             }
         }
@@ -1099,6 +1155,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             language = cur.language,
             aiProvider = cur.aiProvider,
             aiModelId = cur.aiProvider.defaultModel,
+            aiImageModelId = cur.aiImageModelId,
             aiCustomEndpoint = cur.aiCustomEndpoint,
             geminiApiKey = cur.geminiApiKey,
             jamUserDisplayName = cur.jamUserDisplayName
@@ -1321,10 +1378,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         audioEngine.applySettings(newSettings)
+        if (!newSettings.enableTopMediaPill) {
+            MediaPillBridge.stop(getApplication())
+        } else if (newSettings.enableTopMediaPill && !prev.enableTopMediaPill) {
+            _uiState.value.currentTrack?.let { trk -> syncTopMediaPill(trk, _uiState.value.isPlaying) }
+        }
+
         prefs.edit()
             .putString("lang", newSettings.language.name)
             .putBoolean("show_create_nav", newSettings.showCreateNavButton)
             .putBoolean("show_unplayable", newSettings.showUnplayableSongs)
+            .putBoolean("enable_top_media_pill", newSettings.enableTopMediaPill)
             .putString("stream_source", newSettings.streamSource.name)
             .putString("yt_engine_mode", newSettings.ytEngineMode.name)
             .putString("wifi_q", newSettings.wifiQuality.name)
@@ -1337,6 +1401,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .putString("subsonic_pass", newSettings.subsonicPass)
             .putString("ai_provider", newSettings.aiProvider.name)
             .putString("ai_model_id", newSettings.aiModelId)
+            .putString("ai_image_model_id", newSettings.aiImageModelId)
+            .putBoolean("ai_generate_covers_api", newSettings.aiGenerateCoversApi)
             .putString("ai_custom_endpoint", newSettings.aiCustomEndpoint)
             .putString("gemini_key", newSettings.geminiApiKey)
             .putBoolean("dj_voice", newSettings.djVoiceEnabled)
@@ -1790,12 +1856,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         null
     }
 
-    /**
-     * Zero-gap Playback Disk Pre-Caching:
-     * Waits until active playback has >= 5s buffered so startup is never slowed, then saves the
-     * upcoming track directly to local Playback Disk (respecting the user's 100MB–4GB quota)
-     * so switching to the next song plays from disk in ~15ms with ZERO loading pause!
-     */
     private fun prefetchNextTracksInQueue(queue: List<Track>, currentIndex: Int) {
         prefetchJob?.cancel()
         val settings = _uiState.value.settings
@@ -1816,7 +1876,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!isActive) return@launch
 
             if (next1 != null && next1.source == StreamSource.YOUTUBE) {
-                val cachedFull = if (!settings.dataSaver) {
+                val cachedFull = if (settings.gaplessPlayback && !settings.dataSaver) {
                     runCatching { repo.precacheTrackAudio(next1, settings) }.getOrDefault(false)
                 } else false
                 if (!cachedFull) {
@@ -1827,7 +1887,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            if (next2 != null && next2.source == StreamSource.YOUTUBE && repo.isOnWifi() && !settings.dataSaver) {
+            if (next2 != null && next2.source == StreamSource.YOUTUBE && repo.isOnWifi() && settings.gaplessPlayback && !settings.dataSaver) {
                 delay(1200L)
                 if (!isActive) return@launch
                 val cached2 = runCatching { repo.precacheTrackAudio(next2, settings) }.getOrDefault(false)
@@ -1935,6 +1995,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (!isSamplePreview) {
             val isLiked = state.likedTracks.any { it.id == track.id }
+            audioEngine.updateMediaSessionMetadata(track)
+            syncTopMediaPill(track, autoPlay)
             pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
             pushWidgetQuickTiles()
         }
@@ -2068,10 +2130,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     .memoryCachePolicy(CachePolicy.DISABLED)
                     .diskCachePolicy(CachePolicy.DISABLED)
                     .allowHardware(false)
-                    .size(180)
+                    .size(320)
                     .build()
                 val bmp = ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@launch
-                if (_uiState.value.samplesFeed == null) {
+                if (_uiState.value.samplesFeed == null && _uiState.value.currentTrack?.id == track.id) {
+                    audioEngine.updateMediaSessionArtwork(track, bmp)
+                    syncTopMediaPill(track, _uiState.value.isPlaying, bmp)
                     WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp)
                     val st = _uiState.value
                     val isLiked = st.likedTracks.any { it.id == track.id }
@@ -2173,6 +2237,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             })
+        }
+        if (current != null && state.samplesFeed == null) {
+            syncTopMediaPill(current, willPlay)
         }
         if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
             publishJamState(if (willPlay) "PLAY" else "PAUSE", playingOverride = willPlay)
@@ -2405,6 +2472,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (st.currentTrack?.id == track.id && st.samplesFeed == null) {
             val permille = if (st.durationMs > 0) ((st.positionMs * 1000L) / st.durationMs).toInt() else 0
             pushWidgetAsync(track.title, track.artist, track.artworkUrl, st.isPlaying, !exists, permille)
+            syncTopMediaPill(track, st.isPlaying)
         }
     }
 
@@ -2509,7 +2577,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Playlists, Enhanced Cover Art Studio & Folders ----------
+    // ---------- Playlists, Upgraded Artist-Cutout Cover Studio, AI Cover API & Folders ----------
     private fun savePlaylists(updated: List<Playlist>) {
         prefs.edit().putString("playlists", encodePlaylists(updated)).apply()
         _uiState.update { state ->
@@ -2615,6 +2683,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showCreateSheet = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("הפלייליסט \"$clean\" נוצר", "Created \"$clean\"")) }
         if (coverMode == "ARTIST_ONLY" && initialTracks.isNotEmpty()) {
             fetchArtistCoverForPlaylist(pl.id, initialTracks.first().artist)
+        } else if (_uiState.value.settings.aiGenerateCoversApi && !_uiState.value.settings.offlineMode && _uiState.value.settings.geminiApiKey.isNotBlank()) {
+            generateAiCoverForPlaylist(pl.id, silent = true)
         }
     }
 
@@ -2636,13 +2706,174 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 customCoverBgHex = bgHex,
                 customCoverText = titleText,
                 customCoverSticker = sticker,
-                coverMode = coverMode
+                coverMode = coverMode,
+                renderedCoverPath = if (coverMode == "AUTO" || coverMode == "COLLAGE" || coverMode == "ARTIST_ONLY") "" else it.renderedCoverPath
             ) else it
         })
-        _uiState.update { it.copy(editingCoverPlaylistId = null, statusMessage = it.strings.t("עטיפת הפלייליסט עודכנה!", "Cover art updated!")) }
+        _uiState.update { it.copy(editingCoverPlaylistId = null, coverRefreshKey = it.coverRefreshKey + 1, statusMessage = it.strings.t("עטיפת הפלייליסט עודכנה!", "Cover art updated!")) }
         if (coverMode == "ARTIST_ONLY") {
             val targetArtist = artistNameQuery.trim().ifBlank { pl.tracks.firstOrNull()?.artist.orEmpty() }
             if (targetArtist.isNotBlank()) fetchArtistCoverForPlaylist(playlistId, targetArtist)
+        }
+    }
+
+    /**
+     * Renders a Spotify-grade Playlist Cover on-device:
+     * Cuts out the artist figure from an existing photo, places it on a designed background
+     * with styled playlist title banner, and saves it locally for instant offline display!
+     */
+    fun renderSpotifyPlaylistCover(
+        playlistId: String,
+        style: SpotifyCoverStyle,
+        bgHex: Long,
+        titleText: String,
+        sticker: String = "",
+        artistNameQuery: String = ""
+    ) {
+        val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+        val s = _uiState.value.strings
+        if (_uiState.value.isGeneratingCover) return
+
+        _uiState.update { it.copy(isGeneratingCover = true, statusMessage = s.t("חותך את דמות האמן ומעצב עטיפה...", "Cutting out artist & designing cover...")) }
+        viewModelScope.launch {
+            val needsArtist = style == SpotifyCoverStyle.CUTOUT_MIX ||
+                style == SpotifyCoverStyle.DUOTONE_POP ||
+                style == SpotifyCoverStyle.EDITORIAL_HALO
+
+            val targetArtist = artistNameQuery.trim().ifBlank { pl.tracks.firstOrNull()?.artist.orEmpty() }
+            var photoUrl = ""
+            if (needsArtist) {
+                photoUrl = when {
+                    artistNameQuery.isNotBlank() && !_uiState.value.settings.offlineMode ->
+                        runCatching { repo.fetchArtistPhotoUrl(artistNameQuery.trim()) }.getOrDefault("")
+                    pl.artistCoverUrl.isNotBlank() -> pl.artistCoverUrl
+                    targetArtist.isNotBlank() && !_uiState.value.settings.offlineMode ->
+                        runCatching { repo.fetchArtistPhotoUrl(targetArtist) }.getOrDefault("")
+                    else -> ""
+                }.ifBlank { pl.coverUrl.ifBlank { pl.tracks.firstOrNull()?.artworkUrl.orEmpty() } }
+            }
+
+            val displayTitle = titleText.trim().ifBlank { pl.name }
+            val file = SpotifyCoverEngine.renderAndSaveSpotifyCover(
+                context = getApplication(),
+                playlistId = playlistId,
+                playlistTitle = displayTitle,
+                artistImageUrl = photoUrl,
+                style = style,
+                accentColorHex = bgHex,
+                sticker = sticker
+            )
+
+            if (file != null) {
+                savePlaylists(_uiState.value.playlists.map {
+                    if (it.id == playlistId) it.copy(
+                        customCoverBgHex = bgHex,
+                        customCoverText = titleText,
+                        customCoverSticker = sticker,
+                        coverMode = style.id,
+                        coverStyleId = style.id,
+                        artistCoverUrl = photoUrl.ifBlank { it.artistCoverUrl },
+                        renderedCoverPath = file.absolutePath
+                    ) else it
+                })
+                _uiState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        editingCoverPlaylistId = null,
+                        coverRefreshKey = it.coverRefreshKey + 1,
+                        statusMessage = s.t("עטיפת ספוטיפיי מעוצבת נשמרה!", "Spotify-style cover saved!")
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        statusMessage = s.t("לא הצלחנו לעצב את העטיפה — נסה סגנון אחר", "Could not render cover — try another style")
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Generates a custom Playlist Cover directly from the configured AI API
+     * (Gemini Image / Imagen / OpenAI / OpenRouter) with graceful Spotify Cutout fallback.
+     */
+    fun generateAiCoverForPlaylist(playlistId: String, customPromptHint: String = "", silent: Boolean = false) {
+        val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+        val st = _uiState.value
+        val s = st.strings
+        if (st.settings.offlineMode) {
+            if (!silent) _uiState.update { it.copy(statusMessage = s.t("יצירת עטיפת AI דורשת אינטרנט", "AI Cover generation requires internet")) }
+            return
+        }
+        if (st.isGeneratingCover && !silent) return
+
+        if (!silent) {
+            _uiState.update { it.copy(isGeneratingCover = true, statusMessage = s.t("יוצר עטיפת פלייליסט מה-AI API...", "Generating cover from AI API...")) }
+        }
+        viewModelScope.launch {
+            val mainArtist = pl.tracks.firstOrNull()?.artist.orEmpty()
+            val artistPhoto = pl.artistCoverUrl.ifBlank {
+                if (mainArtist.isNotBlank()) runCatching { repo.fetchArtistPhotoUrl(mainArtist) }.getOrDefault("") else ""
+            }.ifBlank { pl.coverUrl }
+
+            val (file, note) = SpotifyCoverEngine.generateCoverViaAiApi(
+                context = getApplication(),
+                playlistId = playlistId,
+                playlistTitle = pl.customCoverText.ifBlank { pl.name },
+                description = customPromptHint.ifBlank { pl.description.ifBlank { pl.aiSeedPrompt } },
+                artistHint = mainArtist,
+                artistImageUrl = artistPhoto,
+                settings = _uiState.value.settings
+            )
+
+            if (file != null) {
+                savePlaylists(_uiState.value.playlists.map {
+                    if (it.id == playlistId) it.copy(
+                        coverMode = SpotifyCoverStyle.AI_API.id,
+                        coverStyleId = SpotifyCoverStyle.AI_API.id,
+                        artistCoverUrl = artistPhoto.ifBlank { it.artistCoverUrl },
+                        renderedCoverPath = file.absolutePath
+                    ) else it
+                })
+                _uiState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        editingCoverPlaylistId = if (silent) it.editingCoverPlaylistId else null,
+                        coverRefreshKey = it.coverRefreshKey + 1,
+                        statusMessage = if (silent) it.statusMessage else (note ?: s.t("עטיפת ה-AI נוצרה ונשמרה!", "AI cover generated & saved!"))
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        statusMessage = if (silent) it.statusMessage else (note ?: s.t("יצירת תמונת AI נכשלה", "AI cover generation failed"))
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetPlaylistCoverToAuto(playlistId: String) {
+        SpotifyCoverEngine.deleteSavedCover(getApplication(), playlistId)
+        savePlaylists(_uiState.value.playlists.map {
+            if (it.id == playlistId) it.copy(
+                customCoverBgHex = null,
+                customCoverText = "",
+                customCoverSticker = "",
+                coverMode = "AUTO",
+                coverStyleId = SpotifyCoverStyle.CUTOUT_MIX.id,
+                renderedCoverPath = ""
+            ) else it
+        })
+        _uiState.update {
+            it.copy(
+                editingCoverPlaylistId = null,
+                coverRefreshKey = it.coverRefreshKey + 1,
+                statusMessage = it.strings.t("העטיפה אופסה לברירת מחדל", "Cover reset to default")
+            )
         }
     }
 
@@ -2652,7 +2883,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val photoUrl = repo.fetchArtistPhotoUrl(artistName)
             if (photoUrl.isNotBlank()) {
                 savePlaylists(_uiState.value.playlists.map {
-                    if (it.id == playlistId) it.copy(artistCoverUrl = photoUrl, coverMode = "ARTIST_ONLY") else it
+                    if (it.id == playlistId) it.copy(artistCoverUrl = photoUrl, coverMode = "ARTIST_ONLY", renderedCoverPath = "") else it
                 })
             }
         }
@@ -2767,7 +2998,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- AI Playlist Studio (With Auto Count) & AI DJ ----------
+    // ---------- AI Playlist Studio (With Auto Count & Auto AI/Cutout Cover) & AI DJ ----------
     fun createAiPlaylist(config: AiPlaylistConfig) {
         val s = _uiState.value.strings
         if (config.prompt.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("תאר איזה פלייליסט תרצה", "Describe your playlist")) }; return }
@@ -2790,11 +3021,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 artistCoverUrl = artPhoto,
                 tracks = tracks,
                 aiSeedPrompt = config.prompt,
-                aiStyleTag = "AI STUDIO"
+                aiStyleTag = "MIX"
             )
             savePlaylists(listOf(pl) + _uiState.value.playlists)
             _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("נבנה פלייליסט עם ${tracks.size} שירים!", "Built ${tracks.size}-track playlist!")) }
             playTrack(tracks.first(), tracks)
+
+            // Automatically design cover via AI API (if enabled) or Spotify Artist Cutout
+            val curSettings = _uiState.value.settings
+            if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
+                generateAiCoverForPlaylist(pl.id, customPromptHint = config.prompt, silent = true)
+            } else if (curSettings.aiUniqueCovers) {
+                val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF006450)
+                val accent = palettePool[abs(title.hashCode()) % palettePool.size]
+                renderSpotifyPlaylistCover(
+                    playlistId = pl.id,
+                    style = if (artPhoto.isNotBlank()) SpotifyCoverStyle.CUTOUT_MIX else SpotifyCoverStyle.DIAGONAL_STRIPES,
+                    bgHex = accent,
+                    titleText = title,
+                    artistNameQuery = mainArtist
+                )
+            }
         }
     }
 
@@ -2968,7 +3215,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 tracks = merged,
                 isBlend = true,
                 blendMatchPercent = match,
-                aiStyleTag = "BLEND $match%"
+                aiStyleTag = "BLEND"
             )
             savePlaylists(listOf(pl) + _uiState.value.playlists)
             _uiState.update {
@@ -3274,11 +3521,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sharedJamCode: String? = null
     ) {
         if (text.isBlank() && sharedTrack == null && sharedJamCode == null && sharedPlaylistCode == null) return
+        val effectiveTrack = if (_uiState.value.settings.shareListeningActivity || sharedTrack != null) sharedTrack else null
         val msg = ChatMessage(
             friendThread = friendThread,
             sender = effectiveJamName(),
             text = text.trim(),
-            sharedTrack = sharedTrack,
+            sharedTrack = effectiveTrack,
             sharedPlaylistName = sharedPlaylistName,
             sharedPlaylistCode = sharedPlaylistCode,
             sharedJamCode = sharedJamCode,
@@ -3446,6 +3694,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         put("id", p.id); put("name", p.name); put("creator", p.creator); put("desc", p.description)
         put("cover", p.coverUrl); put("bgHex", p.customCoverBgHex ?: -1L); put("covTxt", p.customCoverText)
         put("covStk", p.customCoverSticker); put("covMode", p.coverMode); put("artCov", p.artistCoverUrl)
+        put("renCov", p.renderedCoverPath); put("covStyle", p.coverStyleId)
         put("blend", p.isBlend); put("match", p.blendMatchPercent ?: -1)
         put("pub", p.isPublic); put("col", p.isCollaborative); put("pin", p.isPinned)
         put("excl", p.excludeFromTaste); put("mix", p.isMixedMode); put("folder", p.folderId ?: "")
@@ -3461,7 +3710,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             description = o.optString("desc"), coverUrl = o.optString("cover").ifBlank { trks.firstOrNull()?.artworkUrl ?: "" },
             customCoverBgHex = if (bg != -1L) bg else null, customCoverText = o.optString("covTxt"),
             customCoverSticker = o.optString("covStk"), coverMode = o.optString("covMode", "AUTO"),
-            artistCoverUrl = o.optString("artCov", ""), tracks = trks, isBlend = o.optBoolean("blend"),
+            artistCoverUrl = o.optString("artCov", ""),
+            renderedCoverPath = o.optString("renCov", ""),
+            coverStyleId = o.optString("covStyle", SpotifyCoverStyle.CUTOUT_MIX.id),
+            tracks = trks, isBlend = o.optBoolean("blend"),
             blendMatchPercent = if (m >= 0) m else null, isPublic = o.optBoolean("pub", true),
             isCollaborative = o.optBoolean("col"), isPinned = o.optBoolean("pin"),
             excludeFromTaste = o.optBoolean("excl"), isMixedMode = o.optBoolean("mix"),
