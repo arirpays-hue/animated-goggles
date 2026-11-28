@@ -208,7 +208,15 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                     VisualCodeSheet(title = title, codeData = code, vm = vm, str = str, onDismiss = { vm.setShowCodeFor(null) })
                 }
                 state.editingCoverPlaylistId?.let { plId ->
-                    state.playlists.firstOrNull { it.id == plId }?.let { pl -> CoverArtCreatorSheet(pl, vm, str) }
+                    val pl = state.playlists.firstOrNull { it.id == plId } ?: state.openedPlaylist?.takeIf { it.id == plId }
+                    if (pl != null) {
+                        SpotifyCoverStudioSheet(
+                            playlist = pl,
+                            state = state,
+                            vm = vm,
+                            onDismiss = { vm.setEditingCoverPlaylist(null) }
+                        )
+                    }
                 }
 
                 AnimatedVisibility(
@@ -219,7 +227,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                     AiDjStudioOverlay(state = state, vm = vm)
                 }
 
-                if (state.isBuildingAiPlaylist) {
+                if (state.isBuildingAiPlaylist || (state.isGeneratingCover && state.editingCoverPlaylistId == null)) {
                     Card(
                         modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
                         shape = RoundedCornerShape(50),
@@ -228,7 +236,16 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                         Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
-                            Text(str.t("ה-AI בונה את הפלייליסט שלך...", "AI is building your playlist..."), color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (state.isBuildingAiPlaylist) {
+                                    str.t("ה-AI בונה את הפלייליסט שלך...", "AI is building your playlist...")
+                                } else {
+                                    str.t("מעצב עטיפת ספוטיפיי לפלייליסט...", "Designing Spotify playlist cover...")
+                                },
+                                color = SpotifyWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
