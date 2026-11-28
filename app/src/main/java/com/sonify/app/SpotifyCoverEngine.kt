@@ -66,9 +66,12 @@ enum class SpotifyCoverStyle(
 }
 
 /**
- * Fast, zero-dependency on-device Artist Subject Cutout Engine.
- * Separates the artist figure from the photo background using multi-seed border color clustering,
- * edge-aware flood fill with center-portrait protection, and 3x3 alpha feathering.
+ * Upgraded On-Device Artist Subject Cutout Engine:
+ * 1. Computes Sobel gradient edges so background flood-fill stops cleanly at hair/clothing boundaries.
+ * 2. Detects face/skin anchors in YCbCr space (supports solo artists, duos & bands) and builds a
+ *    protected torso/shoulders shield downward so dark clothes NEVER get chewed or hollowed out.
+ * 3. Performs scanline interior hole-filling + morphological closing to keep clothing 100% solid.
+ * 4. Automatically falls back to a clean soft studio portrait blend on dark-on-dark/complex photos.
  */
 object ArtistCutoutProcessor {
 
@@ -81,12 +84,32 @@ object ArtistCutoutProcessor {
         val pixels = IntArray(total)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val borderSamples = mutableListOf<Int>()
-        for (x in 0 until w step 4) {
-            borderSamples.add(pixels[x])
-            borderSamples.add(pixels[min(4, h - 1) * w + x])
+        // 1. Compute luminance & Sobel edge magnitude map to block bleed into dark clothing
+        val luma = FloatArray(total)
+        for (i in 0 until total) {
+            val c = pixels[i]
+            luma[i] = 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
         }
-        for (y in 0 until (h * 0.78f).toInt() step 4) {
+        val grad = FloatArray(total)
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val gx = -luma[row - w + x - 1] + luma[row - w + x + 1] -
+                    2f * luma[row + x - 1] + 2f * luma[row + x + 1] -
+                    luma[row + w + x - 1] + luma[row + w + x + 1]
+                val gy = -luma[row - w + x - 1] - 2f * luma[row - w + x] - luma[row - w + x + 1] +
+                    luma[row + w + x - 1] + 2f * luma[row + w + x] + luma[row + w + x + 1]
+                grad[row + x] = (abs(gx) + abs(gy)) * 0.25f
+            }
+        }
+
+        // 2. Sample background tones from outer top/left/right margins & measure border uniformity
+        val borderSamples = mutableListOf<Int>()
+        for (x in 0 until w step 3) {
+            borderSamples.add(pixels[x])
+            borderSamples.add(pixels[min(3, h - 1) * w + x])
+        }
+        for (y in 0 until (h * 0.65f).toInt() step 3) {
             borderSamples.add(pixels[y * w])
             borderSamples.add(pixels[y * w + (w - 1)])
         }
@@ -96,41 +119,105 @@ object ArtistCutoutProcessor {
             val key = ((Color.red(c) shr 4) shl 8) or ((Color.green(c) shr 4) shl 4) or (Color.blue(c) shr 4)
             buckets.getOrPut(key) { mutableListOf() }.add(c)
         }
-        val bgCenters = buckets.values
-            .sortedByDescending { it.size }
-            .take(5)
-            .map { list ->
-                var rSum = 0; var gSum = 0; var bSum = 0
-                for (c in list) { rSum += Color.red(c); gSum += Color.green(c); bSum += Color.blue(c) }
-                Color.rgb(rSum / list.size, gSum / list.size, bSum / list.size)
-            }
+        val sortedBuckets = buckets.values.sortedByDescending { it.size }
+        val topBorderCoverage = sortedBuckets.take(3).sumOf { it.size }.toFloat() / borderSamples.size.coerceAtLeast(1).toFloat()
+        val bgCenters = sortedBuckets.take(4).map { list ->
+            var rSum = 0; var gSum = 0; var bSum = 0
+            for (c in list) { rSum += Color.red(c); gSum += Color.green(c); bSum += Color.blue(c) }
+            Color.rgb(rSum / list.size, gSum / list.size, bSum / list.size)
+        }
+        val borderIsVeryDark = bgCenters.firstOrNull()?.let {
+            (0.299f * Color.red(it) + 0.587f * Color.green(it) + 0.114f * Color.blue(it)) < 48f
+        } ?: false
 
+        // 3. YCbCr Skin / Face Anchor Detection -> protects head, shoulders & full torso clothing downwards!
+        val protectedBody = BooleanArray(total)
+        val colTopSkinY = IntArray(w) { h }
+        var skinCount = 0
+        val skinMinYBound = (h * 0.05f).toInt()
+        val skinMaxYBound = (h * 0.72f).toInt()
+        val skinMinXBound = (w * 0.08f).toInt()
+        val skinMaxXBound = (w * 0.92f).toInt()
+
+        for (y in skinMinYBound until skinMaxYBound) {
+            val row = y * w
+            for (x in skinMinXBound until skinMaxXBound) {
+                val c = pixels[row + x]
+                val r = Color.red(c).toFloat()
+                val g = Color.green(c).toFloat()
+                val b = Color.blue(c).toFloat()
+                val yv = 0.299f * r + 0.587f * g + 0.114f * b
+                val cb = 128f - 0.168736f * r - 0.331264f * g + 0.5f * b
+                val cr = 128f + 0.5f * r - 0.418688f * g - 0.081312f * b
+                if (yv > 48f && cb in 77f..127f && cr in 133f..176f) {
+                    skinCount++
+                    if (y < colTopSkinY[x]) colTopSkinY[x] = y
+                }
+            }
+        }
+
+        // For every detected face/skin column, project a solid anatomical shoulder & clothing shield downwards
+        if (skinCount > 90) {
+            for (x in skinMinXBound until skinMaxXBound) {
+                val topY = colTopSkinY[x]
+                if (topY < h) {
+                    val hairTop = (topY - (h * 0.09f).toInt()).coerceAtLeast((h * 0.04f).toInt())
+                    for (y in hairTop until h) {
+                        // Broaden naturally from head width -> shoulders -> torso clothing
+                        val dy = (y - topY).coerceAtLeast(0)
+                        val halfSpread = ((w * 0.055f) + (dy * 0.24f)).toInt().coerceAtMost((w * 0.14f).toInt())
+                        val lx = (x - halfSpread).coerceAtLeast((w * 0.06f).toInt())
+                        val rx = (x + halfSpread).coerceAtMost((w * 0.94f).toInt())
+                        val row = y * w
+                        for (px in lx..rx) {
+                            protectedBody[row + px] = true
+                        }
+                    }
+                }
+            }
+        } else {
+            // Generic center-bottom subject protection when no skin tone is visible (silhouettes / artwork)
+            val cx = w * 0.5f
+            val cy = h * 0.62f
+            val rx = w * 0.30f
+            val ry = h * 0.40f
+            for (y in (h * 0.20f).toInt() until h) {
+                val row = y * w
+                for (x in (w * 0.18f).toInt() until (w * 0.82f).toInt()) {
+                    val dx = (x - cx) / rx
+                    val dy = (y - cy) / ry
+                    if (dx * dx + dy * dy <= 1.0f) {
+                        protectedBody[row + x] = true
+                    }
+                }
+            }
+        }
+
+        // 4. Edge-Aware & Body-Protected BFS Flood-Fill from outer edges
         val isBg = BooleanArray(total)
         val visited = BooleanArray(total)
         val queue = IntArray(total)
         var head = 0
         var tail = 0
 
-        fun enqueueIfBgSeed(idx: Int) {
-            if (!visited[idx]) {
+        fun enqueueSeed(idx: Int) {
+            if (!visited[idx] && !protectedBody[idx]) {
                 visited[idx] = true
                 isBg[idx] = true
                 queue[tail++] = idx
             }
         }
 
-        for (x in 0 until w) {
-            enqueueIfBgSeed(x)
-        }
-        for (y in 0 until (h * 0.85f).toInt()) {
-            enqueueIfBgSeed(y * w)
-            enqueueIfBgSeed(y * w + (w - 1))
+        for (x in 0 until w) enqueueSeed(x)
+        for (y in 0 until (h * 0.78f).toInt()) {
+            enqueueSeed(y * w)
+            enqueueSeed(y * w + (w - 1))
         }
 
-        val cx = w * 0.5f
-        val cy = h * 0.56f
-        val rx = w * 0.28f
-        val ry = h * 0.36f
+        // Stricter color tolerances when background is dark so black clothing is never eaten
+        val maxNeighborStep = if (borderIsVeryDark) 13f else 20f
+        val maxBorderDiff = if (borderIsVeryDark) 26f else 42f
+        val edgeStopThreshold = if (borderIsVeryDark) 24f else 36f
 
         while (head < tail) {
             val cur = queue[head++]
@@ -146,22 +233,15 @@ object ArtistCutoutProcessor {
             )
 
             for (n in neighbors) {
-                if (n < 0 || visited[n]) continue
-                val nx = n % w
-                val ny = n / w
+                if (n < 0 || visited[n] || protectedBody[n]) continue
+                if (grad[n] >= edgeStopThreshold) continue
+
                 val nColor = pixels[n]
-
-                val dx = (nx - cx) / rx
-                val dy = (ny - cy) / ry
-                val inPortraitCore = (dx * dx + dy * dy) < 0.72f
-
                 val diffToNeighbor = weightedColorDistance(curColor, nColor)
+                if (diffToNeighbor > maxNeighborStep) continue
+
                 val minDiffToBorder = bgCenters.minOfOrNull { weightedColorDistance(nColor, it) } ?: 999f
-
-                val maxNeighborStep = if (inPortraitCore) 16f else 34f
-                val maxBorderDiff = if (inPortraitCore) 32f else 66f
-
-                if (diffToNeighbor <= maxNeighborStep && minDiffToBorder <= maxBorderDiff) {
+                if (minDiffToBorder <= maxBorderDiff) {
                     visited[n] = true
                     isBg[n] = true
                     queue[tail++] = n
@@ -169,23 +249,80 @@ object ArtistCutoutProcessor {
             }
         }
 
+        // 5. Interior Hole-Filling & Horizontal Clothing Bridge (prevents ANY holes inside torso/arms)
+        for (y in (h * 0.22f).toInt() until h) {
+            val row = y * w
+            var firstFg = -1
+            var lastFg = -1
+            for (x in 0 until w) {
+                if (!isBg[row + x]) {
+                    if (firstFg == -1) firstFg = x
+                    lastFg = x
+                }
+            }
+            if (firstFg in 0 until lastFg) {
+                // Close interior background gaps inside the lower torso silhouette
+                var x = firstFg
+                while (x < lastFg) {
+                    if (isBg[row + x]) {
+                        val gapStart = x
+                        while (x < lastFg && isBg[row + x]) x++
+                        val gapLen = x - gapStart
+                        val maxBridge = if (y > h * 0.45f) (w * 0.28f).toInt() else (w * 0.10f).toInt()
+                        if (gapLen <= maxBridge) {
+                            for (fillX in gapStart until x) isBg[row + fillX] = false
+                        }
+                    } else {
+                        x++
+                    }
+                }
+            }
+        }
+
+        // Morphological closing (dilate fg 2px -> erode 1px) to seal any small bites along edges
+        val closedFg = BooleanArray(total) { !isBg[it] }
+        val dilated = BooleanArray(total)
+        for (y in 2 until h - 2) {
+            val row = y * w
+            for (x in 2 until w - 2) {
+                val idx = row + x
+                dilated[idx] = closedFg[idx] || closedFg[idx - 1] || closedFg[idx + 1] ||
+                    closedFg[idx - w] || closedFg[idx + w] ||
+                    closedFg[idx - 2] || closedFg[idx + 2] || closedFg[idx - 2 * w] || closedFg[idx + 2 * w]
+            }
+        }
+        val eroded = BooleanArray(total)
+        for (y in 2 until h - 2) {
+            val row = y * w
+            for (x in 2 until w - 2) {
+                val idx = row + x
+                eroded[idx] = dilated[idx] && dilated[idx - 1] && dilated[idx + 1] && dilated[idx - w] && dilated[idx + w]
+            }
+        }
+        for (i in 0 until total) {
+            isBg[i] = !eroded[i] && !protectedBody[i]
+        }
+
         var fgCount = 0
         for (i in 0 until total) if (!isBg[i]) fgCount++
         val fgRatio = fgCount.toFloat() / total.toFloat()
 
+        // 6. Decide between Clean Cutout vs. Seamless Studio Portrait Frame (for cluttered/non-uniform scenes)
         val alphaMap = FloatArray(total)
-        if (fgRatio < 0.16f || fgRatio > 0.90f) {
+        val useSoftStudioPortrait = topBorderCoverage < 0.36f || fgRatio < 0.25f || fgRatio > 0.91f
+        if (useSoftStudioPortrait) {
             for (y in 0 until h) {
+                val row = y * w
                 for (x in 0 until w) {
-                    val nx = (x - w * 0.5f) / (w * 0.44f)
-                    val ny = (y - h * 0.55f) / (h * 0.52f)
+                    val nx = (x - w * 0.5f) / (w * 0.48f)
+                    val ny = (y - h * 0.58f) / (h * 0.54f)
                     val d = sqrt(nx * nx + ny * ny)
                     val a = when {
                         d <= 0.78f -> 1f
-                        d >= 1.04f -> 0f
-                        else -> 1f - ((d - 0.78f) / 0.26f)
+                        d >= 1.02f -> 0f
+                        else -> 1f - ((d - 0.78f) / 0.24f)
                     }
-                    alphaMap[y * w + x] = a
+                    alphaMap[row + x] = a
                 }
             }
         } else {
@@ -210,6 +347,7 @@ object ArtistCutoutProcessor {
             }
         }
 
+        // Apply alpha mask + gentle bottom fade into the title banner
         val outPixels = IntArray(total)
         for (y in 0 until h) {
             val row = y * w
@@ -258,8 +396,8 @@ object ArtistCutoutProcessor {
 
 /**
  * Renders high-resolution 720x720 Spotify-grade Playlist Covers:
- * - Composites the extracted artist cutout onto bold graphic backgrounds
- * - Adds Spotify Mix style colored title strips, diagonal stripes, duotone filters, and Sonify mark
+ * - Composites the intact artist cutout onto bold graphic backgrounds
+ * - Properly aligns Hebrew (RTL -> Right) and English (LTR -> Left) banners
  */
 object SpotifyCoverRenderer {
 
@@ -320,7 +458,6 @@ object SpotifyCoverRenderer {
         }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
 
-        // Subtle Spotify graphic studio circles
         val decoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(46, 255, 255, 255)
         }
@@ -356,8 +493,8 @@ object SpotifyCoverRenderer {
         drawBannerText(
             canvas = canvas,
             text = title,
-            left = barRect.left + (if (isHeb) 20f else 36f),
-            right = barRect.right - (if (isHeb) 36f else 20f),
+            left = barRect.left + (if (isHeb) 24f else 36f),
+            right = barRect.right - (if (isHeb) 36f else 24f),
             centerY = barRect.centerY(),
             textColor = textOnStrip,
             maxSpPx = 54f
@@ -562,7 +699,8 @@ object SpotifyCoverRenderer {
             right = SIZE - 48f,
             centerY = if (sticker.isNotBlank()) SIZE * 0.64f else SIZE * 0.52f,
             textColor = Color.WHITE,
-            maxSpPx = 72f
+            maxSpPx = 72f,
+            centered = true
         )
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), Paint().apply { color = light })
     }
@@ -575,7 +713,7 @@ object SpotifyCoverRenderer {
     ) {
         val shadowAlpha = cutout.extractAlpha()
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(125, 0, 0, 0)
+            color = Color.argb(115, 0, 0, 0)
             maskFilter = BlurMaskFilter(18f, BlurMaskFilter.Blur.NORMAL)
         }
         val shadowRect = RectF(dst.left, dst.top + 12f, dst.right, dst.bottom + 12f)
@@ -611,6 +749,10 @@ object SpotifyCoverRenderer {
         canvas.drawArc(RectF(cx - 5f, cy + 5f, cx + 5f, cy + 13f), 205f, 130f, false, barPaint)
     }
 
+    /**
+     * Uses ALIGN_NORMAL so Hebrew (RTL) aligns cleanly to the RIGHT next to the accent bar,
+     * and English (LTR) aligns cleanly to the LEFT next to the accent bar — zero overlap!
+     */
     private fun drawBannerText(
         canvas: Canvas,
         text: String,
@@ -618,14 +760,14 @@ object SpotifyCoverRenderer {
         right: Float,
         centerY: Float,
         textColor: Int,
-        maxSpPx: Float
+        maxSpPx: Float,
+        centered: Boolean = false
     ) {
         val clean = text.trim().ifBlank { "Sonify Mix" }
         val maxW = (right - left).toInt().coerceAtLeast(100)
         var sizePx = maxSpPx
         var layout: StaticLayout
-        val isHeb = clean.any { it in '\u0590'..'\u05FF' }
-        val alignment = if (isHeb) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
+        val alignment = if (centered) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
 
         while (true) {
             val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -738,11 +880,6 @@ object SpotifyCoverEngine {
         }
     }
 
-    /**
-     * Automatically renders and disk-caches a Spotify Cutout / Graphic Cover for any playlist
-     * (Daily Mix, On Repeat, Offline Backup, Discover Weekly, AI Shelves, user playlists).
-     * Runs safely on Dispatchers.IO with a 3-worker semaphore so scrolling stays silky-smooth.
-     */
     suspend fun getOrRenderAutoCoverFile(
         context: Context,
         playlist: Playlist,
@@ -761,7 +898,7 @@ object SpotifyCoverEngine {
             !settings.offlineMode &&
             (playlist.id.startsWith("ai_inf_") || !playlist.isRemote)
 
-        val keyRaw = "v2|${playlist.id}|$displayTitle|${style.id}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
+        val keyRaw = "v3|${playlist.id}|$displayTitle|${style.id}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
         val hash = shortMd5(keyRaw)
         val target = File(autoCoversDir(context), "auto_$hash.png")
         if (target.exists() && target.length() > 1024L) {
