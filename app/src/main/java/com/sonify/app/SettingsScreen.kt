@@ -45,13 +45,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     val searchableIndex = remember {
         listOf(
-            SettingsSearchEntry("ספק AI, מפתח API ומודלים", "AI Provider, API Key & Models", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
+            SettingsSearchEntry("ספק AI, מפתח API, מודלים ועטיפות AI", "AI Provider, API Key, Models & AI Covers", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj עטיפות תמונות imagen dalle", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מקור שמע (YouTube / שרת / קבצים)", "Stream Source (YouTube / Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת איכות wifi סלולר", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality),
             SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
             SettingsSearchEntry("מהירות ניגון, Crossfade והגנת רשת", "Playback Speed, Crossfade & Buffer", "מהירות speed crossfade gapless automix autoplay mono איזון canvas קליפ וידאו wakelock buffer", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline),
             SettingsSearchEntry("אקולייזר 10 ערוצים (EQ)", "10-Band Equalizer (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
             SettingsSearchEntry("Jam חי, שם תצוגה וצ'אט ללא ענן", "Live Jam, Display Name & Chat", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
-            SettingsSearchEntry("שפה, ממשק, פיד AI ומצב נהיגה", "Language, UI, Infinite Feed & Car Mode", "שפה עברית אנגלית ממשק נהיגה car עטיפות פיד כפתור יצירה", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
+            SettingsSearchEntry("שפה, ממשק, פס עליון ומצב נהיגה", "Language, UI, Top Pill & Car Mode", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
             SettingsSearchEntry("פרטיות, תוכן בוטה ופרופיל טעם", "Privacy, Explicit & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
         )
     }
@@ -59,7 +59,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     Column(
         modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding().navigationBarsPadding()
     ) {
-        // Top Header
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -74,13 +73,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Text(
                 text = when (state.settingsSection) {
                     SettingsSection.ROOT -> str.settings
-                    SettingsSection.UI_LANGUAGE -> str.t("שפה וממשק", "Language & UI")
+                    SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק ופס עליון", "Language, UI & Top Pill")
                     SettingsSection.STREAM_QUALITY -> str.t("מקור שמע ואיכות", "Audio Source & Quality")
                     SettingsSection.PLAYBACK_AUDIO -> str.t("ניגון, מהירות והגנת רשת", "Playback, Speed & Buffer")
                     SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים", "10-Band Equalizer")
                     SettingsSection.PRIVACY_TASTE -> str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile")
                     SettingsSection.STORAGE_OFFLINE -> str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads")
-                    SettingsSection.AI_NOTIFICATIONS -> str.t("בינה מלאכותית, API והתראות", "AI API, Models & Notifications")
+                    SettingsSection.AI_NOTIFICATIONS -> str.t("בינה מלאכותית, API ועטיפות", "AI API, Covers & Notifications")
                     SettingsSection.JAM_SOCIAL -> str.t("Jam חי וצ'אט חברים", "Live Jam & Cloudless Chat")
                 },
                 color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold
@@ -96,7 +95,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     OutlinedTextField(
                         value = settingsSearch,
                         onValueChange = { settingsSearch = it },
-                        placeholder = { Text(str.t("חפש בהגדרות (דיסק, API, שיטת הורדה, אקולייזר...)", "Search settings (disk, API, download method, EQ...)"), fontSize = 13.sp) },
+                        placeholder = { Text(str.t("חפש בהגדרות (פס עליון, עטיפות AI, דיסק, API...)", "Search settings (top pill, AI covers, disk, API...)"), fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle) },
                         trailingIcon = {
                             if (settingsSearch.isNotBlank()) {
@@ -134,13 +133,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
 
-                        SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API ומודלים", "AI API, Multi-Provider & Models"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { vm.setSettingsSection(SettingsSection.AI_NOTIFICATIONS) }
+                        SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API ועטיפות AI", "AI API, Models & AI Covers"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { vm.setSettingsSection(SettingsSection.AI_NOTIFICATIONS) }
                         SettingsNavTile(Icons.Rounded.HighQuality, str.t("מקור שמע ואיכות הזרמה", "Stream Source & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { vm.setSettingsSection(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.STORAGE_OFFLINE) }
                         SettingsNavTile(Icons.Rounded.PlayCircleOutline, str.t("ניגון, מהירות, Crossfade ורשת חלשה", "Playback, Speed, Crossfade & Buffer"), "${s.playbackSpeed}x • ${s.audioBufferProfile.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }
                         SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים", "10-Band Equalizer"), if (s.eqEnabled) str.t("פעיל", "ON") else str.t("כבוי", "OFF"), isEn) { vm.setSettingsSection(SettingsSection.EQUALIZER) }
                         SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי וצ'אט ללא ענן", "Live Jam & Cloudless Chat"), s.jamUserDisplayName.ifBlank { str.t("הגדר שם תצוגה ושרת סנכרון", "Set display name & relay") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
-                        SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק ופיד AI אינסופי", "Language, UI & Infinite AI Feed"), s.language.label, isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
+                        SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק ופס עליון חי", "Language, UI & Top Media Pill"), "${s.language.label} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
                         SettingsNavTile(Icons.Rounded.Lock, str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile"), "${state.hiddenTrackIds.size} ${str.t("מוסתרים", "hidden")}", isEn) { vm.setSettingsSection(SettingsSection.PRIVACY_TASTE) }
 
                         Spacer(Modifier.height(4.dp))
@@ -154,7 +153,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("אפס הגדרות לברירת מחדל", "Reset Settings to Defaults"), color = SpotifySubtle, fontSize = 13.sp)
                         }
-                        Text("Sonify v11.2.0 • Fast Playback Disk, 6-Method Downloads & 8-Source Lyrics", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text("Sonify v11.3.0 • Top Media Pill, Artist Cutout Covers & AI Cover API", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
 
@@ -162,6 +161,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     val clipboard = LocalClipboardManager.current
                     var showKey by remember { mutableStateOf(false) }
                     var customModelInput by remember(s.aiProvider, s.aiModelId) { mutableStateOf(vm.repo.aiClient.activeModelFor(s)) }
+                    var imageModelInput by remember(s.aiProvider, s.aiImageModelId) { mutableStateOf(s.aiImageModelId) }
                     var endpointInput by remember(s.aiProvider, s.aiCustomEndpoint) { mutableStateOf(s.aiCustomEndpoint) }
                     var apiKeyInput by remember(s.geminiApiKey) { mutableStateOf(s.geminiApiKey) }
                     var modelFilter by remember { mutableStateOf("") }
@@ -322,6 +322,53 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
+                    // New Card: AI Playlist Cover Art via API (Gemini Image / Imagen / OpenAI / OpenRouter)
+                    SettingsSectionCard(str.t("משיכת עטיפות פלייליסטים מה-AI דרך ה-API", "AI Playlist Covers via API")) {
+                        SettingsSwitchRow(
+                            title = str.t("צור עטיפות פלייליסטים מה-AI דרך ה-API", "Generate Playlist Covers via AI API"),
+                            subtitle = str.t(
+                                "מושך עטיפות מקוריות מ-Gemini Image / OpenAI / OpenRouter אוטומטית לפלייליסטים חדשים ודרך עורך העטיפות (עם גיבוי חיתוך אמן מקומי)",
+                                "Fetches custom artwork from Gemini Image / OpenAI / OpenRouter for new playlists & Cover Studio (with local Artist Cutout fallback)"
+                            ),
+                            checked = s.aiGenerateCoversApi
+                        ) { vm.updateSettings(s.copy(aiGenerateCoversApi = it)) }
+
+                        if (s.aiGenerateCoversApi) {
+                            Spacer(Modifier.height(8.dp))
+                            val imgPresets = remember(s.aiProvider) {
+                                when (s.aiProvider) {
+                                    AiProvider.GEMINI -> listOf("gemini-2.0-flash-exp-image-generation", "gemini-2.5-flash-image-preview", "imagen-3.0-generate-002")
+                                    AiProvider.OPENAI -> listOf("gpt-image-1", "dall-e-3")
+                                    AiProvider.OPENROUTER -> listOf("google/gemini-2.5-flash-image-preview", "openai/gpt-image-1")
+                                    else -> listOf("gemini-2.0-flash-exp-image-generation", "gpt-image-1", "dall-e-3")
+                                }
+                            }
+                            Text(str.t("מודל תמונות מומלץ (או השאר ריק לברירת מחדל):", "Preferred image model (or leave blank for auto):"), color = SpotifySubtle, fontSize = 11.5.sp)
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(imgPresets) { m ->
+                                    FilterChip(
+                                        selected = imageModelInput == m,
+                                        onClick = {
+                                            imageModelInput = m
+                                            vm.updateSettings(s.copy(aiImageModelId = m))
+                                        },
+                                        label = { Text(m, fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = imageModelInput,
+                                onValueChange = { imageModelInput = it; vm.updateSettings(s.copy(aiImageModelId = it.trim())) },
+                                label = { Text(str.t("מזהה מודל תמונות (אופציונלי)", "AI Image Model ID (Optional)")) },
+                                placeholder = { Text(imgPresets.first()) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
                     SettingsSectionCard(str.t("תרגום מילים וקריינות AI DJ", "Lyrics Translation & AI DJ Voice")) {
                         Text(str.t("שפת יעד לתרגום מילות שירים:", "Lyrics translation target language:"), color = SpotifySubtle, fontSize = 12.sp)
                         Spacer(Modifier.height(6.dp))
@@ -336,14 +383,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
 
                     SettingsSectionCard(str.t("התראות", "Notifications")) {
-                        SettingsSwitchRow(str.t("שחרורים חדשים מאמנים נעקבים", "New Releases"), "", s.notifyNewReleases) { vm.updateSettings(s.copy(notifyNewReleases = it)) }
-                        SettingsSwitchRow(str.t("הופעות קרובות", "Concerts"), "", s.notifyConcerts) { vm.updateSettings(s.copy(notifyConcerts = it)) }
-                        SettingsSwitchRow(str.t("פרקי פודקאסט חדשים", "Podcast Episodes"), "", s.notifyPodcasts) { vm.updateSettings(s.copy(notifyPodcasts = it)) }
+                        SettingsSwitchRow(str.t("שחרורים חדשים מאמנים נעקבים", "New Releases"), str.t("מתריע כשמופיע שיר חדש מאמן שאתה עוקב אחריו", "Notifies when followed artists drop new tracks"), s.notifyNewReleases) { vm.updateSettings(s.copy(notifyNewReleases = it)) }
+                        SettingsSwitchRow(str.t("הופעות קרובות", "Concerts"), str.t("התראה על אירועים של האמנים המובילים שלך", "Alerts for live events by your top artists"), s.notifyConcerts) { vm.updateSettings(s.copy(notifyConcerts = it)) }
+                        SettingsSwitchRow(str.t("פרקי פודקאסט חדשים", "Podcast Episodes"), str.t("מתריע על פרקים חדשים מומלצים", "Notifies about new recommended episodes"), s.notifyPodcasts) { vm.updateSettings(s.copy(notifyPodcasts = it)) }
                     }
                 }
 
                 SettingsSection.STORAGE_OFFLINE -> {
-                    // 6 Selectable Download Methods (HLS Turbo, Micro-Burst 256KB, Direct, yt-dlp, Proxy Mirrors)
                     SettingsSectionCard(str.t("שיטת הורדת אודיו (בחר את המהירה ביותר ברשת שלך)", "Audio Download Method (Pick Fastest for Your Network)")) {
                         DownloadMethod.entries.forEach { method ->
                             val selected = s.downloadMethod == method
@@ -667,13 +713,18 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                         }
                     }
-                    SettingsSectionCard(str.t("ממשק וגילוי", "Interface & Discovery")) {
+                    SettingsSectionCard(str.t("פס שליטה עליון חי וממשק", "Live Top Media Pill & Interface")) {
+                        SettingsSwitchRow(
+                            title = str.t("פס שליטה עליון חי (HyperIsland / Now Bar)", "Live Top Media Pill (HyperIsland / Now Bar)"),
+                            subtitle = str.t("מציג את השיר, העטיפה וגלי הקול בקפסולה העליונה ובמסך הנעילה בדיוק כמו בספוטיפיי", "Shows artwork, waveform & playback controls in the top pill & lockscreen just like Spotify"),
+                            checked = s.enableTopMediaPill
+                        ) { vm.updateSettings(s.copy(enableTopMediaPill = it)) }
                         SettingsSwitchRow(str.t("הצג כפתור + בסרגל התחתון", "Show Create (+) Nav Button"), "", s.showCreateNavButton) { vm.updateSettings(s.copy(showCreateNavButton = it)) }
                         SettingsSwitchRow(str.t("פיד AI אינסופי במסך הבית", "Infinite AI Home Feed"), "", s.infiniteAiHome) { vm.updateSettings(s.copy(infiniteAiHome = it)) }
                         SettingsSwitchRow(str.t("הצג פלייליסטים מוכנים מיוטיוב בבית", "Show YouTube Playlists on Home"), "", s.showYoutubePlaylistsHome) { vm.updateSettings(s.copy(showYoutubePlaylistsHome = it)) }
-                        SettingsSwitchRow(str.t("עטיפות AI מעוצבות לפלייליסטים", "Styled AI Playlist Covers"), "", s.aiUniqueCovers) { vm.updateSettings(s.copy(aiUniqueCovers = it)) }
+                        SettingsSwitchRow(str.t("עטיפות ספוטיפיי וחיתוך אמן אוטומטי", "Spotify Cutout & Styled Covers"), str.t("מעצב עטיפות עם חיתוך דמות האמן ובאנר שם הפלייליסט", "Designs covers with artist cutout and styled title banner"), s.aiUniqueCovers) { vm.updateSettings(s.copy(aiUniqueCovers = it)) }
                         SettingsSwitchRow(str.t("מצב נהיגה (כפתורים גדולים)", "Car Mode Large Controls"), "", s.carModeOptimized) { vm.updateSettings(s.copy(carModeOptimized = it)) }
-                        SettingsSwitchRow(str.t("הצג שירים לא זמינים באפור", "Show Unplayable Songs"), "", s.showUnplayableSongs) { vm.updateSettings(s.copy(showUnplayableSongs = it)) }
+                        SettingsSwitchRow(str.t("הצג שירים לא זמינים באפור", "Show Unplayable Songs"), str.t("במצב אופליין — מציג שירים שלא הורדו באפור במקום להסתירם", "In Offline Mode — dims unavailable songs instead of hiding them"), s.showUnplayableSongs) { vm.updateSettings(s.copy(showUnplayableSongs = it)) }
                     }
                 }
 
@@ -681,7 +732,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     SettingsSectionCard(str.t("פרטיות ותוכן", "Privacy & Content")) {
                         SettingsSwitchRow(str.t("אפשר תוכן בוטה (Explicit)", "Allow Explicit Content"), "", s.allowExplicit) { vm.updateSettings(s.copy(allowExplicit = it)) }
                         SettingsSwitchRow(str.t("סשן פרטי", "Private Session"), str.t("לא שומר היסטוריה וסטטיסטיקות", "Pauses history & stats"), s.privateSession) { vm.updateSettings(s.copy(privateSession = it)) }
-                        SettingsSwitchRow(str.t("שתף פעילות האזנה", "Share Listening Activity"), "", s.shareListeningActivity) { vm.updateSettings(s.copy(shareListeningActivity = it)) }
+                        SettingsSwitchRow(str.t("שתף פעילות האזנה", "Share Listening Activity"), str.t("מציג לחברים בצ'אט וב-Jam מה מתנגן אצלך כרגע", "Shares your currently playing song with Jam & Chat friends"), s.shareListeningActivity) { vm.updateSettings(s.copy(shareListeningActivity = it)) }
                         SettingsSwitchRow(str.t("הצג אמנים שהושמעו לאחרונה", "Show Recently Played Artists"), "", s.showRecentlyPlayedArtists) { vm.updateSettings(s.copy(showRecentlyPlayedArtists = it)) }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
