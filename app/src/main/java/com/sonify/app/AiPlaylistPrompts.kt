@@ -1,9 +1,9 @@
 package com.sonify.app
 
 /**
- * Editorial Prompt & Naming Guidelines for Sonify AI Playlists.
- * Keeps AI-generated playlist names natural, modern, short (2–4 words), and Spotify-like —
- * preventing awkward, overly poetic, or weird phrasing and ensuring broad search queries.
+ * Editorial Prompt & Naming Guidelines for Sonify AI Playlists & AI DJ.
+ * Keeps AI-generated playlist names natural, modern, short (2–4 words), and Spotify-like,
+ * and prevents the AI from copying the user's #1 liked song into unrelated DJ moods.
  */
 object AiPlaylistPrompts {
 
@@ -66,9 +66,9 @@ object AiPlaylistPrompts {
     fun buildCustomPlaylistPrompt(
         config: AiPlaylistConfig,
         likedContext: List<Track>,
-        isEn: Boolean
+        isEn: Boolean,
+        strictStyle: Boolean = false
     ): String {
-        val favs = likedContext.take(8).joinToString(", ") { "${it.artist} - ${it.title}" }
         val countRule = if (config.autoCountByAi) {
             "Choose the ideal number of songs yourself (between 15 and 32 songs) for this vibe."
         } else {
@@ -81,11 +81,24 @@ object AiPlaylistPrompts {
             else -> "natural modern Hebrew (matching the user's prompt language)"
         }
 
+        val tasteBlock = if (strictStyle || likedContext.isEmpty()) {
+            """
+            STYLE ADHERENCE (STRICT):
+            - Match the requested style/mood 100% accurately. Do NOT insert unrelated dark/rock/pop songs.
+            - Pick diverse, authentic artists and open with a fresh, iconic song that truly fits the requested vibe.
+            """.trimIndent()
+        } else {
+            val favs = likedContext.take(6).joinToString(", ") { "${it.artist} - ${it.title}" }
+            """
+            Listener's general taste context (DO NOT copy these exact songs into the list, and NEVER put any of them first — discover fresh songs matching the request): [$favs].
+            """.trimIndent()
+        }
+
         return """
             You are a top music curator building a Spotify-grade playlist.
             $countRule
             User request: "${config.prompt}".
-            User's favorite tracks for taste calibration: [$favs].
+            $tasteBlock
             Preferences: language=${config.languagePref}, energy=${config.energyPref}, era=${config.eraPref}.
 
             TITLE RULES:
