@@ -5,6 +5,7 @@ package com.sonify.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaMetadata as PlatformMediaMetadata
@@ -139,7 +140,6 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var activeMode: Boolean = false
     @Volatile private var iframePlayerReady: Boolean = false
 
-    // Seek-lock window prevents stale 400ms ticks from snapping the seekbar backwards!
     @Volatile private var pendingSeekMs: Long = -1L
     @Volatile private var seekLockUntilMs: Long = 0L
 
@@ -214,11 +214,6 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Reuses the already-initialized YouTube IFrame via `loadVideoById` so track-to-track switching
-     * takes ~0.3s instead of reloading the entire HTML page and `iframe_api` from scratch!
-     * Uses vertical overscan (260%, top -80%) to keep YouTube's title bar, logo, and cards off-screen.
-     */
     fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String) {
         activeMode = true
         activeVideoId = videoId
@@ -350,10 +345,6 @@ class WebYouTubeEngine(private val context: Context) {
         evalJs("if(ytPlayer&&ytPlayer.pauseVideo)ytPlayer.pauseVideo();")
     }
 
-    /**
-     * Stops playback silently WITHOUT tearing down `iframe_api` so if WebView is needed again
-     * it switches instantaneously instead of taking 3–4 seconds to re-bootstrap!
-     */
     fun stopAndDeactivate() {
         activeMode = false
         isPlayingNow = false
@@ -456,8 +447,10 @@ class AudioEngine(private val context: Context) {
     @Volatile private var crossfadeMultiplier: Float = 1f
     @Volatile private var crossfadeTriggeredForMediaId: String = ""
     @Volatile private var lastSessionStatePushMs: Long = 0L
+    @Volatile private var lastMetaTrack: Track? = null
+    @Volatile private var lastMetaBitmap: Bitmap? = null
+    @Volatile private var lastKnownDurationMs: Long = 0L
 
-    // Seek-lock prevents ExoPlayer's 300ms ticker from snapping the UI bar back while seeking to the end!
     @Volatile private var pendingExoSeekMs: Long = -1L
     @Volatile private var exoSeekLockUntilMs: Long = 0L
 
@@ -479,6 +472,7 @@ class AudioEngine(private val context: Context) {
     var onMediaPlayPause: (() -> Unit)? = null
     var onMediaNext: (() -> Unit)? = null
     var onMediaPrevious: (() -> Unit)? = null
+    var onMediaSeekTo: ((Long) -> Unit)? = null
 
     val player: ExoPlayer = buildExoPlayer(readSavedBufferProfile())
 
@@ -489,7 +483,11 @@ class AudioEngine(private val context: Context) {
 
         webEngine.onStateChanged = { pos, dur, playing, buffering ->
             if (webEngine.isActive()) {
-                updateMediaSessionPlayback(playing, buffering, pos)
+                if (dur > 0L && dur != lastKnownDurationMs) {
+                    lastKnownDurationMs = dur
+                    lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
+                }
+                updateMediaSessionPlayback(playing, buffering, pos, force = false)
                 onProgressUpdate?.invoke(pos, dur, playing, buffering)
             }
         }
@@ -517,14 +515,27 @@ class AudioEngine(private val context: Context) {
                             onTrackEnded?.invoke()
                         }
                     }
-                    Player.STATE_READY -> attachAudioEffects()
+                    Player.STATE_READY -> {
+                        attachAudioEffects()
+                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                        if (dur > 0L && dur != lastKnownDurationMs) {
+                            lastKnownDurationMs = dur
+                            lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
+                        }
+                        updateMediaSessionPlayback(player.isPlaying, false, player.currentPosition, force = true)
+                    }
                     else -> {}
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) acquireLocksIfAllowed() else releaseLocks()
-                updateMediaSessionPlayback(isPlaying, player.playbackState == Player.STATE_BUFFERING, player.currentPosition)
+                updateMediaSessionPlayback(
+                    isPlaying,
+                    player.playbackState == Player.STATE_BUFFERING,
+                    player.currentPosition,
+                    force = true
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -536,6 +547,8 @@ class AudioEngine(private val context: Context) {
 
         startProgressTicker()
     }
+
+    fun isCurrentlyPlaying(): Boolean = if (webEngine.isActive()) webEngine.isPlaying() else player.isPlaying
 
     private fun readSavedBufferProfile(): AudioBufferProfile {
         val raw = context.applicationContext
@@ -581,39 +594,78 @@ class AudioEngine(private val context: Context) {
             .build()
     }
 
+    /**
+     * Platform MediaSession integrated with MediaPillBridge so HyperOS HyperIsland,
+     * Samsung Now Bar, and Android lockscreen media pills display crisp artwork & live scrubbing!
+     */
     private fun initMediaSession() {
         runCatching {
             val session = MediaSession(context.applicationContext, "SonifyMediaSession")
             session.setCallback(object : MediaSession.Callback() {
-                override fun onPlay() { mainHandler.post { setPlaying(true) } }
-                override fun onPause() { mainHandler.post { setPlaying(false) } }
+                override fun onPlay() {
+                    mainHandler.post {
+                        if (!isCurrentlyPlaying()) {
+                            onMediaPlayPause?.invoke() ?: setPlaying(true)
+                        }
+                    }
+                }
+                override fun onPause() {
+                    mainHandler.post {
+                        if (isCurrentlyPlaying()) {
+                            onMediaPlayPause?.invoke() ?: setPlaying(false)
+                        }
+                    }
+                }
                 override fun onSkipToNext() { mainHandler.post { onMediaNext?.invoke() } }
                 override fun onSkipToPrevious() { mainHandler.post { onMediaPrevious?.invoke() } }
-                override fun onSeekTo(pos: Long) { mainHandler.post { seekTo(pos) } }
+                override fun onSeekTo(pos: Long) {
+                    mainHandler.post {
+                        onMediaSeekTo?.invoke(pos) ?: seekTo(pos)
+                    }
+                }
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     return super.onMediaButtonEvent(mediaButtonIntent)
                 }
             })
             session.isActive = true
             mediaSession = session
+            MediaPillBridge.mediaSessionToken = session.sessionToken
         }
     }
 
-    fun updateMediaSessionMetadata(track: Track) {
+    fun updateMediaSessionMetadata(track: Track, artworkBitmap: Bitmap? = null) {
+        lastMetaTrack = track
+        if (artworkBitmap != null) lastMetaBitmap = artworkBitmap
+        else if (MediaPillBridge.currentArtworkUrl != track.artworkUrl) lastMetaBitmap = null
+        lastKnownDurationMs = track.durationMs.coerceAtLeast(0L)
+        pushMediaSessionMetadata(track, lastMetaBitmap, lastKnownDurationMs)
+    }
+
+    fun updateMediaSessionArtwork(track: Track, bitmap: Bitmap) {
+        if (lastMetaTrack?.id != track.id) return
+        lastMetaBitmap = bitmap
+        val effectiveDur = if (lastKnownDurationMs > 0L) lastKnownDurationMs else track.durationMs.coerceAtLeast(0L)
+        pushMediaSessionMetadata(track, bitmap, effectiveDur)
+    }
+
+    private fun pushMediaSessionMetadata(track: Track, artwork: Bitmap?, durationMs: Long) {
         runCatching {
-            val meta = PlatformMediaMetadata.Builder()
+            val builder = PlatformMediaMetadata.Builder()
                 .putString(PlatformMediaMetadata.METADATA_KEY_TITLE, track.title)
                 .putString(PlatformMediaMetadata.METADATA_KEY_ARTIST, track.artist)
                 .putString(PlatformMediaMetadata.METADATA_KEY_ALBUM, track.album.ifBlank { "Sonify" })
-                .putLong(PlatformMediaMetadata.METADATA_KEY_DURATION, track.durationMs.coerceAtLeast(0L))
-                .build()
-            mediaSession?.setMetadata(meta)
+                .putLong(PlatformMediaMetadata.METADATA_KEY_DURATION, durationMs.coerceAtLeast(0L))
+            if (artwork != null && !artwork.isRecycled) {
+                builder.putBitmap(PlatformMediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
+                builder.putBitmap(PlatformMediaMetadata.METADATA_KEY_ART, artwork)
+            }
+            mediaSession?.setMetadata(builder.build())
         }
     }
 
-    private fun updateMediaSessionPlayback(isPlaying: Boolean, isBuffering: Boolean, posMs: Long) {
+    private fun updateMediaSessionPlayback(isPlaying: Boolean, isBuffering: Boolean, posMs: Long, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastSessionStatePushMs < 900L && isPlaying) return
+        if (!force && now - lastSessionStatePushMs < 900L && isPlaying) return
         lastSessionStatePushMs = now
         runCatching {
             val actions = PlaybackState.ACTION_PLAY or
@@ -722,7 +774,7 @@ class AudioEngine(private val context: Context) {
                         }
                     }
 
-                    updateMediaSessionPlayback(playing, buffering, pos)
+                    updateMediaSessionPlayback(playing, buffering, pos, force = false)
                     onProgressUpdate?.invoke(pos, dur, playing, buffering)
                 }
                 delay(300L)
@@ -762,6 +814,8 @@ class AudioEngine(private val context: Context) {
     fun releaseSession() {
         releaseLocks()
         webEngine.release()
+        MediaPillBridge.mediaSessionToken = null
+        MediaPillBridge.stop(context)
         runCatching { mediaSession?.isActive = false; mediaSession?.release(); mediaSession = null }
     }
 
@@ -882,6 +936,7 @@ class AudioEngine(private val context: Context) {
         }
         player.prepare()
         player.playWhenReady = autoPlay
+        updateMediaSessionPlayback(autoPlay, isBuffering = true, posMs = startPositionMs, force = true)
         if (autoPlay) acquireLocksIfAllowed()
     }
 
@@ -896,6 +951,7 @@ class AudioEngine(private val context: Context) {
         crossfadeMultiplier = 1f
         webEngine.setPlaybackRate(currentSettings.playbackSpeed)
         applyCompositeVolume()
+        updateMediaSessionPlayback(isPlaying = true, isBuffering = true, posMs = startAtMs, force = true)
         webEngine.loadVideo(videoId, startAtMs, title, artist)
         acquireLocksIfAllowed()
     }
@@ -908,22 +964,36 @@ class AudioEngine(private val context: Context) {
     fun togglePlayPause(onNeedRetry: () -> Unit = {}) {
         if (webEngine.isActive()) {
             if (player.isPlaying) player.pause()
-            if (webEngine.isPlaying()) webEngine.pause() else webEngine.play()
+            val willPlay = !webEngine.isPlaying()
+            if (willPlay) webEngine.play() else webEngine.pause()
+            updateMediaSessionPlayback(willPlay, false, webEngine.currentPositionMs(), force = true)
             return
         }
         when {
-            player.isPlaying -> player.pause()
+            player.isPlaying -> {
+                player.pause()
+                updateMediaSessionPlayback(false, false, player.currentPosition, force = true)
+            }
             player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0 -> onNeedRetry()
-            player.playbackState == Player.STATE_ENDED -> { player.seekTo(0L); player.play() }
-            else -> player.play()
+            player.playbackState == Player.STATE_ENDED -> {
+                player.seekTo(0L)
+                player.play()
+                updateMediaSessionPlayback(true, false, 0L, force = true)
+            }
+            else -> {
+                player.play()
+                updateMediaSessionPlayback(true, false, player.currentPosition, force = true)
+            }
         }
     }
 
     fun setPlaying(playing: Boolean) {
         if (webEngine.isActive()) {
             if (playing) webEngine.play() else webEngine.pause()
+            updateMediaSessionPlayback(playing, false, webEngine.currentPositionMs(), force = true)
         } else {
             if (playing) player.play() else player.pause()
+            updateMediaSessionPlayback(playing, false, player.currentPosition, force = true)
         }
     }
 
@@ -931,12 +1001,14 @@ class AudioEngine(private val context: Context) {
         val clamped = ms.coerceAtLeast(0L)
         if (webEngine.isActive()) {
             webEngine.seekTo(clamped)
+            updateMediaSessionPlayback(webEngine.isPlaying(), false, clamped, force = true)
         } else {
             val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             val safeTarget = if (dur > 2_000L && clamped >= dur - 600L) (dur - 800L).coerceAtLeast(0L) else clamped
             pendingExoSeekMs = safeTarget
             exoSeekLockUntilMs = System.currentTimeMillis() + 2_000L
             player.seekTo(safeTarget)
+            updateMediaSessionPlayback(player.isPlaying, false, safeTarget, force = true)
         }
     }
 
@@ -958,6 +1030,9 @@ class AudioEngine(private val context: Context) {
         player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
         webEngine.setPlaybackRate(settings.playbackSpeed)
         PlaybackDiskManager.setLimitMb(context, settings.playbackDiskLimitMb)
+        if (!settings.enableTopMediaPill) {
+            MediaPillBridge.stop(context)
+        }
         attachAudioEffects()
     }
 
