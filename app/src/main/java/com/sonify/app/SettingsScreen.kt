@@ -1,5 +1,9 @@
 package com.sonify.app
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -40,6 +45,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val str = state.strings
     val isEn = str.isEn
     val s = state.settings
+    val context = LocalContext.current
     var settingsSearch by remember { mutableStateOf("") }
     var showResetConfirm by remember { mutableStateOf(false) }
 
@@ -50,8 +56,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
             SettingsSearchEntry("מהירות ניגון, Crossfade והגנת רשת", "Playback Speed, Crossfade & Buffer", "מהירות speed crossfade gapless automix autoplay mono איזון canvas קליפ וידאו wakelock buffer", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline),
             SettingsSearchEntry("אקולייזר 10 ערוצים (EQ)", "10-Band Equalizer (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
-            SettingsSearchEntry("Jam חי, שם תצוגה וצ'אט ללא ענן", "Live Jam, Display Name & Chat", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
-            SettingsSearchEntry("שפה, ממשק, פס עליון ומצב נהיגה", "Language, UI, Top Pill & Car Mode", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
+            SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט וקישורי שיתוף", "Live Jam, Display Name, Chat & Share Links", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay שיתוף קישורים פתיחה אוטומטית", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
+            SettingsSearchEntry("שפה, ממשק, פס עליון וסגנון עטיפות (ישן/חדש)", "Language, UI, Top Pill & Cover Style (Classic/New)", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה סגנון ישן קלאסי חיתוך", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
             SettingsSearchEntry("פרטיות, תוכן בוטה ופרופיל טעם", "Privacy, Explicit & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
         )
     }
@@ -73,14 +79,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Text(
                 text = when (state.settingsSection) {
                     SettingsSection.ROOT -> str.settings
-                    SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק ופס עליון", "Language, UI & Top Pill")
+                    SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill")
                     SettingsSection.STREAM_QUALITY -> str.t("מקור שמע ואיכות", "Audio Source & Quality")
                     SettingsSection.PLAYBACK_AUDIO -> str.t("ניגון, מהירות והגנת רשת", "Playback, Speed & Buffer")
                     SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים", "10-Band Equalizer")
                     SettingsSection.PRIVACY_TASTE -> str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile")
                     SettingsSection.STORAGE_OFFLINE -> str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads")
                     SettingsSection.AI_NOTIFICATIONS -> str.t("בינה מלאכותית, API ועטיפות", "AI API, Covers & Notifications")
-                    SettingsSection.JAM_SOCIAL -> str.t("Jam חי וצ'אט חברים", "Live Jam & Cloudless Chat")
+                    SettingsSection.JAM_SOCIAL -> str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Links")
                 },
                 color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold
             )
@@ -95,7 +101,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     OutlinedTextField(
                         value = settingsSearch,
                         onValueChange = { settingsSearch = it },
-                        placeholder = { Text(str.t("חפש בהגדרות (פס עליון, עטיפות AI, דיסק, API...)", "Search settings (top pill, AI covers, disk, API...)"), fontSize = 13.sp) },
+                        placeholder = { Text(str.t("חפש בהגדרות (סגנון ישן, פס עליון, עטיפות AI, API...)", "Search settings (classic covers, top pill, AI, API...)"), fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle) },
                         trailingIcon = {
                             if (settingsSearch.isNotBlank()) {
@@ -138,8 +144,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.STORAGE_OFFLINE) }
                         SettingsNavTile(Icons.Rounded.PlayCircleOutline, str.t("ניגון, מהירות, Crossfade ורשת חלשה", "Playback, Speed, Crossfade & Buffer"), "${s.playbackSpeed}x • ${s.audioBufferProfile.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }
                         SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים", "10-Band Equalizer"), if (s.eqEnabled) str.t("פעיל", "ON") else str.t("כבוי", "OFF"), isEn) { vm.setSettingsSection(SettingsSection.EQUALIZER) }
-                        SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי וצ'אט ללא ענן", "Live Jam & Cloudless Chat"), s.jamUserDisplayName.ifBlank { str.t("הגדר שם תצוגה ושרת סנכרון", "Set display name & relay") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
-                        SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק ופס עליון חי", "Language, UI & Top Media Pill"), "${s.language.label} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
+                        SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Share Links"), s.jamUserDisplayName.ifBlank { str.t("שם תצוגה, צ'אט ופתיחת קישורים", "Display name, chat & deep links") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
+                        SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill"), "${s.playlistCoverStyle.label(isEn)} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
                         SettingsNavTile(Icons.Rounded.Lock, str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile"), "${state.hiddenTrackIds.size} ${str.t("מוסתרים", "hidden")}", isEn) { vm.setSettingsSection(SettingsSection.PRIVACY_TASTE) }
 
                         Spacer(Modifier.height(4.dp))
@@ -153,7 +159,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("אפס הגדרות לברירת מחדל", "Reset Settings to Defaults"), color = SpotifySubtle, fontSize = 13.sp)
                         }
-                        Text("Sonify v11.3.0 • Top Media Pill, Artist Cutout Covers & AI Cover API", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text("Sonify v11.4.0 • Persistent Top Pill, Classic/Spotify Covers & Direct Deep Links", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
 
@@ -322,13 +328,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    // New Card: AI Playlist Cover Art via API (Gemini Image / Imagen / OpenAI / OpenRouter)
                     SettingsSectionCard(str.t("משיכת עטיפות פלייליסטים מה-AI דרך ה-API", "AI Playlist Covers via API")) {
                         SettingsSwitchRow(
                             title = str.t("צור עטיפות פלייליסטים מה-AI דרך ה-API", "Generate Playlist Covers via AI API"),
                             subtitle = str.t(
-                                "מושך עטיפות מקוריות מ-Gemini Image / OpenAI / OpenRouter אוטומטית לפלייליסטים חדשים ודרך עורך העטיפות (עם גיבוי חיתוך אמן מקומי)",
-                                "Fetches custom artwork from Gemini Image / OpenAI / OpenRouter for new playlists & Cover Studio (with local Artist Cutout fallback)"
+                                "מושך עטיפות מקוריות מ-Gemini Image / OpenAI / OpenRouter אוטומטית לפלייליסטים חדשים ודרך עורך העטיפות",
+                                "Fetches custom artwork from Gemini Image / OpenAI / OpenRouter for new playlists & Cover Studio"
                             ),
                             checked = s.aiGenerateCoversApi
                         ) { vm.updateSettings(s.copy(aiGenerateCoversApi = it)) }
@@ -428,7 +433,6 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("הורדה דרך רשת סלולרית", "Download over Cellular"), str.t("מאפשר הורדות גם ללא Wi-Fi", "Allows downloads without Wi-Fi"), s.downloadUsingCellular) { vm.updateSettings(s.copy(downloadUsingCellular = it)) }
                     }
 
-                    // Dedicated Playback Disk Storage Quota Card (100MB - 4GB)
                     SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)")) {
                         val diskStats = remember(state.storageRefreshKey, s.playbackDiskLimitMb) { vm.getPlaybackDiskStats() }
                         val limitLabel = if (s.playbackDiskLimitMb >= 1024) {
@@ -713,16 +717,54 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                         }
                     }
+
+                    SettingsSectionCard(str.t("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)")) {
+                        PlaylistCoverStyleMode.entries.forEach { mode ->
+                            val selected = s.playlistCoverStyle == mode
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) Color(0xFF1A3A2E) else SpotifyCard)
+                                    .clickable {
+                                        vm.updateSettings(
+                                            s.copy(
+                                                playlistCoverStyle = mode,
+                                                aiUniqueCovers = mode != PlaylistCoverStyleMode.ORIGINAL_ART
+                                            )
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = {
+                                        vm.updateSettings(
+                                            s.copy(
+                                                playlistCoverStyle = mode,
+                                                aiUniqueCovers = mode != PlaylistCoverStyleMode.ORIGINAL_ART
+                                            )
+                                        )
+                                    },
+                                    colors = RadioButtonDefaults.colors(selectedColor = SpotifyGreen)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(mode.label(isEn), color = if (selected) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                                    Text(mode.sub(isEn), color = SpotifySubtle, fontSize = 11.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+
                     SettingsSectionCard(str.t("פס שליטה עליון חי וממשק", "Live Top Media Pill & Interface")) {
                         SettingsSwitchRow(
                             title = str.t("פס שליטה עליון חי (HyperIsland / Now Bar)", "Live Top Media Pill (HyperIsland / Now Bar)"),
-                            subtitle = str.t("מציג את השיר, העטיפה וגלי הקול בקפסולה העליונה ובמסך הנעילה בדיוק כמו בספוטיפיי", "Shows artwork, waveform & playback controls in the top pill & lockscreen just like Spotify"),
+                            subtitle = str.t("מציג את השיר, העטיפה וגלי הקול בקפסולה העליונה ובמסך הנעילה", "Shows artwork, waveform & playback controls in the top pill & lockscreen"),
                             checked = s.enableTopMediaPill
                         ) { vm.updateSettings(s.copy(enableTopMediaPill = it)) }
                         SettingsSwitchRow(str.t("הצג כפתור + בסרגל התחתון", "Show Create (+) Nav Button"), "", s.showCreateNavButton) { vm.updateSettings(s.copy(showCreateNavButton = it)) }
                         SettingsSwitchRow(str.t("פיד AI אינסופי במסך הבית", "Infinite AI Home Feed"), "", s.infiniteAiHome) { vm.updateSettings(s.copy(infiniteAiHome = it)) }
                         SettingsSwitchRow(str.t("הצג פלייליסטים מוכנים מיוטיוב בבית", "Show YouTube Playlists on Home"), "", s.showYoutubePlaylistsHome) { vm.updateSettings(s.copy(showYoutubePlaylistsHome = it)) }
-                        SettingsSwitchRow(str.t("עטיפות ספוטיפיי וחיתוך אמן אוטומטי", "Spotify Cutout & Styled Covers"), str.t("מעצב עטיפות עם חיתוך דמות האמן ובאנר שם הפלייליסט", "Designs covers with artist cutout and styled title banner"), s.aiUniqueCovers) { vm.updateSettings(s.copy(aiUniqueCovers = it)) }
                         SettingsSwitchRow(str.t("מצב נהיגה (כפתורים גדולים)", "Car Mode Large Controls"), "", s.carModeOptimized) { vm.updateSettings(s.copy(carModeOptimized = it)) }
                         SettingsSwitchRow(str.t("הצג שירים לא זמינים באפור", "Show Unplayable Songs"), str.t("במצב אופליין — מציג שירים שלא הורדו באפור במקום להסתירם", "In Offline Mode — dims unavailable songs instead of hiding them"), s.showUnplayableSongs) { vm.updateSettings(s.copy(showUnplayableSongs = it)) }
                     }
@@ -778,6 +820,38 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         Spacer(Modifier.height(8.dp))
                         Text("${str.t("סבילות סנכרון זמן:", "Timeline drift tolerance:")} ${s.jamSyncToleranceSec}s", color = SpotifySubtle, fontSize = 12.sp)
                         Slider(value = s.jamSyncToleranceSec.toFloat(), onValueChange = { vm.updateSettings(s.copy(jamSyncToleranceSec = it.toInt())) }, valueRange = 1f..8f, colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen))
+                    }
+
+                    SettingsSectionCard(str.t("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify")) {
+                        Text(
+                            str.t(
+                                "קישורי שיתוף חדשים משתמשים בפורמט sonify:// שנפתח מיד באפליקציה. ניתן גם לאשר פתיחה אוטומטית של קישורי YouTube Music בהגדרות המכשיר:",
+                                "Share links use direct sonify:// deep links that open straight into Sonify. You can also enable automatic YouTube link handling in Android settings:"
+                            ),
+                            color = SpotifySubtle,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val pkgUri = Uri.parse("package:${context.packageName}")
+                                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, pkgUri)
+                                } else {
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                                }
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)) }
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SpotifyGreen),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Link, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("הגדר פתיחת קישורים כברירת מחדל", "Configure Open-by-Default Links"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
                     }
                 }
             }
