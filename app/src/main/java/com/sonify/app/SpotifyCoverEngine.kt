@@ -50,6 +50,7 @@ enum class SpotifyCoverStyle(
     val labelHe: String,
     val labelEn: String
 ) {
+    SPOTIFY_CLEAN("SPOTIFY_CLEAN", "ספוטיפיי נקי (תמונה מלאה)", "Spotify Clean Photo"),
     CUTOUT_MIX("CUTOUT_MIX", "חיתוך אמן + באנר", "Artist Cutout Mix"),
     DIAGONAL_STRIPES("DIAGONAL_STRIPES", "פסים אלכסוניים", "Diagonal Stripes"),
     DUOTONE_POP("DUOTONE_POP", "דואו-טון ספוטיפיי", "Duotone Pop"),
@@ -61,17 +62,13 @@ enum class SpotifyCoverStyle(
 
     companion object {
         fun fromId(id: String?): SpotifyCoverStyle =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CUTOUT_MIX
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SPOTIFY_CLEAN
     }
 }
 
 /**
- * Upgraded On-Device Artist Subject Cutout Engine:
- * 1. Computes Sobel gradient edges so background flood-fill stops cleanly at hair/clothing boundaries.
- * 2. Detects face/skin anchors in YCbCr space (supports solo artists, duos & bands) and builds a
- *    protected torso/shoulders shield downward so dark clothes NEVER get chewed or hollowed out.
- * 3. Performs scanline interior hole-filling + morphological closing to keep clothing 100% solid.
- * 4. Automatically falls back to a clean soft studio portrait blend on dark-on-dark/complex photos.
+ * On-Device Artist Subject Cutout Engine (used when user chooses Artist Cutout mode/style).
+ * Protects face/shoulders/clothing with YCbCr skin anchors, Sobel edge boundaries & hole filling.
  */
 object ArtistCutoutProcessor {
 
@@ -84,7 +81,6 @@ object ArtistCutoutProcessor {
         val pixels = IntArray(total)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // 1. Compute luminance & Sobel edge magnitude map to block bleed into dark clothing
         val luma = FloatArray(total)
         for (i in 0 until total) {
             val c = pixels[i]
@@ -103,7 +99,6 @@ object ArtistCutoutProcessor {
             }
         }
 
-        // 2. Sample background tones from outer top/left/right margins & measure border uniformity
         val borderSamples = mutableListOf<Int>()
         for (x in 0 until w step 3) {
             borderSamples.add(pixels[x])
@@ -130,7 +125,6 @@ object ArtistCutoutProcessor {
             (0.299f * Color.red(it) + 0.587f * Color.green(it) + 0.114f * Color.blue(it)) < 48f
         } ?: false
 
-        // 3. YCbCr Skin / Face Anchor Detection -> protects head, shoulders & full torso clothing downwards!
         val protectedBody = BooleanArray(total)
         val colTopSkinY = IntArray(w) { h }
         var skinCount = 0
@@ -156,27 +150,22 @@ object ArtistCutoutProcessor {
             }
         }
 
-        // For every detected face/skin column, project a solid anatomical shoulder & clothing shield downwards
         if (skinCount > 90) {
             for (x in skinMinXBound until skinMaxXBound) {
                 val topY = colTopSkinY[x]
                 if (topY < h) {
                     val hairTop = (topY - (h * 0.09f).toInt()).coerceAtLeast((h * 0.04f).toInt())
                     for (y in hairTop until h) {
-                        // Broaden naturally from head width -> shoulders -> torso clothing
                         val dy = (y - topY).coerceAtLeast(0)
                         val halfSpread = ((w * 0.055f) + (dy * 0.24f)).toInt().coerceAtMost((w * 0.14f).toInt())
                         val lx = (x - halfSpread).coerceAtLeast((w * 0.06f).toInt())
                         val rx = (x + halfSpread).coerceAtMost((w * 0.94f).toInt())
                         val row = y * w
-                        for (px in lx..rx) {
-                            protectedBody[row + px] = true
-                        }
+                        for (px in lx..rx) protectedBody[row + px] = true
                     }
                 }
             }
         } else {
-            // Generic center-bottom subject protection when no skin tone is visible (silhouettes / artwork)
             val cx = w * 0.5f
             val cy = h * 0.62f
             val rx = w * 0.30f
@@ -186,14 +175,11 @@ object ArtistCutoutProcessor {
                 for (x in (w * 0.18f).toInt() until (w * 0.82f).toInt()) {
                     val dx = (x - cx) / rx
                     val dy = (y - cy) / ry
-                    if (dx * dx + dy * dy <= 1.0f) {
-                        protectedBody[row + x] = true
-                    }
+                    if (dx * dx + dy * dy <= 1.0f) protectedBody[row + x] = true
                 }
             }
         }
 
-        // 4. Edge-Aware & Body-Protected BFS Flood-Fill from outer edges
         val isBg = BooleanArray(total)
         val visited = BooleanArray(total)
         val queue = IntArray(total)
@@ -214,7 +200,6 @@ object ArtistCutoutProcessor {
             enqueueSeed(y * w + (w - 1))
         }
 
-        // Stricter color tolerances when background is dark so black clothing is never eaten
         val maxNeighborStep = if (borderIsVeryDark) 13f else 20f
         val maxBorderDiff = if (borderIsVeryDark) 26f else 42f
         val edgeStopThreshold = if (borderIsVeryDark) 24f else 36f
@@ -237,8 +222,7 @@ object ArtistCutoutProcessor {
                 if (grad[n] >= edgeStopThreshold) continue
 
                 val nColor = pixels[n]
-                val diffToNeighbor = weightedColorDistance(curColor, nColor)
-                if (diffToNeighbor > maxNeighborStep) continue
+                if (weightedColorDistance(curColor, nColor) > maxNeighborStep) continue
 
                 val minDiffToBorder = bgCenters.minOfOrNull { weightedColorDistance(nColor, it) } ?: 999f
                 if (minDiffToBorder <= maxBorderDiff) {
@@ -249,7 +233,6 @@ object ArtistCutoutProcessor {
             }
         }
 
-        // 5. Interior Hole-Filling & Horizontal Clothing Bridge (prevents ANY holes inside torso/arms)
         for (y in (h * 0.22f).toInt() until h) {
             val row = y * w
             var firstFg = -1
@@ -261,7 +244,6 @@ object ArtistCutoutProcessor {
                 }
             }
             if (firstFg in 0 until lastFg) {
-                // Close interior background gaps inside the lower torso silhouette
                 var x = firstFg
                 while (x < lastFg) {
                     if (isBg[row + x]) {
@@ -272,14 +254,11 @@ object ArtistCutoutProcessor {
                         if (gapLen <= maxBridge) {
                             for (fillX in gapStart until x) isBg[row + fillX] = false
                         }
-                    } else {
-                        x++
-                    }
+                    } else x++
                 }
             }
         }
 
-        // Morphological closing (dilate fg 2px -> erode 1px) to seal any small bites along edges
         val closedFg = BooleanArray(total) { !isBg[it] }
         val dilated = BooleanArray(total)
         for (y in 2 until h - 2) {
@@ -299,15 +278,12 @@ object ArtistCutoutProcessor {
                 eroded[idx] = dilated[idx] && dilated[idx - 1] && dilated[idx + 1] && dilated[idx - w] && dilated[idx + w]
             }
         }
-        for (i in 0 until total) {
-            isBg[i] = !eroded[i] && !protectedBody[i]
-        }
+        for (i in 0 until total) isBg[i] = !eroded[i] && !protectedBody[i]
 
         var fgCount = 0
         for (i in 0 until total) if (!isBg[i]) fgCount++
         val fgRatio = fgCount.toFloat() / total.toFloat()
 
-        // 6. Decide between Clean Cutout vs. Seamless Studio Portrait Frame (for cluttered/non-uniform scenes)
         val alphaMap = FloatArray(total)
         val useSoftStudioPortrait = topBorderCoverage < 0.36f || fgRatio < 0.25f || fgRatio > 0.91f
         if (useSoftStudioPortrait) {
@@ -317,43 +293,36 @@ object ArtistCutoutProcessor {
                     val nx = (x - w * 0.5f) / (w * 0.48f)
                     val ny = (y - h * 0.58f) / (h * 0.54f)
                     val d = sqrt(nx * nx + ny * ny)
-                    val a = when {
+                    alphaMap[row + x] = when {
                         d <= 0.78f -> 1f
                         d >= 1.02f -> 0f
                         else -> 1f - ((d - 0.78f) / 0.24f)
                     }
-                    alphaMap[row + x] = a
                 }
             }
         } else {
-            for (i in 0 until total) {
-                alphaMap[i] = if (isBg[i]) 0f else 1f
-            }
+            for (i in 0 until total) alphaMap[i] = if (isBg[i]) 0f else 1f
             val smoothed = FloatArray(total)
             repeat(2) {
                 for (y in 1 until h - 1) {
                     val row = y * w
                     for (x in 1 until w - 1) {
                         val idx = row + x
-                        val avg = (
+                        smoothed[idx] = (
                             alphaMap[idx - w - 1] + alphaMap[idx - w] + alphaMap[idx - w + 1] +
                             alphaMap[idx - 1] + alphaMap[idx] * 2f + alphaMap[idx + 1] +
                             alphaMap[idx + w - 1] + alphaMap[idx + w] + alphaMap[idx + w + 1]
                         ) / 10f
-                        smoothed[idx] = avg
                     }
                 }
                 System.arraycopy(smoothed, 0, alphaMap, 0, total)
             }
         }
 
-        // Apply alpha mask + gentle bottom fade into the title banner
         val outPixels = IntArray(total)
         for (y in 0 until h) {
             val row = y * w
-            val bottomFade = if (y > h * 0.88f) {
-                (1f - ((y - h * 0.88f) / (h * 0.12f))).coerceIn(0f, 1f)
-            } else 1f
+            val bottomFade = if (y > h * 0.88f) (1f - ((y - h * 0.88f) / (h * 0.12f))).coerceIn(0f, 1f) else 1f
             for (x in 0 until w) {
                 val idx = row + x
                 val a = (alphaMap[idx] * bottomFade * 255f).toInt().coerceIn(0, 255)
@@ -395,9 +364,7 @@ object ArtistCutoutProcessor {
 }
 
 /**
- * Renders high-resolution 720x720 Spotify-grade Playlist Covers:
- * - Composites the intact artist cutout onto bold graphic backgrounds
- * - Properly aligns Hebrew (RTL -> Right) and English (LTR -> Left) banners
+ * Renders crisp 720x720 Spotify-grade Playlist Covers.
  */
 object SpotifyCoverRenderer {
 
@@ -416,11 +383,18 @@ object SpotifyCoverRenderer {
         val darkerAccent = shiftBrightness(accentColor, 0.42f)
         val lighterAccent = shiftBrightness(accentColor, 1.38f)
 
-        val cutout = if (artistSourceBitmap != null && style != SpotifyCoverStyle.DIAGONAL_STRIPES && style != SpotifyCoverStyle.MINIMAL_TYPE) {
+        val needsCutout = style == SpotifyCoverStyle.CUTOUT_MIX ||
+            style == SpotifyCoverStyle.DUOTONE_POP ||
+            style == SpotifyCoverStyle.EDITORIAL_HALO
+
+        val cutout = if (artistSourceBitmap != null && needsCutout) {
             runCatching { ArtistCutoutProcessor.extractArtistCutout(artistSourceBitmap) }.getOrNull()
         } else null
 
         when (style) {
+            SpotifyCoverStyle.SPOTIFY_CLEAN -> {
+                drawSpotifyCleanCover(canvas, playlistName, artistSourceBitmap, accentColor, darkerAccent, lighterAccent, sticker)
+            }
             SpotifyCoverStyle.CUTOUT_MIX -> {
                 drawCutoutMixCover(canvas, playlistName, cutout, accentColor, darkerAccent, lighterAccent, sticker)
             }
@@ -442,6 +416,62 @@ object SpotifyCoverRenderer {
 
         cutout?.recycle()
         return out
+    }
+
+    /**
+     * Spotify Editorial Clean Style:
+     * Full crisp unchewed artist/album photo (zero cutout artifacts, zero weird color washes),
+     * sleek dark bottom gradient for text contrast, Spotify accent bar & crisp title.
+     */
+    private fun drawSpotifyCleanCover(
+        canvas: Canvas,
+        title: String,
+        sourceBitmap: Bitmap?,
+        accent: Int,
+        dark: Int,
+        light: Int,
+        sticker: String
+    ) {
+        if (sourceBitmap != null) {
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, SIZE, SIZE)
+            canvas.drawBitmap(cropped, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+        } else {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), accent, dark, Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
+            if (sticker.isNotBlank()) drawCenterSticker(canvas, sticker)
+        }
+
+        // Clean Spotify editorial dark scrim ONLY on the bottom third so faces stay 100% clear
+        val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, SIZE * 0.56f, 0f, SIZE.toFloat(),
+                intArrayOf(Color.TRANSPARENT, Color.argb(145, 8, 8, 10), Color.argb(232, 8, 8, 10)),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, SIZE * 0.56f, SIZE.toFloat(), SIZE.toFloat(), scrim)
+
+        val isHeb = title.any { it in '\u0590'..'\u05FF' }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = light }
+        val pillX = if (isHeb) SIZE - 42f else 28f
+        canvas.drawRoundRect(RectF(pillX, SIZE * 0.775f, pillX + 12f, SIZE * 0.895f), 6f, 6f, pillPaint)
+
+        drawBannerText(
+            canvas = canvas,
+            text = title,
+            left = if (isHeb) 32f else 56f,
+            right = if (isHeb) SIZE - 56f else SIZE - 32f,
+            centerY = SIZE * 0.835f,
+            textColor = Color.WHITE,
+            maxSpPx = 52f
+        )
+
+        // Signature thin Spotify bottom color strip
+        canvas.drawRect(0f, SIZE - 14f, SIZE.toFloat(), SIZE.toFloat(), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
     }
 
     private fun drawCutoutMixCover(
@@ -534,9 +564,7 @@ object SpotifyCoverRenderer {
         }
         canvas.restore()
 
-        if (sticker.isNotBlank()) {
-            drawCenterSticker(canvas, sticker, alpha = 220)
-        }
+        if (sticker.isNotBlank()) drawCenterSticker(canvas, sticker, alpha = 220)
 
         val bottomGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(0f, SIZE * 0.58f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(235, 12, 12, 12), Shader.TileMode.CLAMP)
@@ -749,10 +777,6 @@ object SpotifyCoverRenderer {
         canvas.drawArc(RectF(cx - 5f, cy + 5f, cx + 5f, cy + 13f), 205f, 130f, false, barPaint)
     }
 
-    /**
-     * Uses ALIGN_NORMAL so Hebrew (RTL) aligns cleanly to the RIGHT next to the accent bar,
-     * and English (LTR) aligns cleanly to the LEFT next to the accent bar — zero overlap!
-     */
     private fun drawBannerText(
         canvas: Canvas,
         text: String,
@@ -807,7 +831,7 @@ object SpotifyCoverRenderer {
 
 /**
  * Generates real Playlist Cover Art via the user's configured AI API (Gemini / OpenAI / OpenRouter / Custom),
- * AND renders cached Spotify Artist-Cutout / Graphic Covers automatically for every playlist across the app.
+ * AND renders cached Spotify Clean / Cutout / Graphic Covers automatically across the app.
  */
 object SpotifyCoverEngine {
 
@@ -835,49 +859,53 @@ object SpotifyCoverEngine {
         runCatching { coverFileFor(context, playlistId).delete() }
     }
 
-    fun pickAutoStyleAndAccent(playlist: Playlist): Pair<SpotifyCoverStyle, Long> {
+    fun pickAutoStyleAndAccent(
+        playlist: Playlist,
+        styleMode: PlaylistCoverStyleMode = PlaylistCoverStyleMode.SPOTIFY_CLEAN
+    ): Pair<SpotifyCoverStyle, Long> {
         val id = playlist.id.lowercase()
         val explicitAccent = playlist.customCoverBgHex
-        return when {
-            id == "offline_backup" || id == "virtual_offline" ->
-                SpotifyCoverStyle.DIAGONAL_STRIPES to (explicitAccent ?: 0xFF007A5EL)
-            id == "on_repeat" ->
-                SpotifyCoverStyle.DUOTONE_POP to (explicitAccent ?: 0xFFE8115BL)
-            id == "repeat_rewind" ->
-                SpotifyCoverStyle.EDITORIAL_HALO to (explicitAccent ?: 0xFF2D46B9L)
-            id == "virtual_liked" ->
-                SpotifyCoverStyle.MINIMAL_TYPE to (explicitAccent ?: 0xFF503750L)
-            id == "virtual_local" ->
-                SpotifyCoverStyle.DIAGONAL_STRIPES to (explicitAccent ?: 0xFF1E3264L)
-            id.startsWith("home_daylist") ->
-                SpotifyCoverStyle.EDITORIAL_HALO to (explicitAccent ?: 0xFFBC5900L)
-            id == "home_daily_1" ->
-                SpotifyCoverStyle.CUTOUT_MIX to (explicitAccent ?: 0xFF1DB954L)
-            id == "home_daily_2" ->
-                SpotifyCoverStyle.CUTOUT_MIX to (explicitAccent ?: 0xFFE8115BL)
-            id == "home_daily_3" ->
-                SpotifyCoverStyle.CUTOUT_MIX to (explicitAccent ?: 0xFF0D73ECL)
-            id == "home_discover" ->
-                SpotifyCoverStyle.EDITORIAL_HALO to (explicitAccent ?: 0xFF8D67ABL)
-            id == "home_radar" ->
-                SpotifyCoverStyle.DUOTONE_POP to (explicitAccent ?: 0xFFE91429L)
-            playlist.isBlend ->
-                SpotifyCoverStyle.DIAGONAL_STRIPES to (explicitAccent ?: 0xFF9C27B0L)
-            else -> {
-                val styles = listOf(
-                    SpotifyCoverStyle.CUTOUT_MIX,
-                    SpotifyCoverStyle.DUOTONE_POP,
-                    SpotifyCoverStyle.EDITORIAL_HALO,
-                    SpotifyCoverStyle.DIAGONAL_STRIPES
-                )
-                val palette = listOf(
-                    0xFFE8115BL, 0xFF1DB954L, 0xFF0D73ECL, 0xFF8D67ABL,
-                    0xFFBC5900L, 0xFF007A5EL, 0xFFE91429L, 0xFF2D46B9L
-                )
-                val h = abs((playlist.id + playlist.name).hashCode())
-                styles[h % styles.size] to (explicitAccent ?: palette[(h / 3) % palette.size])
-            }
+        val palette = listOf(
+            0xFFE8115BL, 0xFF1DB954L, 0xFF0D73ECL, 0xFF8D67ABL,
+            0xFFBC5900L, 0xFF007A5EL, 0xFFE91429L, 0xFF2D46B9L
+        )
+        val pickedAccent = explicitAccent ?: when {
+            id == "offline_backup" || id == "virtual_offline" -> 0xFF007A5EL
+            id == "on_repeat" -> 0xFFE8115BL
+            id == "repeat_rewind" -> 0xFF2D46B9L
+            id == "virtual_liked" -> 0xFF503750L
+            id == "virtual_local" -> 0xFF1E3264L
+            id.startsWith("home_daylist") -> 0xFFBC5900L
+            id == "home_daily_1" -> 0xFF1DB954L
+            id == "home_daily_2" -> 0xFFE8115BL
+            id == "home_daily_3" -> 0xFF0D73ECL
+            id == "home_discover" -> 0xFF8D67ABL
+            id == "home_radar" -> 0xFFE91429L
+            playlist.isBlend -> 0xFF9C27B0L
+            else -> palette[abs((playlist.id + playlist.name).hashCode()) % palette.size]
         }
+
+        // Graphic stripe cards for pure system utility playlists
+        if (id == "offline_backup" || id == "virtual_offline" || id == "virtual_local" || playlist.isBlend) {
+            return SpotifyCoverStyle.DIAGONAL_STRIPES to pickedAccent
+        }
+        if (id == "virtual_liked") {
+            return SpotifyCoverStyle.MINIMAL_TYPE to pickedAccent
+        }
+
+        // In SPOTIFY_CLEAN mode: crisp full unchewed artist/album photo with clean Spotify bottom accent
+        if (styleMode != PlaylistCoverStyleMode.ARTIST_CUTOUT) {
+            return SpotifyCoverStyle.SPOTIFY_CLEAN to pickedAccent
+        }
+
+        // In ARTIST_CUTOUT mode: rotate Spotify graphic cutout styles
+        val cutoutStyles = listOf(
+            SpotifyCoverStyle.CUTOUT_MIX,
+            SpotifyCoverStyle.EDITORIAL_HALO,
+            SpotifyCoverStyle.DIAGONAL_STRIPES
+        )
+        val style = cutoutStyles[abs((playlist.id + playlist.name).hashCode()) % cutoutStyles.size]
+        return style to pickedAccent
     }
 
     suspend fun getOrRenderAutoCoverFile(
@@ -885,7 +913,8 @@ object SpotifyCoverEngine {
         playlist: Playlist,
         settings: AppSettings? = null
     ): File? = withContext(Dispatchers.IO) {
-        val (style, accentHex) = pickAutoStyleAndAccent(playlist)
+        val styleMode = settings?.playlistCoverStyle ?: PlaylistCoverStyleMode.SPOTIFY_CLEAN
+        val (style, accentHex) = pickAutoStyleAndAccent(playlist, styleMode)
         val sourceArtUrl = when {
             playlist.artistCoverUrl.isNotBlank() -> playlist.artistCoverUrl
             playlist.coverUrl.isNotBlank() -> playlist.coverUrl
@@ -898,7 +927,7 @@ object SpotifyCoverEngine {
             !settings.offlineMode &&
             (playlist.id.startsWith("ai_inf_") || !playlist.isRemote)
 
-        val keyRaw = "v3|${playlist.id}|$displayTitle|${style.id}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
+        val keyRaw = "v4|${playlist.id}|$displayTitle|${style.id}|${styleMode.name}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
         val hash = shortMd5(keyRaw)
         val target = File(autoCoversDir(context), "auto_$hash.png")
         if (target.exists() && target.length() > 1024L) {
@@ -1002,20 +1031,20 @@ object SpotifyCoverEngine {
             return@withContext saved to null
         }
 
-        val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF006450)
+        val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
         val pickedAccent = palettePool[abs(playlistTitle.hashCode()) % palettePool.size]
         val renderedFile = renderAndSaveSpotifyCover(
             context = context,
             playlistId = playlistId,
             playlistTitle = playlistTitle,
             artistImageUrl = artistImageUrl,
-            style = if (artistImageUrl.isNotBlank()) SpotifyCoverStyle.CUTOUT_MIX else SpotifyCoverStyle.DIAGONAL_STRIPES,
+            style = if (artistImageUrl.isNotBlank()) SpotifyCoverStyle.SPOTIFY_CLEAN else SpotifyCoverStyle.DIAGONAL_STRIPES,
             accentColorHex = pickedAccent
         )
         val note = if (isEn) {
-            "Image model unavailable on this API tier — created Spotify Cutout cover instead"
+            "Image model unavailable on this API tier — created Spotify Clean cover instead"
         } else {
-            "מודל התמונות לא זמין במפתח זה — נוצרה עטיפת חיתוך ספוטיפיי מעוצבת"
+            "מודל התמונות לא זמין במפתח זה — נוצרה עטיפת ספוטיפיי נקייה"
         }
         renderedFile to note
     }
@@ -1212,9 +1241,7 @@ object SpotifyCoverEngine {
     private fun trimAutoCoversCache(context: Context) {
         runCatching {
             val files = autoCoversDir(context).listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
-            if (files.size > 80) {
-                files.drop(80).forEach { it.delete() }
-            }
+            if (files.size > 80) files.drop(80).forEach { it.delete() }
         }
     }
 
