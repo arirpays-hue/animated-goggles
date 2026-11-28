@@ -14,7 +14,6 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -28,6 +27,8 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -37,9 +38,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -80,7 +81,6 @@ object ArtistCutoutProcessor {
         val pixels = IntArray(total)
         scaled.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        // 1. Sample background colors from top, left, and right borders
         val borderSamples = mutableListOf<Int>()
         for (x in 0 until w step 4) {
             borderSamples.add(pixels[x])
@@ -91,7 +91,6 @@ object ArtistCutoutProcessor {
             borderSamples.add(pixels[y * w + (w - 1)])
         }
 
-        // Quantize border samples into top 5 dominant background tones
         val buckets = HashMap<Int, MutableList<Int>>()
         for (c in borderSamples) {
             val key = ((Color.red(c) shr 4) shl 8) or ((Color.green(c) shr 4) shl 4) or (Color.blue(c) shr 4)
@@ -106,7 +105,6 @@ object ArtistCutoutProcessor {
                 Color.rgb(rSum / list.size, gSum / list.size, bSum / list.size)
             }
 
-        // 2. Flood-fill background from perimeter while respecting color edges & portrait core
         val isBg = BooleanArray(total)
         val visited = BooleanArray(total)
         val queue = IntArray(total)
@@ -153,7 +151,6 @@ object ArtistCutoutProcessor {
                 val ny = n / w
                 val nColor = pixels[n]
 
-                // Distance from center-bottom portrait core (head + shoulders)
                 val dx = (nx - cx) / rx
                 val dy = (ny - cy) / ry
                 val inPortraitCore = (dx * dx + dy * dy) < 0.72f
@@ -172,14 +169,12 @@ object ArtistCutoutProcessor {
             }
         }
 
-        // Check foreground coverage ratio; if scene is too cluttered, apply clean studio portrait mask
         var fgCount = 0
         for (i in 0 until total) if (!isBg[i]) fgCount++
         val fgRatio = fgCount.toFloat() / total.toFloat()
 
         val alphaMap = FloatArray(total)
         if (fgRatio < 0.16f || fgRatio > 0.90f) {
-            // Soft studio bust vignette cutout fallback for busy/complex photos
             for (y in 0 until h) {
                 for (x in 0 until w) {
                     val nx = (x - w * 0.5f) / (w * 0.44f)
@@ -197,7 +192,6 @@ object ArtistCutoutProcessor {
             for (i in 0 until total) {
                 alphaMap[i] = if (isBg[i]) 0f else 1f
             }
-            // Two-pass 3x3 feathering to smooth hair and shoulder edges
             val smoothed = FloatArray(total)
             repeat(2) {
                 for (y in 1 until h - 1) {
@@ -216,7 +210,6 @@ object ArtistCutoutProcessor {
             }
         }
 
-        // Apply alpha mask and slightly fade bottom edge for seamless blending into the banner
         val outPixels = IntArray(total)
         for (y in 0 until h) {
             val row = y * w
@@ -250,7 +243,7 @@ object ArtistCutoutProcessor {
         val scaledH = (src.height * scale).toInt().coerceAtLeast(1)
         val resized = Bitmap.createScaledBitmap(src, scaledW, scaledH, true)
         val x = ((scaledW - targetW) / 2).coerceAtLeast(0)
-        val y = ((scaledH - targetH) / 3).coerceAtLeast(0) // Favor top-third so artist's head isn't cropped
+        val y = ((scaledH - targetH) / 3).coerceAtLeast(0)
         val cropped = Bitmap.createBitmap(
             resized,
             x,
@@ -307,8 +300,7 @@ object SpotifyCoverRenderer {
             }
         }
 
-        // Top-left subtle Sonify badge dot (like Spotify's corner mark)
-        drawCornerSonifyMark(canvas, accentColor)
+        drawCornerSonifyMark(canvas)
 
         cutout?.recycle()
         return out
@@ -328,40 +320,37 @@ object SpotifyCoverRenderer {
         }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
 
-        // Subtle geometric graphic arcs in background
+        // Subtle Spotify graphic studio circles
         val decoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(42, 255, 255, 255)
+            color = Color.argb(46, 255, 255, 255)
         }
-        canvas.drawCircle(SIZE * 0.85f, SIZE * 0.20f, SIZE * 0.32f, decoPaint)
-        decoPaint.color = Color.argb(55, 0, 0, 0)
+        canvas.drawCircle(SIZE * 0.84f, SIZE * 0.20f, SIZE * 0.30f, decoPaint)
+        decoPaint.color = Color.argb(56, 0, 0, 0)
         canvas.drawCircle(SIZE * 0.14f, SIZE * 0.72f, SIZE * 0.28f, decoPaint)
 
         if (cutout != null) {
-            drawCutoutWithDropShadow(canvas, cutout, RectF(SIZE * 0.08f, SIZE * 0.07f, SIZE * 0.92f, SIZE * 0.90f))
+            drawCutoutWithDropShadow(canvas, cutout, RectF(SIZE * 0.05f, SIZE * 0.06f, SIZE * 0.95f, SIZE * 0.90f))
         } else if (sticker.isNotBlank()) {
             drawCenterSticker(canvas, sticker)
         }
 
-        // Bottom gradient scrim for crisp contrast
         val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(0f, SIZE * 0.56f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(215, 10, 10, 10), Shader.TileMode.CLAMP)
         }
         canvas.drawRect(0f, SIZE * 0.56f, SIZE.toFloat(), SIZE.toFloat(), scrim)
 
-        // Spotify Mix signature banner bar near bottom
-        val stripBg = Color.argb(238, Color.red(light), Color.green(light), Color.blue(light))
+        val stripBg = Color.argb(242, Color.red(light), Color.green(light), Color.blue(light))
         val textOnStrip = if (isLightColor(stripBg)) Color.rgb(18, 18, 18) else Color.WHITE
-        val barRect = RectF(SIZE * 0.055f, SIZE * 0.73f, SIZE * 0.945f, SIZE * 0.895f)
+        val barRect = RectF(SIZE * 0.05f, SIZE * 0.73f, SIZE * 0.95f, SIZE * 0.895f)
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = stripBg }
-        canvas.drawRoundRect(barRect, 18f, 18f, barPaint)
+        canvas.drawRoundRect(barRect, 14f, 14f, barPaint)
 
-        // Vertical accent stripe on the edge of the banner
         val accentEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dark }
         val isHeb = title.any { it in '\u0590'..'\u05FF' }
         if (isHeb) {
-            canvas.drawRoundRect(RectF(barRect.right - 22f, barRect.top, barRect.right, barRect.bottom), 10f, 10f, accentEdge)
+            canvas.drawRoundRect(RectF(barRect.right - 22f, barRect.top, barRect.right, barRect.bottom), 8f, 8f, accentEdge)
         } else {
-            canvas.drawRoundRect(RectF(barRect.left, barRect.top, barRect.left + 22f, barRect.bottom), 10f, 10f, accentEdge)
+            canvas.drawRoundRect(RectF(barRect.left, barRect.top, barRect.left + 22f, barRect.bottom), 8f, 8f, accentEdge)
         }
 
         drawBannerText(
@@ -371,10 +360,9 @@ object SpotifyCoverRenderer {
             right = barRect.right - (if (isHeb) 36f else 20f),
             centerY = barRect.centerY(),
             textColor = textOnStrip,
-            maxSpPx = 56f
+            maxSpPx = 54f
         )
 
-        // Bottom thin accent strip (exact Spotify Mix finish)
         val bottomRule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), bottomRule)
     }
@@ -387,7 +375,6 @@ object SpotifyCoverRenderer {
         light: Int,
         sticker: String
     ) {
-        // Exact Spotify "Cleaning Mix / Vacation Mix" bold diagonal stripe artwork
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dark }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
 
@@ -414,7 +401,6 @@ object SpotifyCoverRenderer {
             drawCenterSticker(canvas, sticker, alpha = 220)
         }
 
-        // Bottom dark legibility band + left/right accent pill
         val bottomGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(0f, SIZE * 0.58f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(235, 12, 12, 12), Shader.TileMode.CLAMP)
         }
@@ -432,7 +418,7 @@ object SpotifyCoverRenderer {
             right = if (isHeb) SIZE - 62f else SIZE - 36f,
             centerY = SIZE * 0.835f,
             textColor = Color.WHITE,
-            maxSpPx = 58f
+            maxSpPx = 56f
         )
 
         val bottomRule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = light }
@@ -453,7 +439,6 @@ object SpotifyCoverRenderer {
         }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
 
-        // Graphic halftone-style circles
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(48, 255, 255, 255)
             style = Paint.Style.STROKE
@@ -463,12 +448,11 @@ object SpotifyCoverRenderer {
 
         if (cutout != null) {
             val duoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                val cm = ColorMatrix().apply { setSaturation(0.12f) }
+                val cm = ColorMatrix().apply { setSaturation(0.14f) }
                 colorFilter = ColorMatrixColorFilter(cm)
             }
-            val dst = RectF(SIZE * 0.08f, SIZE * 0.08f, SIZE * 0.92f, SIZE * 0.92f)
+            val dst = RectF(SIZE * 0.06f, SIZE * 0.07f, SIZE * 0.94f, SIZE * 0.91f)
             drawCutoutWithDropShadow(canvas, cutout, dst, paintOverride = duoPaint)
-            // Subtle accent tint glaze
             val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 colorFilter = PorterDuffColorFilter(Color.argb(72, Color.red(accent), Color.green(accent), Color.blue(accent)), PorterDuff.Mode.SRC_ATOP)
             }
@@ -478,7 +462,7 @@ object SpotifyCoverRenderer {
         }
 
         val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, SIZE * 0.60f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(230, 8, 8, 8), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, SIZE * 0.60f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(232, 8, 8, 8), Shader.TileMode.CLAMP)
         }
         canvas.drawRect(0f, SIZE * 0.60f, SIZE.toFloat(), SIZE.toFloat(), scrim)
 
@@ -489,7 +473,7 @@ object SpotifyCoverRenderer {
             right = SIZE - 40f,
             centerY = SIZE * 0.83f,
             textColor = Color.WHITE,
-            maxSpPx = 62f
+            maxSpPx = 58f
         )
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), Paint().apply { color = light })
     }
@@ -508,28 +492,26 @@ object SpotifyCoverRenderer {
         }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
 
-        // Glowing organic halo shape behind the artist cutout
         val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(SIZE * 0.5f, SIZE * 0.44f, SIZE * 0.36f, light, accent, Shader.TileMode.CLAMP)
         }
         canvas.drawCircle(SIZE * 0.5f, SIZE * 0.44f, SIZE * 0.31f, haloPaint)
 
         if (cutout != null) {
-            drawCutoutWithDropShadow(canvas, cutout, RectF(SIZE * 0.09f, SIZE * 0.09f, SIZE * 0.91f, SIZE * 0.90f))
+            drawCutoutWithDropShadow(canvas, cutout, RectF(SIZE * 0.08f, SIZE * 0.08f, SIZE * 0.92f, SIZE * 0.90f))
         } else if (sticker.isNotBlank()) {
             drawCenterSticker(canvas, sticker)
         }
 
-        // Clean Spotify dark glass pill at bottom
         val pillRect = RectF(SIZE * 0.06f, SIZE * 0.74f, SIZE * 0.94f, SIZE * 0.91f)
         val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(215, 14, 14, 16) }
-        canvas.drawRoundRect(pillRect, 22f, 22f, glassPaint)
+        canvas.drawRoundRect(pillRect, 20f, 20f, glassPaint)
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(110, Color.red(light), Color.green(light), Color.blue(light))
+            color = Color.argb(120, Color.red(light), Color.green(light), Color.blue(light))
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
-        canvas.drawRoundRect(pillRect, 22f, 22f, borderPaint)
+        canvas.drawRoundRect(pillRect, 20f, 20f, borderPaint)
 
         drawBannerText(
             canvas = canvas,
@@ -538,7 +520,7 @@ object SpotifyCoverRenderer {
             right = pillRect.right - 26f,
             centerY = pillRect.centerY(),
             textColor = Color.WHITE,
-            maxSpPx = 56f
+            maxSpPx = 54f
         )
     }
 
@@ -580,7 +562,7 @@ object SpotifyCoverRenderer {
             right = SIZE - 48f,
             centerY = if (sticker.isNotBlank()) SIZE * 0.64f else SIZE * 0.52f,
             textColor = Color.WHITE,
-            maxSpPx = 74f
+            maxSpPx = 72f
         )
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), Paint().apply { color = light })
     }
@@ -593,7 +575,7 @@ object SpotifyCoverRenderer {
     ) {
         val shadowAlpha = cutout.extractAlpha()
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(120, 0, 0, 0)
+            color = Color.argb(125, 0, 0, 0)
             maskFilter = BlurMaskFilter(18f, BlurMaskFilter.Blur.NORMAL)
         }
         val shadowRect = RectF(dst.left, dst.top + 12f, dst.right, dst.bottom + 12f)
@@ -612,11 +594,11 @@ object SpotifyCoverRenderer {
         canvas.drawText(sticker, SIZE * 0.5f, SIZE * 0.48f, p)
     }
 
-    private fun drawCornerSonifyMark(canvas: Canvas, accent: Int) {
+    private fun drawCornerSonifyMark(canvas: Canvas) {
         val cx = 44f
         val cy = 44f
         val r = 20f
-        canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 0, 0, 0) })
+        canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 0, 0, 0) })
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(29, 185, 84)
             strokeCap = Paint.Cap.ROUND
@@ -657,7 +639,7 @@ object SpotifyCoverRenderer {
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .setIncludePad(false)
                 .build()
-            if (layout.lineCount <= 1 || sizePx <= 32f) break
+            if (layout.lineCount <= 1 || sizePx <= 30f) break
             sizePx -= 5f
         }
 
@@ -683,9 +665,11 @@ object SpotifyCoverRenderer {
 
 /**
  * Generates real Playlist Cover Art via the user's configured AI API (Gemini / OpenAI / OpenRouter / Custom),
- * or creates a bespoke AI-styled Spotify Cutout cover when using text-only API providers.
+ * AND renders cached Spotify Artist-Cutout / Graphic Covers automatically for every playlist across the app.
  */
 object SpotifyCoverEngine {
+
+    private val renderSemaphore = Semaphore(3)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -697,6 +681,9 @@ object SpotifyCoverEngine {
     fun coversDir(context: Context): File =
         File(context.applicationContext.filesDir, "sonify_covers").apply { if (!exists()) mkdirs() }
 
+    fun autoCoversDir(context: Context): File =
+        File(context.applicationContext.cacheDir, "spotify_auto_covers").apply { if (!exists()) mkdirs() }
+
     fun coverFileFor(context: Context, playlistId: String): File {
         val safe = playlistId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         return File(coversDir(context), "cover_$safe.png")
@@ -706,13 +693,127 @@ object SpotifyCoverEngine {
         runCatching { coverFileFor(context, playlistId).delete() }
     }
 
+    fun pickAutoStyleAndAccent(playlist: Playlist): Pair<SpotifyCoverStyle, Long> {
+        val id = playlist.id.lowercase()
+        val explicitAccent = playlist.customCoverBgHex
+        return when {
+            id == "offline_backup" || id == "virtual_offline" ->
+                SpotifyCoverStyle.DIAGONAL_STRIPES to (explicitAccent ?: 0xFF007A5EL)
+            id == "on_repeat" ->
+                SpotifyCoverStyle.DUOTONE_POP to (explicitAccent ?: 0xFFE8115BL)
+            id == "repeat_rewind" ->
+                SpotifyCoverStyle.EDITORIAL_HALO to (explicitAccent ?: 0xFF2D46B9L)
+            id == "virtual_liked" ->
+                SpotifyCoverStyle.MINIMAL_TYPE to (explicitAccent ?: 0xFF503750L)
+            id == "virtual_local" ->
+                SpotifyCoverStyle.DIAGONAL_STRIPES to (explicitAccent ?: 0xFF1E3264L)
+            id.startsWith("home_daylist") ->
+                SpotifyCoverStyle.EDITORIAL_HALO to (explicitAccent ?: 0xFFBC5900L)
+            id == "home_daily_1" ->
+                SpotifyCoverStyle.CUTOUT_MIX to (explicitAccent ?: 0xFF1DB954L)
+            id == "home_daily_2" ->
+                SpotifyCoverStyle.CUTOUT_MIX to (explicitAccent ?: 0xFFE8115BL)
+            id == "home_daily_3" ->
+                SpotifyCoverStyle.CUTOUT_MIX to (explicitAccent ?: 0xFF0D73ECL)
+            id == "home_discover" ->
+                SpotifyCoverStyle.EDITORIAL_HALO to (explicitAccent ?: 0xFF8D67ABL)
+            id == "home_radar" ->
+                SpotifyCoverStyle.DUOTONE_POP to (explicitAccent ?: 0xFFE91429L)
+            playlist.isBlend ->
+                SpotifyCoverStyle.DIAGONAL_STRIPES to (explicitAccent ?: 0xFF9C27B0L)
+            else -> {
+                val styles = listOf(
+                    SpotifyCoverStyle.CUTOUT_MIX,
+                    SpotifyCoverStyle.DUOTONE_POP,
+                    SpotifyCoverStyle.EDITORIAL_HALO,
+                    SpotifyCoverStyle.DIAGONAL_STRIPES
+                )
+                val palette = listOf(
+                    0xFFE8115BL, 0xFF1DB954L, 0xFF0D73ECL, 0xFF8D67ABL,
+                    0xFFBC5900L, 0xFF007A5EL, 0xFFE91429L, 0xFF2D46B9L
+                )
+                val h = abs((playlist.id + playlist.name).hashCode())
+                styles[h % styles.size] to (explicitAccent ?: palette[(h / 3) % palette.size])
+            }
+        }
+    }
+
+    /**
+     * Automatically renders and disk-caches a Spotify Cutout / Graphic Cover for any playlist
+     * (Daily Mix, On Repeat, Offline Backup, Discover Weekly, AI Shelves, user playlists).
+     * Runs safely on Dispatchers.IO with a 3-worker semaphore so scrolling stays silky-smooth.
+     */
+    suspend fun getOrRenderAutoCoverFile(
+        context: Context,
+        playlist: Playlist,
+        settings: AppSettings? = null
+    ): File? = withContext(Dispatchers.IO) {
+        val (style, accentHex) = pickAutoStyleAndAccent(playlist)
+        val sourceArtUrl = when {
+            playlist.artistCoverUrl.isNotBlank() -> playlist.artistCoverUrl
+            playlist.coverUrl.isNotBlank() -> playlist.coverUrl
+            else -> playlist.tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+        }
+        val displayTitle = playlist.customCoverText.ifBlank { playlist.name }
+        val useAiForAuto = settings != null &&
+            settings.aiGenerateCoversApi &&
+            settings.geminiApiKey.isNotBlank() &&
+            !settings.offlineMode &&
+            (playlist.id.startsWith("ai_inf_") || !playlist.isRemote)
+
+        val keyRaw = "v2|${playlist.id}|$displayTitle|${style.id}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
+        val hash = shortMd5(keyRaw)
+        val target = File(autoCoversDir(context), "auto_$hash.png")
+        if (target.exists() && target.length() > 1024L) {
+            return@withContext target
+        }
+
+        renderSemaphore.withPermit {
+            if (target.exists() && target.length() > 1024L) return@withPermit target
+
+            runCatching {
+                if (useAiForAuto && settings != null) {
+                    val aiBmp = fetchAiBitmapForSettings(
+                        playlistTitle = displayTitle,
+                        description = playlist.description.ifBlank { playlist.aiSeedPrompt },
+                        artistHint = playlist.tracks.firstOrNull()?.artist.orEmpty(),
+                        settings = settings
+                    )
+                    if (aiBmp != null) {
+                        val sq = ArtistCutoutProcessor.scaleCenterCrop(aiBmp, 720, 720)
+                        if (sq !== aiBmp) aiBmp.recycle()
+                        writePngAtomic(target, sq)
+                        sq.recycle()
+                        return@withPermit target
+                    }
+                }
+
+                val artistBmp = if (sourceArtUrl.isNotBlank() && style != SpotifyCoverStyle.DIAGONAL_STRIPES && style != SpotifyCoverStyle.MINIMAL_TYPE) {
+                    loadBitmapFromUrl(context, sourceArtUrl)
+                } else null
+
+                val rendered = SpotifyCoverRenderer.renderCover(
+                    playlistName = displayTitle,
+                    artistSourceBitmap = artistBmp,
+                    style = style,
+                    accentColorHex = accentHex,
+                    sticker = playlist.customCoverSticker
+                )
+                writePngAtomic(target, rendered)
+                rendered.recycle()
+                trimAutoCoversCache(context)
+                target
+            }.getOrNull()
+        }
+    }
+
     suspend fun loadBitmapFromUrl(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
         runCatching {
             val req = ImageRequest.Builder(context.applicationContext)
                 .data(upgradeArtworkUrlGlobal(url))
                 .allowHardware(false)
-                .size(720)
+                .size(540)
                 .build()
             ((context.applicationContext.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }.getOrNull()
@@ -755,28 +856,7 @@ object SpotifyCoverEngine {
             return@withContext null to if (isEn) "Add your AI API key in Settings -> AI" else "הזן מפתח AI API בהגדרות ← בינה מלאכותית"
         }
 
-        val prompt = buildString {
-            append("Modern square Spotify editorial playlist cover artwork for a music playlist titled '")
-            append(playlistTitle.take(40))
-            append("'. ")
-            if (artistHint.isNotBlank()) append("Musical vibe inspired by $artistHint. ")
-            if (description.isNotBlank()) append("Mood: ${description.take(120)}. ")
-            append("Vibrant studio graphic design, clean composition, rich colors, high contrast, no watermarks, no messy small text.")
-        }
-
-        val provName = settings.aiProvider.name.uppercase()
-        val rawBmp: Bitmap? = when {
-            provName.contains("GEMINI") -> fetchGeminiImageBitmap(apiKey, prompt, settings.aiImageModelId)
-            provName.contains("OPENAI") -> fetchOpenAiImageBitmap(apiKey, "https://api.openai.com/v1/images/generations", prompt, settings.aiImageModelId.ifBlank { "gpt-image-1" })
-            provName.contains("OPENROUTER") -> fetchOpenRouterImageBitmap(apiKey, prompt, settings.aiImageModelId)
-            provName.contains("CUSTOM") -> {
-                val base = settings.aiCustomEndpoint.trim().substringBefore("/chat/completions").trimEnd('/')
-                if (base.isNotBlank()) fetchOpenAiImageBitmap(apiKey, "$base/images/generations", prompt, settings.aiImageModelId.ifBlank { "dall-e-3" })
-                else null
-            }
-            else -> null
-        }
-
+        val rawBmp = fetchAiBitmapForSettings(playlistTitle, description, artistHint, settings)
         if (rawBmp != null) {
             val square = ArtistCutoutProcessor.scaleCenterCrop(rawBmp, 720, 720)
             if (square !== rawBmp) rawBmp.recycle()
@@ -785,7 +865,6 @@ object SpotifyCoverEngine {
             return@withContext saved to null
         }
 
-        // Graceful fallback: design a fresh Spotify Cutout cover if the provider/tier doesn't expose an image model
         val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF006450)
         val pickedAccent = palettePool[abs(playlistTitle.hashCode()) % palettePool.size]
         val renderedFile = renderAndSaveSpotifyCover(
@@ -802,6 +881,38 @@ object SpotifyCoverEngine {
             "מודל התמונות לא זמין במפתח זה — נוצרה עטיפת חיתוך ספוטיפיי מעוצבת"
         }
         renderedFile to note
+    }
+
+    private fun fetchAiBitmapForSettings(
+        playlistTitle: String,
+        description: String,
+        artistHint: String,
+        settings: AppSettings
+    ): Bitmap? {
+        val apiKey = settings.geminiApiKey.trim()
+        if (apiKey.isBlank()) return null
+
+        val prompt = buildString {
+            append("Modern square Spotify editorial playlist cover artwork for a music playlist titled '")
+            append(playlistTitle.take(40))
+            append("'. ")
+            if (artistHint.isNotBlank()) append("Musical vibe inspired by $artistHint. ")
+            if (description.isNotBlank()) append("Mood: ${description.take(120)}. ")
+            append("Vibrant studio graphic design, clean composition, rich colors, high contrast, no watermarks, no messy small text.")
+        }
+
+        val provName = settings.aiProvider.name.uppercase()
+        return when {
+            provName.contains("GEMINI") -> fetchGeminiImageBitmap(apiKey, prompt, settings.aiImageModelId)
+            provName.contains("OPENAI") -> fetchOpenAiImageBitmap(apiKey, "https://api.openai.com/v1/images/generations", prompt, settings.aiImageModelId.ifBlank { "gpt-image-1" })
+            provName.contains("OPENROUTER") -> fetchOpenRouterImageBitmap(apiKey, prompt, settings.aiImageModelId)
+            provName.contains("CUSTOM") -> {
+                val base = settings.aiCustomEndpoint.trim().substringBefore("/chat/completions").trimEnd('/')
+                if (base.isNotBlank()) fetchOpenAiImageBitmap(apiKey, "$base/images/generations", prompt, settings.aiImageModelId.ifBlank { "dall-e-3" })
+                else null
+            }
+            else -> null
+        }
     }
 
     private fun fetchGeminiImageBitmap(apiKey: String, prompt: String, customModel: String): Bitmap? {
@@ -846,7 +957,6 @@ object SpotifyCoverEngine {
             if (bmp != null) return bmp
         }
 
-        // Try Imagen 3 endpoint as secondary Gemini option
         val imagenModel = customModel.trim().takeIf { it.contains("imagen", true) } ?: "imagen-3.0-generate-002"
         return runCatching {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$imagenModel:predict?key=$apiKey"
@@ -948,13 +1058,31 @@ object SpotifyCoverEngine {
 
     private fun saveBitmapPng(context: Context, playlistId: String, bitmap: Bitmap): File {
         val target = coverFileFor(context, playlistId)
+        writePngAtomic(target, bitmap)
+        return target
+    }
+
+    private fun writePngAtomic(target: File, bitmap: Bitmap) {
         val tmp = File(target.parentFile, "${target.name}.tmp")
         FileOutputStream(tmp).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+            bitmap.compress(Bitmap.CompressFormat.PNG, 92, fos)
             fos.flush()
         }
         if (target.exists()) target.delete()
         tmp.renameTo(target)
-        return target
+    }
+
+    private fun trimAutoCoversCache(context: Context) {
+        runCatching {
+            val files = autoCoversDir(context).listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+            if (files.size > 80) {
+                files.drop(80).forEach { it.delete() }
+            }
+        }
+    }
+
+    private fun shortMd5(input: String): String {
+        val bytes = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.take(8).joinToString("") { "%02x".format(it) }
     }
 }
