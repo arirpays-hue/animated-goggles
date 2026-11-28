@@ -195,6 +195,16 @@ class CloudlessChatSync {
     }
 }
 
+private data class SampleReturnSnapshot(
+    val track: Track,
+    val queue: List<Track>,
+    val positionMs: Long,
+    val wasPlaying: Boolean,
+    val wasVideoMode: Boolean,
+    val wasAiDjActive: Boolean,
+    val activeDjStyleLabel: String
+)
+
 data class UiState(
     val selectedTab: MainTab = MainTab.HOME,
     val showSettings: Boolean = false,
@@ -321,6 +331,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val jamSync = JamSyncManager()
     private val chatSync = CloudlessChatSync()
 
+    private val videoStreamHttp = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
@@ -337,11 +354,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsJob: Job? = null
     private var extrasJob: Job? = null
     private var samplesJob: Job? = null
+    private var sampleReturnSnapshot: SampleReturnSnapshot? = null
     private var homeInfinitePage = 0
     @Volatile private var isApplyingRemoteJam = false
 
     private val officialVideoCache = ConcurrentHashMap<String, String>()
     private val resolvedStreamCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
+    private val resolvedVideoCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
     private val translatedLyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
     private val nowPlayingExtrasCache = ConcurrentHashMap<String, NowPlayingExtras>()
 
@@ -417,13 +436,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         WidgetActionBridge.onNext = { skipNext() }
         WidgetActionBridge.onLike = { _uiState.value.currentTrack?.let { toggleLike(it) } }
 
+        // Wire Bluetooth headset, car stereo & lock-screen MediaSession buttons
+        audioEngine.onMediaPlayPause = { togglePlayPause() }
+        audioEngine.onMediaNext = { skipNext() }
+        audioEngine.onMediaPrevious = { skipPrevious() }
+
         audioEngine.onProgressUpdate = { pos, dur, playing, buffering ->
             val prevState = _uiState.value
             val track = prevState.currentTrack
             val effectiveDur = if (dur > 0) dur else track?.durationMs ?: 0L
             val now = System.currentTimeMillis()
 
-            if (track != null && (track.id != lastWidgetTrackId || playing != lastWidgetPlaying || now - lastWidgetPushMs >= 5000L)) {
+            if (track != null && prevState.samplesFeed == null &&
+                (track.id != lastWidgetTrackId || playing != lastWidgetPlaying || now - lastWidgetPushMs >= 5000L)
+            ) {
                 lastWidgetTrackId = track.id
                 lastWidgetPlaying = playing
                 lastWidgetPushMs = now
@@ -433,7 +459,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _uiState.update { state ->
-                val updatedStats = if (playing && !state.settings.privateSession && now - lastStatsTickMs >= 5000L) {
+                val updatedStats = if (playing && state.samplesFeed == null && !state.settings.privateSession && now - lastStatsTickMs >= 5000L) {
                     lastStatsTickMs = now
                     state.stats.copy(totalListeningMs = state.stats.totalListeningMs + 5000L).also { saveStats(it) }
                 } else state.stats
@@ -457,7 +483,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
-        audioEngine.releaseLocks()
+        audioEngine.releaseSession()
         super.onCleared()
     }
 
@@ -827,7 +853,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Vertical Song Samples Feed ("דומה ל..." / "שירים של...") ----------
+    // ---------- Vertical Song Samples Feed (Auto-Restores Original Song on Exit!) ----------
     fun openSamplesFeed(mode: String, seedTrack: Track) {
         val st = _uiState.value
         val s = st.strings
@@ -835,6 +861,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(statusMessage = s.t("דגימות שירים דורשות חיבור לאינטרנט", "Song samples require internet")) }
             return
         }
+
+        // Snapshot current song, queue, position & playback state so exiting restores it seamlessly!
+        if (sampleReturnSnapshot == null) {
+            st.currentTrack?.let { cur ->
+                sampleReturnSnapshot = SampleReturnSnapshot(
+                    track = cur,
+                    queue = st.queue.ifEmpty { listOf(cur) },
+                    positionMs = st.positionMs,
+                    wasPlaying = st.isPlaying,
+                    wasVideoMode = st.isVideoMode,
+                    wasAiDjActive = st.isAiDjActive,
+                    activeDjStyleLabel = st.activeDjStyleLabel
+                )
+            }
+        }
+
         val title = when (mode) {
             "ARTIST_SONGS" -> seedTrack.artist
             "SIMILAR_ARTIST" -> s.t("דומה ל-${seedTrack.artist}", "Similar to ${seedTrack.artist}")
@@ -877,10 +919,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             track.durationMs > 45_000L -> 15_000L
             else -> 0L
         }
-        playTrack(track, listOf(track), startAtMs = hookStartMs)
+        playTrack(track, listOf(track), startAtMs = hookStartMs, isSamplePreview = true)
     }
 
     fun playFullTrackFromSample(track: Track, list: List<Track>) {
+        samplesJob?.cancel()
+        sampleReturnSnapshot = null
         audioEngine.setMuted(false)
         _uiState.update { it.copy(samplesFeed = null) }
         playTrack(track, list, startAtMs = 0L)
@@ -894,10 +938,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(samplesFeed = cur.copy(isMuted = newMuted)) }
     }
 
+    /**
+     * Exits the Song Samples screen without picking a sample and automatically restores
+     * the original song, queue, timestamp & play/pause state!
+     */
     fun closeSamplesFeed() {
         samplesJob?.cancel()
         audioEngine.setMuted(false)
+        val snap = sampleReturnSnapshot
+        sampleReturnSnapshot = null
         _uiState.update { it.copy(samplesFeed = null) }
+
+        if (snap != null) {
+            val curId = _uiState.value.currentTrack?.id
+            if (curId != snap.track.id) {
+                playTrack(
+                    track = snap.track,
+                    list = snap.queue,
+                    openVideoImmediately = snap.wasVideoMode,
+                    startAtMs = snap.positionMs,
+                    keepDjActive = snap.wasAiDjActive,
+                    isSamplePreview = true,
+                    autoPlay = snap.wasPlaying
+                )
+                if (snap.wasAiDjActive) {
+                    _uiState.update { it.copy(isAiDjActive = true, activeDjStyleLabel = snap.activeDjStyleLabel) }
+                }
+            } else {
+                audioEngine.setPlaying(snap.wasPlaying)
+            }
+        } else {
+            audioEngine.setPlaying(false)
+        }
     }
 
     // ---------- Podcast Specific Controls & Comments ----------
@@ -1310,6 +1382,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearPlaybackDiskOnly() {
         PlaybackDiskManager.clearPlaybackDisk(getApplication())
         resolvedStreamCache.clear()
+        resolvedVideoCache.clear()
         val s = _uiState.value.strings
         _uiState.update {
             it.copy(
@@ -1322,6 +1395,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAppCache() {
         repo.clearCache()
         resolvedStreamCache.clear()
+        resolvedVideoCache.clear()
         val s = _uiState.value.strings
         _uiState.update { it.copy(storageRefreshKey = it.storageRefreshKey + 1, statusMessage = s.t("המטמון נוקה (ההורדות נשמרו)", "Cache cleared (downloads kept)")) }
     }
@@ -1581,7 +1655,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Playback, Smart Disk Pre-Warm, Reliable 8-Source Lyrics & Extras ----------
+    // ---------- Playback, Smart Disk Pre-Warm, Clean ExoPlayer Video & Reliable 8-Source Lyrics ----------
     private suspend fun resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
         if (attempt == 0) {
             val offlineFile = repo.getOfflineFile(track.id)
@@ -1608,9 +1682,108 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Smart non-intrusive pre-warming: waits until the active song has >= 6s buffered so startup
-     * stays lightning-fast, then warms the upcoming song directly into PlaybackDiskManager.
+     * Resolves a pure native video+audio stream for ExoPlayer even when the track is saved offline
+     * as pure audio — prevents unnecessary fallback to YouTube WebView UI!
      */
+    private suspend fun resolveOnlineVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val cached = resolvedVideoCache[videoId]
+        if (cached != null && (System.currentTimeMillis() - cached.second) < 25L * 60_000L && cached.first.hasVideoClip) {
+            return@withContext cached.first
+        }
+
+        data class ClientSpec(val name: String, val ver: String, val ua: String, val idHdr: String, val extra: JSONObject.() -> Unit)
+        val clients = listOf(
+            ClientSpec(
+                "ANDROID_VR", "1.65.10",
+                "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                "28"
+            ) {
+                put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
+                put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "he"); put("gl", "IL")
+            },
+            ClientSpec(
+                "IOS", "20.14.2",
+                "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
+                "5"
+            ) {
+                put("deviceMake", "Apple"); put("deviceModel", "iPhone16,2")
+                put("osName", "iPhone"); put("osVersion", "18.4.0.22E240"); put("hl", "he"); put("gl", "IL")
+            }
+        )
+
+        for (spec in clients) {
+            val res = runCatching {
+                val clientObj = JSONObject().apply {
+                    put("clientName", spec.name); put("clientVersion", spec.ver); spec.extra(this)
+                }
+                val body = JSONObject().apply {
+                    put("videoId", videoId); put("contentCheckOk", true); put("racyCheckOk", true)
+                    put("context", JSONObject().apply { put("client", clientObj) })
+                }
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                    .header("User-Agent", spec.ua)
+                    .header("X-YouTube-Client-Name", spec.idHdr)
+                    .header("X-YouTube-Client-Version", spec.ver)
+                    .build()
+
+                videoStreamHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val root = JSONObject(resp.body?.string() ?: return@use null)
+                    if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") return@use null
+                    val sd = root.optJSONObject("streamingData") ?: return@use null
+                    val hls = sd.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
+
+                    var muxedVideo: String? = null
+                    sd.optJSONArray("formats")?.let { formats ->
+                        for (i in 0 until formats.length()) {
+                            val u = formats.optJSONObject(i)?.optString("url").orEmpty()
+                            if (u.startsWith("http")) muxedVideo = u
+                        }
+                    }
+
+                    var bestAudio: String? = null
+                    var bestAudioKbps = 0
+                    val videoCandidates = mutableListOf<Pair<Int, String>>()
+                    sd.optJSONArray("adaptiveFormats")?.let { adaptive ->
+                        for (i in 0 until adaptive.length()) {
+                            val f = adaptive.optJSONObject(i) ?: continue
+                            val mime = f.optString("mimeType").lowercase()
+                            val u = f.optString("url")
+                            if (!u.startsWith("http")) continue
+                            if (mime.startsWith("audio/")) {
+                                val kbps = f.optInt("bitrate", 128000) / 1000
+                                if (kbps >= bestAudioKbps) { bestAudioKbps = kbps; bestAudio = u }
+                            } else if (mime.startsWith("video/mp4")) {
+                                val h = f.optInt("height", 360)
+                                if (h in 240..720) videoCandidates.add(h to u)
+                            }
+                        }
+                    }
+
+                    val bestVideoOnly = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 720 }?.second
+                    val chosenAudio = bestAudio ?: hls ?: muxedVideo ?: return@use null
+                    val chosenMuxed = muxedVideo ?: hls
+                    if (bestVideoOnly.isNullOrBlank() && chosenMuxed.isNullOrBlank()) return@use null
+
+                    ResolvedStreams(
+                        audioUrl = chosenAudio,
+                        videoUrl = chosenMuxed,
+                        videoOnlyUrl = bestVideoOnly,
+                        userAgent = spec.ua,
+                        codecLabel = if (!bestVideoOnly.isNullOrBlank()) "HD Video" else "Video Stream"
+                    )
+                }
+            }.getOrNull()
+            if (res != null && res.hasVideoClip) {
+                resolvedVideoCache[videoId] = res to System.currentTimeMillis()
+                return@withContext res
+            }
+        }
+        null
+    }
+
     private fun prefetchNextTracksInQueue(queue: List<Track>, currentIndex: Int) {
         prefetchJob?.cancel()
         val settings = _uiState.value.settings
@@ -1669,7 +1842,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         openVideoImmediately: Boolean = false,
         startAtMs: Long = 0L,
         keepDjActive: Boolean = false,
-        fromRemoteJam: Boolean = false
+        fromRemoteJam: Boolean = false,
+        isSamplePreview: Boolean = false,
+        autoPlay: Boolean = true
     ) {
         val state = _uiState.value
         val s = state.strings
@@ -1688,13 +1863,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val finalQueue = if (cleanList.any { it.id == track.id }) cleanList else listOf(track) + cleanList
         val idx = finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
 
-        val updatedRecent = if (!state.settings.privateSession) {
+        val updatedRecent = if (!isSamplePreview && !state.settings.privateSession) {
             (listOf(track) + state.recentTracks.filterNot { it.id == track.id }).take(30).also {
                 prefs.edit().putString("recent_tracks", encodeTracks(it)).apply()
             }
         } else state.recentTracks
 
-        val updatedStats = if (!state.settings.privateSession) {
+        val updatedStats = if (!isSamplePreview && !state.settings.privateSession) {
             val tCounts = state.stats.trackPlayCounts.toMutableMap()
             tCounts[track.id] = (tCounts[track.id] ?: 0) + 1
             val aCounts = state.stats.artistPlayCounts.toMutableMap()
@@ -1709,7 +1884,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             !isDiskWarmed &&
             !settings.offlineMode
 
-        val updatedJam = if (state.jamState.active) {
+        val updatedJam = if (!isSamplePreview && state.jamState.active) {
             state.jamState.copy(joinUrl = SonifyShareLinks.jamUrl(state.jamState.code, track, startAtMs))
         } else state.jamState
 
@@ -1720,85 +1895,107 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 queue = finalQueue, currentIndex = idx, currentTrack = track, recentTracks = updatedRecent,
                 stats = updatedStats, resolvedStreams = null, activeVideoClipId = null, isFindingVideoClip = false,
-                nowPlayingExtras = cachedExtras, isLoadingNowPlayingExtras = cachedExtras == null && !settings.offlineMode,
+                nowPlayingExtras = cachedExtras, isLoadingNowPlayingExtras = !isSamplePreview && cachedExtras == null && !settings.offlineMode,
                 isAiDjActive = if (keepDjActive) it.isAiDjActive else false,
                 activeDjStyleLabel = if (keepDjActive) it.activeDjStyleLabel else "",
                 isUsingWebEngine = useWebDirect, isWeakNetworkActive = weakNet,
                 isResolvingStream = !useWebDirect && !isOfflineReady && !isDiskWarmed,
                 isPlayerBuffering = useWebDirect,
                 isVideoMode = false, positionMs = startAtMs, durationMs = track.durationMs,
-                lyrics = emptyList(), isLoadingLyrics = true, showTranslatedLyrics = false,
+                lyrics = emptyList(), isLoadingLyrics = !isSamplePreview, showTranslatedLyrics = false,
                 isTranslatingLyrics = false, lyricsTranslateError = null,
                 jamState = updatedJam
             )
         }
 
-        val isLiked = state.likedTracks.any { it.id == track.id }
-        pushWidgetAsync(track.title, track.artist, track.artworkUrl, true, isLiked, 0)
+        if (!isSamplePreview) {
+            val isLiked = state.likedTracks.any { it.id == track.id }
+            pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+            pushWidgetQuickTiles()
+        }
         extractDynamicColorAndWidgetArt(track)
-        pushWidgetQuickTiles()
 
         if (useWebDirect) {
             audioEngine.playViaWebEngine(track.id, startAtMs, track.title, track.artist)
+            if (!autoPlay) audioEngine.setPlaying(false)
         } else {
-            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = startAtMs)
+            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = startAtMs, autoPlay = autoPlay)
         }
 
-        if (!fromRemoteJam && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
-            publishJamState("TRACK", trackOverride = track, posOverride = startAtMs, playingOverride = true)
+        if (!isSamplePreview && !fromRemoteJam && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
+            publishJamState("TRACK", trackOverride = track, posOverride = startAtMs, playingOverride = autoPlay)
         }
 
-        prefetchNextTracksInQueue(finalQueue, idx)
+        if (!isSamplePreview) {
+            prefetchNextTracksInQueue(finalQueue, idx)
+        }
 
-        if (!settings.offlineMode && (openVideoImmediately || (!settings.dataSaver && !(track.isPodcastOrAudiobook && settings.audioOnlyPodcasts) && settings.autoVideoOnWifi && track.source == StreamSource.YOUTUBE))) {
+        val shouldAutoVideo = !isSamplePreview && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
+            openVideoImmediately || (
+                settings.autoVideoOnWifi &&
+                    repo.isOnWifi() &&
+                    !settings.dataSaver &&
+                    !(track.isPodcastOrAudiobook && settings.audioOnlyPodcasts)
+                )
+            )
+        if (shouldAutoVideo) {
             viewModelScope.launch { toggleVideoClipMode() }
         }
 
-        lyricsJob?.cancel()
-        lyricsJob = viewModelScope.launch {
-            val lyrics = runCatching {
-                if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
-                else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
-            }.getOrDefault(emptyList())
-            if (_uiState.value.currentTrack?.id == track.id) {
-                _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
-                if (lyrics.isNotEmpty() && !track.isPodcastOrAudiobook && !settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
-                    toggleTranslateLyrics()
+        if (!isSamplePreview) {
+            lyricsJob?.cancel()
+            lyricsJob = viewModelScope.launch {
+                val lyrics = runCatching {
+                    if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
+                    else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
+                }.getOrDefault(emptyList())
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+                    if (lyrics.isNotEmpty() && !track.isPodcastOrAudiobook && !settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
+                        toggleTranslateLyrics()
+                    }
+                }
+            }
+
+            extrasJob?.cancel()
+            extrasJob = viewModelScope.launch {
+                val extras = cachedExtras ?: runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
+                if (extras != null) nowPlayingExtrasCache[track.id] = extras
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    _uiState.update { it.copy(nowPlayingExtras = extras, isLoadingNowPlayingExtras = false) }
                 }
             }
         }
-
-        extrasJob?.cancel()
-        extrasJob = viewModelScope.launch {
-            val extras = cachedExtras ?: runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
-            if (extras != null) nowPlayingExtrasCache[track.id] = extras
-            if (_uiState.value.currentTrack?.id == track.id) {
-                _uiState.update { it.copy(nowPlayingExtras = extras, isLoadingNowPlayingExtras = false) }
-            }
-        }
     }
 
-    private fun activateWebFallback(track: Track, startAtMs: Long = 0L) {
+    private fun activateWebFallback(track: Track, startAtMs: Long = 0L, autoPlay: Boolean = true) {
         if (_uiState.value.settings.offlineMode) return
-        _uiState.update { it.copy(isUsingWebEngine = true, isResolvingStream = false, isPlayerBuffering = true) }
+        _uiState.update { it.copy(isUsingWebEngine = true, isResolvingStream = false, isPlayerBuffering = autoPlay) }
         audioEngine.playViaWebEngine(track.id, startAtMs, track.title, track.artist)
+        if (!autoPlay) audioEngine.setPlaying(false)
     }
 
-    private fun resolveAndStartTrack(track: Track, attempt: Int, forceVideo: Boolean = false, startAtMs: Long = 0L) {
+    private fun resolveAndStartTrack(
+        track: Track,
+        attempt: Int,
+        forceVideo: Boolean = false,
+        startAtMs: Long = 0L,
+        autoPlay: Boolean = true
+    ) {
         viewModelScope.launch {
             val settings = _uiState.value.settings
             val resolved = resolveFastWithCache(track, settings, attempt = attempt)
             if (_uiState.value.currentTrack?.id != track.id) return@launch
             if (resolved == null) {
                 if (track.source == StreamSource.YOUTUBE && settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY && !settings.offlineMode) {
-                    activateWebFallback(track, startAtMs)
+                    activateWebFallback(track, startAtMs, autoPlay)
                 } else {
                     _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = it.strings.t("לא נמצא זרם זמין", "No stream available")) }
                 }
                 return@launch
             }
             val allowVideo = forceVideo && !settings.offlineMode && resolved.hasVideoClip
-            audioEngine.playResolved(resolved, track, videoMode = allowVideo, startPositionMs = startAtMs)
+            audioEngine.playResolved(resolved, track, videoMode = allowVideo, startPositionMs = startAtMs, autoPlay = autoPlay)
             _uiState.update {
                 it.copy(
                     isUsingWebEngine = false,
@@ -1849,10 +2046,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     .size(180)
                     .build()
                 val bmp = ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@launch
-                WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp)
-                val st = _uiState.value
-                val isLiked = st.likedTracks.any { it.id == track.id }
-                WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, st.isPlaying, isLiked, 0)
+                if (_uiState.value.samplesFeed == null) {
+                    WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp)
+                    val st = _uiState.value
+                    val isLiked = st.likedTracks.any { it.id == track.id }
+                    WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, st.isPlaying, isLiked, 0)
+                }
 
                 val palette = Palette.from(bmp).generate()
                 val picked = palette.getDarkVibrantColor(palette.getDarkMutedColor(palette.getDominantColor(0xFF1F3B33.toInt())))
@@ -1861,6 +2060,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Switches cleanly between Audio and Video Clip.
+     * Always tries native ExoPlayer video first (even for offline-downloaded audio tracks)
+     * so you get crisp video with ZERO YouTube chrome!
+     */
     fun toggleVideoClipMode() {
         val state = _uiState.value
         val track = state.currentTrack ?: return
@@ -1868,14 +2072,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (state.isVideoMode) {
             val pos = state.positionMs
-            val usedDifferentClip = state.activeVideoClipId != null && state.activeVideoClipId != track.id
-            if (usedDifferentClip) {
-                if (state.isUsingWebEngine) audioEngine.playViaWebEngine(track.id, pos, track.title, track.artist)
-                else state.resolvedStreams?.let { audioEngine.seamlessSwitchVideoMode(it, track, toVideo = false, startPositionMs = pos) }
-            } else if (!state.isUsingWebEngine) {
-                state.resolvedStreams?.let { audioEngine.seamlessSwitchVideoMode(it, track, toVideo = false, startPositionMs = pos) }
-            }
             _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false) }
+            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = pos, autoPlay = state.isPlaying)
             return
         }
 
@@ -1898,31 +2096,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val pos = latest.positionMs
-            if (officialId != track.id) {
-                val clipTrack = track.copy(id = officialId)
-                val clipResolved = if (!latest.isUsingWebEngine && latest.settings.ytEngineMode != YouTubeEngineMode.WEB_DIRECT) {
-                    resolveFastWithCache(clipTrack, latest.settings)
-                } else null
+            val clipTrack = track.copy(id = officialId)
 
-                if (clipResolved != null && clipResolved.hasVideoClip) {
-                    audioEngine.playResolved(clipResolved, clipTrack, videoMode = true, startPositionMs = pos)
-                    _uiState.update { it.copy(isVideoMode = true, isUsingWebEngine = false, activeVideoClipId = officialId, isFindingVideoClip = false, statusMessage = s.t("הוחלף לקליפ הרשמי", "Switched to official music video")) }
-                } else {
-                    audioEngine.playViaWebEngine(officialId, pos, track.title, track.artist)
-                    _uiState.update { it.copy(isVideoMode = true, isUsingWebEngine = true, activeVideoClipId = officialId, isFindingVideoClip = false, statusMessage = s.t("הוחלף לקליפ הרשמי", "Switched to official music video")) }
+            // 1. Reuse existing stream if it already carries video for the same ID, otherwise fetch native online video stream
+            val nativeVideo = if (officialId == track.id && latest.resolvedStreams?.hasVideoClip == true) {
+                latest.resolvedStreams
+            } else if (latest.settings.ytEngineMode != YouTubeEngineMode.WEB_DIRECT) {
+                resolveOnlineVideoStreams(officialId)
+            } else null
+
+            if (_uiState.value.currentTrack?.id != track.id || _uiState.value.settings.offlineMode) {
+                _uiState.update { it.copy(isFindingVideoClip = false) }
+                return@launch
+            }
+
+            if (nativeVideo != null && nativeVideo.hasVideoClip) {
+                audioEngine.playResolved(nativeVideo, clipTrack, videoMode = true, startPositionMs = pos, autoPlay = true)
+                _uiState.update {
+                    it.copy(
+                        isVideoMode = true,
+                        isUsingWebEngine = false,
+                        resolvedStreams = nativeVideo,
+                        activeVideoClipId = officialId,
+                        isFindingVideoClip = false,
+                        statusMessage = if (officialId != track.id) s.t("הוחלף לקליפ הרשמי", "Switched to official music video") else null
+                    )
                 }
             } else {
-                if (latest.isUsingWebEngine) {
-                    _uiState.update { it.copy(isVideoMode = true, activeVideoClipId = track.id, isFindingVideoClip = false) }
-                } else {
-                    val res = latest.resolvedStreams
-                    if (res != null && res.hasVideoClip) {
-                        audioEngine.seamlessSwitchVideoMode(res, track, toVideo = true, startPositionMs = pos)
-                        _uiState.update { it.copy(isVideoMode = true, activeVideoClipId = track.id, isFindingVideoClip = false) }
-                    } else {
-                        audioEngine.playViaWebEngine(track.id, pos, track.title, track.artist)
-                        _uiState.update { it.copy(isVideoMode = true, isUsingWebEngine = true, activeVideoClipId = track.id, isFindingVideoClip = false) }
-                    }
+                // Fallback to cropped zero-UI WebView engine only if native video extraction fails
+                audioEngine.playViaWebEngine(officialId, pos, track.title, track.artist)
+                _uiState.update {
+                    it.copy(
+                        isVideoMode = true,
+                        isUsingWebEngine = true,
+                        activeVideoClipId = officialId,
+                        isFindingVideoClip = false
+                    )
                 }
             }
         }
@@ -1947,7 +2156,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             })
         }
-        if (!isApplyingRemoteJam && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
+        if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
             publishJamState(if (willPlay) "PLAY" else "PAUSE", playingOverride = willPlay)
         }
     }
@@ -1957,7 +2166,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(positionMs = clamped) }
         audioEngine.seekTo(clamped)
         val state = _uiState.value
-        if (!isApplyingRemoteJam && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
+        if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
             publishJamState("SEEK", posOverride = clamped)
         }
     }
@@ -2005,6 +2214,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleTrackEnded() {
         val state = _uiState.value
+        if (state.samplesFeed != null) {
+            // Loop the sample hook smoothly while browsing samples
+            val trk = state.currentTrack ?: return
+            playSampleTrack(trk)
+            return
+        }
         if (state.repeatMode == RepeatMode.ONE) {
             seekTo(0L)
             if (state.isUsingWebEngine) audioEngine.webEngine.play() else audioEngine.player.play()
@@ -2167,7 +2382,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         val st = _uiState.value
-        if (st.currentTrack?.id == track.id) {
+        if (st.currentTrack?.id == track.id && st.samplesFeed == null) {
             val permille = if (st.durationMs > 0) ((st.positionMs * 1000L) / st.durationMs).toInt() else 0
             pushWidgetAsync(track.title, track.artist, track.artworkUrl, st.isPlaying, !exists, permille)
         }
