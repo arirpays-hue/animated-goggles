@@ -512,6 +512,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val bufProf = runCatching { AudioBufferProfile.valueOf(prefs.getString("buffer_profile", AudioBufferProfile.HIGH_STABILITY.name)!!) }.getOrDefault(AudioBufferProfile.HIGH_STABILITY)
         val lyricsLang = runCatching { LyricsLanguage.valueOf(prefs.getString("lyrics_lang", LyricsLanguage.HEBREW.name)!!) }.getOrDefault(LyricsLanguage.HEBREW)
         val aiProvider = runCatching { AiProvider.valueOf(prefs.getString("ai_provider", AiProvider.GEMINI.name)!!) }.getOrDefault(AiProvider.GEMINI)
+        val diskLimitMb = prefs.getInt("playback_disk_limit_mb", PlaybackDiskManager.DEFAULT_LIMIT_MB)
+            .coerceIn(PlaybackDiskManager.MIN_LIMIT_MB, PlaybackDiskManager.MAX_LIMIT_MB)
 
         val eqStr = prefs.getString("eq_bands_10", "0,0,0,0,0,0,0,0,0,0") ?: "0,0,0,0,0,0,0,0,0,0"
         val eqBands = eqStr.split(",").mapNotNull { it.toIntOrNull() }.let { if (it.size == 10) it else List(10) { 0 } }
@@ -568,6 +570,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             aiUniqueCovers = prefs.getBoolean("ai_unique_covers", true),
             downloadSpeedMode = dlSpeed,
             audioBufferProfile = bufProf,
+            playbackDiskLimitMb = diskLimitMb,
             keepWakeLockAudio = prefs.getBoolean("keep_wake_lock", true),
             jamLiveSyncEnabled = prefs.getBoolean("jam_live_sync", true),
             jamSyncServerUrl = prefs.getString("jam_server_url", "https://ntfy.sh") ?: "https://ntfy.sh",
@@ -869,7 +872,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun playSampleTrack(track: Track) {
         val muted = _uiState.value.samplesFeed?.isMuted == true
         audioEngine.setMuted(muted)
-        // Jump straight to the hook/chorus (~30% of track or 35 seconds) just like Spotify Samples!
         val hookStartMs = when {
             track.durationMs > 90_000L -> (track.durationMs * 0.28f).toLong().coerceIn(22_000L, 55_000L)
             track.durationMs > 45_000L -> 15_000L
@@ -1210,7 +1212,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val newSettings = rawNewSettings.copy(
             wifiQuality = src.clampQuality(rawNewSettings.wifiQuality),
             cellularQuality = src.clampQuality(rawNewSettings.cellularQuality),
-            downloadQuality = src.clampQuality(rawNewSettings.downloadQuality)
+            downloadQuality = src.clampQuality(rawNewSettings.downloadQuality),
+            playbackDiskLimitMb = rawNewSettings.playbackDiskLimitMb.coerceIn(
+                PlaybackDiskManager.MIN_LIMIT_MB,
+                PlaybackDiskManager.MAX_LIMIT_MB
+            )
         )
         val prev = _uiState.value.settings
         val sourceChanged = newSettings.streamSource != prev.streamSource ||
@@ -1228,7 +1234,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 settings = newSettings,
                 aiTestResult = if (providerOrKeyChanged || newSettings.aiModelId != prev.aiModelId) null else it.aiTestResult,
                 liveAiModels = if (providerOrKeyChanged) emptyList() else it.liveAiModels,
-                aiModelsError = if (providerOrKeyChanged) null else it.aiModelsError
+                aiModelsError = if (providerOrKeyChanged) null else it.aiModelsError,
+                storageRefreshKey = if (newSettings.playbackDiskLimitMb != prev.playbackDiskLimitMb) it.storageRefreshKey + 1 else it.storageRefreshKey
             )
         }
         audioEngine.applySettings(newSettings)
@@ -1284,6 +1291,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .putBoolean("ai_unique_covers", newSettings.aiUniqueCovers)
             .putString("dl_speed", newSettings.downloadSpeedMode.name)
             .putString("buffer_profile", newSettings.audioBufferProfile.name)
+            .putInt("playback_disk_limit_mb", newSettings.playbackDiskLimitMb)
             .putBoolean("keep_wake_lock", newSettings.keepWakeLockAudio)
             .putBoolean("jam_live_sync", newSettings.jamLiveSyncEnabled)
             .putString("jam_server_url", newSettings.jamSyncServerUrl)
@@ -1295,7 +1303,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (sourceChanged) refreshHomeContent()
     }
 
-    // ---------- Storage, Privacy & Taste ----------
+    // ---------- Storage, Playback Disk, Privacy & Taste ----------
+    fun getPlaybackDiskStats(): PlaybackDiskStats =
+        PlaybackDiskManager.getDiskStats(getApplication())
+
+    fun clearPlaybackDiskOnly() {
+        PlaybackDiskManager.clearPlaybackDisk(getApplication())
+        resolvedStreamCache.clear()
+        val s = _uiState.value.strings
+        _uiState.update {
+            it.copy(
+                storageRefreshKey = it.storageRefreshKey + 1,
+                statusMessage = s.t("דיסק ההשמעה נוקה (הורדות האופליין נשמרו)", "Playback disk cleared (offline downloads kept)")
+            )
+        }
+    }
+
     fun clearAppCache() {
         repo.clearCache()
         resolvedStreamCache.clear()
@@ -1558,7 +1581,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Playback, Instant 250MB Disk Pre-Warm, Reliable 8-Source Lyrics & Extras ----------
+    // ---------- Playback, Smart Disk Pre-Warm, Reliable 8-Source Lyrics & Extras ----------
     private suspend fun resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
         if (attempt == 0) {
             val offlineFile = repo.getOfflineFile(track.id)
@@ -1585,8 +1608,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Proactively warms the upcoming track(s) directly into ExoPlayer's 250MB SimpleCache AND disk precache
-     * under stable `sonify_track_<id>` keys so skipping to the next song starts immediately with zero buffering!
+     * Smart non-intrusive pre-warming: waits until the active song has >= 6s buffered so startup
+     * stays lightning-fast, then warms the upcoming song directly into PlaybackDiskManager.
      */
     private fun prefetchNextTracksInQueue(queue: List<Track>, currentIndex: Int) {
         prefetchJob?.cancel()
@@ -1598,20 +1621,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (next1 == null && next2 == null) return
 
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(850)
+            var waited = 0
+            while (waited < 16 && isActive) {
+                val ready = withContext(Dispatchers.Main) { audioEngine.isComfortablyBuffered() }
+                if (ready) break
+                delay(500L)
+                waited++
+            }
+            if (!isActive) return@launch
+
             if (next1 != null && next1.source == StreamSource.YOUTUBE) {
                 val res1 = resolveFastWithCache(next1, settings, attempt = 0)
                 if (res1 != null && !res1.isOffline) {
-                    // Warm directly into ExoPlayer's SimpleCache (first 3.5MB) under stable Track ID key!
                     audioEngine.prewarmNextTrackDiskCache(next1, res1)
                 }
-                if (!settings.dataSaver) {
-                    runCatching { repo.precacheTrackAudio(next1, settings) }
-                }
             }
-            if (next2 != null && next2.source == StreamSource.YOUTUBE) {
+            if (next2 != null && next2.source == StreamSource.YOUTUBE && repo.isOnWifi()) {
+                delay(1500L)
                 val res2 = resolveFastWithCache(next2, settings, attempt = 0)
-                if (res2 != null && !res2.isOffline && repo.isOnWifi()) {
+                if (res2 != null && !res2.isOffline) {
                     audioEngine.prewarmNextTrackDiskCache(next2, res2)
                 }
             }
@@ -1645,7 +1673,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val state = _uiState.value
         val s = state.strings
-        val isDiskWarmed = AudioCacheHolder.isTrackWarmed(getApplication(), track.id)
+        val isDiskWarmed = PlaybackDiskManager.isTrackWarmedOnDisk(getApplication(), track.id)
         val isOfflineReady = track.id in state.offlineTrackIds ||
             track.source == StreamSource.LOCAL ||
             repo.getPrecachedAudioFile(track.id).let { it.exists() && it.length() > 48_000 }
@@ -1726,7 +1754,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { toggleVideoClipMode() }
         }
 
-        // Load 8-source synced lyrics (or podcast transcript automatically!)
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             val lyrics = runCatching {
