@@ -136,6 +136,8 @@ fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = 
 
 /**
  * Enhanced Spotify-grade Playlist Cover Art supporting:
+ * - Rendered Artist Cutout / Spotify Graphic / AI API PNG covers (`playlist.hasRenderedCoverFile`)
+ * - Compact 56dp Home Quick Tiles with crisp icons/photos and zero squished text (`isCompactTile = true`)
  * - ARTIST_ONLY: Clean real artist portrait without song-art clutter
  * - COLLAGE: 2x2 mosaic of up to 4 unique track artworks
  * - MINIMAL: Clean custom gradient card with sticker & typography
@@ -145,8 +147,20 @@ fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = 
 fun EnhancedPlaylistCoverArt(
     playlist: Playlist,
     useAiCovers: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCompactTile: Boolean = false,
+    coverRefreshKey: Int = 0
 ) {
+    if (playlist.hasRenderedCoverFile || isCompactTile) {
+        SmartPlaylistArtwork(
+            playlist = playlist,
+            modifier = modifier,
+            isCompactTile = isCompactTile,
+            coverRefreshKey = coverRefreshKey
+        )
+        return
+    }
+
     val mode = playlist.coverMode.uppercase()
     when {
         mode == "ARTIST_ONLY" && (playlist.artistCoverUrl.isNotBlank() || playlist.coverUrl.isNotBlank()) -> {
@@ -236,8 +250,8 @@ fun EnhancedPlaylistCoverArt(
 }
 
 @Composable
-fun PlaylistCoverBox(playlist: Playlist, modifier: Modifier = Modifier, useAiCovers: Boolean = true) {
-    EnhancedPlaylistCoverArt(playlist = playlist, useAiCovers = useAiCovers, modifier = modifier)
+fun PlaylistCoverBox(playlist: Playlist, modifier: Modifier = Modifier, useAiCovers: Boolean = true, coverRefreshKey: Int = 0) {
+    EnhancedPlaylistCoverArt(playlist = playlist, useAiCovers = useAiCovers, modifier = modifier, coverRefreshKey = coverRefreshKey)
 }
 
 @Composable
@@ -393,7 +407,7 @@ private fun formatTrackDuration(ms: Long): String {
 }
 
 // =====================================================================
-// 1. INFINITE AI HOME SCREEN (Full Offline Support + Taste-Aware YouTube Mixes)
+// 1. INFINITE AI HOME SCREEN (Full Offline Support + Compact Clean Tiles + Recent Artists)
 // =====================================================================
 @Composable
 fun HomeScreen(state: UiState, vm: AppViewModel) {
@@ -509,12 +523,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }.take(6)
 
             val quickArt = buildList<Pair<String, Playlist?>> {
-                add((state.likedTracks.firstOrNull()?.artworkUrl ?: "") to Playlist("ql", str.likedSongs, "Sonify", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"))
+                add((state.likedTracks.firstOrNull()?.artworkUrl ?: "") to Playlist("virtual_liked", str.likedSongs, "Sonify", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"))
                 if (state.offlineTrackIds.isNotEmpty()) {
-                    add("" to Playlist("qoff", str.offlineDownloads, "Sonify", customCoverBgHex = 0xFF006450, aiStyleTag = "OFFLINE"))
+                    add("" to Playlist("virtual_offline", str.offlineDownloads, "Sonify", customCoverBgHex = 0xFF006450, aiStyleTag = "OFFLINE"))
                 }
                 if (state.localAudioTracks.isNotEmpty()) {
-                    add((state.localAudioTracks.firstOrNull()?.artworkUrl ?: "") to Playlist("qloc", str.t("קבצי המכשיר", "Device Audio"), "Device", customCoverBgHex = 0xFF1E3264, aiStyleTag = "LOCAL"))
+                    add((state.localAudioTracks.firstOrNull()?.artworkUrl ?: "") to Playlist("virtual_local", str.t("קבצי המכשיר", "Device Audio"), "Device", customCoverBgHex = 0xFF1E3264, aiStyleTag = "LOCAL"))
                 }
                 state.homeMixPlaylists.take(3).forEach { pl -> add(pl.coverUrl to pl) }
                 if (!state.settings.offlineMode) {
@@ -534,7 +548,13 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (plObj != null) {
-                                    EnhancedPlaylistCoverArt(plObj, state.settings.aiUniqueCovers, Modifier.size(56.dp))
+                                    EnhancedPlaylistCoverArt(
+                                        playlist = plObj,
+                                        useAiCovers = state.settings.aiUniqueCovers,
+                                        modifier = Modifier.size(56.dp),
+                                        isCompactTile = true,
+                                        coverRefreshKey = state.coverRefreshKey
+                                    )
                                 } else {
                                     ArtworkImage(artUrl, title, Modifier.size(56.dp))
                                 }
@@ -565,7 +585,13 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
                     ) {
                         Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                            EnhancedPlaylistCoverArt(dl, state.settings.aiUniqueCovers, Modifier.size(92.dp))
+                            EnhancedPlaylistCoverArt(
+                                playlist = dl,
+                                useAiCovers = state.settings.aiUniqueCovers,
+                                modifier = Modifier.size(92.dp),
+                                isCompactTile = true,
+                                coverRefreshKey = state.coverRefreshKey
+                            )
                             Column(modifier = Modifier.padding(10.dp).weight(1f)) {
                                 Text("DAYLIST", color = SpotifyGreen, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                 Text(dl.name, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -595,6 +621,50 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
+        if (state.settings.showRecentlyPlayedArtists && state.homeFilter != HomeFilter.PODCASTS && state.homeFilter != HomeFilter.AUDIOBOOKS) {
+            item(key = "recent_artists_shelf") {
+                val recentArtists = remember(state.recentTracks) {
+                    state.recentTracks
+                        .filter { !it.isPodcastOrAudiobook && it.artist.isNotBlank() && !it.artist.equals("YouTube", true) }
+                        .distinctBy { it.artist.lowercase().trim() }
+                        .take(10)
+                }
+                if (recentArtists.isNotEmpty()) {
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = str.t("אמנים שהושמעו לאחרונה", "Recently Played Artists"),
+                        color = SpotifyWhite,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(recentArtists, key = { "ra_${it.artist}" }) { trk ->
+                            Column(
+                                modifier = Modifier.width(88.dp).spotifyPressClickable { vm.openArtistPage(trk.artist, trk.artworkUrl) },
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ArtworkImage(trk.artworkUrl, trk.artist, Modifier.size(84.dp).clip(CircleShape))
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = trk.artist,
+                                    color = SpotifyWhite,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (state.isLoadingHome) {
             item(key = "home_loading") {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -611,7 +681,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(state.homeMixPlaylists, key = { it.id }) { pl ->
                         Column(modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openPlaylist(pl) }) {
-                            EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.size(148.dp))
+                            EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.size(148.dp), coverRefreshKey = state.coverRefreshKey)
                             Spacer(Modifier.height(7.dp))
                             Text(pl.name, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(pl.countLabel(str), color = SpotifySubtle, fontSize = 11.sp)
@@ -689,7 +759,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(section.playlists, key = { it.id }) { pl ->
                             Column(modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openPlaylist(pl) }) {
-                                EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.size(148.dp))
+                                EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.size(148.dp), coverRefreshKey = state.coverRefreshKey)
                                 Spacer(Modifier.height(6.dp))
                                 Text(pl.name, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(pl.countLabel(str), color = SpotifySubtle, fontSize = 11.sp)
@@ -1427,7 +1497,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
 }
 
 // =====================================================================
-// 4. PLAYLIST / LIKED SONGS / ALBUM / LOCAL DETAIL SCREEN (Smooth Drag-to-Reorder + Full Liked Tools)
+// 4. PLAYLIST / LIKED SONGS / ALBUM / LOCAL DETAIL SCREEN (Cover Studio + Drag-Reorder + Offline Filter)
 // =====================================================================
 @Composable
 fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
@@ -1448,14 +1518,16 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showFolderPickerInSheet by remember { mutableStateOf(false) }
     var editOrderMode by remember(playlist.id) { mutableStateOf(false) }
 
-    // Smooth Spotify drag-to-reorder state with stable keys and scroll locking
     val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
     var draggedTrackId by remember(playlist.id) { mutableStateOf<String?>(null) }
     var dragOffsetY by remember(playlist.id) { mutableFloatStateOf(0f) }
 
-    val filteredTracks = remember(playlist.tracks, searchInPl) {
-        if (searchInPl.isBlank()) playlist.tracks
-        else playlist.tracks.filter { it.title.contains(searchInPl, true) || it.artist.contains(searchInPl, true) }
+    val visibleByOffline = remember(playlist.tracks, state.settings.offlineMode, state.settings.showUnplayableSongs, state.offlineTrackIds) {
+        filterTracksForOfflineSetting(playlist.tracks, state)
+    }
+    val filteredTracks = remember(visibleByOffline, searchInPl) {
+        if (searchInPl.isBlank()) visibleByOffline
+        else visibleByOffline.filter { it.title.contains(searchInPl, true) || it.artist.contains(searchInPl, true) }
     }
     val keyedFiltered = remember(filteredTracks) {
         val counts = HashMap<String, Int>()
@@ -1519,7 +1591,26 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
 
         item(key = "pl_header_art") {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                EnhancedPlaylistCoverArt(playlist, state.settings.aiUniqueCovers, Modifier.size(200.dp))
+                Box(
+                    modifier = Modifier.size(204.dp)
+                        .then(if (isUserOwned) Modifier.spotifyPressClickable { vm.setEditingCoverPlaylist(playlist.id) } else Modifier)
+                ) {
+                    EnhancedPlaylistCoverArt(
+                        playlist = playlist,
+                        useAiCovers = state.settings.aiUniqueCovers,
+                        modifier = Modifier.fillMaxSize(),
+                        coverRefreshKey = state.coverRefreshKey
+                    )
+                    if (isUserOwned) {
+                        Box(
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                                .size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.72f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Edit, "Edit Cover", tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 Text(playlist.name, color = SpotifyWhite, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
@@ -1659,12 +1750,20 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IconButton(onClick = { vm.playTrack(playlist.tracks.random(), playlist.tracks.shuffled()) }) {
+                        IconButton(onClick = {
+                            val playableList = visibleByOffline.filter { isTrackPlayableNow(it, state) }
+                            if (playableList.isNotEmpty()) vm.playTrack(playableList.random(), playableList.shuffled())
+                            else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.random(), playlist.tracks.shuffled())
+                        }) {
                             Icon(Icons.Rounded.Shuffle, str.shuffle, tint = SpotifySubtle, modifier = Modifier.size(24.dp))
                         }
                         Box(
                             modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyGreen)
-                                .spotifyPressClickable(pressedScale = 0.90f) { vm.playTrack(playlist.tracks.first(), playlist.tracks) },
+                                .spotifyPressClickable(pressedScale = 0.90f) {
+                                    val playableList = visibleByOffline.filter { isTrackPlayableNow(it, state) }
+                                    if (playableList.isNotEmpty()) vm.playTrack(playableList.first(), playableList)
+                                    else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.first(), playlist.tracks)
+                                },
                             contentAlignment = Alignment.Center
                         ) { Icon(Icons.Rounded.PlayArrow, str.playAll, tint = Color.Black, modifier = Modifier.size(32.dp)) }
                     }
@@ -1718,7 +1817,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         } else {
             val canDragReorder = editOrderMode && isUserOwned && searchInPl.isBlank()
             itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { _, (rowKey, track) ->
-                val isUnavailable = (state.settings.offlineMode && track.id !in state.offlineTrackIds && track.source != StreamSource.LOCAL) || track.id in state.hiddenTrackIds
+                val isUnavailable = !isTrackPlayableNow(track, state) || track.id in state.hiddenTrackIds
                 if (!isUnavailable || state.settings.showUnplayableSongs) {
                     val isBeingDragged = canDragReorder && draggedTrackId == rowKey
                     val handleMod = if (canDragReorder) {
@@ -1875,7 +1974,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 } else {
                     OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
                     OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; editOrderMode = !editOrderMode }
-                    OptionSheetRow(Icons.Rounded.Palette, str.t("סטודיו עטיפות (כולל אמן בלבד)", "Cover Art Studio (Artist Only & More)")) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
+                    OptionSheetRow(Icons.Rounded.Palette, str.t("סטודיו עטיפות (חיתוך אמן / AI API)", "Cover Art Studio (Artist Cutout / AI API)"), tint = SpotifyGreen) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
                     if (state.folders.isNotEmpty()) {
                         OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
                     }
@@ -2157,7 +2256,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { pl ->
                             Column(modifier = Modifier.weight(1f).spotifyPressClickable { vm.openPlaylist(pl) }) {
-                                EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.fillMaxWidth().aspectRatio(1f))
+                                EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.fillMaxWidth().aspectRatio(1f), coverRefreshKey = state.coverRefreshKey)
                                 Spacer(Modifier.height(6.dp))
                                 Text(pl.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(pl.countLabel(str), color = SpotifySubtle, fontSize = 11.sp)
@@ -2173,7 +2272,13 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                             .padding(horizontal = 16.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.size(58.dp))
+                        EnhancedPlaylistCoverArt(
+                            playlist = pl,
+                            useAiCovers = state.settings.aiUniqueCovers,
+                            modifier = Modifier.size(58.dp),
+                            isCompactTile = !pl.hasRenderedCoverFile,
+                            coverRefreshKey = state.coverRefreshKey
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2425,7 +2530,12 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
 
                     Text(str.t("סגנון עטיפה:", "Cover Style:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
-                    val coverModes = listOf("AUTO" to str.t("אוטומטי", "Auto"), "ARTIST_ONLY" to str.t("אמן בלבד", "Artist Only"), "COLLAGE" to str.t("קולאז'", "Collage"), "MINIMAL" to str.t("מינימליסטי", "Minimal"))
+                    val coverModes = listOf(
+                        "AUTO" to str.t("אוטומטי", "Auto"),
+                        "ARTIST_ONLY" to str.t("אמן בלבד", "Artist Only"),
+                        "COLLAGE" to str.t("קולאז'", "Collage"),
+                        "MINIMAL" to str.t("מינימליסטי", "Minimal")
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(coverModes) { (key, lbl) ->
                             FilterChip(selected = plCoverMode == key, onClick = { plCoverMode = key }, label = { Text(lbl, fontSize = 12.sp) })
