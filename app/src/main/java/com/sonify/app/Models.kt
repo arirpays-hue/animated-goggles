@@ -601,6 +601,7 @@ data class AppSettings(
     val aiUniqueCovers: Boolean = true,
     val downloadSpeedMode: DownloadSpeedMode = DownloadSpeedMode.TURBO,
     val audioBufferProfile: AudioBufferProfile = AudioBufferProfile.HIGH_STABILITY,
+    val playbackDiskLimitMb: Int = PlaybackDiskManager.DEFAULT_LIMIT_MB,
     val keepWakeLockAudio: Boolean = true,
     val jamLiveSyncEnabled: Boolean = true,
     val jamSyncServerUrl: String = "https://ntfy.sh",
