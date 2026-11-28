@@ -177,7 +177,6 @@ fun SpotifyDownloadRingButton(
                         size = arcSize,
                         style = Stroke(width = ringStroke, cap = StrokeCap.Round)
                     )
-                    // Inner Spotify-style small stop square while downloading
                     val sq = w * 0.28f
                     drawRoundRect(
                         color = SpotifyGreen,
@@ -200,7 +199,7 @@ fun SpotifyDownloadRingButton(
 }
 
 /**
- * Spotify-exact Podcast Skip ±15 Seconds Circular Button (100% custom Canvas so it matches Spotify's icon).
+ * Spotify-exact Podcast Skip ±15 Seconds Circular Button.
  */
 @Composable
 private fun PodcastSkip15Button(
@@ -354,36 +353,72 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
     }
 }
 
+/**
+ * Rock-solid Spotify SeekBar:
+ * - Uses rememberUpdatedState so callbacks ALWAYS use the latest track duration (fixes snap-back bug!)
+ * - Never resets drag position during 300ms player progress ticks while finger is moving
+ */
 @Composable
-fun SpotifySeekBar(progress: Float, onScrubChange: (Float) -> Unit, onScrubFinished: (Float) -> Unit, modifier: Modifier = Modifier) {
+fun SpotifySeekBar(
+    progress: Float,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
     var widthPx by remember { mutableFloatStateOf(1f) }
-    var currentVal by remember(progress) { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
     var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
+
+    val latestOnScrubChange by rememberUpdatedState(onScrubChange)
+    val latestOnScrubFinished by rememberUpdatedState(onScrubFinished)
+    val displayedVal = if (dragging) dragFraction else progress.coerceIn(0f, 1f)
     val thumbScale by animateFloatAsState(if (dragging) 1.35f else 1f, spring(stiffness = Spring.StiffnessMedium), label = "thumb_scale")
 
     Box(
         modifier = modifier.fillMaxWidth().height(28.dp)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
-                detectTapGestures { offset -> val frac = (offset.x / widthPx).coerceIn(0f, 1f); currentVal = frac; onScrubFinished(frac) }
+                detectTapGestures { offset ->
+                    val frac = (offset.x / widthPx).coerceIn(0f, 1f)
+                    dragFraction = frac
+                    latestOnScrubFinished(frac)
+                }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
-                    onDragStart = { dragging = true },
-                    onHorizontalDrag = { change, _ -> change.consume(); val frac = (change.position.x / widthPx).coerceIn(0f, 1f); currentVal = frac; onScrubChange(frac) },
-                    onDragEnd = { dragging = false; onScrubFinished(currentVal) },
-                    onDragCancel = { dragging = false }
+                    onDragStart = { startOffset ->
+                        dragging = true
+                        val frac = (startOffset.x / widthPx).coerceIn(0f, 1f)
+                        dragFraction = frac
+                        latestOnScrubChange(frac)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                        dragFraction = frac
+                        latestOnScrubChange(frac)
+                    },
+                    onDragEnd = {
+                        val committed = dragFraction
+                        dragging = false
+                        latestOnScrubFinished(committed)
+                    },
+                    onDragCancel = {
+                        val committed = dragFraction
+                        dragging = false
+                        latestOnScrubFinished(committed)
+                    }
                 )
             },
         contentAlignment = Alignment.CenterStart
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(SpotifyWhite.copy(alpha = 0.25f)))
-        Box(modifier = Modifier.fillMaxWidth(currentVal.coerceIn(0f, 1f)).height(4.dp).clip(RoundedCornerShape(50)).background(if (dragging) SpotifyGreen else SpotifyWhite))
+        Box(modifier = Modifier.fillMaxWidth(displayedVal.coerceIn(0f, 1f)).height(4.dp).clip(RoundedCornerShape(50)).background(if (dragging) SpotifyGreen else SpotifyWhite))
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val thumbSize = 13.dp
             Box(
                 modifier = Modifier
-                    .offset(x = (maxWidth - thumbSize) * currentVal.coerceIn(0f, 1f))
+                    .offset(x = (maxWidth - thumbSize) * displayedVal.coerceIn(0f, 1f))
                     .size(thumbSize)
                     .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
                     .clip(CircleShape)
@@ -667,7 +702,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     val dlPct = state.downloadProgress[track.id]
     val accent by animateColorAsState(Color(state.dynamicAccentColor), animationSpec = tween(550), label = "now_accent")
 
-    // WCAG Contrast Palette for Lyrics & Podcast Transcripts!
     val contrastPalette = remember(state.dynamicAccentColor, isPodcast) {
         computeLyricsContrastPalette(state.dynamicAccentColor, isPodcast = isPodcast)
     }
@@ -681,18 +715,20 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     )
     val useCanvasMotion = !isPodcast && state.settings.canvasEnabled && !state.settings.dataSaver && state.isPlaying && !state.isVideoMode
 
+    // Zero-UI curtain for fallback WebView: hides YouTube pause/title chrome immediately
     var revealWebVideo by remember(track.id, state.activeVideoClipId, state.isVideoMode) { mutableStateOf(false) }
     LaunchedEffect(state.isVideoMode, state.isUsingWebEngine, state.isPlaying, state.isBusyLoading, state.isFindingVideoClip) {
         if (state.isVideoMode && state.isUsingWebEngine && state.isPlaying && !state.isBusyLoading && !state.isFindingVideoClip) {
-            delay(450)
+            delay(1100)
             revealWebVideo = true
         } else {
             revealWebVideo = false
         }
     }
+    val showCurtainNow = !state.isVideoMode || (state.isUsingWebEngine && (!revealWebVideo || !state.isPlaying || state.isBusyLoading))
     val curtainAlpha by animateFloatAsState(
-        targetValue = if (state.isVideoMode && (!state.isUsingWebEngine || revealWebVideo)) 0f else 1f,
-        animationSpec = tween(280),
+        targetValue = if (showCurtainNow) 1f else 0f,
+        animationSpec = tween(durationMillis = if (showCurtainNow) 0 else 280),
         label = "video_curtain"
     )
 
@@ -815,7 +851,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Cover Art / Video Frame (16:9 widescreen for podcasts & video mode, 1:1 square for songs!)
+            // Cover Art / Video Frame
             Box(
                 modifier = Modifier.fillMaxWidth().aspectRatio(if (state.isVideoMode || isPodcast) 16f / 9f else 1f)
                     .clip(RoundedCornerShape(12.dp)).background(Color.Black),
@@ -915,7 +951,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(18.dp))
 
-            // Title + Thumbnail (in Podcast Mode) + Spotify Download Ring + Like Button
+            // Title + Thumbnail + Spotify Download Ring + Like Button
             val likeScale by animateFloatAsState(if (isLiked) 1.12f else 1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy), label = "like_btn")
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (isPodcast) {
@@ -971,23 +1007,34 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(14.dp))
 
-            // Seek Bar & Transport Controls (Distinct Podcast 15s± Layout vs Song Layout!)
+            // Seek Bar & Transport Controls
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                val duration = state.durationMs.coerceAtLeast(1L)
+                val duration = state.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
                 val progressFrac = if (isScrubbing) scrubFraction else (state.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                 val shownPos = (progressFrac * duration).toLong()
 
-                SpotifySeekBar(progressFrac, onScrubChange = { isScrubbing = true; scrubFraction = it }, onScrubFinished = { isScrubbing = false; vm.seekTo((it * duration).toLong()) })
+                SpotifySeekBar(
+                    progress = progressFrac,
+                    onScrubChange = { frac ->
+                        isScrubbing = true
+                        scrubFraction = frac
+                    },
+                    onScrubFinished = { frac ->
+                        scrubFraction = frac
+                        isScrubbing = false
+                        val targetMs = (frac * duration).toLong()
+                        vm.seekTo(targetMs)
+                    }
+                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(shownPos), color = SpotifyWhite.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Text(formatTime(state.durationMs), color = SpotifyWhite.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(formatTime(duration), color = SpotifyWhite.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
 
                 Spacer(Modifier.height(12.dp))
                 val playBtnSize = if (state.settings.carModeOptimized) 78.dp else 66.dp
 
                 if (isPodcast) {
-                    // SPOTIFY PODCAST TRANSPORT BAR: [Speed 1x]  [Replay 15s]  [Big Play/Pause]  [Forward 15s]  [Sleep Timer]
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Box(
                             modifier = Modifier.size(44.dp).clip(CircleShape).clickable { showSpeedSheet = true },
@@ -1020,7 +1067,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
                 } else {
-                    // SPOTIFY MUSIC TRANSPORT BAR
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             IconButton(onClick = { vm.cycleShuffleMode() }) {
@@ -1054,7 +1100,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(14.dp))
 
-            // Devices, QR, Real Clickable Share Link & Queue Row
+            // Devices, QR, Share & Queue Row
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(50))
@@ -1097,13 +1143,10 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
             }
 
-            // =========================================================================
-            // PODCAST-ONLY SCROLLABLE EXPERIENCE (Comments, Transcript, Show Info, Episode Info, Related!)
-            // =========================================================================
             if (isPodcast) {
                 Spacer(Modifier.height(16.dp))
 
-                // 1. Podcast Comments Card ("הערות")
+                // 1. Podcast Comments Card
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { showPodcastCommentsSheet = true },
                     shape = RoundedCornerShape(16.dp),
@@ -1154,7 +1197,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 2. Podcast Episode Transcript Card ("תמלול הפרק" with WCAG Contrast Engine!)
+                // 2. Podcast Episode Transcript Card (WCAG Contrast Engine)
                 val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
                     lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
                 }
@@ -1231,7 +1274,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 3. About the Podcast Card ("מידע כללי על הפודקאסט")
+                // 3. About the Podcast Card
                 Card(
                     modifier = Modifier.fillMaxWidth().spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) },
                     shape = RoundedCornerShape(16.dp),
@@ -1269,7 +1312,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 4. About the Episode Card ("מידע כללי על הפרק")
+                // 4. About the Episode Card
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(str.t("מידע כללי על הפרק", "About the episode"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
@@ -1298,7 +1341,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                // 5. Explore Related Episodes ("עיון בפרקים שקשורים לנושא")
+                // 5. Explore Related Episodes
                 if (!extras?.artistEpisodes.isNullOrEmpty() && !state.settings.offlineMode) {
                     Spacer(Modifier.height(14.dp))
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
@@ -1319,10 +1362,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
-                // =========================================================================
-                // MUSIC NOW PLAYING SCROLLABLE EXPERIENCE (WCAG Lyrics, Samples Feed, Artist, Live Events, Credits)
-                // =========================================================================
-
                 // 1. Synced Lyrics Card with WCAG Contrast Engine
                 if (!state.isVideoMode) {
                     Spacer(Modifier.height(18.dp))
@@ -1436,7 +1475,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(16.dp))
 
-                // 2. "מידע נוסף על [אמן]" -> Tapping ANY card launches the Vertical Song Samples Discovery Screen!
+                // 2. Explore Artist & Vertical Song Samples Feed
                 if (!state.settings.offlineMode && !isLocalTrack) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1476,7 +1515,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(14.dp))
                 }
 
-                // 3. "מידע על האמן או האמנית" Card with Real Artist Photo
+                // 3. About the Artist Card
                 Card(
                     modifier = Modifier.fillMaxWidth().spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) },
                     shape = RoundedCornerShape(16.dp),
@@ -1542,7 +1581,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                // 4. Spotify-Style "אירועים חיים" (Live Events) Visual Card
+                // 4. Live Events Visual Card
                 if (!state.settings.offlineMode) {
                     Spacer(Modifier.height(14.dp))
                     Card(
@@ -1597,7 +1636,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 5. "קרדיטים" Card
+                // 5. Credits Card
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1644,7 +1683,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                // 6. "עוד מידע על [אמן]" (Related Interviews & Podcast Episodes)
+                // 6. More About Artist (Related Interviews & Podcast Episodes)
                 if (!extras?.artistEpisodes.isNullOrEmpty() && !state.settings.offlineMode) {
                     Spacer(Modifier.height(14.dp))
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
@@ -1822,7 +1861,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
-    // Smooth Drag-Handle Reorderable Queue Sheet (stable keys + locked scroll while dragging)
+    // Smooth Drag-Handle Reorderable Queue Sheet
     if (showQueueSheet) {
         val density = LocalDensity.current
         val rowHeightPx = remember(density) { with(density) { 60.dp.toPx() } }
@@ -1936,7 +1975,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
-    // Full-Screen Synced Lyrics / Podcast Transcript Sheet with WCAG Contrast Engine!
+    // Full-Screen Synced Lyrics / Podcast Transcript Sheet with WCAG Contrast Engine
     if (showFullLyrics && !state.isVideoMode) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
         val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
