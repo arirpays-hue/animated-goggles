@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -32,6 +35,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +44,24 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.MultiFormatWriter
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatChatClock(ms: Long): String {
+    if (ms <= 0L) return ""
+    return runCatching { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms)) }.getOrDefault("")
+}
+
+private fun formatSecStamp(sec: Int): String {
+    val s = sec.coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+private fun extractActionableLinkInMessage(text: String): String? {
+    val m = Regex("(sonify://[^\\s]+|sonify:[a-zA-Z0-9_:\\-+=/?.&]+|https?://(?:sonify\\.link|youtu\\.be|music\\.youtube\\.com|www\\.youtube\\.com|open\\.spotify\\.com)[^\\s]+)", RegexOption.IGNORE_CASE).find(text)
+    return m?.value?.trim()
+}
 
 // =====================================================================
 // 1. WRAPPED & LISTENING STATS SHEET
@@ -197,12 +219,37 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     var newFriendName by remember { mutableStateOf("") }
     var joinRoomCode by remember { mutableStateOf("") }
     var showSharePlaylistPicker by remember { mutableStateOf(false) }
+    var showRenameRoomDialog by remember { mutableStateOf(false) }
+    var renameRoomInput by remember(state.activeChatFriend) { mutableStateOf(state.activeChatFriend) }
+    var showRemoveFriendConfirm by remember { mutableStateOf(false) }
 
     val activeFriendName = state.activeChatFriend
     val activeFriendObj = state.friends.firstOrNull { it.name == activeFriendName }
     val activeRoomCode = activeFriendObj?.roomCode.orEmpty()
     val threadMessages = remember(state.messages, activeFriendName) {
         state.messages.filter { it.friendThread == activeFriendName }
+    }
+    val chatListState = rememberLazyListState()
+
+    LaunchedEffect(threadMessages.size, activeFriendName) {
+        if (threadMessages.isNotEmpty()) {
+            runCatching { chatListState.animateScrollToItem(threadMessages.lastIndex) }
+        }
+    }
+
+    val qrJoinLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents?.trim().orEmpty()
+        if (contents.isNotBlank()) {
+            showAddRoomPanel = false
+            vm.handleIncomingDeepLink(contents)
+        }
+    }
+
+    fun submitTextMessage() {
+        val clean = msgInput.trim()
+        if (clean.isBlank()) return
+        vm.sendMessage(text = clean, friendThread = activeFriendName)
+        msgInput = ""
     }
 
     ModalBottomSheet(onDismissRequest = { vm.setShowMessagesSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
@@ -212,10 +259,16 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(str.t("צ'אט וחברים (ללא ענן)", "Live Chat & Friends (No Cloud)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        if (activeRoomCode.isNotBlank()) {
-                            if (state.activeChatLiveConnected) str.t("מחובר חי לחדר $activeRoomCode", "Live Connected • Room $activeRoomCode")
-                            else str.t("מתחבר לחדר $activeRoomCode...", "Connecting to room $activeRoomCode...")
-                        } else str.t("פתקים מקומיים • לחץ + ליצירת חדר חי עם חבר", "Local notes • Tap + to open a live room"),
+                        when {
+                            activeRoomCode.isNotBlank() && state.settings.offlineMode ->
+                                str.t("מצב אופליין • חדר $activeRoomCode", "Offline Mode • Room $activeRoomCode")
+                            activeRoomCode.isNotBlank() && state.activeChatLiveConnected ->
+                                str.t("מחובר חי לחדר $activeRoomCode", "Live Connected • Room $activeRoomCode")
+                            activeRoomCode.isNotBlank() ->
+                                str.t("מתחבר לחדר $activeRoomCode...", "Connecting to room $activeRoomCode...")
+                            else ->
+                                str.t("פתקים מקומיים • לחץ + ליצירת חדר חי עם חבר", "Local notes • Tap + to open a live room")
+                        },
                         color = if (state.activeChatLiveConnected) SpotifyGreen else SpotifySubtle,
                         fontSize = 11.5.sp
                     )
@@ -225,7 +278,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         Icon(if (showAddRoomPanel) Icons.Rounded.Close else Icons.Rounded.PersonAdd, "New Room", tint = SpotifyGreen)
                     }
                     if (activeFriendName != "כללי") {
-                        IconButton(onClick = { vm.removeFriend(activeFriendName) }) {
+                        IconButton(onClick = { renameRoomInput = activeFriendName; showRenameRoomDialog = true }) {
+                            Icon(Icons.Rounded.Edit, "Rename", tint = SpotifySubtle, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { showRemoveFriendConfirm = true }) {
                             Icon(Icons.Rounded.DeleteOutline, "Remove", tint = Color(0xFFFF8A80))
                         }
                     }
@@ -286,11 +342,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             ) { Text(str.t("פתח", "Open"), fontWeight = FontWeight.Bold) }
                         }
                         HorizontalDivider(color = SpotifyDarkSurface)
-                        Text(str.t("או הצטרף לחדר קיים עם קוד / קישור:", "Or join an existing room by code:"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Text(str.t("או הצטרף לחדר קיים עם קוד / קישור / QR:", "Or join an existing room by code / link / QR:"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
                                 value = joinRoomCode, onValueChange = { joinRoomCode = it },
-                                placeholder = { Text(str.t("קוד חדר (6 תווים)...", "6-char room code...")) },
+                                placeholder = { Text(str.t("קוד חדר (6 תווים) או קישור...", "Room code or link...")) },
                                 singleLine = true, modifier = Modifier.weight(1f)
                             )
                             Button(
@@ -307,11 +363,39 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyDarkSurface)
                             ) { Text(str.t("הצטרף", "Join"), color = SpotifyWhite, fontWeight = FontWeight.Bold) }
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { clipboard.getText()?.text?.trim()?.let { joinRoomCode = it } },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.ContentPaste, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(str.t("הדבק", "Paste"), color = SpotifyWhite, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val opts = ScanOptions().apply {
+                                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                        setPrompt(str.t("סרוק קוד QR של חדר צ'אט ב-Sonify", "Scan Sonify Chat Room QR"))
+                                        setBeepEnabled(false)
+                                        setOrientationLocked(false)
+                                    }
+                                    qrJoinLauncher.launch(opts)
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1.2f)
+                            ) {
+                                Icon(Icons.Rounded.QrCodeScanner, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(str.t("סרוק QR", "Scan QR"), color = SpotifyWhite, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
 
-            // Active Room Invite Bar (Share real clickable link + QR + Invite to Jam!)
+            // Active Room Invite Bar (Direct sonify:// app link + Copy feedback + Share + QR)
             if (activeRoomCode.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 val inviteLink = SonifyShareLinks.chatRoomUrl(activeRoomCode, vm.effectiveJamName())
@@ -323,9 +407,13 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 ) {
                     Text("${str.t("קוד חדר", "Room")}: $activeRoomCode", color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = { clipboard.setText(AnnotatedString(inviteLink)) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.ContentCopy, "Copy", tint = SpotifyWhite, modifier = Modifier.size(16.dp))
-                        }
+                        IconButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(inviteLink))
+                                vm.notifyStatus(str.t("קישור החדר הועתק ללוח!", "Room link copied!"))
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) { Icon(Icons.Rounded.ContentCopy, "Copy", tint = SpotifyWhite, modifier = Modifier.size(16.dp)) }
                         IconButton(
                             onClick = {
                                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
@@ -348,15 +436,22 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             if (threadMessages.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().height(170.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        if (activeRoomCode.isNotBlank()) str.t("החדר פעיל! שלח הודעה, שיר מתנגן או פלייליסט — יופיע אצל החבר בזמן אמת.", "Room is live! Send a message, track, or playlist to sync instantly.")
+                        if (activeRoomCode.isNotBlank()) str.t("החדר פעיל! שלח הודעה, שיר מתנגן, פלייליסט או Blend — יופיע אצל החבר בזמן אמת.", "Room is live! Send a message, track, playlist, or Blend to sync instantly.")
                         else str.t("אין הודעות בשיחה זו עדיין.", "No messages in this thread yet."),
                         color = SpotifySubtle, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp)
                     )
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    state = chatListState,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     items(threadMessages, key = { it.id }) { m ->
                         val isMe = m.sender == vm.effectiveJamName() || m.sender == "אתה" || m.sender == "You"
+                        val embeddedLink = remember(m.text) { extractActionableLinkInMessage(m.text) }
+                        val clockStr = remember(m.timestampMs) { formatChatClock(m.timestampMs) }
+
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
@@ -364,16 +459,66 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = if (isMe) Color(0xFF1A3A2E) else SpotifyCard),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.widthIn(max = 290.dp)
+                                modifier = Modifier.widthIn(max = 296.dp)
                             ) {
                                 Column(modifier = Modifier.padding(11.dp)) {
-                                    if (!isMe) {
-                                        Text(m.sender, color = SpotifyGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        Spacer(Modifier.height(2.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isMe) str.t("אתה", "You") else m.sender,
+                                            color = if (isMe) SpotifyGreen.copy(alpha = 0.85f) else SpotifyGreen,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (clockStr.isNotBlank()) {
+                                                Text(clockStr, color = SpotifyMuted, fontSize = 10.sp)
+                                            }
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Delete",
+                                                tint = SpotifyMuted.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(14.dp).clickable { vm.deleteChatMessage(m.id) }
+                                            )
+                                        }
                                     }
+
                                     if (m.text.isNotBlank()) {
+                                        Spacer(Modifier.height(3.dp))
                                         Text(m.text, color = SpotifyWhite, fontSize = 14.sp)
                                     }
+
+                                    // Interactive button for any pasted sonify:// / YouTube / Spotify / Blend link
+                                    if (embeddedLink != null && m.sharedTrack == null && m.sharedPlaylistCode.isNullOrBlank() && m.sharedJamCode.isNullOrBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                vm.setShowMessagesSheet(false)
+                                                vm.handleIncomingDeepLink(embeddedLink)
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            border = BorderStroke(1.dp, SpotifyGreen),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.fillMaxWidth().height(34.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.OpenInNew, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = when {
+                                                    embeddedLink.contains("blend", true) -> str.t("צור Blend באפליקציה", "Build Blend in App")
+                                                    embeddedLink.contains("jam", true) -> str.t("הצטרף ל-Jam באפליקציה", "Join Jam in App")
+                                                    else -> str.t("פתח ב-Sonify", "Open in Sonify")
+                                                },
+                                                color = SpotifyWhite,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
                                     m.sharedTrack?.let { trk ->
                                         Spacer(Modifier.height(6.dp))
                                         Row(
@@ -389,11 +534,13 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                             Spacer(Modifier.width(8.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(trk.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(trk.artist, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1)
+                                                val stamp = m.trackTimestampSec?.takeIf { it > 3 }?.let { " • ⏱ ${formatSecStamp(it)}" }.orEmpty()
+                                                Text("${trk.artist}$stamp", color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
                                         }
                                     }
+
                                     if (!m.sharedPlaylistCode.isNullOrBlank()) {
                                         Spacer(Modifier.height(6.dp))
                                         OutlinedButton(
@@ -403,9 +550,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                         ) {
                                             Icon(Icons.Rounded.QueueMusic, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text(m.sharedPlaylistName ?: str.t("פתח פלייליסט משותף", "Open Shared Playlist"), color = SpotifyWhite, fontSize = 12.sp)
+                                            Text(m.sharedPlaylistName ?: str.t("פתח פלייליסט משותף", "Open Shared Playlist"), color = SpotifyWhite, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
+
                                     if (!m.sharedJamCode.isNullOrBlank()) {
                                         Spacer(Modifier.height(6.dp))
                                         Button(
@@ -424,7 +572,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Quick Share Chips inside Chat (Current Song / Playlist / Jam Invite)
+            // Quick Share Chips inside Chat (Current Song / Playlist / Blend / Jam Invite / Clear)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.currentTrack?.let { cur ->
                     item {
@@ -450,6 +598,19 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             label = { Text(str.t("שלח פלייליסט", "Send Playlist"), fontSize = 11.5.sp) }
                         )
                     }
+                }
+                item {
+                    AssistChip(
+                        onClick = {
+                            val blendLink = SonifyShareLinks.blendUrl(vm.buildMyBlendTasteCode())
+                            vm.sendMessage(
+                                text = "${str.t("בוא ניצור Blend מוזיקלי משותף!", "Let's build a Blend together!")}\n$blendLink",
+                                friendThread = activeFriendName
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Diversity2, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
+                        label = { Text(str.t("שלח Blend", "Send Blend"), fontSize = 11.5.sp) }
+                    )
                 }
                 item {
                     AssistChip(
@@ -492,27 +653,54 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(8.dp))
 
-            // Input Row
+            // Input Row with Keyboard Send Action
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = msgInput,
                     onValueChange = { msgInput = it },
-                    placeholder = { Text(str.t("כתוב הודעה...", "Write a message...")) },
+                    placeholder = { Text(str.t("כתוב הודעה או הדבק קישור...", "Write a message or paste a link...")) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitTextMessage() }),
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
-                    onClick = {
-                        if (msgInput.isNotBlank()) {
-                            vm.sendMessage(text = msgInput, friendThread = activeFriendName)
-                            msgInput = ""
-                        }
-                    },
+                    onClick = { submitTextMessage() },
                     modifier = Modifier.size(46.dp).clip(CircleShape).background(SpotifyGreen)
                 ) { Icon(Icons.Rounded.Send, "Send", tint = Color.Black) }
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showRenameRoomDialog && activeFriendName != "כללי") {
+        AlertDialog(
+            onDismissRequest = { showRenameRoomDialog = false },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("שינוי שם חדר הצ'אט", "Rename Chat Room"), color = SpotifyWhite) },
+            text = { OutlinedTextField(value = renameRoomInput, onValueChange = { renameRoomInput = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = { vm.renameFriend(activeFriendName, renameRoomInput); showRenameRoomDialog = false }) {
+                    Text(str.save, color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = { TextButton(onClick = { showRenameRoomDialog = false }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    if (showRemoveFriendConfirm && activeFriendName != "כללי") {
+        AlertDialog(
+            onDismissRequest = { showRemoveFriendConfirm = false },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("הסרת חדר צ'אט", "Remove Chat Room?"), color = SpotifyWhite) },
+            text = { Text(str.t("להסיר את \"$activeFriendName\" מרשימת החברים?", "Remove \"$activeFriendName\" from your chat rooms?"), color = SpotifySubtle) },
+            confirmButton = {
+                TextButton(onClick = { vm.removeFriend(activeFriendName); showRemoveFriendConfirm = false }) {
+                    Text(str.t("הסר", "Remove"), color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = { TextButton(onClick = { showRemoveFriendConfirm = false }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
     }
 }
 
@@ -531,8 +719,8 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
             Spacer(Modifier.height(6.dp))
             Text(
                 str.t(
-                    "תומך בקישורי פלייליסט YouTube / YouTube Music, קישורי Spotify (פלייליסט/אלבום/שיר), קישורי Sonify או רשימת שמות שירים (שיר בכל שורה, עד 60).",
-                    "Supports YouTube / YT Music playlists, Spotify links (playlist/album/track), Sonify share links, or plain-text song lists (up to 60 lines)."
+                    "תומך בקישורי פלייליסט YouTube / YouTube Music, קישורי Spotify (פלייליסט/אלבום/שיר), קישורי sonify:// או רשימת שמות שירים (שיר בכל שורה, עד 60).",
+                    "Supports YouTube / YT Music playlists, Spotify links (playlist/album/track), sonify:// links, or plain-text song lists (up to 60 lines)."
                 ),
                 color = SpotifySubtle, fontSize = 12.5.sp
             )
@@ -584,7 +772,7 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
 fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
     val str = state.strings
     ModalBottomSheet(onDismissRequest = { vm.setShowRecoverSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
-        Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Text(str.t("שחזור פלייליסטים שנמחקו", "Recover Deleted Playlists"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(10.dp))
             if (state.deletedPlaylists.isEmpty()) {
@@ -595,7 +783,14 @@ fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        EnhancedPlaylistCoverArt(rec.playlist, state.settings.aiUniqueCovers, Modifier.size(48.dp))
+                        EnhancedPlaylistCoverArt(
+                            playlist = rec.playlist,
+                            useAiCovers = state.settings.aiUniqueCovers,
+                            modifier = Modifier.size(48.dp),
+                            isCompactTile = !rec.playlist.hasRenderedCoverFile,
+                            coverRefreshKey = state.coverRefreshKey,
+                            settings = state.settings
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(rec.playlist.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -615,7 +810,7 @@ fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
 }
 
 // =====================================================================
-// 6. REAL QR CODE GENERATOR & SCANNER SHEET
+// 6. REAL QR CODE GENERATOR & SCANNER SHEET (Direct sonify:// Deep Links!)
 // =====================================================================
 @Composable
 fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppStrings, onDismiss: () -> Unit) {
@@ -661,7 +856,14 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                 Text(codeData, color = SpotifySubtle, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(codeData)) }, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(codeData))
+                            vm.notifyStatus(str.t("הקישור הועתק ללוח!", "Link copied!"))
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(Icons.Rounded.ContentCopy, null, tint = SpotifyWhite, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(str.t("העתק קישור", "Copy Link"), color = SpotifyWhite, fontSize = 12.sp)
@@ -708,12 +910,22 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                 OutlinedTextField(
                     value = manualInput,
                     onValueChange = { manualInput = it },
-                    placeholder = { Text(str.t("או הדבק קישור Sonify / YouTube / Spotify...", "Or paste Sonify / YouTube / Spotify link...")) },
+                    placeholder = { Text(str.t("או הדבק קישור sonify:// / YouTube / Spotify...", "Or paste sonify:// / YouTube / Spotify link...")) },
+                    trailingIcon = {
+                        IconButton(onClick = { clipboard.getText()?.text?.trim()?.let { manualInput = it } }) {
+                            Icon(Icons.Rounded.ContentPaste, "Paste", tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    onClick = { if (manualInput.isNotBlank()) vm.handleIncomingDeepLink(manualInput) },
+                    onClick = {
+                        if (manualInput.isNotBlank()) {
+                            vm.handleIncomingDeepLink(manualInput)
+                            manualInput = ""
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
                 ) { Text(str.t("פתח", "Open"), fontWeight = FontWeight.Bold) }
             }
@@ -723,7 +935,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
 }
 
 // =====================================================================
-// 7. UPGRADED COVER ART STUDIO (Artist-Only Portrait, Collage, Minimal, Auto!)
+// 7. CLASSIC COVER ART STUDIO (Kept for backwards compatibility)
 // =====================================================================
 @Composable
 fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) {
