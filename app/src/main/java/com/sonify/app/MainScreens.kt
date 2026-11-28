@@ -4,6 +4,7 @@ package com.sonify.app
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -135,12 +136,12 @@ fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = 
 }
 
 /**
- * Unified Spotify-grade Playlist Cover Art supporting:
- * - Saved Spotify Cutout / Graphic / AI API PNG covers
- * - Compact 56dp Home Quick Tiles with crisp icons/photos and zero truncated text
- * - COLLAGE: 2x2 mosaic of up to 4 unique track artworks
- * - MINIMAL: Clean custom gradient card with sticker & typography
- * - AUTO / ARTIST_ONLY / CUTOUT_MIX: Automatic SpotifyCutout / Graphic / AI API rendering via SmartPlaylistArtwork
+ * Unified Playlist Cover Art supporting all Settings cover modes:
+ * - CLASSIC (old style via AiPlaylistCoverArt)
+ * - SPOTIFY_CLEAN (crisp full photo + Spotify accent bar)
+ * - ARTIST_CUTOUT (artist cutout + graphic studio background)
+ * - ORIGINAL_ART (raw artwork only)
+ * Plus user-saved Studio/AI covers, COLLAGE, MINIMAL, and clean 56dp Compact Tiles.
  */
 @Composable
 fun EnhancedPlaylistCoverArt(
@@ -388,7 +389,7 @@ private fun formatTrackDuration(ms: Long): String {
 }
 
 // =====================================================================
-// 1. INFINITE AI HOME SCREEN (Full Offline Support + Spotify Cutout Covers + Recent Artists)
+// 1. INFINITE AI HOME SCREEN (Full Offline Support + Classic/Spotify Covers + Recent Artists)
 // =====================================================================
 @Composable
 fun HomeScreen(state: UiState, vm: AppViewModel) {
@@ -1239,7 +1240,7 @@ private fun SearchArtistRow(artist: SearchArtistResult, str: AppStrings, onClick
 }
 
 // =====================================================================
-// 3. SPOTIFY-STYLE FULL ARTIST PAGE
+// 3. SPOTIFY-STYLE FULL ARTIST PAGE (With Click-to-Expand About Bio!)
 // =====================================================================
 @Composable
 fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) {
@@ -1252,6 +1253,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     val tracks = profile?.topTracks?.takeIf { it.isNotEmpty() } ?: artist.tracks
     val isFollowed = state.followedArtists.contains(displayName) || state.followedArtists.contains(artist.artistName)
     var showAllPopular by remember(displayName) { mutableStateOf(false) }
+    var expandArtistBio by remember(displayName) { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(SpotifyBlack),
@@ -1480,11 +1482,33 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 Text(str.t("אודות", "About"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(10.dp))
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .animateContentSize()
+                        .clickable { expandArtistBio = !expandArtistBio },
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
                 ) {
-                    Text(profile!!.bio, color = SpotifySubtle, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(16.dp))
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = profile!!.bio,
+                            color = SpotifySubtle,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            maxLines = if (expandArtistBio) Int.MAX_VALUE else 5,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (profile.bio.length > 140) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (expandArtistBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
+                                color = SpotifyGreen,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1512,6 +1536,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showClearLikedConfirm by remember { mutableStateOf(false) }
     var showFolderPickerInSheet by remember { mutableStateOf(false) }
     var editOrderMode by remember(playlist.id) { mutableStateOf(false) }
+    var expandPlDesc by remember(playlist.id) { mutableStateOf(false) }
 
     val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
     var draggedTrackId by remember(playlist.id) { mutableStateOf<String?>(null) }
@@ -1612,7 +1637,31 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(4.dp))
                 Text("${playlist.creator} • ${playlist.countLabel(str)}", color = SpotifySubtle, fontSize = 13.sp)
                 if (playlist.description.isNotBlank()) {
-                    Text(playlist.description, color = SpotifyMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                    Column(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .animateContentSize()
+                            .clickable { expandPlDesc = !expandPlDesc },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = playlist.description,
+                            color = SpotifyMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = if (expandPlDesc) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (playlist.description.length > 85) {
+                            Text(
+                                text = if (expandPlDesc) str.t("הצג פחות", "Show less") else str.t("קרא עוד", "Read more"),
+                                color = SpotifyGreen,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
                 }
                 if (editOrderMode) {
                     Spacer(Modifier.height(6.dp))
@@ -1912,7 +1961,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.DownloadForOffline, str.t("הורד את כל השירים שאהבת לאופליין", "Download All Liked Offline")) { showLikedOptions = false; vm.downloadEntirePlaylist(playlist) }
                 }
                 if (playlist.tracks.isNotEmpty()) {
-                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף אוסף כקישור אמיתי", "Share Collection Link")) {
+                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף אוסף כקישור לאפליקציה", "Share Collection Link")) {
                         val link = SonifyShareLinks.playlistUrl(playlist)
                         clipboard.setText(AnnotatedString(link))
                         showLikedOptions = false
@@ -1970,11 +2019,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 } else {
                     OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
                     OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; editOrderMode = !editOrderMode }
-                    OptionSheetRow(Icons.Rounded.Palette, str.t("סטודיו עטיפות (חיתוך אמן / AI API)", "Cover Art Studio (Artist Cutout / AI API)"), tint = SpotifyGreen) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
+                    OptionSheetRow(Icons.Rounded.Palette, str.t("סטודיו עטיפות (ספוטיפיי / חיתוך / AI)", "Cover Art Studio (Spotify / Cutout / AI)"), tint = SpotifyGreen) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
                     if (state.folders.isNotEmpty()) {
                         OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
                     }
-                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור אמיתי לחבר", "Share Clickable Link"), tint = SpotifyGreen) {
+                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה", "Share Direct App Link"), tint = SpotifyGreen) {
                         val link = SonifyShareLinks.playlistUrl(playlist)
                         clipboard.setText(AnnotatedString(link))
                         showPlOptions = false
@@ -2535,7 +2584,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(6.dp))
                     val coverModes = listOf(
                         "AUTO" to str.t("אוטומטי", "Auto"),
-                        "ARTIST_ONLY" to str.t("חיתוך אמן", "Artist Cutout"),
+                        "ARTIST_ONLY" to str.t("אמן", "Artist"),
                         "COLLAGE" to str.t("קולאז'", "Collage"),
                         "MINIMAL" to str.t("מינימליסטי", "Minimal")
                     )
@@ -2565,7 +2614,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(str.t("פלייליסט שיתופי", "Collaborative Playlist"), color = SpotifyWhite, fontSize = 14.sp)
-                            Text(str.t("ניתן לשתף בקישור אמיתי או QR", "Shareable via real link or QR"), color = SpotifySubtle, fontSize = 11.sp)
+                            Text(str.t("ניתן לשתף בקישור ישיר או QR", "Shareable via direct link or QR"), color = SpotifySubtle, fontSize = 11.sp)
                         }
                         Switch(checked = plCollab, onCheckedChange = { plCollab = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
                     }
@@ -2693,7 +2742,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                 5 -> {
                     Text(str.t("Jam חי — האזנה משותפת ללא חשבון", "Live Jam — Shared Listening (No Cloud Account)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyGreen)
                     Spacer(Modifier.height(6.dp))
-                    Text(str.t("פתח חדר משותף ושלח קישור אמיתי או QR לחברים — השיר, ההשהיה והזמן יסתנכרנו בזמן אמת.", "Start a room and share a clickable link or QR — track, play/pause & timeline sync in real time."), color = SpotifySubtle, fontSize = 12.sp)
+                    Text(str.t("פתח חדר משותף ושלח קישור ישיר או QR לחברים — השיר, ההשהיה והזמן יסתנכרנו בזמן אמת.", "Start a room and share a direct link or QR — track, play/pause & timeline sync in real time."), color = SpotifySubtle, fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
                     Button(onClick = { vm.startJamSession() }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
                         Text(str.startJam, fontWeight = FontWeight.ExtraBold)
@@ -2791,7 +2840,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         if (!state.settings.offlineMode) {
                             OptionSheetRow(Icons.Rounded.Download, str.t("הורד אודיו להאזנה אופליין", "Download Audio Offline")) { vm.downloadOffline(track); vm.openTrackOptions(null) }
                         }
-                        OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור אמיתי לשיר", "Share Clickable Track Link")) {
+                        OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה", "Share Direct App Link")) {
                             val link = SonifyShareLinks.trackUrl(track, 0L)
                             vm.openTrackOptions(null)
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
