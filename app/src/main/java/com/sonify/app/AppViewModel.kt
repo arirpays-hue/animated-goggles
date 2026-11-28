@@ -445,11 +445,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         WidgetActionBridge.onNext = { skipNext() }
         WidgetActionBridge.onLike = { _uiState.value.currentTrack?.let { toggleLike(it) } }
 
-        // Wire Top Media Pill (HyperIsland / Now Bar), Lockscreen & Bluetooth controls
+        // Wire Top Media Pill (HyperIsland / Now Bar), Lockscreen & Bluetooth controls with EXPLICIT play/pause
+        audioEngine.onMediaPlay = { setPlayingExplicit(true) }
+        audioEngine.onMediaPause = { setPlayingExplicit(false) }
         audioEngine.onMediaPlayPause = { togglePlayPause() }
         audioEngine.onMediaNext = { skipNext() }
         audioEngine.onMediaPrevious = { skipPrevious() }
         audioEngine.onMediaSeekTo = { pos -> seekTo(pos) }
+        audioEngine.onPlayingStateChanged = { playing ->
+            val st = _uiState.value
+            val trk = st.currentTrack
+            _uiState.update { it.copy(isPlaying = playing) }
+            if (trk != null && st.samplesFeed == null) {
+                syncTopMediaPill(trk, playing, force = true)
+                val isLiked = st.likedTracks.any { it.id == trk.id }
+                val dur = st.durationMs.coerceAtLeast(trk.durationMs)
+                val permille = if (dur > 0) ((st.positionMs * 1000L) / dur).toInt() else 0
+                lastWidgetTrackId = trk.id
+                lastWidgetPlaying = playing
+                lastWidgetPushMs = System.currentTimeMillis()
+                pushWidgetAsync(trk.title, trk.artist, trk.artworkUrl, playing, isLiked, permille)
+            }
+        }
 
         MediaPillBridge.onPlayPause = { viewModelScope.launch { togglePlayPause() } }
         MediaPillBridge.onNext = { viewModelScope.launch { skipNext() } }
@@ -489,10 +506,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (prevState.settings.enableTopMediaPill &&
                     (track.id != lastPillTrackId || playing != lastPillPlaying || isLiked != lastPillLiked)
                 ) {
-                    lastPillTrackId = track.id
-                    lastPillPlaying = playing
-                    lastPillLiked = isLiked
-                    MediaPillBridge.sync(getApplication(), track, playing, isLiked)
+                    syncTopMediaPill(track, playing, force = false)
                 }
             }
 
@@ -525,10 +539,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
-    private fun syncTopMediaPill(track: Track, playing: Boolean, bitmap: Bitmap? = null) {
+    private fun syncTopMediaPill(track: Track, playing: Boolean, bitmap: Bitmap? = null, force: Boolean = false) {
         val st = _uiState.value
         if (!st.settings.enableTopMediaPill || st.samplesFeed != null) return
         val liked = st.likedTracks.any { it.id == track.id }
+        if (!force && bitmap == null && track.id == lastPillTrackId && playing == lastPillPlaying && liked == lastPillLiked) return
         lastPillTrackId = track.id
         lastPillPlaying = playing
         lastPillLiked = liked
@@ -574,6 +589,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadSavedState() {
         val schemaVer = prefs.getInt("schema_version", 1)
         val lang = runCatching { AppLanguage.valueOf(prefs.getString("lang", AppLanguage.HEBREW.name)!!) }.getOrDefault(AppLanguage.HEBREW)
+        val coverStyle = runCatching { PlaylistCoverStyleMode.valueOf(prefs.getString("playlist_cover_style", PlaylistCoverStyleMode.SPOTIFY_CLEAN.name)!!) }.getOrDefault(PlaylistCoverStyleMode.SPOTIFY_CLEAN)
         val source = runCatching { StreamSource.valueOf(prefs.getString("stream_source", StreamSource.YOUTUBE.name)!!) }.getOrDefault(StreamSource.YOUTUBE)
         val ytMode = runCatching { YouTubeEngineMode.valueOf(prefs.getString("yt_engine_mode", YouTubeEngineMode.AUTO.name)!!) }.getOrDefault(YouTubeEngineMode.AUTO)
         val wifiQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("wifi_q", AudioQuality.VERY_HIGH.name)!!) }.getOrDefault(AudioQuality.VERY_HIGH))
@@ -596,6 +612,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             showCreateNavButton = prefs.getBoolean("show_create_nav", true),
             showUnplayableSongs = prefs.getBoolean("show_unplayable", true),
             enableTopMediaPill = prefs.getBoolean("enable_top_media_pill", true),
+            playlistCoverStyle = coverStyle,
             streamSource = source,
             ytEngineMode = ytMode,
             wifiQuality = wifiQ,
@@ -751,7 +768,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val d5 = async { runCatching { repo.searchTracks(q5, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
             val dDay = async { runCatching { repo.searchTracks(dayQuery, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
 
-            // Fetch real artist portraits in parallel for Spotify Artist-Cutout covers
             val p1Job = async { if (!isPod && !isBook && seed1 != null) runCatching { repo.fetchArtistPhotoUrl(seed1) }.getOrDefault("") else "" }
             val p2Job = async { if (!isPod && !isBook && seed2 != null) runCatching { repo.fetchArtistPhotoUrl(seed2) }.getOrDefault("") else "" }
             val p3Job = async { if (!isPod && !isBook && seed3 != null) runCatching { repo.fetchArtistPhotoUrl(seed3) }.getOrDefault("") else "" }
@@ -1084,6 +1100,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Navigation & UI State ----------
+    fun notifyStatus(message: String) {
+        if (message.isNotBlank()) _uiState.update { it.copy(statusMessage = message) }
+    }
+
     fun selectTab(tab: MainTab) = _uiState.update { it.copy(selectedTab = tab, showSettings = false, settingsSection = SettingsSection.ROOT, openedPlaylist = null, openedArtist = null, openedArtistProfile = null) }
     fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show, settingsSection = SettingsSection.ROOT) }
     fun setSettingsSection(section: SettingsSection) = _uiState.update { it.copy(settingsSection = section) }
@@ -1378,7 +1398,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val providerOrKeyChanged = newSettings.aiProvider != prev.aiProvider || newSettings.geminiApiKey != prev.geminiApiKey
-        val coverPrefsChanged = newSettings.aiUniqueCovers != prev.aiUniqueCovers || newSettings.aiGenerateCoversApi != prev.aiGenerateCoversApi
+        val coverPrefsChanged = newSettings.aiUniqueCovers != prev.aiUniqueCovers ||
+            newSettings.aiGenerateCoversApi != prev.aiGenerateCoversApi ||
+            newSettings.playlistCoverStyle != prev.playlistCoverStyle
+
         _uiState.update {
             it.copy(
                 settings = newSettings,
@@ -1393,7 +1416,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!newSettings.enableTopMediaPill) {
             MediaPillBridge.stop(getApplication())
         } else if (newSettings.enableTopMediaPill && !prev.enableTopMediaPill) {
-            _uiState.value.currentTrack?.let { trk -> syncTopMediaPill(trk, _uiState.value.isPlaying) }
+            _uiState.value.currentTrack?.let { trk -> syncTopMediaPill(trk, audioEngine.isCurrentlyPlaying(), force = true) }
         }
 
         prefs.edit()
@@ -1401,6 +1424,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .putBoolean("show_create_nav", newSettings.showCreateNavButton)
             .putBoolean("show_unplayable", newSettings.showUnplayableSongs)
             .putBoolean("enable_top_media_pill", newSettings.enableTopMediaPill)
+            .putString("playlist_cover_style", newSettings.playlistCoverStyle.name)
             .putString("stream_source", newSettings.streamSource.name)
             .putString("yt_engine_mode", newSettings.ytEngineMode.name)
             .putString("wifi_q", newSettings.wifiQuality.name)
@@ -1618,7 +1642,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Real Clickable Deep Links & QR Code Handler ----------
+    // ---------- Direct App Deep Links (`sonify://`), YouTube Links & QR Code Handler ----------
     fun handleIncomingDeepLink(rawUriOrText: String) {
         val extracted = SonifyShareLinks.extractFirstLinkFromSharedText(rawUriOrText)
         if (extracted.isBlank()) return
@@ -1650,7 +1674,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        if (trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true)) {
+        if (trimmed.contains("sonify:blend:", true) || trimmed.contains("sonify://blend/", true) || trimmed.contains("/blend/", true)) {
             setShowCodeFor(null)
             createBlendFromFriendCode(trimmed)
             return
@@ -1678,7 +1702,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val jamMatch = Regex("(?:sonify\\.link/jam/|sonify://jam/)([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        val jamMatch = Regex("(?:sonify\\.link/jam/|sonify://jam/|sonify:jam:)([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(trimmed)
         if (jamMatch != null) {
             val code = jamMatch.groupValues[1].uppercase()
             val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
@@ -1686,6 +1710,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val sec = uri?.getQueryParameter("t")?.toIntOrNull() ?: 0
             setShowCodeFor(null)
             joinJamByCode(code, initialVideoId = vid, initialStartSec = sec)
+            return
+        }
+
+        val ytPlaylistMatch = Regex("(?:youtube\\.com|music\\.youtube\\.com)/playlist\\?.*list=([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (ytPlaylistMatch != null) {
+            val plId = ytPlaylistMatch.groupValues[1]
+            setShowCodeFor(null)
+            openRemotePlaylist(RemotePlaylist(plId, s.t("פלייליסט משותף", "Shared Playlist"), "YouTube Music", ""))
             return
         }
 
@@ -2014,7 +2046,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!isSamplePreview) {
             val isLiked = state.likedTracks.any { it.id == track.id }
             audioEngine.updateMediaSessionMetadata(track)
-            syncTopMediaPill(track, autoPlay)
+            syncTopMediaPill(track, autoPlay, force = true)
             pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
             pushWidgetQuickTiles()
         }
@@ -2153,7 +2185,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val bmp = ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@launch
                 if (_uiState.value.samplesFeed == null && _uiState.value.currentTrack?.id == track.id) {
                     audioEngine.updateMediaSessionArtwork(track, bmp)
-                    syncTopMediaPill(track, _uiState.value.isPlaying, bmp)
+                    syncTopMediaPill(track, audioEngine.isCurrentlyPlaying(), bmp, force = true)
                     WidgetActionBridge.setArtworkBitmap(track.artworkUrl, bmp)
                     val st = _uiState.value
                     val isLiked = st.likedTracks.any { it.id == track.id }
@@ -2237,31 +2269,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun togglePlayPause() {
+    /**
+     * Explicit Play / Pause controller used by both the in-app player and Top Media Pill / Lockscreen.
+     * Guarantees the foreground MediaPillService & MediaSession stay 100% synchronized across pause/resume cycles.
+     */
+    fun setPlayingExplicit(willPlay: Boolean) {
         val state = _uiState.value
         val current = state.currentTrack
-        val willPlay = !state.isPlaying
-        if (state.isUsingWebEngine) {
-            audioEngine.setPlaying(willPlay)
-        } else {
-            audioEngine.togglePlayPause(onNeedRetry = {
+        audioEngine.setPlaying(
+            playing = willPlay,
+            onNeedRetry = {
                 if (current != null) {
                     if (current.source == StreamSource.YOUTUBE && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
-                        activateWebFallback(current)
+                        activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true)
                     } else {
                         retryAttemptForCurrent = 0
                         _uiState.update { it.copy(isResolvingStream = true) }
-                        resolveAndStartTrack(current, 0)
+                        resolveAndStartTrack(current, attempt = 0, forceVideo = state.isVideoMode, startAtMs = state.positionMs, autoPlay = true)
                     }
                 }
-            })
-        }
+            }
+        )
+        _uiState.update { it.copy(isPlaying = willPlay) }
+        audioEngine.forceRefreshMediaSessionState()
         if (current != null && state.samplesFeed == null) {
-            syncTopMediaPill(current, willPlay)
+            syncTopMediaPill(current, willPlay, force = true)
         }
         if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
             publishJamState(if (willPlay) "PLAY" else "PAUSE", playingOverride = willPlay)
         }
+    }
+
+    fun togglePlayPause() {
+        val actualPlaying = audioEngine.isCurrentlyPlaying()
+        setPlayingExplicit(!actualPlaying)
     }
 
     fun seekTo(ms: Long) {
@@ -2490,7 +2531,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (st.currentTrack?.id == track.id && st.samplesFeed == null) {
             val permille = if (st.durationMs > 0) ((st.positionMs * 1000L) / st.durationMs).toInt() else 0
             pushWidgetAsync(track.title, track.artist, track.artworkUrl, st.isPlaying, !exists, permille)
-            syncTopMediaPill(track, st.isPlaying)
+            syncTopMediaPill(track, st.isPlaying, force = true)
         }
     }
 
@@ -2595,7 +2636,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Playlists, Upgraded Artist-Cutout Cover Studio, AI Cover API & Folders ----------
+    // ---------- Playlists, Upgraded Cover Studio, AI Cover API & Folders ----------
     private fun savePlaylists(updated: List<Playlist>) {
         prefs.edit().putString("playlists", encodePlaylists(updated)).apply()
         _uiState.update { state ->
@@ -2605,7 +2646,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pushWidgetQuickTiles()
     }
 
-    fun buildSharedPlaylistCode(playlist: Playlist): String = BlendTasteCodec.encodeSharedPlaylist(playlist)
+    fun buildSharedPlaylistCode(playlist: Playlist): String = SonifyShareLinks.playlistUrl(playlist)
 
     fun openRemotePlaylist(remote: RemotePlaylist) {
         _uiState.update {
@@ -2747,9 +2788,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val s = _uiState.value.strings
         if (_uiState.value.isGeneratingCover) return
 
-        _uiState.update { it.copy(isGeneratingCover = true, statusMessage = s.t("חותך את דמות האמן ומעצב עטיפה...", "Cutting out artist & designing cover...")) }
+        _uiState.update { it.copy(isGeneratingCover = true, statusMessage = s.t("מעצב עטיפה לפלייליסט...", "Designing playlist cover...")) }
         viewModelScope.launch {
-            val needsArtist = style == SpotifyCoverStyle.CUTOUT_MIX ||
+            val needsArtist = style == SpotifyCoverStyle.SPOTIFY_CLEAN ||
+                style == SpotifyCoverStyle.CUTOUT_MIX ||
                 style == SpotifyCoverStyle.DUOTONE_POP ||
                 style == SpotifyCoverStyle.EDITORIAL_HALO
 
@@ -2873,7 +2915,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 customCoverText = "",
                 customCoverSticker = "",
                 coverMode = "AUTO",
-                coverStyleId = SpotifyCoverStyle.CUTOUT_MIX.id,
+                coverStyleId = SpotifyCoverStyle.SPOTIFY_CLEAN.id,
                 renderedCoverPath = ""
             ) else it
         })
@@ -2984,7 +3026,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val s = _uiState.value.strings
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור (YouTube / Spotify / Sonify) או רשימת שירים", "Paste a link or track list")) }; return }
-        if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true)) {
+        if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true) || trimmed.contains("sonify://", true)) {
             _uiState.update { it.copy(showImportSheet = false) }
             openSonifyCodeOrLink(trimmed)
             return
@@ -3007,7 +3049,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- AI Playlist Studio (With Auto Count & Auto AI/Cutout Cover) & Strict-Style AI DJ ----------
+    // ---------- AI Playlist Studio & Strict-Style AI DJ ----------
     fun createAiPlaylist(config: AiPlaylistConfig) {
         val s = _uiState.value.strings
         if (config.prompt.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("תאר איזה פלייליסט תרצה", "Describe your playlist")) }; return }
@@ -3039,7 +3081,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val curSettings = _uiState.value.settings
             if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
                 generateAiCoverForPlaylist(pl.id, customPromptHint = config.prompt, silent = true)
-            } else if (curSettings.aiUniqueCovers) {
+            } else if (curSettings.playlistCoverStyle == PlaylistCoverStyleMode.ARTIST_CUTOUT) {
                 val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
                 val accent = palettePool[abs(title.hashCode()) % palettePool.size]
                 renderSpotifyPlaylistCover(
@@ -3107,7 +3149,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     .filter { it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
                     .shuffled()
             } else if (!isMyTasteMode) {
-                // Strict Style Mode: NEVER injects unrelated likedTracks like DARKSIDE into Chill/Rock/Workout DJ sets!
                 val (_, built) = repo.buildAiPlaylist(
                     config = AiPlaylistConfig(prompt = chosenPrompt, targetCount = 25),
                     settings = updatedSettings,
@@ -3115,12 +3156,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     strictStyle = true,
                     excludeTrackIds = avoidOpenerIds
                 )
-                val base = built.ifEmpty {
+                built.ifEmpty {
                     repo.searchTracks(chosenPrompt, updatedSettings, maxResults = 25)
                 }.filterNot { it.id in st.hiddenTrackIds }.distinctBy { it.id }.shuffled()
-                base
             } else {
-                // "My Taste" Mode: picks a RANDOM seed artist from your top artists/likes so every launch is fresh!
                 val seedArtists = (
                     st.followedArtists.toList() +
                     st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(12).map { it.key } +
@@ -3286,7 +3325,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startJamSession() {
+    fun startJamSession(openDevicesSheet: Boolean = true) {
         val code = UUID.randomUUID().toString().take(6).uppercase()
         val st = _uiState.value
         val s = st.strings
@@ -3303,7 +3342,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     syncStatus = if (it.settings.jamLiveSyncEnabled) s.t("מתחבר לחדר חי...", "Connecting live room...") else s.t("מצב קישור מקומי", "Local link mode")
                 ),
                 showCreateSheet = false,
-                showDevicesSheet = true,
+                showDevicesSheet = if (openDevicesSheet) true else it.showDevicesSheet,
                 statusMessage = "Jam • $code"
             )
         }
@@ -3314,7 +3353,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val parsed = SonifyLinkCodec.parse(rawCode)
         val (code, vid, sec) = when (parsed) {
             is ParsedSonifyLink.JamLink -> Triple(parsed.code, initialVideoId ?: parsed.trackId, if (initialStartSec > 0) initialStartSec else parsed.startSec)
-            else -> Triple(rawCode.trim().uppercase().removePrefix("SONIFY:JAM:").substringBefore("?"), initialVideoId, initialStartSec)
+            else -> Triple(rawCode.trim().uppercase().removePrefix("SONIFY:JAM:").removePrefix("SONIFY://JAM/").substringBefore("?"), initialVideoId, initialStartSec)
         }
         if (code.length < 4) return
         val st = _uiState.value
@@ -3485,7 +3524,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun inviteFriendToJam(friendName: String) {
         val jam = _uiState.value.jamState
-        if (!jam.active) startJamSession()
+        if (!jam.active) startJamSession(openDevicesSheet = false)
         val activeJam = _uiState.value.jamState
         if (friendName !in activeJam.participants) {
             _uiState.update { it.copy(jamState = activeJam.copy(participants = activeJam.participants + friendName)) }
@@ -3537,6 +3576,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         connectActiveChatFriendIfRoom()
+    }
+
+    fun renameFriend(oldName: String, newName: String) {
+        val cleanNew = newName.trim()
+        if (cleanNew.isBlank() || oldName == "כללי" || oldName == cleanNew) return
+        val updatedFriends = _uiState.value.friends.map {
+            if (it.name == oldName) it.copy(name = cleanNew) else it
+        }
+        val updatedMsgs = _uiState.value.messages.map {
+            if (it.friendThread == oldName) it.copy(friendThread = cleanNew) else it
+        }
+        prefs.edit()
+            .putString("friends_v11", encodeFriends(updatedFriends))
+            .putString("messages", encodeMessages(updatedMsgs))
+            .apply()
+        _uiState.update {
+            it.copy(
+                friends = updatedFriends,
+                messages = updatedMsgs,
+                activeChatFriend = if (it.activeChatFriend == oldName) cleanNew else it.activeChatFriend,
+                statusMessage = it.strings.t("שם החדר עודכן ל-\"$cleanNew\"", "Renamed chat to \"$cleanNew\"")
+            )
+        }
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        val updated = _uiState.value.messages.filterNot { it.id == messageId }
+        prefs.edit().putString("messages", encodeMessages(updated)).apply()
+        _uiState.update { it.copy(messages = updated) }
     }
 
     private fun connectActiveChatFriendIfRoom() {
@@ -3769,7 +3837,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             customCoverSticker = o.optString("covStk"), coverMode = o.optString("covMode", "AUTO"),
             artistCoverUrl = o.optString("artCov", ""),
             renderedCoverPath = o.optString("renCov", ""),
-            coverStyleId = o.optString("covStyle", SpotifyCoverStyle.CUTOUT_MIX.id),
+            coverStyleId = o.optString("covStyle", SpotifyCoverStyle.SPOTIFY_CLEAN.id),
             tracks = trks, isBlend = o.optBoolean("blend"),
             blendMatchPercent = if (m >= 0) m else null, isPublic = o.optBoolean("pub", true),
             isCollaborative = o.optBoolean("col"), isPinned = o.optBoolean("pin"),
