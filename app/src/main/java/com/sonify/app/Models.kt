@@ -33,6 +33,41 @@ enum class AppLanguage(val label: String, val code: String) {
     ENGLISH("English", "en")
 }
 
+enum class PlaylistCoverStyleMode(
+    val labelHe: String,
+    val labelEn: String,
+    val subHe: String,
+    val subEn: String
+) {
+    CLASSIC(
+        "סגנון קלאסי (ישן)",
+        "Classic Style (Old)",
+        "העיצוב המקורי של האפליקציה עם רקע צבעוני, תמונה מרכזית ותגית",
+        "Original app card design with colored backdrop, framed artwork & badge"
+    ),
+    SPOTIFY_CLEAN(
+        "ספוטיפיי נקי (מומלץ)",
+        "Spotify Clean (Recommended)",
+        "תמונת אמן/אלבום מלאה וחדה עם פס צבעוני נקי — בלי חיתוך אגרסיבי",
+        "Crisp full artist/album photo with clean Spotify color accent — no harsh cutout"
+    ),
+    ARTIST_CUTOUT(
+        "חיתוך דמות אמן",
+        "Artist Cutout",
+        "מפריד את דמות האמן מהרקע ומדביק על רקע גרפי עם באנר",
+        "Separates the artist figure onto a graphic background with title banner"
+    ),
+    ORIGINAL_ART(
+        "תמונה מקורית נקייה",
+        "Plain Artwork Only",
+        "מציג את תמונת העטיפה המקורית בלבד בלי טקסט או תגיות מעל",
+        "Shows clean raw artwork with zero text or overlays"
+    );
+
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
+    fun sub(isEn: Boolean) = if (isEn) subEn else subHe
+}
+
 enum class LyricsLanguage(val apiName: String, val labelHe: String, val labelEn: String) {
     HEBREW("Hebrew", "עברית", "Hebrew"),
     ENGLISH("English", "אנגלית", "English"),
@@ -479,7 +514,8 @@ object BlendTasteCodec {
         val cleaned = raw.trim()
         val b64 = when {
             cleaned.contains("sonify:blend:", true) -> cleaned.substringAfter("sonify:blend:").substringBefore(" ").substringBefore("\n").trim()
-            cleaned.contains("/blend/", true) -> cleaned.substringAfter("/blend/").substringBefore("?").substringBefore(" ").trim()
+            cleaned.contains("sonify://blend/", true) -> cleaned.substringAfter("sonify://blend/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
+            cleaned.contains("/blend/", true) -> cleaned.substringAfter("/blend/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
             else -> return null
         }
         return runCatching {
@@ -509,7 +545,8 @@ object BlendTasteCodec {
         val cleaned = raw.trim()
         val b64 = when {
             cleaned.contains("sonify:plshare:", true) -> cleaned.substringAfter("sonify:plshare:").substringBefore(" ").substringBefore("\n").trim()
-            cleaned.contains("/plshare/", true) -> cleaned.substringAfter("/plshare/").substringBefore("?").substringBefore(" ").trim()
+            cleaned.contains("sonify://plshare/", true) -> cleaned.substringAfter("sonify://plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
+            cleaned.contains("/plshare/", true) -> cleaned.substringAfter("/plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
             else -> return null
         }
         return runCatching {
@@ -523,19 +560,23 @@ object BlendTasteCodec {
     }
 }
 
+/**
+ * Direct App Deep Links using the registered `sonify://` custom scheme.
+ * Android 12–16 opens `sonify://` links directly in Sonify without opening a dead browser page!
+ */
 object SonifyShareLinks {
     fun trackUrl(track: Track, posMs: Long = 0L): String {
         val sec = (posMs / 1000L).toInt().coerceAtLeast(0)
         val q = if (sec > 5) "?t=$sec" else ""
-        return "https://sonify.link/track/${track.id}$q"
+        return "sonify://track/${track.id}$q"
     }
 
     fun playlistUrl(pl: Playlist): String {
         return if (pl.isRemote && !pl.id.startsWith("virtual_")) {
-            "https://sonify.link/playlist/${pl.id}"
+            "sonify://playlist/${pl.id}"
         } else {
             val token = BlendTasteCodec.encodeSharedPlaylist(pl).removePrefix("sonify:plshare:")
-            "https://sonify.link/plshare/$token"
+            "sonify://plshare/$token"
         }
     }
 
@@ -545,21 +586,21 @@ object SonifyShareLinks {
             if (track != null && track.id.length == 11) add("v=${track.id}")
             if (sec > 3) add("t=$sec")
         }.joinToString("&")
-        return if (params.isNotBlank()) "https://sonify.link/jam/$code?$params" else "https://sonify.link/jam/$code"
+        return if (params.isNotBlank()) "sonify://jam/$code?$params" else "sonify://jam/$code"
     }
 
     fun blendUrl(tasteCode: String): String {
         val b64 = tasteCode.removePrefix("sonify:blend:")
-        return "https://sonify.link/blend/$b64"
+        return "sonify://blend/$b64"
     }
 
     fun chatRoomUrl(roomCode: String, hostName: String): String {
         val encName = Uri.encode(hostName.trim().ifBlank { "חבר" })
-        return "https://sonify.link/chat/$roomCode?name=$encName"
+        return "sonify://chat/$roomCode?name=$encName"
     }
 
     fun extractFirstLinkFromSharedText(rawText: String): String {
-        val m = Regex("(https?://[^\\s]+|sonify://[^\\s]+|sonify:[a-zA-Z0-9_:\\-+=/?.&]+)").find(rawText)
+        val m = Regex("(sonify://[^\\s]+|https?://[^\\s]+|sonify:[a-zA-Z0-9_:\\-+=/?.&]+)").find(rawText)
         return m?.value?.trim() ?: rawText.trim()
     }
 }
@@ -569,6 +610,7 @@ data class AppSettings(
     val showCreateNavButton: Boolean = true,
     val showUnplayableSongs: Boolean = true,
     val enableTopMediaPill: Boolean = true,
+    val playlistCoverStyle: PlaylistCoverStyleMode = PlaylistCoverStyleMode.SPOTIFY_CLEAN,
     val streamSource: StreamSource = StreamSource.YOUTUBE,
     val ytEngineMode: YouTubeEngineMode = YouTubeEngineMode.AUTO,
     val wifiQuality: AudioQuality = AudioQuality.VERY_HIGH,
