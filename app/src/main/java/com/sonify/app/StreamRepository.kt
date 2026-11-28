@@ -5,11 +5,16 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.provider.MediaStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -22,6 +27,8 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 data class ArtistRelease(
@@ -61,6 +68,7 @@ class StreamRepository(private val context: Context) {
     val aiClient = AiApiClient()
     val lyricsEngine = LyricsEngine(context)
 
+    private val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val artistPhotoCache = ConcurrentHashMap<String, String>()
     private val artistInfoCache = ConcurrentHashMap<String, SimilarArtist>()
 
@@ -80,9 +88,9 @@ class StreamRepository(private val context: Context) {
         .build()
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(7, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -168,9 +176,9 @@ class StreamRepository(private val context: Context) {
 
     fun clearCache() {
         runCatching {
-            AudioCacheHolder.clearAllEntries()
+            PlaybackDiskManager.clearPlaybackDisk(context)
             context.cacheDir.listFiles()?.forEach { f ->
-                if (f.name != "exo_stream_cache") f.deleteRecursively()
+                if (f.name != "exo_stream_cache" && f.name != "stream_precache") f.deleteRecursively()
             }
         }
     }
@@ -261,7 +269,7 @@ class StreamRepository(private val context: Context) {
             }.awaitAll().flatten()
         }
 
-        val filtered = results
+        results
             .filter { it.id != track.id && !it.isPodcastOrAudiobook }
             .distinctBy { it.id }
             .let { list ->
@@ -271,8 +279,6 @@ class StreamRepository(private val context: Context) {
                 } else list
             }
             .take(18)
-
-        filtered
     }
 
     suspend fun fetchRelatedPodcastEpisodes(track: Track, settings: AppSettings): List<Track> = withContext(Dispatchers.IO) {
@@ -1447,7 +1453,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 3. Verified Pure-Audio-First Stream Resolution ----------
+    // ---------- 3. Ultra-Fast Parallel Stream Resolution (4KB Probe + Non-Blocking Race) ----------
     suspend fun resolveStreams(track: Track, settings: AppSettings, attemptIndex: Int = 0, forDownload: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
         val offlineFile = getOfflineFile(track.id)
         if (!forDownload && offlineFile.exists() && offlineFile.length() > 4096) {
@@ -1456,7 +1462,7 @@ class StreamRepository(private val context: Context) {
         val precacheFile = getPrecachedAudioFile(track.id)
         if (!forDownload && attemptIndex == 0 && precacheFile.exists() && precacheFile.length() > 48_000) {
             precacheFile.setLastModified(System.currentTimeMillis())
-            return@withContext ResolvedStreams(audioUrl = precacheFile.toURI().toString(), isOffline = true, codecLabel = "INSTANT CACHE")
+            return@withContext ResolvedStreams(audioUrl = precacheFile.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
         }
         if (track.source == StreamSource.LOCAL && !track.localUri.isNullOrBlank()) {
             val isFlac = track.title.endsWith(".flac", true) || track.album.contains("FLAC", true)
@@ -1476,8 +1482,14 @@ class StreamRepository(private val context: Context) {
         resolveYouTubeNonWrapping(track.id, quality, attemptIndex, strictAudioOnly = forDownload)
     }
 
-    private fun verifyMediaStreamDeep(url: String, userAgent: String, cookie: String? = null, depth: Int = 0, strictAudioOnly: Boolean = false): Boolean {
-        if (depth > 3) return false
+    private fun verifyMediaStreamDeep(
+        url: String,
+        userAgent: String,
+        cookie: String? = null,
+        depth: Int = 0,
+        strictAudioOnly: Boolean = false
+    ): Boolean {
+        if (depth > 2) return false
         return runCatching {
             if (url.contains(".m3u8", true) || url.contains("manifest/hls", true)) {
                 val rb = Request.Builder().url(url).header("User-Agent", userAgent)
@@ -1491,18 +1503,18 @@ class StreamRepository(private val context: Context) {
             }
             val probeUrl = if (url.contains("googlevideo.com") && !url.contains("range=")) {
                 val sep = if (url.contains("?")) "&" else "?"
-                "${url}${sep}range=0-65535"
+                "${url}${sep}range=0-4095"
             } else url
             val rb = Request.Builder().url(probeUrl).header("User-Agent", userAgent)
-            if (!probeUrl.contains("range=")) rb.header("Range", "bytes=0-65535")
+            if (!probeUrl.contains("range=")) rb.header("Range", "bytes=0-4095")
             if (!cookie.isNullOrBlank()) rb.header("Cookie", cookie)
             probeClient.newCall(rb.build()).execute().use { resp ->
                 if (resp.code !in listOf(200, 206)) return false
                 val ct = resp.header("Content-Type").orEmpty().lowercase()
                 if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) return false
                 if (strictAudioOnly && ct.startsWith("video/")) return false
-                val buf = ByteArray(2048)
-                (resp.body?.byteStream()?.read(buf) ?: 0) > 256
+                val buf = ByteArray(512)
+                (resp.body?.byteStream()?.read(buf) ?: 0) > 64
             }
         }.getOrDefault(false)
     }
@@ -1523,16 +1535,60 @@ class StreamRepository(private val context: Context) {
         { fetchInvidiousProxiedStream(videoId, strictAudioOnly = strictAudioOnly) }
     )
 
-    private fun resolveYouTubeNonWrapping(videoId: String, quality: AudioQuality, startAttempt: Int, strictAudioOnly: Boolean = false): ResolvedStreams? {
+    private suspend fun resolveYouTubeNonWrapping(
+        videoId: String,
+        quality: AudioQuality,
+        startAttempt: Int,
+        strictAudioOnly: Boolean = false
+    ): ResolvedStreams? {
+        // Attempt 0: True non-blocking parallel race between ANDROID_VR & IOS — returns immediately on first winner!
+        if (startAttempt == 0) {
+            val winner = CompletableDeferred<ResolvedStreams?>()
+            val finished = AtomicBoolean(false)
+            val remaining = AtomicInteger(2)
+
+            fun launchRacer(clientType: String, preferHls: Boolean) {
+                raceScope.launch {
+                    val res = runCatching {
+                        fetchInnerTubeClient(videoId, clientType, quality, preferHls = preferHls, strictAudioOnly = strictAudioOnly, abortFlag = finished)
+                    }.getOrNull()
+                    if (res != null && finished.compareAndSet(false, true)) {
+                        winner.complete(res)
+                    } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                        winner.complete(null)
+                    }
+                }
+            }
+
+            launchRacer("ANDROID_VR", preferHls = false)
+            launchRacer("IOS", preferHls = true)
+
+            val fastWinner = withTimeoutOrNull(4_500L) { winner.await() }
+            if (fastWinner != null) {
+                finished.set(true)
+                return fastWinner
+            }
+            finished.set(true)
+        }
+
         val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
-        for (i in startAttempt until strategies.size) {
+        val fallbackStart = if (startAttempt == 0) 2 else startAttempt
+        for (i in fallbackStart until strategies.size) {
             val res = runCatching { strategies[i]() }.getOrNull()
             if (res != null) return res
         }
         return null
     }
 
-    private fun fetchInnerTubeClient(videoId: String, clientType: String, quality: AudioQuality, preferHls: Boolean, strictAudioOnly: Boolean = false): ResolvedStreams? {
+    private fun fetchInnerTubeClient(
+        videoId: String,
+        clientType: String,
+        quality: AudioQuality,
+        preferHls: Boolean,
+        strictAudioOnly: Boolean = false,
+        abortFlag: AtomicBoolean? = null
+    ): ResolvedStreams? {
+        if (abortFlag?.get() == true) return null
         val (clientObj, ua, idHeader, verHeader) = when (clientType) {
             "ANDROID_VR" -> Quad(
                 JSONObject().apply {
@@ -1575,7 +1631,7 @@ class StreamRepository(private val context: Context) {
             .build()
 
         return fastProxyClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+            if (!resp.isSuccessful || abortFlag?.get() == true) return null
             val root = JSONObject(resp.body?.string() ?: return null)
             if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
             val sd = root.optJSONObject("streamingData") ?: return null
@@ -1617,7 +1673,10 @@ class StreamRepository(private val context: Context) {
                 else (listOfNotNull(preferredAudio) + altAudios.take(1) + listOfNotNull(hls, muxedVideoUrl)).distinct()
             }
 
-            val verifiedAudio = candidateList.firstOrNull { verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly) } ?: return null
+            val verifiedAudio = candidateList.firstOrNull {
+                if (abortFlag?.get() == true) return null
+                verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly)
+            } ?: return null
             val bestVideoOnly = if (strictAudioOnly) null else videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 720 }?.second
             val chosenKbps = audioCandidates.firstOrNull { it.second == verifiedAudio }?.first ?: quality.kbps.coerceAtMost(160)
             ResolvedStreams(
