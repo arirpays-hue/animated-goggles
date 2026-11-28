@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     private val pendingDeepLinkState = mutableStateOf<String?>(null)
+    private var activeVm: AppViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val vm: AppViewModel = viewModel()
+            activeVm = vm
             val state by vm.uiState.collectAsState()
             val incomingLink by pendingDeepLinkState
 
@@ -59,6 +61,16 @@ class MainActivity : ComponentActivity() {
 
             SonifyRootApp(state = state, vm = vm)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeVm?.onAppReturnedToForeground()
+    }
+
+    override fun onStop() {
+        activeVm?.onAppMovedToBackground()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -185,7 +197,6 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                     NowPlayingScreen(state = state, vm = vm)
                 }
 
-                // Vertical Song Samples Discovery Screen ("דומה ל..." / "שירים של...")
                 AnimatedVisibility(
                     visible = state.samplesFeed != null,
                     enter = slideInVertically(initialOffsetY = { it / 3 }) + fadeIn(),
