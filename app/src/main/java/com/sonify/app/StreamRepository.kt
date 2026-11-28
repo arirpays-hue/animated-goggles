@@ -492,7 +492,7 @@ class StreamRepository(private val context: Context) {
                 base.add(TrackCreditEntry(person, roles.joinToString(" • "), false))
             }
         }
-        return Triple(base.take(10), desc.trim().take(600), publishDate)
+        return Triple(base.take(10), desc.trim().take(4000), publishDate)
     }
 
     private fun translateCreditRole(role: String, isEn: Boolean): String {
@@ -2141,7 +2141,6 @@ class StreamRepository(private val context: Context) {
                 queries += listOf("$prompt$eraSuffix$energySuffix", "$prompt best songs", "$prompt top hits", "$prompt similar artists", "$prompt essentials")
             }
         }
-        // Only blend user's liked artists when NOT in strict style mode (prevents DJ from injecting unrelated tracks!)
         if (!strictStyle) {
             likedContext.map { lyricsEngine.cleanArtist(it.artist) }.distinct().take(2).forEach { fav ->
                 queries.add("$fav$energySuffix")
