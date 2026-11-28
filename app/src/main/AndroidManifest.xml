@@ -73,15 +73,6 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".PlaybackService"
-            android:exported="true"
-            android:foregroundServiceType="mediaPlayback">
-            <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService" />
-            </intent-filter>
-        </service>
-
         <!-- Foreground Media Playback Service (HyperIsland / Now Bar / Top Media Pill & Lockscreen) -->
         <service
             android:name=".MediaPillService"
