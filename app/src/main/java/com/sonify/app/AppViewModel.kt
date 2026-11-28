@@ -362,6 +362,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var samplesJob: Job? = null
     private var sampleReturnSnapshot: SampleReturnSnapshot? = null
     private var homeInfinitePage = 0
+    private val recentDjOpenerIds = ArrayDeque<String>()
     @Volatile private var isApplyingRemoteJam = false
     @Volatile private var pendingUiSeekMs: Long = -1L
     @Volatile private var uiSeekLockUntilMs: Long = 0L
@@ -749,6 +750,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val d4 = async { runCatching { repo.searchTracks(q4, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
             val d5 = async { runCatching { repo.searchTracks(q5, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
             val dDay = async { runCatching { repo.searchTracks(dayQuery, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
+
+            // Fetch real artist portraits in parallel for Spotify Artist-Cutout covers
+            val p1Job = async { if (!isPod && !isBook && seed1 != null) runCatching { repo.fetchArtistPhotoUrl(seed1) }.getOrDefault("") else "" }
+            val p2Job = async { if (!isPod && !isBook && seed2 != null) runCatching { repo.fetchArtistPhotoUrl(seed2) }.getOrDefault("") else "" }
+            val p3Job = async { if (!isPod && !isBook && seed3 != null) runCatching { repo.fetchArtistPhotoUrl(seed3) }.getOrDefault("") else "" }
+
             val dYtPls = async {
                 if (!isPod && !isBook && s.showYoutubePlaylistsHome) {
                     val ytQs = buildList {
@@ -771,6 +778,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val dayT = filterByTaste(dDay.await())
             val ytPls = dYtPls.await()
 
+            val photo1 = p1Job.await()
+            val photo2 = p2Job.await()
+            val photo3 = p3Job.await()
+
             val mixes = when (filter) {
                 HomeFilter.AUDIOBOOKS -> buildList {
                     if (list1.isNotEmpty()) add(Playlist("book_1", if (isEn) "Self-Improvement Audiobooks" else "התפתחות אישית ומיינדסט", "Audiobooks", "", list1.first().artworkUrl, tracks = list1, isRemote = true, aiStyleTag = "AUDIOBOOK"))
@@ -788,16 +799,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 else -> buildList {
                     buildOfflineBackupPlaylist()?.let { add(it) }
-                    buildOnRepeatPlaylist()?.let { add(it) }
-                    buildRepeatRewindPlaylist()?.let { add(it) }
+                    buildOnRepeatPlaylist(photo1)?.let { add(it) }
+                    buildRepeatRewindPlaylist(photo2)?.let { add(it) }
                     val mix1Title = seed1?.let { "Daily Mix 1 • $it" } ?: if (isEn) "Daily Mix 1 • Israeli" else "Daily Mix 1 • ישראלי"
                     val mix2Title = seed2?.let { "Daily Mix 2 • $it" } ?: if (isEn) "Daily Mix 2 • Global Pop" else "Daily Mix 2 • פופ עולמי"
                     val mix3Title = seed3?.let { "Daily Mix 3 • $it" } ?: if (isEn) "Daily Mix 3 • Hip-Hop" else "Daily Mix 3 • היפ-הופ"
-                    if (list1.isNotEmpty()) add(Playlist("home_daily_1", mix1Title, "Sonify", "", list1.first().artworkUrl, tracks = list1, isRemote = true, aiSeedPrompt = q1, aiStyleTag = "DAILY 1"))
-                    if (list2.isNotEmpty()) add(Playlist("home_daily_2", mix2Title, "Sonify", "", list2.first().artworkUrl, tracks = list2, isRemote = true, aiSeedPrompt = q2, aiStyleTag = "DAILY 2"))
-                    if (list3.isNotEmpty()) add(Playlist("home_daily_3", mix3Title, "Sonify", "", list3.first().artworkUrl, tracks = list3, isRemote = true, aiSeedPrompt = q3, aiStyleTag = "DAILY 3"))
-                    if (list4.isNotEmpty()) add(Playlist("home_discover", "Discover Weekly", "Sonify", "", list4.first().artworkUrl, tracks = list4, isRemote = true, aiSeedPrompt = q4, aiStyleTag = "DISCOVER"))
-                    if (list5.isNotEmpty()) add(Playlist("home_radar", "Release Radar", "Sonify", "", list5.first().artworkUrl, tracks = list5, isRemote = true, aiSeedPrompt = q5, aiStyleTag = "NEW"))
+                    if (list1.isNotEmpty()) add(Playlist("home_daily_1", mix1Title, "Sonify", "", list1.first().artworkUrl, artistCoverUrl = photo1, tracks = list1, isRemote = true, aiSeedPrompt = q1, aiStyleTag = "DAILY 1"))
+                    if (list2.isNotEmpty()) add(Playlist("home_daily_2", mix2Title, "Sonify", "", list2.first().artworkUrl, artistCoverUrl = photo2, tracks = list2, isRemote = true, aiSeedPrompt = q2, aiStyleTag = "DAILY 2"))
+                    if (list3.isNotEmpty()) add(Playlist("home_daily_3", mix3Title, "Sonify", "", list3.first().artworkUrl, artistCoverUrl = photo3, tracks = list3, isRemote = true, aiSeedPrompt = q3, aiStyleTag = "DAILY 3"))
+                    if (list4.isNotEmpty()) add(Playlist("home_discover", "Discover Weekly", "Sonify", "", list4.first().artworkUrl, artistCoverUrl = photo1, tracks = list4, isRemote = true, aiSeedPrompt = q4, aiStyleTag = "DISCOVER"))
+                    if (list5.isNotEmpty()) add(Playlist("home_radar", "Release Radar", "Sonify", "", list5.first().artworkUrl, artistCoverUrl = photo2, tracks = list5, isRemote = true, aiSeedPrompt = q5, aiStyleTag = "NEW"))
                 }
             }
 
@@ -806,7 +817,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 HomeFilter.PODCASTS -> "PODCAST"
                 else -> "DAYLIST"
             }
-            val dayPlaylist = if (dayT.isNotEmpty()) Playlist("home_daylist_${filter.name}", dayTitle, "Sonify", "", dayT.first().artworkUrl, tracks = dayT, isRemote = true, aiSeedPrompt = dayQuery, aiStyleTag = dayTag) else null
+            val dayPlaylist = if (dayT.isNotEmpty()) Playlist("home_daylist_${filter.name}", dayTitle, "Sonify", "", dayT.first().artworkUrl, artistCoverUrl = photo1, tracks = dayT, isRemote = true, aiSeedPrompt = dayQuery, aiStyleTag = dayTag) else null
 
             _uiState.update { state ->
                 state.copy(
@@ -819,7 +830,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            // Opt-in local notifications for New Releases / Podcasts (throttled to max 1 per 6h)
             if (!isPod && !isBook && s.notifyNewReleases && stNow.followedArtists.isNotEmpty()) {
                 val matchRel = list5.firstOrNull { trk -> stNow.followedArtists.any { fa -> trk.artist.contains(fa, true) } }
                 if (matchRel != null) {
@@ -887,23 +897,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .distinctBy { it.id }
             .filter { it.id in offlineIds && it.source != StreamSource.LOCAL }
         if (offlineTracks.isEmpty()) return null
-        return Playlist("offline_backup", if (state.strings.isEn) "Offline Backup" else "Offline Backup • גיבוי אוטומטי", "Sonify", "", offlineTracks.first().artworkUrl, customCoverBgHex = 0xFF006450, tracks = offlineTracks, isRemote = true, aiStyleTag = "OFFLINE")
+        return Playlist("offline_backup", if (state.strings.isEn) "Offline Backup" else "Offline Backup • גיבוי אוטומטי", "Sonify", "", offlineTracks.first().artworkUrl, customCoverBgHex = 0xFF007A5E, tracks = offlineTracks, isRemote = true, aiStyleTag = "OFFLINE")
     }
 
-    private fun buildOnRepeatPlaylist(): Playlist? {
+    private fun buildOnRepeatPlaylist(artistPhotoUrl: String = ""): Playlist? {
         val state = _uiState.value
         val pool = (state.recentTracks + state.likedTracks).distinctBy { it.id }
             .let { list -> if (state.settings.offlineMode) list.filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL } else list }
         val sorted = pool.sortedByDescending { state.stats.trackPlayCounts[it.id] ?: 0 }.take(25)
         if (sorted.size < 2) return null
-        return Playlist("on_repeat", if (state.strings.isEn) "On Repeat" else "On Repeat • חרשת עליהם", "Sonify", "", sorted.first().artworkUrl, customCoverBgHex = 0xFFE8115B, tracks = sorted, isRemote = true, aiStyleTag = "REPEAT")
+        return Playlist("on_repeat", if (state.strings.isEn) "On Repeat" else "On Repeat • חרשת עליהם", "Sonify", "", sorted.first().artworkUrl, customCoverBgHex = 0xFFE8115B, artistCoverUrl = artistPhotoUrl, tracks = sorted, isRemote = true, aiStyleTag = "REPEAT")
     }
 
-    private fun buildRepeatRewindPlaylist(): Playlist? {
+    private fun buildRepeatRewindPlaylist(artistPhotoUrl: String = ""): Playlist? {
         val state = _uiState.value
         val pool = state.likedTracks.reversed().take(25)
         if (pool.size < 3) return null
-        return Playlist("repeat_rewind", if (state.strings.isEn) "Repeat Rewind" else "Repeat Rewind • נוסטלגיה", "Sonify", "", pool.first().artworkUrl, customCoverBgHex = 0xFF1E3264, tracks = pool, isRemote = true, aiStyleTag = "REWIND")
+        return Playlist("repeat_rewind", if (state.strings.isEn) "Repeat Rewind" else "Repeat Rewind • נוסטלגיה", "Sonify", "", pool.first().artworkUrl, customCoverBgHex = 0xFF2D46B9, artistCoverUrl = artistPhotoUrl, tracks = pool, isRemote = true, aiStyleTag = "REWIND")
     }
 
     private fun buildOfflineBackupAndSpecialMixes() {
@@ -1321,7 +1331,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val offTracks = (st.likedTracks + st.recentTracks + st.playlists.flatMap { it.tracks } + st.queue)
             .distinctBy { it.id }
             .filter { it.id in st.offlineTrackIds && it.source != StreamSource.LOCAL }
-        openPlaylist(Playlist("virtual_offline", s.offlineDownloads, "Sonify", "${offTracks.size} ${s.songs}", offTracks.firstOrNull()?.artworkUrl ?: "", 0xFF006450, customCoverSticker = "⬇", tracks = offTracks, isRemote = true, aiStyleTag = "OFFLINE"))
+        openPlaylist(Playlist("virtual_offline", s.offlineDownloads, "Sonify", "${offTracks.size} ${s.songs}", offTracks.firstOrNull()?.artworkUrl ?: "", 0xFF007A5E, customCoverSticker = "⬇", tracks = offTracks, isRemote = true, aiStyleTag = "OFFLINE"))
     }
 
     fun openLocalFilesPlaylist() {
@@ -1368,12 +1378,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val providerOrKeyChanged = newSettings.aiProvider != prev.aiProvider || newSettings.geminiApiKey != prev.geminiApiKey
+        val coverPrefsChanged = newSettings.aiUniqueCovers != prev.aiUniqueCovers || newSettings.aiGenerateCoversApi != prev.aiGenerateCoversApi
         _uiState.update {
             it.copy(
                 settings = newSettings,
                 aiTestResult = if (providerOrKeyChanged || newSettings.aiModelId != prev.aiModelId) null else it.aiTestResult,
                 liveAiModels = if (providerOrKeyChanged) emptyList() else it.liveAiModels,
                 aiModelsError = if (providerOrKeyChanged) null else it.aiModelsError,
+                coverRefreshKey = if (coverPrefsChanged) it.coverRefreshKey + 1 else it.coverRefreshKey,
                 storageRefreshKey = if (newSettings.playbackDiskLimitMb != prev.playbackDiskLimitMb) it.storageRefreshKey + 1 else it.storageRefreshKey
             )
         }
@@ -1473,7 +1485,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         resolvedStreamCache.clear()
         resolvedVideoCache.clear()
         val s = _uiState.value.strings
-        _uiState.update { it.copy(storageRefreshKey = it.storageRefreshKey + 1, statusMessage = s.t("המטמון נוקה (ההורדות נשמרו)", "Cache cleared (downloads kept)")) }
+        _uiState.update {
+            it.copy(
+                storageRefreshKey = it.storageRefreshKey + 1,
+                coverRefreshKey = it.coverRefreshKey + 1,
+                statusMessage = s.t("המטמון נוקה (ההורדות נשמרו)", "Cache cleared (downloads kept)")
+            )
+        }
     }
 
     fun removeAllDownloads() {
@@ -2717,11 +2735,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Renders a Spotify-grade Playlist Cover on-device:
-     * Cuts out the artist figure from an existing photo, places it on a designed background
-     * with styled playlist title banner, and saves it locally for instant offline display!
-     */
     fun renderSpotifyPlaylistCover(
         playlistId: String,
         style: SpotifyCoverStyle,
@@ -2795,10 +2808,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Generates a custom Playlist Cover directly from the configured AI API
-     * (Gemini Image / Imagen / OpenAI / OpenRouter) with graceful Spotify Cutout fallback.
-     */
     fun generateAiCoverForPlaylist(playlistId: String, customPromptHint: String = "", silent: Boolean = false) {
         val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
         val st = _uiState.value
@@ -2998,7 +3007,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- AI Playlist Studio (With Auto Count & Auto AI/Cutout Cover) & AI DJ ----------
+    // ---------- AI Playlist Studio (With Auto Count & Auto AI/Cutout Cover) & Strict-Style AI DJ ----------
     fun createAiPlaylist(config: AiPlaylistConfig) {
         val s = _uiState.value.strings
         if (config.prompt.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("תאר איזה פלייליסט תרצה", "Describe your playlist")) }; return }
@@ -3027,12 +3036,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("נבנה פלייליסט עם ${tracks.size} שירים!", "Built ${tracks.size}-track playlist!")) }
             playTrack(tracks.first(), tracks)
 
-            // Automatically design cover via AI API (if enabled) or Spotify Artist Cutout
             val curSettings = _uiState.value.settings
             if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
                 generateAiCoverForPlaylist(pl.id, customPromptHint = config.prompt, silent = true)
             } else if (curSettings.aiUniqueCovers) {
-                val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF006450)
+                val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
                 val accent = palettePool[abs(title.hashCode()) % palettePool.size]
                 renderSpotifyPlaylistCover(
                     playlistId = pl.id,
@@ -3049,6 +3057,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showCreateSheet = false, showDjStudioSheet = true) }
     }
 
+    private fun recordDjOpener(trackId: String) {
+        recentDjOpenerIds.remove(trackId)
+        recentDjOpenerIds.addLast(trackId)
+        while (recentDjOpenerIds.size > 8) recentDjOpenerIds.removeFirst()
+    }
+
+    private fun ensureFreshDjOpener(tracks: List<Track>, avoidIds: Set<String>): List<Track> {
+        if (tracks.size <= 1) return tracks
+        val freshIdx = tracks.indexOfFirst { it.id !in avoidIds }
+        if (freshIdx <= 0) return tracks
+        val mutable = tracks.toMutableList()
+        val chosen = mutable.removeAt(freshIdx)
+        mutable.add(0, chosen)
+        return mutable
+    }
+
     fun launchAiDj(config: AiDjConfig) {
         val st = _uiState.value
         val s = st.strings
@@ -3060,7 +3084,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings(updatedSettings)
 
         val chosenPrompt = config.customPrompt.trim().ifBlank { config.styleName.trim() }
+        val isMyTasteMode = chosenPrompt.isBlank() ||
+            chosenPrompt.equals("הטעם האישי שלי", true) ||
+            chosenPrompt.equals("My Taste", true)
         val styleLabel = config.styleName.trim().ifBlank { config.customPrompt.trim().take(24) }.ifBlank { s.t("סט אישי", "Personal Mix") }
+        val avoidOpenerIds = (recentDjOpenerIds + listOfNotNull(st.currentTrack?.id)).toSet()
 
         _uiState.update {
             it.copy(
@@ -3073,28 +3101,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            val mix = if (st.settings.offlineMode) {
+            val rawMix = if (st.settings.offlineMode) {
                 (st.likedTracks + st.recentTracks + st.localAudioTracks)
                     .distinctBy { it.id }
                     .filter { it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
                     .shuffled()
-            } else if (chosenPrompt.isNotBlank() && !chosenPrompt.equals("הטעם האישי שלי", true) && !chosenPrompt.equals("My Taste", true)) {
-                val (_, built) = repo.buildAiPlaylist(AiPlaylistConfig(prompt = chosenPrompt, targetCount = 25), updatedSettings, st.likedTracks)
-                built.ifEmpty { repo.searchTracks(chosenPrompt, updatedSettings, maxResults = 25) }
+            } else if (!isMyTasteMode) {
+                // Strict Style Mode: NEVER injects unrelated likedTracks like DARKSIDE into Chill/Rock/Workout DJ sets!
+                val (_, built) = repo.buildAiPlaylist(
+                    config = AiPlaylistConfig(prompt = chosenPrompt, targetCount = 25),
+                    settings = updatedSettings,
+                    likedContext = emptyList(),
+                    strictStyle = true,
+                    excludeTrackIds = avoidOpenerIds
+                )
+                val base = built.ifEmpty {
+                    repo.searchTracks(chosenPrompt, updatedSettings, maxResults = 25)
+                }.filterNot { it.id in st.hiddenTrackIds }.distinctBy { it.id }.shuffled()
+                base
             } else {
-                val topArtist = st.stats.artistPlayCounts.maxByOrNull { it.value }?.key ?: st.likedTracks.firstOrNull()?.artist
-                val query = topArtist ?: "להיטים מובילים 2026"
-                val fresh = repo.searchTracks(query, updatedSettings, maxResults = 25)
-                (st.likedTracks.take(6) + st.recentTracks.take(5) + st.trendingSongs.take(8) + fresh).distinctBy { it.id }.shuffled().take(30)
+                // "My Taste" Mode: picks a RANDOM seed artist from your top artists/likes so every launch is fresh!
+                val seedArtists = (
+                    st.followedArtists.toList() +
+                    st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(12).map { it.key } +
+                    st.likedTracks.map { it.artist } +
+                    st.recentTracks.map { it.artist }
+                ).filter { it.length >= 2 && !it.equals("YouTube", true) }.distinct()
+                val randomSeed = seedArtists.shuffled().firstOrNull() ?: "להיטים מובילים 2026"
+                val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 25)
+                (fresh + st.trendingSongs.shuffled().take(10) + st.likedTracks.shuffled().take(6) + st.recentTracks.shuffled().take(5))
+                    .filterNot { it.id in st.hiddenTrackIds }
+                    .distinctBy { it.id }
+                    .shuffled()
+                    .take(30)
             }
 
-            if (mix.isEmpty()) {
+            if (rawMix.isEmpty()) {
                 _uiState.update { it.copy(isAiDjActive = false, statusMessage = s.t("לא נמצאו שירים לסגנון שנבחר", "No tracks found for this style")) }
                 return@launch
             }
 
-            val first = mix.first()
-            playTrack(first, mix, keepDjActive = true)
+            val finalMix = ensureFreshDjOpener(rawMix, avoidOpenerIds)
+            val first = finalMix.first()
+            recordDjOpener(first.id)
+
+            playTrack(first, finalMix, keepDjActive = true)
             _uiState.update { it.copy(showNowPlaying = true, isAiDjActive = true, activeDjStyleLabel = styleLabel) }
 
             if (config.speakAtStart) {
@@ -3117,14 +3168,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val (heName, enName, q) = vibes[nextIdx]
         val s = _uiState.value.strings
         val label = if (s.isEn) enName else heName
+        val avoidIds = (recentDjOpenerIds + listOfNotNull(_uiState.value.currentTrack?.id)).toSet()
         _uiState.update { it.copy(djVibeIndex = nextIdx, activeDjStyleLabel = label, statusMessage = "AI DJ • $label") }
         viewModelScope.launch {
-            val tracks = repo.searchTracks(q, _uiState.value.settings, maxResults = 25).shuffled()
-            if (tracks.isNotEmpty()) {
-                playTrack(tracks.first(), tracks, keepDjActive = true)
+            val rawTracks = repo.searchTracks(q, _uiState.value.settings, maxResults = 25)
+                .filterNot { it.id in _uiState.value.hiddenTrackIds }
+                .shuffled()
+            if (rawTracks.isNotEmpty()) {
+                val ordered = ensureFreshDjOpener(rawTracks, avoidIds)
+                val first = ordered.first()
+                recordDjOpener(first.id)
+                playTrack(first, ordered, keepDjActive = true)
                 if (_uiState.value.settings.djBetweenTracksVoice) {
-                    val line = if (s.isEn) "Switching the vibe to $enName. Up next, ${tracks.first().title}."
-                    else "מחליף אווירה ל$heName. השיר הבא הוא ${tracks.first().title}."
+                    val line = if (s.isEn) "Switching the vibe to $enName. Up next, ${first.title}."
+                    else "מחליף אווירה ל$heName. השיר הבא הוא ${first.title}."
                     audioEngine.speakDjAnnouncement(line, s.isEn, forceAllow = true)
                 }
             }
