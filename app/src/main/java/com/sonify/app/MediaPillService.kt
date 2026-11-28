@@ -29,12 +29,14 @@ import kotlinx.coroutines.launch
 
 /**
  * Bridge between AudioEngine / AppViewModel and the Foreground Media Playback Service.
- * Activates Xiaomi HyperOS HyperIsland, Samsung Now Bar, OnePlus Live Alerts, and
- * Android 13–16 System UI Media Pill & Lockscreen Controls reliably across pause/resume cycles.
+ * Uses explicit PLAY / PAUSE actions and keeps the foreground mediaPlayback service alive
+ * across pause/resume/background cycles on Xiaomi HyperOS (HyperIsland), Samsung Now Bar & Android 13–16.
  */
 object MediaPillBridge {
     const val ACTION_SYNC = "com.sonify.app.media.ACTION_SYNC"
     const val ACTION_PREV = "com.sonify.app.media.ACTION_PREV"
+    const val ACTION_PLAY = "com.sonify.app.media.ACTION_PLAY"
+    const val ACTION_PAUSE = "com.sonify.app.media.ACTION_PAUSE"
     const val ACTION_PLAY_PAUSE = "com.sonify.app.media.ACTION_PLAY_PAUSE"
     const val ACTION_NEXT = "com.sonify.app.media.ACTION_NEXT"
     const val ACTION_LIKE = "com.sonify.app.media.ACTION_LIKE"
@@ -48,6 +50,8 @@ object MediaPillBridge {
     @Volatile var currentArtworkUrl: String = ""
     @Volatile var isServiceRunning: Boolean = false
 
+    @Volatile var onPlay: (() -> Unit)? = null
+    @Volatile var onPause: (() -> Unit)? = null
     @Volatile var onPlayPause: (() -> Unit)? = null
     @Volatile var onNext: (() -> Unit)? = null
     @Volatile var onPrevious: (() -> Unit)? = null
@@ -112,7 +116,7 @@ class MediaPillService : Service() {
         const val MEDIA_CHANNEL_ID = "sonify_media_playback_channel"
         const val UPDATES_CHANNEL_ID = "sonify_updates_channel"
         const val NOTIFICATION_ID = 11026
-        private const val PAUSE_FOREGROUND_GRACE_MS = 10L * 60L * 1000L // Keep foreground 10 min on pause so HyperOS never freezes resume
+        private const val PAUSE_FOREGROUND_GRACE_MS = 15L * 60L * 1000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -137,8 +141,19 @@ class MediaPillService : Service() {
                 ensureForegroundSafe()
                 return START_STICKY
             }
+            MediaPillBridge.ACTION_PLAY -> {
+                MediaPillBridge.isPlaying = true
+                MediaPillBridge.currentTrack?.let { postOrUpdateNotification(it, MediaPillBridge.currentArtworkBitmap) }
+                MediaPillBridge.onPlay?.invoke() ?: MediaPillBridge.onPlayPause?.invoke()
+                return START_STICKY
+            }
+            MediaPillBridge.ACTION_PAUSE -> {
+                MediaPillBridge.isPlaying = false
+                MediaPillBridge.currentTrack?.let { postOrUpdateNotification(it, MediaPillBridge.currentArtworkBitmap) }
+                MediaPillBridge.onPause?.invoke() ?: MediaPillBridge.onPlayPause?.invoke()
+                return START_STICKY
+            }
             MediaPillBridge.ACTION_PLAY_PAUSE -> {
-                // Delegate directly to ViewModel/AudioEngine — it will call MediaPillBridge.sync with the true new state!
                 MediaPillBridge.onPlayPause?.invoke()
                 ensureForegroundSafe()
                 return START_STICKY
@@ -209,11 +224,6 @@ class MediaPillService : Service() {
         }
     }
 
-    /**
-     * Keeps the service in Foreground during playback AND for a 10-minute grace window while paused.
-     * This prevents Xiaomi HyperOS / Android 14+ from freezing the process or breaking the Top Media Pill
-     * when the user pauses outside the app, returns to resume, and leaves the app again.
-     */
     private fun postOrUpdateNotification(track: Track, artwork: Bitmap?) {
         val notification = buildMediaNotification(track, artwork)
         val playing = MediaPillBridge.isPlaying
@@ -293,11 +303,19 @@ class MediaPillService : Service() {
             serviceActionPi(MediaPillBridge.ACTION_PREV, 101)
         ).build()
 
-        val playPauseAction = Notification.Action.Builder(
-            if (MediaPillBridge.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-            if (MediaPillBridge.isPlaying) "Pause" else "Play",
-            serviceActionPi(MediaPillBridge.ACTION_PLAY_PAUSE, 102)
-        ).build()
+        val playOrPauseAction = if (MediaPillBridge.isPlaying) {
+            Notification.Action.Builder(
+                android.R.drawable.ic_media_pause,
+                "Pause",
+                serviceActionPi(MediaPillBridge.ACTION_PAUSE, 102)
+            ).build()
+        } else {
+            Notification.Action.Builder(
+                android.R.drawable.ic_media_play,
+                "Play",
+                serviceActionPi(MediaPillBridge.ACTION_PLAY, 106)
+            ).build()
+        }
 
         val nextAction = Notification.Action.Builder(
             android.R.drawable.ic_media_next,
@@ -339,7 +357,7 @@ class MediaPillService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .addAction(prevAction)
-            .addAction(playPauseAction)
+            .addAction(playOrPauseAction)
             .addAction(nextAction)
             .addAction(likeAction)
             .setStyle(mediaStyle)
@@ -406,10 +424,6 @@ class MediaPillService : Service() {
     }
 }
 
-/**
- * Completes the opt-in local notification toggles in Settings
- * (notifyNewReleases, notifyConcerts, notifyPodcasts) safely with Android 13+ permission checks.
- */
 object SonifyNotificationHelper {
     private const val PREF_LAST_NOTIF_MS = "last_local_update_notif_ms"
 
