@@ -24,8 +24,8 @@ data class PlaybackDiskStats(
 
 /**
  * Dedicated Playback Disk Manager for instant track-to-track transitions.
- * Manages both ExoPlayer's SimpleCache and instant-start pre-cached audio files
- * under a single user-configurable MB storage quota (with automatic LRU eviction).
+ * Manages both ExoPlayer's SimpleCache (keyed safely by Track ID + itag so seeking never corrupts)
+ * and instant-start local disk audio files under a single user-configurable MB quota (100MB–4GB).
  * Completely separate from permanent Offline Downloads!
  */
 object PlaybackDiskManager {
@@ -41,8 +41,15 @@ object PlaybackDiskManager {
     private val cacheLock = Any()
     private val activePrewarm = AtomicBoolean(false)
 
-    fun cacheKeyFor(trackId: String): String =
-        "sonify_track_${trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
+    /**
+     * Format-safe cache key: includes YouTube `itag` when present so seeking across byte ranges
+     * never mixes m4a/aac bytes with webm/opus bytes under the same track ID.
+     */
+    fun cacheKeyFor(trackId: String, audioUrl: String = ""): String {
+        val safeId = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val itag = Regex("[?&]itag=(\\d+)").find(audioUrl)?.groupValues?.get(1)
+        return if (!itag.isNullOrBlank()) "sonify_track_${safeId}_i$itag" else "sonify_track_$safeId"
+    }
 
     fun getLimitMb(context: Context): Int {
         val saved = context.applicationContext
@@ -92,8 +99,10 @@ object PlaybackDiskManager {
         if (instant.exists() && instant.length() > 48_000L) return true
         return runCatching {
             val cache = getSimpleCache(context)
-            val key = cacheKeyFor(trackId)
-            cache.getCachedBytes(key, 0L, 512L * 1024L) >= 131_072L
+            val prefix = "sonify_track_${trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
+            cache.keys.any { k ->
+                k.startsWith(prefix) && cache.getCachedBytes(k, 0L, 512L * 1024L) >= 131_072L
+            }
         }.getOrDefault(false)
     }
 
@@ -118,8 +127,9 @@ object PlaybackDiskManager {
     }
 
     /**
-     * Streams the first ~2.2MB of an upcoming track into ExoPlayer's SimpleCache under its stable Track ID key.
-     * Serialized via `activePrewarm` so background pre-warming NEVER competes with active playback!
+     * Streams the first ~2.2MB of an upcoming track into ExoPlayer's SimpleCache under its
+     * format-safe cache key. Serialized via `activePrewarm` so background pre-warming never
+     * competes with active playback.
      */
     fun prewarmTrackHeadOnDisk(
         context: Context,
@@ -134,7 +144,7 @@ object PlaybackDiskManager {
         if (!activePrewarm.compareAndSet(false, true)) return false
         return try {
             val cache = getSimpleCache(context)
-            val key = cacheKeyFor(trackId)
+            val key = cacheKeyFor(trackId, audioUrl)
             val dataSource = buildCacheDataSourceFactory(context, userAgent, cookie).createDataSource()
             val dataSpec = DataSpec.Builder()
                 .setUri(Uri.parse(audioUrl))
@@ -163,7 +173,6 @@ object PlaybackDiskManager {
             var total = dirSizeBytes(instantDiskDir(context)) + dirSizeBytes(exoCacheDir(context))
             if (total <= maxBytes) return
 
-            // 1. Evict oldest instant-precache files first
             val instantFiles = instantDiskDir(context)
                 .listFiles()
                 ?.filter { it.isFile }
@@ -175,7 +184,6 @@ object PlaybackDiskManager {
                 if (f.delete()) total -= len
             }
 
-            // 2. If still over quota, evict SimpleCache entries until within target budget
             if (total > maxBytes) {
                 val cache = cacheInstance ?: return
                 val keys = cache.keys.toList()
@@ -220,13 +228,8 @@ object PlaybackDiskManager {
     }
 }
 
-/**
- * Compatibility bridge for any legacy calls to AudioCacheHolder.
- */
 object AudioCacheHolder {
     fun cacheKeyFor(trackId: String): String = PlaybackDiskManager.cacheKeyFor(trackId)
     fun isTrackWarmed(context: Context, trackId: String): Boolean = PlaybackDiskManager.isTrackWarmedOnDisk(context, trackId)
-    fun clearAllEntries() {
-        // Delegated via PlaybackDiskManager.clearPlaybackDisk(context)
-    }
+    fun clearAllEntries() { }
 }
