@@ -68,7 +68,7 @@ import kotlin.math.abs
 class MonoBalanceAudioProcessor : BaseAudioProcessor() {
 
     @Volatile var monoEnabled: Boolean = false
-    @Volatile var balance: Float = 0f // -1f (Left) .. 0f (Center) .. +1f (Right)
+    @Volatile var balance: Float = 0f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount != 2) {
@@ -137,6 +137,11 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var currentRate: Float = 1.0f
     @Volatile private var currentVolume: Float = 1.0f
     @Volatile private var activeMode: Boolean = false
+    @Volatile private var iframePlayerReady: Boolean = false
+
+    // Seek-lock window prevents stale 400ms ticks from snapping the seekbar backwards!
+    @Volatile private var pendingSeekMs: Long = -1L
+    @Volatile private var seekLockUntilMs: Long = 0L
 
     var onStateChanged: ((posMs: Long, durMs: Long, playing: Boolean, buffering: Boolean) -> Unit)? = null
     var onEnded: (() -> Unit)? = null
@@ -144,6 +149,7 @@ class WebYouTubeEngine(private val context: Context) {
     fun isActive(): Boolean = activeMode
     fun isPlaying(): Boolean = activeMode && isPlayingNow
     fun currentPositionMs(): Long = currentPosMs
+    fun currentDurationMs(): Long = currentDurMs
 
     fun getCapturedStreams(videoId: String): List<CapturedMediaStream> =
         capturedMap[videoId]?.toList().orEmpty()
@@ -209,18 +215,34 @@ class WebYouTubeEngine(private val context: Context) {
     }
 
     /**
-     * Vertical Overscan Technique: expands the YouTube iframe vertically (260%, offset -80%) inside a
-     * clipped 16:9 viewport. YouTube centers the 16:9 video at full width while pushing its top title bar,
-     * bottom YouTube watermark, and "More Videos" shelf completely off-screen!
+     * Reuses the already-initialized YouTube IFrame via `loadVideoById` so track-to-track switching
+     * takes ~0.3s instead of reloading the entire HTML page and `iframe_api` from scratch!
+     * Uses vertical overscan (260%, top -80%) to keep YouTube's title bar, logo, and cards off-screen.
      */
     fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String) {
         activeMode = true
         activeVideoId = videoId
         currentPosMs = startAtMs
+        pendingSeekMs = if (startAtMs > 0L) startAtMs else -1L
+        seekLockUntilMs = if (startAtMs > 0L) System.currentTimeMillis() + 2_200L else 0L
         isBufferingNow = true
-        val startSec = (startAtMs / 1000L).coerceAtLeast(0L)
+        val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
+        val volPct = (currentVolume * 100).toInt().coerceIn(0, 100)
+
         mainHandler.post {
             val wv = ensureWebView()
+            if (iframePlayerReady) {
+                evalJs(
+                    "if(ytPlayer&&ytPlayer.loadVideoById){try{" +
+                        "ytPlayer.unMute();" +
+                        "ytPlayer.setPlaybackRate($currentRate);" +
+                        "ytPlayer.setVolume($volPct);" +
+                        "ytPlayer.loadVideoById({videoId:'$videoId',startSeconds:$startSec});" +
+                        "}catch(e){}}"
+                )
+                return@post
+            }
+
             val html = """
                 <!DOCTYPE html>
                 <html><head>
@@ -245,6 +267,20 @@ class WebYouTubeEngine(private val context: Context) {
                 <script src="https://www.youtube.com/iframe_api"></script>
                 <script>
                   var ytPlayer = null;
+                  var jsSeekTargetMs = -1;
+                  var jsSeekUntil = 0;
+
+                  function sonifySeek(sec) {
+                    if (!ytPlayer || !ytPlayer.seekTo) return;
+                    try {
+                      var dur = ytPlayer.getDuration ? (ytPlayer.getDuration() || 0) : 0;
+                      var safeSec = (dur > 2 && sec >= dur - 0.8) ? Math.max(0, dur - 1.0) : Math.max(0, sec);
+                      jsSeekTargetMs = Math.floor(safeSec * 1000);
+                      jsSeekUntil = Date.now() + 2200;
+                      ytPlayer.seekTo(safeSec, true);
+                    } catch(err){}
+                  }
+
                   function onYouTubeIframeAPIReady() {
                     ytPlayer = new YT.Player('player', {
                       videoId: '$videoId',
@@ -258,13 +294,15 @@ class WebYouTubeEngine(private val context: Context) {
                         cc_load_policy: 0,
                         modestbranding: 1,
                         playsinline: 1,
-                        start: $startSec
+                        start: ${startSec.toInt()}
                       },
                       events: {
                         'onReady': function(e) {
                           try {
+                            SonifyBridge.onPlayerReady();
+                            e.target.unMute();
                             e.target.setPlaybackRate($currentRate);
-                            e.target.setVolume(${(currentVolume * 100).toInt().coerceIn(0, 100)});
+                            e.target.setVolume($volPct);
                             e.target.playVideo();
                           } catch(err){}
                         },
@@ -274,15 +312,24 @@ class WebYouTubeEngine(private val context: Context) {
                       }
                     });
                   }
+
                   setInterval(function() {
                     if (!ytPlayer || !ytPlayer.getCurrentTime) return;
                     try {
                       var st = ytPlayer.getPlayerState();
-                      var pos = Math.floor((ytPlayer.getCurrentTime() || 0) * 1000);
+                      var rawPos = Math.floor((ytPlayer.getCurrentTime() || 0) * 1000);
                       var dur = Math.floor((ytPlayer.getDuration() || 0) * 1000);
-                      SonifyBridge.onTick(pos, dur, st === 1, st === 3 || st === -1);
+                      var reportPos = rawPos;
+                      if (jsSeekTargetMs >= 0 && Date.now() < jsSeekUntil) {
+                        if (Math.abs(rawPos - jsSeekTargetMs) <= 2200) {
+                          jsSeekTargetMs = -1;
+                        } else {
+                          reportPos = jsSeekTargetMs;
+                        }
+                      }
+                      SonifyBridge.onTick(reportPos, dur, st === 1, st === 3 || st === -1);
                     } catch(err){}
-                  }, 400);
+                  }, 350);
                 </script>
                 </body></html>
             """.trimIndent()
@@ -296,27 +343,36 @@ class WebYouTubeEngine(private val context: Context) {
 
     fun play() {
         if (!activeMode) return
-        evalJs("if(ytPlayer&&ytPlayer.playVideo)ytPlayer.playVideo();")
+        evalJs("if(ytPlayer&&ytPlayer.playVideo){ytPlayer.unMute();ytPlayer.playVideo();}")
     }
 
     fun pause() {
         evalJs("if(ytPlayer&&ytPlayer.pauseVideo)ytPlayer.pauseVideo();")
     }
 
+    /**
+     * Stops playback silently WITHOUT tearing down `iframe_api` so if WebView is needed again
+     * it switches instantaneously instead of taking 3–4 seconds to re-bootstrap!
+     */
     fun stopAndDeactivate() {
         activeMode = false
         isPlayingNow = false
         isBufferingNow = false
+        pendingSeekMs = -1L
+        seekLockUntilMs = 0L
         mainHandler.post {
-            evalJs("if(ytPlayer&&ytPlayer.stopVideo)ytPlayer.stopVideo();")
-            webView?.loadUrl("about:blank")
+            evalJs("if(ytPlayer){try{ytPlayer.mute();ytPlayer.pauseVideo();ytPlayer.stopVideo();}catch(e){}}")
         }
     }
 
     fun seekTo(ms: Long) {
-        currentPosMs = ms
-        val sec = (ms / 1000.0)
-        evalJs("if(ytPlayer&&ytPlayer.seekTo)ytPlayer.seekTo($sec,true);")
+        val dur = currentDurMs
+        val safeMs = if (dur > 2_000L && ms >= dur - 800L) (dur - 1_000L).coerceAtLeast(0L) else ms.coerceAtLeast(0L)
+        currentPosMs = safeMs
+        pendingSeekMs = safeMs
+        seekLockUntilMs = System.currentTimeMillis() + 2_200L
+        val sec = safeMs / 1000.0
+        evalJs("if(typeof sonifySeek==='function'){sonifySeek($sec);}else if(ytPlayer&&ytPlayer.seekTo){ytPlayer.seekTo($sec,true);}")
     }
 
     fun setPlaybackRate(rate: Float) {
@@ -336,13 +392,30 @@ class WebYouTubeEngine(private val context: Context) {
 
     private inner class JsBridge {
         @JavascriptInterface
+        fun onPlayerReady() {
+            iframePlayerReady = true
+        }
+
+        @JavascriptInterface
         fun onTick(pos: Long, dur: Long, playing: Boolean, buffering: Boolean) {
             if (!activeMode) return
-            currentPosMs = pos
-            currentDurMs = dur
+            val now = System.currentTimeMillis()
+            val reportedPos = if (pendingSeekMs >= 0L && now < seekLockUntilMs) {
+                if (abs(pos - pendingSeekMs) <= 2_200L) {
+                    pendingSeekMs = -1L
+                    pos
+                } else {
+                    pendingSeekMs
+                }
+            } else {
+                pendingSeekMs = -1L
+                pos
+            }
+            currentPosMs = reportedPos
+            if (dur > 0L) currentDurMs = dur
             isPlayingNow = playing
             isBufferingNow = buffering
-            mainHandler.post { onStateChanged?.invoke(pos, dur, playing, buffering) }
+            mainHandler.post { onStateChanged?.invoke(reportedPos, currentDurMs, playing, buffering) }
         }
 
         @JavascriptInterface
@@ -354,8 +427,10 @@ class WebYouTubeEngine(private val context: Context) {
 
     fun release() {
         stopAndDeactivate()
+        iframePlayerReady = false
         mainHandler.post {
             runCatching {
+                webView?.loadUrl("about:blank")
                 (webView?.parent as? ViewGroup)?.removeView(webView)
                 webView?.destroy()
                 webView = null
@@ -381,6 +456,10 @@ class AudioEngine(private val context: Context) {
     @Volatile private var crossfadeMultiplier: Float = 1f
     @Volatile private var crossfadeTriggeredForMediaId: String = ""
     @Volatile private var lastSessionStatePushMs: Long = 0L
+
+    // Seek-lock prevents ExoPlayer's 300ms ticker from snapping the UI bar back while seeking to the end!
+    @Volatile private var pendingExoSeekMs: Long = -1L
+    @Volatile private var exoSeekLockUntilMs: Long = 0L
 
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -430,6 +509,7 @@ class AudioEngine(private val context: Context) {
                 if (webEngine.isActive()) return
                 when (playbackState) {
                     Player.STATE_ENDED -> {
+                        pendingExoSeekMs = -1L
                         if (sleepEndOfTrack) {
                             sleepEndOfTrack = false
                             player.pause()
@@ -449,6 +529,7 @@ class AudioEngine(private val context: Context) {
 
             override fun onPlayerError(error: PlaybackException) {
                 if (webEngine.isActive()) return
+                pendingExoSeekMs = -1L
                 onPlaybackError?.invoke(error.errorCodeName)
             }
         })
@@ -500,10 +581,6 @@ class AudioEngine(private val context: Context) {
             .build()
     }
 
-    /**
-     * Platform MediaSession so Bluetooth headsets, car stereos & lock screen controls
-     * control Play/Pause/Next/Previous/Seek directly!
-     */
     private fun initMediaSession() {
         runCatching {
             val session = MediaSession(context.applicationContext, "SonifyMediaSession")
@@ -562,7 +639,7 @@ class AudioEngine(private val context: Context) {
         if (webEngine.isActive()) return true
         return player.isPlaying &&
             player.playbackState == Player.STATE_READY &&
-            (player.bufferedPosition - player.currentPosition) >= 6_000L
+            (player.bufferedPosition - player.currentPosition) >= 5_000L
     }
 
     private fun applyCompositeVolume() {
@@ -609,14 +686,27 @@ class AudioEngine(private val context: Context) {
         progressJob = scope.launch {
             while (isActive) {
                 if (!webEngine.isActive()) {
-                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val rawPos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
                     val playing = player.isPlaying
                     val buffering = player.playbackState == Player.STATE_BUFFERING
 
+                    val now = System.currentTimeMillis()
+                    val pos = if (pendingExoSeekMs >= 0L && now < exoSeekLockUntilMs) {
+                        if (abs(rawPos - pendingExoSeekMs) <= 2_200L) {
+                            pendingExoSeekMs = -1L
+                            rawPos
+                        } else {
+                            pendingExoSeekMs
+                        }
+                    } else {
+                        pendingExoSeekMs = -1L
+                        rawPos
+                    }
+
                     val cfSec = effectiveCrossfadeSec()
                     val mediaId = player.currentMediaItem?.mediaId.orEmpty()
-                    if (playing && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
+                    if (playing && pendingExoSeekMs < 0L && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
                         val remainingMs = dur - pos
                         val cfMs = cfSec * 1000L
                         if (remainingMs in 1L..cfMs) {
@@ -671,6 +761,7 @@ class AudioEngine(private val context: Context) {
 
     fun releaseSession() {
         releaseLocks()
+        webEngine.release()
         runCatching { mediaSession?.isActive = false; mediaSession?.release(); mediaSession = null }
     }
 
@@ -733,9 +824,11 @@ class AudioEngine(private val context: Context) {
     ) {
         webEngine.stopAndDeactivate()
         crossfadeTriggeredForMediaId = ""
+        pendingExoSeekMs = if (startPositionMs > 0L) startPositionMs else -1L
+        exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 2_000L else 0L
         updateMediaSessionMetadata(track)
         val isLocalUri = resolved.audioUrl.startsWith("file:") || resolved.audioUrl.startsWith("content:")
-        val cacheKey = PlaybackDiskManager.cacheKeyFor(track.id)
+        val cacheKey = PlaybackDiskManager.cacheKeyFor(track.id, resolved.audioUrl)
 
         val mediaSourceFactory = if (isLocalUri && !videoMode) {
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context.applicationContext))
@@ -799,6 +892,7 @@ class AudioEngine(private val context: Context) {
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String) {
         runCatching { player.stop(); player.clearMediaItems() }
         crossfadeTriggeredForMediaId = ""
+        pendingExoSeekMs = -1L
         crossfadeMultiplier = 1f
         webEngine.setPlaybackRate(currentSettings.playbackSpeed)
         applyCompositeVolume()
@@ -835,12 +929,24 @@ class AudioEngine(private val context: Context) {
 
     fun seekTo(ms: Long) {
         val clamped = ms.coerceAtLeast(0L)
-        if (webEngine.isActive()) webEngine.seekTo(clamped) else player.seekTo(clamped)
+        if (webEngine.isActive()) {
+            webEngine.seekTo(clamped)
+        } else {
+            val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val safeTarget = if (dur > 2_000L && clamped >= dur - 600L) (dur - 800L).coerceAtLeast(0L) else clamped
+            pendingExoSeekMs = safeTarget
+            exoSeekLockUntilMs = System.currentTimeMillis() + 2_000L
+            player.seekTo(safeTarget)
+        }
     }
 
     fun skipByDelta(deltaMs: Long) {
         val cur = if (webEngine.isActive()) webEngine.currentPositionMs() else player.currentPosition
-        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+        val dur = if (webEngine.isActive()) {
+            webEngine.currentDurationMs().takeIf { it > 0L } ?: Long.MAX_VALUE
+        } else {
+            player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
+        }
         val target = (cur + deltaMs).coerceIn(0L, dur)
         seekTo(target)
     }
