@@ -39,11 +39,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * Completes the `showUnplayableSongs` setting in Offline Mode:
- * - Returns whether a track can be played right now (online, local device file, or downloaded offline).
- * - Filters tracks cleanly if the user turned off "Show Unplayable Songs".
- */
 fun isTrackPlayableNow(track: Track, state: UiState): Boolean {
     if (!state.settings.offlineMode) return true
     return track.source == StreamSource.LOCAL || track.id in state.offlineTrackIds
@@ -55,12 +50,11 @@ fun filterTracksForOfflineSetting(tracks: List<Track>, state: UiState): List<Tra
 }
 
 /**
- * Unified Spotify-Grade Playlist Cover Component:
- * 1. Displays saved Spotify Cutout / AI API PNG covers with instant cache-busting on edits.
- * 2. When `isCompactTile = true` (56dp Home quick tiles), renders crisp iconic/photo artwork
- *    with ZERO squished or truncated text overlays.
- * 3. When `useAutoSpotifyCovers = true`, automatically renders and disk-caches a Spotify Artist Cutout
- *    / Graphic / AI cover for every playlist across Home, Library & Detail screens!
+ * Unified Playlist Cover Component supporting all 4 Settings modes:
+ * - CLASSIC: Restores the original classic app cover engine (`AiPlaylistCoverArt`)
+ * - SPOTIFY_CLEAN: Full intact artist/album photo with clean Spotify bottom accent
+ * - ARTIST_CUTOUT: Artist subject cutout on graphic studio background
+ * - ORIGINAL_ART: Clean raw artwork only, zero overlays
  */
 @Composable
 fun SmartPlaylistArtwork(
@@ -72,19 +66,14 @@ fun SmartPlaylistArtwork(
     settings: AppSettings? = null
 ) {
     val context = LocalContext.current
-    val (_, autoAccentHex) = remember(playlist.id, playlist.name, playlist.customCoverBgHex) {
-        SpotifyCoverEngine.pickAutoStyleAndAccent(playlist)
-    }
-    val baseColor = Color(0xFF000000L or (autoAccentHex and 0x00FFFFFFL))
+    val styleMode = settings?.playlistCoverStyle ?: if (useAutoSpotifyCovers) PlaylistCoverStyleMode.SPOTIFY_CLEAN else PlaylistCoverStyleMode.ORIGINAL_ART
 
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(if (isCompactTile) 6.dp else 10.dp))
-            .background(Brush.linearGradient(listOf(baseColor, Color(0xFF121214)))),
-        contentAlignment = Alignment.Center
-    ) {
-        // 1. User-saved or AI-API rendered PNG cover
-        if (playlist.hasRenderedCoverFile) {
+    // 1. User-saved or AI-API rendered PNG cover always takes top priority
+    if (playlist.hasRenderedCoverFile) {
+        Box(
+            modifier = modifier.clip(RoundedCornerShape(if (isCompactTile) 6.dp else 10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
             val file = remember(playlist.renderedCoverPath, coverRefreshKey) { File(playlist.renderedCoverPath) }
             val req = remember(playlist.renderedCoverPath, coverRefreshKey, file.lastModified()) {
                 ImageRequest.Builder(context)
@@ -100,11 +89,16 @@ fun SmartPlaylistArtwork(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            return@Box
         }
+        return
+    }
 
-        // 2. Compact Home/Library Tiles (56dp) -> crisp icons/photos, zero text clutter
-        if (isCompactTile) {
+    // 2. Compact Home/Library Tiles (56dp) -> crisp icons/photos, zero squished text
+    if (isCompactTile) {
+        Box(
+            modifier = modifier.clip(RoundedCornerShape(6.dp)).background(SpotifyCard),
+            contentAlignment = Alignment.Center
+        ) {
             when (playlist.id) {
                 "virtual_liked" -> {
                     Box(
@@ -112,9 +106,7 @@ fun SmartPlaylistArtwork(
                             Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFFC4EFD9)))
                         ),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Favorite, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp))
-                    }
+                    ) { Icon(Icons.Rounded.Favorite, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp)) }
                     return@Box
                 }
                 "virtual_offline", "offline_backup" -> {
@@ -123,9 +115,7 @@ fun SmartPlaylistArtwork(
                             Brush.linearGradient(listOf(Color(0xFF006450), Color(0xFF1DB954)))
                         ),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.DownloadDone, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp))
-                    }
+                    ) { Icon(Icons.Rounded.DownloadDone, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp)) }
                     return@Box
                 }
                 "virtual_local" -> {
@@ -134,9 +124,7 @@ fun SmartPlaylistArtwork(
                             Brush.linearGradient(listOf(Color(0xFF1E3264), Color(0xFF0D73EC)))
                         ),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp))
-                    }
+                    ) { Icon(Icons.Rounded.FolderOpen, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp)) }
                     return@Box
                 }
                 "on_repeat" -> {
@@ -145,61 +133,76 @@ fun SmartPlaylistArtwork(
                             Brush.linearGradient(listOf(Color(0xFFE8115B), Color(0xFF6A0572)))
                         ),
                         contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Repeat, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp))
-                    }
+                    ) { Icon(Icons.Rounded.Repeat, playlist.name, tint = SpotifyWhite, modifier = Modifier.size(24.dp)) }
                     return@Box
                 }
             }
-
             val img = playlist.effectiveCoverUri
             if (img.isNotBlank()) {
                 ArtworkImage(img, playlist.name, Modifier.fillMaxSize())
             } else {
                 Icon(Icons.Rounded.MusicNote, playlist.name, tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
             }
+        }
+        return
+    }
+
+    // 3. Classic (Old) Style selected in Settings -> original AiPlaylistCoverArt engine!
+    if (styleMode == PlaylistCoverStyleMode.CLASSIC) {
+        AiPlaylistCoverArt(playlist = playlist, useAiCovers = true, modifier = modifier)
+        return
+    }
+
+    // 4. Plain Original Artwork Only mode
+    if (styleMode == PlaylistCoverStyleMode.ORIGINAL_ART) {
+        val artUri = playlist.effectiveCoverUri
+        if (artUri.isNotBlank()) {
+            ArtworkImage(artUri, playlist.name, modifier)
+        } else {
+            AiPlaylistCoverArt(playlist = playlist, useAiCovers = false, modifier = modifier)
+        }
+        return
+    }
+
+    // 5. Spotify Clean or Artist Cutout Automatic Cover Rendering
+    val (_, autoAccentHex) = remember(playlist.id, playlist.name, playlist.customCoverBgHex, styleMode) {
+        SpotifyCoverEngine.pickAutoStyleAndAccent(playlist, styleMode)
+    }
+    val baseColor = Color(0xFF000000L or (autoAccentHex and 0x00FFFFFFL))
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Brush.linearGradient(listOf(baseColor, Color(0xFF121214)))),
+        contentAlignment = Alignment.Center
+    ) {
+        val renderKey = "${playlist.id}|${playlist.name}|${playlist.coverUrl}|${playlist.artistCoverUrl}|${playlist.customCoverBgHex}|${playlist.customCoverText}|${playlist.customCoverSticker}|${styleMode.name}|${settings?.aiGenerateCoversApi}|$coverRefreshKey"
+        val autoCoverFile by produceState<File?>(initialValue = null, key1 = renderKey) {
+            value = SpotifyCoverEngine.getOrRenderAutoCoverFile(context, playlist, settings)
+        }
+        val readyFile = autoCoverFile
+        if (readyFile != null && readyFile.exists()) {
+            val req = remember(readyFile.absolutePath, readyFile.lastModified()) {
+                ImageRequest.Builder(context)
+                    .data(readyFile)
+                    .memoryCacheKey("auto_cov_${readyFile.name}_${readyFile.lastModified()}")
+                    .diskCachePolicy(CachePolicy.DISABLED)
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = playlist.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
             return@Box
         }
 
-        // 3. Automatic Spotify Cutout / Graphic / AI Cover Rendering (replaces old tilted-square design)
-        if (useAutoSpotifyCovers) {
-            val renderKey = "${playlist.id}|${playlist.name}|${playlist.coverUrl}|${playlist.artistCoverUrl}|${playlist.customCoverBgHex}|${playlist.customCoverText}|${playlist.customCoverSticker}|${settings?.aiGenerateCoversApi}|$coverRefreshKey"
-            val autoCoverFile by produceState<File?>(initialValue = null, key1 = renderKey) {
-                value = SpotifyCoverEngine.getOrRenderAutoCoverFile(context, playlist, settings)
-            }
-            val readyFile = autoCoverFile
-            if (readyFile != null && readyFile.exists()) {
-                val req = remember(readyFile.absolutePath, readyFile.lastModified()) {
-                    ImageRequest.Builder(context)
-                        .data(readyFile)
-                        .memoryCacheKey("auto_cov_${readyFile.name}_${readyFile.lastModified()}")
-                        .diskCachePolicy(CachePolicy.DISABLED)
-                        .crossfade(true)
-                        .build()
-                }
-                AsyncImage(
-                    model = req,
-                    contentDescription = playlist.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                return@Box
-            }
-        }
-
-        // 4. Instant placeholder while auto-cover renders (~80ms) or if unique covers toggle is OFF
+        // Instant clean placeholder while rendering (~60ms)
         val artUri = playlist.effectiveCoverUri
         if (artUri.isNotBlank()) {
             ArtworkImage(artUri, playlist.name, Modifier.fillMaxSize())
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.55f to Color.Black.copy(alpha = 0.25f),
-                        1f to Color.Black.copy(alpha = 0.85f)
-                    )
-                )
-            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -230,9 +233,7 @@ fun SmartPlaylistArtwork(
 }
 
 /**
- * Upgraded Spotify-Style Playlist Cover Studio with Live Cutout Preview:
- * - Cuts out the artist figure with clothing protection & renders a live preview right in the sheet
- * - Supports 5 Spotify graphic styles + direct AI API image generation (Gemini Image / OpenAI / OpenRouter)
+ * Upgraded Spotify-Style Playlist Cover Studio with Live Preview.
  */
 @Composable
 fun SpotifyCoverStudioSheet(
@@ -289,11 +290,11 @@ fun SpotifyCoverStudioSheet(
             .take(8)
     }
 
-    val needsArtistCutout = selectedStyle == SpotifyCoverStyle.CUTOUT_MIX ||
+    val usesArtistPhoto = selectedStyle == SpotifyCoverStyle.SPOTIFY_CLEAN ||
+        selectedStyle == SpotifyCoverStyle.CUTOUT_MIX ||
         selectedStyle == SpotifyCoverStyle.DUOTONE_POP ||
         selectedStyle == SpotifyCoverStyle.EDITORIAL_HALO
 
-    // Live debounced cutout preview bitmap inside the studio
     val previewSourceUrl = remember(playlist.artistCoverUrl, playlist.coverUrl, playlist.tracks, artistQuery) {
         val matchingTrackArt = playlist.tracks.firstOrNull {
             artistQuery.isNotBlank() && it.artist.contains(artistQuery.trim(), ignoreCase = true) && it.artworkUrl.isNotBlank()
@@ -316,10 +317,10 @@ fun SpotifyCoverStudioSheet(
             value = null
             return@produceState
         }
-        delay(160)
+        delay(140)
         value = withContext(Dispatchers.IO) {
             runCatching {
-                val src = if (needsArtistCutout && previewSourceUrl.isNotBlank()) {
+                val src = if (usesArtistPhoto && previewSourceUrl.isNotBlank()) {
                     SpotifyCoverEngine.loadBitmapFromUrl(context, previewSourceUrl)
                 } else null
                 SpotifyCoverRenderer.renderCover(
@@ -359,7 +360,7 @@ fun SpotifyCoverStudioSheet(
                         fontSize = 19.sp
                     )
                     Text(
-                        str.t("חיתוך דמות אמן מוגן-בגדים, רקעים מעוצבים או AI API", "Protected artist cutout, graphic styles, or AI API"),
+                        str.t("ספוטיפיי נקי, חיתוך אמן, רקעים גרפיים או AI API", "Spotify Clean, artist cutout, graphic styles or AI API"),
                         color = SpotifySubtle,
                         fontSize = 12.sp
                     )
@@ -371,7 +372,6 @@ fun SpotifyCoverStudioSheet(
 
             Spacer(Modifier.height(14.dp))
 
-            // Live Cover Preview Box
             Box(
                 modifier = Modifier
                     .size(204.dp)
@@ -424,7 +424,6 @@ fun SpotifyCoverStudioSheet(
 
             Spacer(Modifier.height(16.dp))
 
-            // Style Selector Chips
             Text(str.t("בחר סגנון עטיפה:", "Cover Style:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -432,11 +431,12 @@ fun SpotifyCoverStudioSheet(
                     FilterChip(
                         selected = selectedStyle == style,
                         onClick = { selectedStyle = style },
-                        leadingIcon = if (style == SpotifyCoverStyle.AI_API) {
-                            { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(15.dp)) }
-                        } else if (style == SpotifyCoverStyle.CUTOUT_MIX) {
-                            { Icon(Icons.Rounded.ContentCut, null, modifier = Modifier.size(15.dp)) }
-                        } else null,
+                        leadingIcon = when (style) {
+                            SpotifyCoverStyle.AI_API -> ({ Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(15.dp)) })
+                            SpotifyCoverStyle.CUTOUT_MIX -> ({ Icon(Icons.Rounded.ContentCut, null, modifier = Modifier.size(15.dp)) })
+                            SpotifyCoverStyle.SPOTIFY_CLEAN -> ({ Icon(Icons.Rounded.Photo, null, modifier = Modifier.size(15.dp)) })
+                            else -> null
+                        },
                         label = { Text(style.label(isEn), fontSize = 12.sp) }
                     )
                 }
@@ -462,7 +462,7 @@ fun SpotifyCoverStudioSheet(
                             if (state.settings.geminiApiKey.isNotBlank()) {
                                 str.t("ספק פעיל: ${state.settings.aiProvider.label(isEn)}", "Active provider: ${state.settings.aiProvider.label(isEn)}")
                             } else {
-                                str.t("לא הוזן מפתח API — לחץ להגדרת מפתח או שייווצר חיתוך אמן אוטומטי.", "No API key set — tap to configure or fallback to Artist Cutout.")
+                                str.t("לא הוזן מפתח API — לחץ להגדרת מפתח או שתיבנה עטיפת ספוטיפיי נקייה.", "No API key set — tap to configure or fallback to Spotify Clean cover.")
                             },
                             color = SpotifySubtle,
                             fontSize = 11.5.sp
@@ -485,9 +485,9 @@ fun SpotifyCoverStudioSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
-                if (needsArtistCutout) {
+                if (usesArtistPhoto) {
                     Text(
-                        str.t("דמות האמן לחיתוך מהתמונה:", "Artist Figure to Cut Out:"),
+                        str.t("תמונת האמן לעטיפה:", "Artist Photo for Cover:"),
                         color = SpotifySubtle,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -508,7 +508,7 @@ fun SpotifyCoverStudioSheet(
                     OutlinedTextField(
                         value = artistQuery,
                         onValueChange = { artistQuery = it },
-                        label = { Text(str.t("שם אמן לחיתוך (או השאר אוטומטי)", "Artist name for cutout (or leave auto)")) },
+                        label = { Text(str.t("שם אמן לתמונה (או השאר אוטומטי)", "Artist name (or leave auto)")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -525,7 +525,7 @@ fun SpotifyCoverStudioSheet(
 
                 Spacer(Modifier.height(12.dp))
 
-                Text(str.t("צבע רקע ובאנר:", "Background & Banner Color:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(str.t("צבע רקע ובאנר:", "Background & Accent Color:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(paletteColors) { hex ->
@@ -586,7 +586,7 @@ fun SpotifyCoverStudioSheet(
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
                 Icon(
-                    if (selectedStyle == SpotifyCoverStyle.AI_API) Icons.Rounded.AutoAwesome else Icons.Rounded.ContentCut,
+                    if (selectedStyle == SpotifyCoverStyle.AI_API) Icons.Rounded.AutoAwesome else Icons.Rounded.Check,
                     null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -595,7 +595,7 @@ fun SpotifyCoverStudioSheet(
                     text = if (selectedStyle == SpotifyCoverStyle.AI_API) {
                         str.t("משוך עטיפת AI מה-API", "Generate Cover from AI API")
                     } else {
-                        str.t("חתוך אמן ועצב עטיפה עכשיו", "Cut Out Artist & Save Cover")
+                        str.t("שמור עטיפה מעוצבת", "Save Designed Cover")
                     },
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp
