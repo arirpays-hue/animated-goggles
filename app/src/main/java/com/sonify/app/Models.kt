@@ -4,10 +4,12 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 fun upgradeArtworkUrlGlobal(url: String): String {
     if (url.isBlank()) return ""
+    if (url.startsWith("/") || url.startsWith("file://") || url.startsWith("content://")) return url
     if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
         return when {
             Regex("=w\\d+-h\\d+").containsMatchIn(url) ->
@@ -329,8 +331,10 @@ data class Playlist(
     val customCoverBgHex: Long? = null,
     val customCoverText: String = "",
     val customCoverSticker: String = "",
-    val coverMode: String = "AUTO", // AUTO, ARTIST_ONLY, COLLAGE, MINIMAL
+    val coverMode: String = "AUTO", // AUTO, ARTIST_ONLY, COLLAGE, MINIMAL, CUTOUT_MIX, AI_API
     val artistCoverUrl: String = "",
+    val renderedCoverPath: String = "",
+    val coverStyleId: String = SpotifyCoverStyle.CUTOUT_MIX.id,
     val tracks: List<Track> = emptyList(),
     val isBlend: Boolean = false,
     val blendMatchPercent: Int? = null,
@@ -346,6 +350,17 @@ data class Playlist(
     val aiStyleTag: String = "",
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    val hasRenderedCoverFile: Boolean
+        get() = renderedCoverPath.isNotBlank() && runCatching { File(renderedCoverPath).let { it.exists() && it.length() > 1024 } }.getOrDefault(false)
+
+    val effectiveCoverUri: String
+        get() = when {
+            hasRenderedCoverFile -> Uri.fromFile(File(renderedCoverPath)).toString()
+            coverMode == "ARTIST_ONLY" && artistCoverUrl.isNotBlank() -> artistCoverUrl
+            coverUrl.isNotBlank() -> coverUrl
+            else -> tracks.firstOrNull()?.artworkUrl.orEmpty()
+        }
+
     val isAudiobookPlaylist: Boolean
         get() = id.startsWith("book_") ||
             id.contains("AUDIOBOOKS", true) ||
@@ -553,6 +568,7 @@ data class AppSettings(
     val language: AppLanguage = AppLanguage.HEBREW,
     val showCreateNavButton: Boolean = true,
     val showUnplayableSongs: Boolean = true,
+    val enableTopMediaPill: Boolean = true,
     val streamSource: StreamSource = StreamSource.YOUTUBE,
     val ytEngineMode: YouTubeEngineMode = YouTubeEngineMode.AUTO,
     val wifiQuality: AudioQuality = AudioQuality.VERY_HIGH,
@@ -565,6 +581,8 @@ data class AppSettings(
     val subsonicPass: String = "",
     val aiProvider: AiProvider = AiProvider.GEMINI,
     val aiModelId: String = "",
+    val aiImageModelId: String = "",
+    val aiGenerateCoversApi: Boolean = false,
     val aiCustomEndpoint: String = "",
     val geminiApiKey: String = "",
     val djVoiceEnabled: Boolean = true,
