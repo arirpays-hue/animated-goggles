@@ -24,12 +24,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Bridge between AudioEngine / AppViewModel and the Foreground Media Playback Service.
  * Activates Xiaomi HyperOS HyperIsland, Samsung Now Bar, OnePlus Live Alerts, and
- * Android 13–16 System UI Media Pill & Lockscreen Controls automatically.
+ * Android 13–16 System UI Media Pill & Lockscreen Controls reliably across pause/resume cycles.
  */
 object MediaPillBridge {
     const val ACTION_SYNC = "com.sonify.app.media.ACTION_SYNC"
@@ -45,6 +46,7 @@ object MediaPillBridge {
     @Volatile var isLiked: Boolean = false
     @Volatile var currentArtworkBitmap: Bitmap? = null
     @Volatile var currentArtworkUrl: String = ""
+    @Volatile var isServiceRunning: Boolean = false
 
     @Volatile var onPlayPause: (() -> Unit)? = null
     @Volatile var onNext: (() -> Unit)? = null
@@ -62,7 +64,7 @@ object MediaPillBridge {
         currentTrack = track
         isPlaying = playing
         isLiked = liked
-        if (artworkBitmap != null) {
+        if (artworkBitmap != null && !artworkBitmap.isRecycled) {
             currentArtworkBitmap = artworkBitmap
             currentArtworkUrl = track.artworkUrl
         } else if (currentArtworkUrl != track.artworkUrl) {
@@ -75,20 +77,28 @@ object MediaPillBridge {
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (playing) {
+                if (playing || !isServiceRunning) {
                     appCtx.startForegroundService(intent)
                 } else {
-                    // When paused, update if already running without triggering Android 12+ background FGS restriction
                     appCtx.startService(intent)
                 }
             } else {
                 appCtx.startService(intent)
+            }
+        }.onFailure {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    appCtx.startService(intent)
+                }
             }
         }
     }
 
     fun stop(context: Context) {
         isPlaying = false
+        isServiceRunning = false
         val appCtx = context.applicationContext
         runCatching {
             appCtx.stopService(Intent(appCtx, MediaPillService::class.java))
@@ -102,27 +112,51 @@ class MediaPillService : Service() {
         const val MEDIA_CHANNEL_ID = "sonify_media_playback_channel"
         const val UPDATES_CHANNEL_ID = "sonify_updates_channel"
         const val NOTIFICATION_ID = 11026
+        private const val PAUSE_FOREGROUND_GRACE_MS = 10L * 60L * 1000L // Keep foreground 10 min on pause so HyperOS never freezes resume
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var artworkLoadJob: Job? = null
+    private var pauseDetachJob: Job? = null
     private var isInForeground = false
 
     override fun onCreate() {
         super.onCreate()
+        MediaPillBridge.isServiceRunning = true
         ensureChannels()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        MediaPillBridge.isServiceRunning = true
+
         when (intent?.action) {
-            MediaPillBridge.ACTION_PREV -> MediaPillBridge.onPrevious?.invoke()
-            MediaPillBridge.ACTION_PLAY_PAUSE -> MediaPillBridge.onPlayPause?.invoke()
-            MediaPillBridge.ACTION_NEXT -> MediaPillBridge.onNext?.invoke()
-            MediaPillBridge.ACTION_LIKE -> MediaPillBridge.onToggleLike?.invoke()
+            MediaPillBridge.ACTION_PREV -> {
+                MediaPillBridge.onPrevious?.invoke()
+                ensureForegroundSafe()
+                return START_STICKY
+            }
+            MediaPillBridge.ACTION_PLAY_PAUSE -> {
+                // Delegate directly to ViewModel/AudioEngine — it will call MediaPillBridge.sync with the true new state!
+                MediaPillBridge.onPlayPause?.invoke()
+                ensureForegroundSafe()
+                return START_STICKY
+            }
+            MediaPillBridge.ACTION_NEXT -> {
+                MediaPillBridge.onNext?.invoke()
+                ensureForegroundSafe()
+                return START_STICKY
+            }
+            MediaPillBridge.ACTION_LIKE -> {
+                MediaPillBridge.onToggleLike?.invoke()
+                ensureForegroundSafe()
+                return START_STICKY
+            }
             MediaPillBridge.ACTION_STOP -> {
+                pauseDetachJob?.cancel()
                 stopForegroundCompat(removeNotification = true)
+                MediaPillBridge.isServiceRunning = false
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -130,7 +164,9 @@ class MediaPillService : Service() {
 
         val track = MediaPillBridge.currentTrack
         if (track == null) {
+            pauseDetachJob?.cancel()
             stopForegroundCompat(removeNotification = true)
+            MediaPillBridge.isServiceRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -142,7 +178,14 @@ class MediaPillService : Service() {
             loadArtworkAndRefresh(track, artUrl)
         }
 
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    private fun ensureForegroundSafe() {
+        val track = MediaPillBridge.currentTrack ?: return
+        if (!isInForeground) {
+            postOrUpdateNotification(track, MediaPillBridge.currentArtworkBitmap)
+        }
     }
 
     private fun loadArtworkAndRefresh(track: Track, artUrl: String) {
@@ -166,29 +209,47 @@ class MediaPillService : Service() {
         }
     }
 
+    /**
+     * Keeps the service in Foreground during playback AND for a 10-minute grace window while paused.
+     * This prevents Xiaomi HyperOS / Android 14+ from freezing the process or breaking the Top Media Pill
+     * when the user pauses outside the app, returns to resume, and leaves the app again.
+     */
     private fun postOrUpdateNotification(track: Track, artwork: Bitmap?) {
         val notification = buildMediaNotification(track, artwork)
         val playing = MediaPillBridge.isPlaying
 
         if (playing) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-                isInForeground = true
-            }.onFailure {
+            pauseDetachJob?.cancel()
+            promoteOrUpdateForeground(notification)
+        } else {
+            if (!isInForeground) {
+                promoteOrUpdateForeground(notification)
+            } else {
                 notifySilently(notification)
             }
-        } else {
-            if (isInForeground) {
-                stopForegroundCompat(removeNotification = false)
+            pauseDetachJob?.cancel()
+            pauseDetachJob = serviceScope.launch {
+                delay(PAUSE_FOREGROUND_GRACE_MS)
+                if (!MediaPillBridge.isPlaying && isInForeground) {
+                    stopForegroundCompat(removeNotification = false)
+                }
             }
+        }
+    }
+
+    private fun promoteOrUpdateForeground(notification: Notification) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isInForeground = true
+        }.onFailure {
             notifySilently(notification)
         }
     }
@@ -271,6 +332,7 @@ class MediaPillService : Service() {
             .setContentText(track.artist)
             .setSubText(if (track.isPodcastOrAudiobook) "Podcast" else track.album.ifBlank { "Sonify" })
             .setContentIntent(contentPi)
+            .setDeleteIntent(serviceActionPi(MediaPillBridge.ACTION_STOP, 105))
             .setOngoing(MediaPillBridge.isPlaying)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -282,7 +344,7 @@ class MediaPillService : Service() {
             .addAction(likeAction)
             .setStyle(mediaStyle)
 
-        if (artwork != null) {
+        if (artwork != null && !artwork.isRecycled) {
             builder.setLargeIcon(artwork)
         }
 
@@ -326,15 +388,19 @@ class MediaPillService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (!MediaPillBridge.isPlaying) {
+            pauseDetachJob?.cancel()
             stopForegroundCompat(removeNotification = true)
+            MediaPillBridge.isServiceRunning = false
             stopSelf()
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        pauseDetachJob?.cancel()
         artworkLoadJob?.cancel()
         serviceScope.cancel()
+        MediaPillBridge.isServiceRunning = false
         stopForegroundCompat(removeNotification = true)
         super.onDestroy()
     }
@@ -363,7 +429,6 @@ object SonifyNotificationHelper {
         val prefs = appCtx.getSharedPreferences("sonify_prefs", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val last = prefs.getLong(PREF_LAST_NOTIF_MS, 0L)
-        // Throttle to at most one update notification every 6 hours so it never spams
         if (now - last < 6L * 60L * 60L * 1000L) return
         prefs.edit().putLong(PREF_LAST_NOTIF_MS, now).apply()
 
