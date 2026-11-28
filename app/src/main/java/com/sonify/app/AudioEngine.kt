@@ -7,8 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaMetadata as PlatformMediaMetadata
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -34,10 +37,15 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import kotlinx.coroutines.CoroutineScope
@@ -48,8 +56,63 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+/**
+ * Real-time 16-bit PCM AudioProcessor implementing Mono downmix & Left/Right stereo balance
+ * without restarting playback.
+ */
+class MonoBalanceAudioProcessor : BaseAudioProcessor() {
+
+    @Volatile var monoEnabled: Boolean = false
+    @Volatile var balance: Float = 0f // -1f (Left) .. 0f (Center) .. +1f (Right)
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount != 2) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+
+        val mono = monoEnabled
+        val bal = balance.coerceIn(-1f, 1f)
+        val out = replaceOutputBuffer(remaining)
+
+        if (!mono && abs(bal) < 0.02f) {
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+
+        val leftGain = if (bal > 0f) (1f - bal) else 1f
+        val rightGain = if (bal < 0f) (1f + bal) else 1f
+
+        while (inputBuffer.remaining() >= 4) {
+            var l = inputBuffer.short.toInt()
+            var r = inputBuffer.short.toInt()
+            if (mono) {
+                val mid = (l + r) / 2
+                l = mid
+                r = mid
+            }
+            val outL = (l * leftGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val outR = (r * rightGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            out.putShort(outL)
+            out.putShort(outR)
+        }
+        while (inputBuffer.hasRemaining()) {
+            out.put(inputBuffer.get())
+        }
+        out.flip()
+    }
+}
 
 class WebYouTubeEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -90,6 +153,8 @@ class WebYouTubeEngine(private val context: Context) {
         webView?.let { return it }
         val wv = WebView(context.applicationContext).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -143,6 +208,11 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Vertical Overscan Technique: expands the YouTube iframe vertically (260%, offset -80%) inside a
+     * clipped 16:9 viewport. YouTube centers the 16:9 video at full width while pushing its top title bar,
+     * bottom YouTube watermark, and "More Videos" shelf completely off-screen!
+     */
     fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String) {
         activeMode = true
         activeVideoId = videoId
@@ -155,16 +225,41 @@ class WebYouTubeEngine(private val context: Context) {
                 <!DOCTYPE html>
                 <html><head>
                 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-                <style>html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}</style>
+                <style>
+                  html, body {
+                    margin: 0; padding: 0; width: 100%; height: 100%;
+                    background: #000; overflow: hidden;
+                  }
+                  #cropWrap {
+                    position: fixed; inset: 0; width: 100%; height: 100%;
+                    overflow: hidden; background: #000; pointer-events: none;
+                  }
+                  #player, #cropWrap iframe {
+                    position: absolute; left: 0; width: 100%;
+                    height: 260%; top: -80%;
+                    border: 0; pointer-events: none;
+                  }
+                </style>
                 </head><body>
-                <div id="player"></div>
+                <div id="cropWrap"><div id="player"></div></div>
                 <script src="https://www.youtube.com/iframe_api"></script>
                 <script>
                   var ytPlayer = null;
                   function onYouTubeIframeAPIReady() {
                     ytPlayer = new YT.Player('player', {
                       videoId: '$videoId',
-                      playerVars: { autoplay: 1, controls: 0, rel: 0, modestbranding: 1, playsinline: 1, start: $startSec },
+                      playerVars: {
+                        autoplay: 1,
+                        controls: 0,
+                        fs: 0,
+                        rel: 0,
+                        disablekb: 1,
+                        iv_load_policy: 3,
+                        cc_load_policy: 0,
+                        modestbranding: 1,
+                        playsinline: 1,
+                        start: $startSec
+                      },
                       events: {
                         'onReady': function(e) {
                           try {
@@ -276,6 +371,7 @@ class AudioEngine(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     val webEngine = WebYouTubeEngine(context)
+    private val monoBalanceProcessor = MonoBalanceAudioProcessor()
 
     @Volatile private var currentSettings: AppSettings = AppSettings()
     @Volatile private var sleepEndOfTrack: Boolean = false
@@ -284,11 +380,13 @@ class AudioEngine(private val context: Context) {
     @Volatile private var sleepFadeMultiplier: Float = 1f
     @Volatile private var crossfadeMultiplier: Float = 1f
     @Volatile private var crossfadeTriggeredForMediaId: String = ""
+    @Volatile private var lastSessionStatePushMs: Long = 0L
 
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var mediaSession: MediaSession? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -299,15 +397,20 @@ class AudioEngine(private val context: Context) {
     var onProgressUpdate: ((pos: Long, dur: Long, playing: Boolean, buffering: Boolean) -> Unit)? = null
     var onTrackEnded: (() -> Unit)? = null
     var onPlaybackError: ((code: String) -> Unit)? = null
+    var onMediaPlayPause: (() -> Unit)? = null
+    var onMediaNext: (() -> Unit)? = null
+    var onMediaPrevious: (() -> Unit)? = null
 
-    val player: ExoPlayer = buildExoPlayer(AudioBufferProfile.HIGH_STABILITY)
+    val player: ExoPlayer = buildExoPlayer(readSavedBufferProfile())
 
     init {
         initLocks()
         initTts()
+        initMediaSession()
 
         webEngine.onStateChanged = { pos, dur, playing, buffering ->
             if (webEngine.isActive()) {
+                updateMediaSessionPlayback(playing, buffering, pos)
                 onProgressUpdate?.invoke(pos, dur, playing, buffering)
             }
         }
@@ -341,6 +444,7 @@ class AudioEngine(private val context: Context) {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) acquireLocksIfAllowed() else releaseLocks()
+                updateMediaSessionPlayback(isPlaying, player.playbackState == Player.STATE_BUFFERING, player.currentPosition)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -352,8 +456,15 @@ class AudioEngine(private val context: Context) {
         startProgressTicker()
     }
 
+    private fun readSavedBufferProfile(): AudioBufferProfile {
+        val raw = context.applicationContext
+            .getSharedPreferences("sonify_prefs", Context.MODE_PRIVATE)
+            .getString("buffer_profile", AudioBufferProfile.HIGH_STABILITY.name)
+        return runCatching { AudioBufferProfile.valueOf(raw ?: AudioBufferProfile.HIGH_STABILITY.name) }
+            .getOrDefault(AudioBufferProfile.HIGH_STABILITY)
+    }
+
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        // Ultra-fast 250ms start-of-playback buffer paired with deep background stability shield
         val minBuf = profile.minMs.coerceIn(20_000, 60_000)
         val maxBuf = profile.maxMs.coerceIn(60_000, 180_000)
         val loadControl = DefaultLoadControl.Builder()
@@ -369,7 +480,20 @@ class AudioEngine(private val context: Context) {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        return ExoPlayer.Builder(context.applicationContext)
+        val renderersFactory = object : DefaultRenderersFactory(context.applicationContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf(monoBalanceProcessor))
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }
+        return ExoPlayer.Builder(context.applicationContext, renderersFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
@@ -377,9 +501,63 @@ class AudioEngine(private val context: Context) {
     }
 
     /**
-     * Returns true once the current song has >= 6 seconds buffered ahead so background
-     * disk pre-warming never steals bandwidth from active song startup.
+     * Platform MediaSession so Bluetooth headsets, car stereos & lock screen controls
+     * control Play/Pause/Next/Previous/Seek directly!
      */
+    private fun initMediaSession() {
+        runCatching {
+            val session = MediaSession(context.applicationContext, "SonifyMediaSession")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() { mainHandler.post { setPlaying(true) } }
+                override fun onPause() { mainHandler.post { setPlaying(false) } }
+                override fun onSkipToNext() { mainHandler.post { onMediaNext?.invoke() } }
+                override fun onSkipToPrevious() { mainHandler.post { onMediaPrevious?.invoke() } }
+                override fun onSeekTo(pos: Long) { mainHandler.post { seekTo(pos) } }
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    return super.onMediaButtonEvent(mediaButtonIntent)
+                }
+            })
+            session.isActive = true
+            mediaSession = session
+        }
+    }
+
+    fun updateMediaSessionMetadata(track: Track) {
+        runCatching {
+            val meta = PlatformMediaMetadata.Builder()
+                .putString(PlatformMediaMetadata.METADATA_KEY_TITLE, track.title)
+                .putString(PlatformMediaMetadata.METADATA_KEY_ARTIST, track.artist)
+                .putString(PlatformMediaMetadata.METADATA_KEY_ALBUM, track.album.ifBlank { "Sonify" })
+                .putLong(PlatformMediaMetadata.METADATA_KEY_DURATION, track.durationMs.coerceAtLeast(0L))
+                .build()
+            mediaSession?.setMetadata(meta)
+        }
+    }
+
+    private fun updateMediaSessionPlayback(isPlaying: Boolean, isBuffering: Boolean, posMs: Long) {
+        val now = System.currentTimeMillis()
+        if (now - lastSessionStatePushMs < 900L && isPlaying) return
+        lastSessionStatePushMs = now
+        runCatching {
+            val actions = PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_SKIP_TO_NEXT or
+                PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                PlaybackState.ACTION_SEEK_TO
+            val stateCode = when {
+                isBuffering -> PlaybackState.STATE_BUFFERING
+                isPlaying -> PlaybackState.STATE_PLAYING
+                else -> PlaybackState.STATE_PAUSED
+            }
+            val pbState = PlaybackState.Builder()
+                .setActions(actions)
+                .setState(stateCode, posMs.coerceAtLeast(0L), if (isPlaying) currentSettings.playbackSpeed else 0f)
+                .build()
+            mediaSession?.setPlaybackState(pbState)
+        }
+    }
+
     fun isComfortablyBuffered(): Boolean {
         if (webEngine.isActive()) return true
         return player.isPlaying &&
@@ -436,7 +614,6 @@ class AudioEngine(private val context: Context) {
                     val playing = player.isPlaying
                     val buffering = player.playbackState == Player.STATE_BUFFERING
 
-                    // Smooth Crossfade / Automix ramp-down near track end
                     val cfSec = effectiveCrossfadeSec()
                     val mediaId = player.currentMediaItem?.mediaId.orEmpty()
                     if (playing && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
@@ -455,6 +632,7 @@ class AudioEngine(private val context: Context) {
                         }
                     }
 
+                    updateMediaSessionPlayback(playing, buffering, pos)
                     onProgressUpdate?.invoke(pos, dur, playing, buffering)
                 }
                 delay(300L)
@@ -489,6 +667,11 @@ class AudioEngine(private val context: Context) {
             if (wakeLock?.isHeld == true) wakeLock?.release()
             if (wifiLock?.isHeld == true) wifiLock?.release()
         }
+    }
+
+    fun releaseSession() {
+        releaseLocks()
+        runCatching { mediaSession?.isActive = false; mediaSession?.release(); mediaSession = null }
     }
 
     private fun initTts() {
@@ -528,10 +711,6 @@ class AudioEngine(private val context: Context) {
 
     fun getCapturedStreams(videoId: String): List<CapturedMediaStream> = webEngine.getCapturedStreams(videoId)
 
-    /**
-     * Pre-warms the next track directly into PlaybackDiskManager's SimpleCache
-     * under its stable `sonify_track_<id>` key for 0ms track switches.
-     */
     fun prewarmNextTrackDiskCache(track: Track, resolved: ResolvedStreams) {
         if (resolved.isOffline || track.source != StreamSource.YOUTUBE) return
         scope.launch(Dispatchers.IO) {
@@ -549,14 +728,15 @@ class AudioEngine(private val context: Context) {
         resolved: ResolvedStreams,
         track: Track,
         videoMode: Boolean = false,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true
     ) {
         webEngine.stopAndDeactivate()
         crossfadeTriggeredForMediaId = ""
+        updateMediaSessionMetadata(track)
         val isLocalUri = resolved.audioUrl.startsWith("file:") || resolved.audioUrl.startsWith("content:")
         val cacheKey = PlaybackDiskManager.cacheKeyFor(track.id)
 
-        // Direct local disk DataSource for offline/local/disk-cached tracks -> zero HTTP overhead
         val mediaSourceFactory = if (isLocalUri && !videoMode) {
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context.applicationContext))
         } else {
@@ -601,19 +781,19 @@ class AudioEngine(private val context: Context) {
         player.playbackParameters = PlaybackParameters(currentSettings.playbackSpeed)
         if (startPositionMs > 0L) player.seekTo(startPositionMs)
         val cfSec = effectiveCrossfadeSec()
-        if (cfSec > 0 && startPositionMs == 0L && !track.isPodcastOrAudiobook) {
+        if (autoPlay && cfSec > 0 && startPositionMs == 0L && !track.isPodcastOrAudiobook) {
             startFadeInIfNeeded((cfSec * 450L).coerceAtMost(2500L))
         } else {
             crossfadeMultiplier = 1f
             applyCompositeVolume()
         }
         player.prepare()
-        player.play()
-        acquireLocksIfAllowed()
+        player.playWhenReady = autoPlay
+        if (autoPlay) acquireLocksIfAllowed()
     }
 
     fun seamlessSwitchVideoMode(resolved: ResolvedStreams, track: Track, toVideo: Boolean, startPositionMs: Long) {
-        playResolved(resolved, track, videoMode = toVideo, startPositionMs = startPositionMs)
+        playResolved(resolved, track, videoMode = toVideo, startPositionMs = startPositionMs, autoPlay = true)
     }
 
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String) {
@@ -667,6 +847,8 @@ class AudioEngine(private val context: Context) {
 
     fun applySettings(settings: AppSettings) {
         currentSettings = settings
+        monoBalanceProcessor.monoEnabled = settings.monoAudio
+        monoBalanceProcessor.balance = settings.audioBalance.coerceIn(-1f, 1f)
         player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
         webEngine.setPlaybackRate(settings.playbackSpeed)
         PlaybackDiskManager.setLimitMb(context, settings.playbackDiskLimitMb)
