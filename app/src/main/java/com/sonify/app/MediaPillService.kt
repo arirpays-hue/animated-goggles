@@ -1,0 +1,407 @@
+package com.sonify.app
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.media.session.MediaSession
+import android.os.Build
+import android.os.IBinder
+import androidx.core.content.ContextCompat
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Bridge between AudioEngine / AppViewModel and the Foreground Media Playback Service.
+ * Activates Xiaomi HyperOS HyperIsland, Samsung Now Bar, OnePlus Live Alerts, and
+ * Android 13–16 System UI Media Pill & Lockscreen Controls automatically.
+ */
+object MediaPillBridge {
+    const val ACTION_SYNC = "com.sonify.app.media.ACTION_SYNC"
+    const val ACTION_PREV = "com.sonify.app.media.ACTION_PREV"
+    const val ACTION_PLAY_PAUSE = "com.sonify.app.media.ACTION_PLAY_PAUSE"
+    const val ACTION_NEXT = "com.sonify.app.media.ACTION_NEXT"
+    const val ACTION_LIKE = "com.sonify.app.media.ACTION_LIKE"
+    const val ACTION_STOP = "com.sonify.app.media.ACTION_STOP"
+
+    @Volatile var mediaSessionToken: MediaSession.Token? = null
+    @Volatile var currentTrack: Track? = null
+    @Volatile var isPlaying: Boolean = false
+    @Volatile var isLiked: Boolean = false
+    @Volatile var currentArtworkBitmap: Bitmap? = null
+    @Volatile var currentArtworkUrl: String = ""
+
+    @Volatile var onPlayPause: (() -> Unit)? = null
+    @Volatile var onNext: (() -> Unit)? = null
+    @Volatile var onPrevious: (() -> Unit)? = null
+    @Volatile var onToggleLike: (() -> Unit)? = null
+    @Volatile var onBitmapReady: ((Bitmap) -> Unit)? = null
+
+    fun sync(
+        context: Context,
+        track: Track,
+        playing: Boolean,
+        liked: Boolean,
+        artworkBitmap: Bitmap? = null
+    ) {
+        currentTrack = track
+        isPlaying = playing
+        isLiked = liked
+        if (artworkBitmap != null) {
+            currentArtworkBitmap = artworkBitmap
+            currentArtworkUrl = track.artworkUrl
+        } else if (currentArtworkUrl != track.artworkUrl) {
+            currentArtworkBitmap = null
+        }
+
+        val appCtx = context.applicationContext
+        val intent = Intent(appCtx, MediaPillService::class.java).apply {
+            action = ACTION_SYNC
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (playing) {
+                    appCtx.startForegroundService(intent)
+                } else {
+                    // When paused, update if already running without triggering Android 12+ background FGS restriction
+                    appCtx.startService(intent)
+                }
+            } else {
+                appCtx.startService(intent)
+            }
+        }
+    }
+
+    fun stop(context: Context) {
+        isPlaying = false
+        val appCtx = context.applicationContext
+        runCatching {
+            appCtx.stopService(Intent(appCtx, MediaPillService::class.java))
+        }
+    }
+}
+
+class MediaPillService : Service() {
+
+    companion object {
+        const val MEDIA_CHANNEL_ID = "sonify_media_playback_channel"
+        const val UPDATES_CHANNEL_ID = "sonify_updates_channel"
+        const val NOTIFICATION_ID = 11026
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var artworkLoadJob: Job? = null
+    private var isInForeground = false
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannels()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            MediaPillBridge.ACTION_PREV -> MediaPillBridge.onPrevious?.invoke()
+            MediaPillBridge.ACTION_PLAY_PAUSE -> MediaPillBridge.onPlayPause?.invoke()
+            MediaPillBridge.ACTION_NEXT -> MediaPillBridge.onNext?.invoke()
+            MediaPillBridge.ACTION_LIKE -> MediaPillBridge.onToggleLike?.invoke()
+            MediaPillBridge.ACTION_STOP -> {
+                stopForegroundCompat(removeNotification = true)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+
+        val track = MediaPillBridge.currentTrack
+        if (track == null) {
+            stopForegroundCompat(removeNotification = true)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        postOrUpdateNotification(track, MediaPillBridge.currentArtworkBitmap)
+
+        val artUrl = track.artworkUrl
+        if (artUrl.isNotBlank() && (MediaPillBridge.currentArtworkBitmap == null || MediaPillBridge.currentArtworkUrl != artUrl)) {
+            loadArtworkAndRefresh(track, artUrl)
+        }
+
+        return START_NOT_STICKY
+    }
+
+    private fun loadArtworkAndRefresh(track: Track, artUrl: String) {
+        artworkLoadJob?.cancel()
+        artworkLoadJob = serviceScope.launch {
+            val bmp = runCatching {
+                val req = ImageRequest.Builder(applicationContext)
+                    .data(upgradeArtworkUrlGlobal(artUrl))
+                    .allowHardware(false)
+                    .size(512)
+                    .build()
+                ((applicationContext.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+            }.getOrNull() ?: return@launch
+
+            if (MediaPillBridge.currentTrack?.id == track.id) {
+                MediaPillBridge.currentArtworkBitmap = bmp
+                MediaPillBridge.currentArtworkUrl = artUrl
+                MediaPillBridge.onBitmapReady?.invoke(bmp)
+                postOrUpdateNotification(track, bmp)
+            }
+        }
+    }
+
+    private fun postOrUpdateNotification(track: Track, artwork: Bitmap?) {
+        val notification = buildMediaNotification(track, artwork)
+        val playing = MediaPillBridge.isPlaying
+
+        if (playing) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                isInForeground = true
+            }.onFailure {
+                notifySilently(notification)
+            }
+        } else {
+            if (isInForeground) {
+                stopForegroundCompat(removeNotification = false)
+            }
+            notifySilently(notification)
+        }
+    }
+
+    private fun notifySilently(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun stopForegroundCompat(removeNotification: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(removeNotification)
+            }
+        }
+        isInForeground = false
+    }
+
+    private fun buildMediaNotification(track: Track, artwork: Bitmap?): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPi = PendingIntent.getActivity(
+            this, 100, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val prevAction = Notification.Action.Builder(
+            android.R.drawable.ic_media_previous,
+            "Previous",
+            serviceActionPi(MediaPillBridge.ACTION_PREV, 101)
+        ).build()
+
+        val playPauseAction = Notification.Action.Builder(
+            if (MediaPillBridge.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            if (MediaPillBridge.isPlaying) "Pause" else "Play",
+            serviceActionPi(MediaPillBridge.ACTION_PLAY_PAUSE, 102)
+        ).build()
+
+        val nextAction = Notification.Action.Builder(
+            android.R.drawable.ic_media_next,
+            "Next",
+            serviceActionPi(MediaPillBridge.ACTION_NEXT, 103)
+        ).build()
+
+        val likeAction = Notification.Action.Builder(
+            if (MediaPillBridge.isLiked) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off,
+            if (MediaPillBridge.isLiked) "Liked" else "Like",
+            serviceActionPi(MediaPillBridge.ACTION_LIKE, 104)
+        ).build()
+
+        val mediaStyle = Notification.MediaStyle()
+            .setShowActionsInCompactView(0, 1, 2)
+        MediaPillBridge.mediaSessionToken?.let { token ->
+            mediaStyle.setMediaSession(token)
+        }
+
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, MEDIA_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        val smallIconRes = if (MediaPillBridge.isPlaying) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
+
+        builder
+            .setSmallIcon(smallIconRes)
+            .setContentTitle(track.title)
+            .setContentText(track.artist)
+            .setSubText(if (track.isPodcastOrAudiobook) "Podcast" else track.album.ifBlank { "Sonify" })
+            .setContentIntent(contentPi)
+            .setOngoing(MediaPillBridge.isPlaying)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .addAction(prevAction)
+            .addAction(playPauseAction)
+            .addAction(nextAction)
+            .addAction(likeAction)
+            .setStyle(mediaStyle)
+
+        if (artwork != null) {
+            builder.setLargeIcon(artwork)
+        }
+
+        return builder.build()
+    }
+
+    private fun serviceActionPi(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, MediaPillService::class.java).apply { this.action = action }
+        return PendingIntent.getService(
+            this, reqCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun ensureChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val mediaChannel = NotificationChannel(
+            MEDIA_CHANNEL_ID,
+            "Sonify Playback & Top Pill",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Media controls, lock screen, and top-bar Dynamic Pill"
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setSound(null, null)
+            enableVibration(false)
+        }
+        nm.createNotificationChannel(mediaChannel)
+
+        val updatesChannel = NotificationChannel(
+            UPDATES_CHANNEL_ID,
+            "Sonify Releases & Podcasts",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "New releases, concerts, and podcast episodes from followed artists"
+        }
+        nm.createNotificationChannel(updatesChannel)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!MediaPillBridge.isPlaying) {
+            stopForegroundCompat(removeNotification = true)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        artworkLoadJob?.cancel()
+        serviceScope.cancel()
+        stopForegroundCompat(removeNotification = true)
+        super.onDestroy()
+    }
+}
+
+/**
+ * Completes the opt-in local notification toggles in Settings
+ * (notifyNewReleases, notifyConcerts, notifyPodcasts) safely with Android 13+ permission checks.
+ */
+object SonifyNotificationHelper {
+    private const val PREF_LAST_NOTIF_MS = "last_local_update_notif_ms"
+
+    fun postUpdateIfAllowed(
+        context: Context,
+        title: String,
+        body: String,
+        deepLinkUri: String? = null,
+        notificationId: Int = 22001
+    ) {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+        }
+        val prefs = appCtx.getSharedPreferences("sonify_prefs", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(PREF_LAST_NOTIF_MS, 0L)
+        // Throttle to at most one update notification every 6 hours so it never spams
+        if (now - last < 6L * 60L * 60L * 1000L) return
+        prefs.edit().putLong(PREF_LAST_NOTIF_MS, now).apply()
+
+        runCatching {
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    MediaPillService.UPDATES_CHANNEL_ID,
+                    "Sonify Releases & Podcasts",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+                nm.createNotificationChannel(ch)
+            }
+            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (!deepLinkUri.isNullOrBlank()) {
+                    action = Intent.ACTION_VIEW
+                    data = android.net.Uri.parse(deepLinkUri)
+                }
+            }
+            val pi = PendingIntent.getActivity(
+                appCtx, notificationId, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(appCtx, MediaPillService.UPDATES_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(appCtx)
+            }
+            val notif = builder
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(notificationId, notif)
+        }
+    }
+}
