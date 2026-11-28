@@ -468,6 +468,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        MediaPillBridge.onPlay = { viewModelScope.launch { setPlayingExplicit(true) } }
+        MediaPillBridge.onPause = { viewModelScope.launch { setPlayingExplicit(false) } }
         MediaPillBridge.onPlayPause = { viewModelScope.launch { togglePlayPause() } }
         MediaPillBridge.onNext = { viewModelScope.launch { skipNext() } }
         MediaPillBridge.onPrevious = { viewModelScope.launch { skipPrevious() } }
@@ -537,6 +539,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         chatSync.disconnect()
         audioEngine.releaseSession()
         super.onCleared()
+    }
+
+    fun onAppMovedToBackground() {
+        val st = _uiState.value
+        audioEngine.onAppBackgrounded()
+        val trk = st.currentTrack
+        if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
+            val playing = audioEngine.isCurrentlyPlaying()
+            syncTopMediaPill(trk, playing, force = true)
+        }
+    }
+
+    fun onAppReturnedToForeground() {
+        val st = _uiState.value
+        audioEngine.onAppForegrounded()
+        val playing = audioEngine.isCurrentlyPlaying()
+        _uiState.update { it.copy(isPlaying = playing) }
+        val trk = st.currentTrack
+        if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
+            syncTopMediaPill(trk, playing, force = true)
+        }
     }
 
     private fun syncTopMediaPill(track: Track, playing: Boolean, bitmap: Bitmap? = null, force: Boolean = false) {
@@ -2271,7 +2294,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Explicit Play / Pause controller used by both the in-app player and Top Media Pill / Lockscreen.
-     * Guarantees the foreground MediaPillService & MediaSession stay 100% synchronized across pause/resume cycles.
+     * Passes `playingOverride = willPlay` so MediaSession never flashes back to STATE_PAUSED during startup.
      */
     fun setPlayingExplicit(willPlay: Boolean) {
         val state = _uiState.value
@@ -2291,7 +2314,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         )
         _uiState.update { it.copy(isPlaying = willPlay) }
-        audioEngine.forceRefreshMediaSessionState()
+        audioEngine.forceRefreshMediaSessionState(playingOverride = willPlay)
         if (current != null && state.samplesFeed == null) {
             syncTopMediaPill(current, willPlay, force = true)
         }
