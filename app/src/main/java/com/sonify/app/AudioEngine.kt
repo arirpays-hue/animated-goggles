@@ -22,6 +22,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -116,6 +118,22 @@ class MonoBalanceAudioProcessor : BaseAudioProcessor() {
     }
 }
 
+/**
+ * Custom WebView that prevents Android/HyperOS from suspending Chromium media & JS timers
+ * when the Activity goes into the background (`onStop` -> `View.GONE`).
+ */
+class BackgroundAudioWebView(context: Context) : WebView(context) {
+    @Volatile var keepAudioAliveInBackground: Boolean = false
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (keepAudioAliveInBackground && visibility != View.VISIBLE) {
+            super.onWindowVisibilityChanged(View.VISIBLE)
+        } else {
+            super.onWindowVisibilityChanged(visibility)
+        }
+    }
+}
+
 class WebYouTubeEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val capturedMap = ConcurrentHashMap<String, MutableList<CapturedMediaStream>>()
@@ -130,7 +148,7 @@ class WebYouTubeEngine(private val context: Context) {
         "adservice.google"
     )
 
-    @Volatile private var webView: WebView? = null
+    @Volatile private var webView: BackgroundAudioWebView? = null
     @Volatile private var activeVideoId: String = ""
     @Volatile private var currentPosMs: Long = 0L
     @Volatile private var currentDurMs: Long = 0L
@@ -156,12 +174,13 @@ class WebYouTubeEngine(private val context: Context) {
         capturedMap[videoId]?.toList().orEmpty()
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun ensureWebView(): WebView {
+    private fun ensureWebView(): BackgroundAudioWebView {
         webView?.let { return it }
-        val wv = WebView(context.applicationContext).apply {
+        val wv = BackgroundAudioWebView(context.applicationContext).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
+            keepAudioAliveInBackground = true
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -208,10 +227,28 @@ class WebYouTubeEngine(private val context: Context) {
     fun attachTo(container: FrameLayout) {
         mainHandler.post {
             val wv = ensureWebView()
+            wv.keepAudioAliveInBackground = true
+            wv.onResume()
+            wv.resumeTimers()
             if (wv.parent === container) return@post
             (wv.parent as? ViewGroup)?.removeView(wv)
             container.removeAllViews()
             container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    fun ensureBackgroundAlive(resumePlaybackIfPlaying: Boolean = false) {
+        if (!activeMode) return
+        mainHandler.post {
+            val wv = webView ?: return@post
+            wv.keepAudioAliveInBackground = true
+            runCatching {
+                wv.onResume()
+                wv.resumeTimers()
+            }
+            if (resumePlaybackIfPlaying) {
+                evalJs("if(ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}")
+            }
         }
     }
 
@@ -227,6 +264,9 @@ class WebYouTubeEngine(private val context: Context) {
 
         mainHandler.post {
             val wv = ensureWebView()
+            wv.keepAudioAliveInBackground = true
+            wv.onResume()
+            wv.resumeTimers()
             if (iframePlayerReady) {
                 evalJs(
                     "if(ytPlayer&&ytPlayer.loadVideoById){try{" +
@@ -339,11 +379,21 @@ class WebYouTubeEngine(private val context: Context) {
 
     fun play() {
         if (!activeMode) return
-        evalJs("if(ytPlayer&&ytPlayer.playVideo){ytPlayer.unMute();ytPlayer.playVideo();}")
+        mainHandler.post {
+            webView?.let { wv ->
+                wv.keepAudioAliveInBackground = true
+                runCatching {
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
+            }
+            evalJs("if(ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}")
+        }
     }
 
     fun pause() {
-        evalJs("if(ytPlayer&&ytPlayer.pauseVideo)ytPlayer.pauseVideo();")
+        isPlayingNow = false
+        evalJs("if(ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo();}catch(e){}}")
     }
 
     fun stopAndDeactivate() {
@@ -353,6 +403,7 @@ class WebYouTubeEngine(private val context: Context) {
         pendingSeekMs = -1L
         seekLockUntilMs = 0L
         mainHandler.post {
+            webView?.keepAudioAliveInBackground = false
             evalJs("if(ytPlayer){try{ytPlayer.mute();ytPlayer.pauseVideo();ytPlayer.stopVideo();}catch(e){}}")
         }
     }
@@ -453,6 +504,10 @@ class AudioEngine(private val context: Context) {
     @Volatile private var lastKnownDurationMs: Long = 0L
     @Volatile private var lastWebPlaying: Boolean = false
 
+    // Grace window so rapid Play commands aren't overwritten back to STATE_PAUSED during 100-300ms Exo/Web startup
+    @Volatile private var desiredPlayState: Boolean = false
+    @Volatile private var desiredPlayGraceUntilMs: Long = 0L
+
     @Volatile private var pendingExoSeekMs: Long = -1L
     @Volatile private var exoSeekLockUntilMs: Long = 0L
 
@@ -492,18 +547,24 @@ class AudioEngine(private val context: Context) {
                     lastKnownDurationMs = dur
                     lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                 }
-                val changed = (playing != lastWebPlaying)
+                val now = System.currentTimeMillis()
+                val effectivePlaying = if (!playing && desiredPlayState && now < desiredPlayGraceUntilMs) true else playing
+                if (playing) desiredPlayGraceUntilMs = 0L
+
+                val changed = (effectivePlaying != lastWebPlaying)
                 if (changed) {
-                    lastWebPlaying = playing
-                    if (playing) acquireLocksIfAllowed() else releaseLocks()
-                    onPlayingStateChanged?.invoke(playing)
+                    lastWebPlaying = effectivePlaying
+                    if (effectivePlaying) acquireLocksIfAllowed() else releaseLocks()
+                    onPlayingStateChanged?.invoke(effectivePlaying)
                 }
-                updateMediaSessionPlayback(playing, buffering, pos, force = changed)
-                onProgressUpdate?.invoke(pos, dur, playing, buffering)
+                updateMediaSessionPlayback(effectivePlaying, buffering, pos, force = changed)
+                onProgressUpdate?.invoke(pos, dur, effectivePlaying, buffering)
             }
         }
         webEngine.onEnded = {
             if (webEngine.isActive()) {
+                desiredPlayState = false
+                desiredPlayGraceUntilMs = 0L
                 if (sleepEndOfTrack) {
                     sleepEndOfTrack = false
                     webEngine.pause()
@@ -519,6 +580,8 @@ class AudioEngine(private val context: Context) {
                 when (playbackState) {
                     Player.STATE_ENDED -> {
                         pendingExoSeekMs = -1L
+                        desiredPlayState = false
+                        desiredPlayGraceUntilMs = 0L
                         if (sleepEndOfTrack) {
                             sleepEndOfTrack = false
                             player.pause()
@@ -533,7 +596,8 @@ class AudioEngine(private val context: Context) {
                             lastKnownDurationMs = dur
                             lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                         }
-                        updateMediaSessionPlayback(player.isPlaying, false, player.currentPosition, force = true)
+                        val playingNow = player.isPlaying || player.playWhenReady
+                        updateMediaSessionPlayback(playingNow, false, player.currentPosition, force = true)
                     }
                     else -> {}
                 }
@@ -541,24 +605,33 @@ class AudioEngine(private val context: Context) {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (webEngine.isActive()) return
+                val now = System.currentTimeMillis()
                 if (isPlaying) {
+                    desiredPlayGraceUntilMs = 0L
                     acquireLocksIfAllowed()
                     runCatching { mediaSession?.isActive = true }
-                } else {
+                } else if (!player.playWhenReady) {
+                    desiredPlayState = false
+                    desiredPlayGraceUntilMs = 0L
                     releaseLocks()
+                } else if (now < desiredPlayGraceUntilMs) {
+                    // Transient buffering/audio-focus ramp right after Play -> do not flash STATE_PAUSED to HyperIsland
+                    return
                 }
+                val effectivePlaying = isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
                 updateMediaSessionPlayback(
-                    isPlaying,
+                    effectivePlaying,
                     player.playbackState == Player.STATE_BUFFERING,
                     player.currentPosition,
                     force = true
                 )
-                onPlayingStateChanged?.invoke(isPlaying)
+                onPlayingStateChanged?.invoke(effectivePlaying)
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (webEngine.isActive()) return
                 pendingExoSeekMs = -1L
+                desiredPlayGraceUntilMs = 0L
                 onPlaybackError?.invoke(error.errorCodeName)
             }
         })
@@ -566,7 +639,33 @@ class AudioEngine(private val context: Context) {
         startProgressTicker()
     }
 
-    fun isCurrentlyPlaying(): Boolean = if (webEngine.isActive()) webEngine.isPlaying() else player.isPlaying
+    fun isCurrentlyPlaying(): Boolean {
+        val now = System.currentTimeMillis()
+        if (desiredPlayState && now < desiredPlayGraceUntilMs) return true
+        return if (webEngine.isActive()) {
+            webEngine.isPlaying()
+        } else {
+            player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        val playing = isCurrentlyPlaying()
+        if (webEngine.isActive()) {
+            webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = playing)
+        }
+        if (playing) {
+            acquireLocksIfAllowed()
+        }
+        forceRefreshMediaSessionState(playingOverride = playing)
+    }
+
+    fun onAppForegrounded() {
+        if (webEngine.isActive()) {
+            webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = false)
+        }
+        forceRefreshMediaSessionState(playingOverride = isCurrentlyPlaying())
+    }
 
     private fun readSavedBufferProfile(): AudioBufferProfile {
         val raw = context.applicationContext
@@ -609,13 +708,14 @@ class AudioEngine(private val context: Context) {
             .setLoadControl(loadControl)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
 
     /**
      * Platform MediaSession integrated with MediaPillBridge.
-     * Uses explicit onPlay / onPause commands (never an ambiguous toggle) and live elapsedRealtime
-     * timestamps so HyperIsland / Now Bar NEVER gets stuck on paused!
+     * Uses explicit onPlay / onPause commands and handles media button events cleanly
+     * so HyperIsland / Now Bar / Lockscreen ALWAYS respond even after multiple pause/background cycles!
      */
     private fun initMediaSession() {
         runCatching {
@@ -640,6 +740,36 @@ class AudioEngine(private val context: Context) {
                     }
                 }
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    val keyEvent: KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                        when (keyEvent.keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                mainHandler.post { onMediaPlay?.invoke() ?: setPlaying(true) }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                                mainHandler.post { onMediaPause?.invoke() ?: setPlaying(false) }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                                mainHandler.post { onMediaPlayPause?.invoke() ?: togglePlayPause() }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                mainHandler.post { onMediaNext?.invoke() }
+                                return true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                                mainHandler.post { onMediaPrevious?.invoke() }
+                                return true
+                            }
+                        }
+                    }
                     return super.onMediaButtonEvent(mediaButtonIntent)
                 }
             })
@@ -680,10 +810,10 @@ class AudioEngine(private val context: Context) {
         }
     }
 
-    fun forceRefreshMediaSessionState() {
+    fun forceRefreshMediaSessionState(playingOverride: Boolean? = null) {
         val pos = if (webEngine.isActive()) webEngine.currentPositionMs() else player.currentPosition.coerceAtLeast(0L)
-        val playing = isCurrentlyPlaying()
-        val buffering = if (webEngine.isActive()) false else player.playbackState == Player.STATE_BUFFERING
+        val playing = playingOverride ?: isCurrentlyPlaying()
+        val buffering = if (webEngine.isActive()) false else (!playing && player.playbackState == Player.STATE_BUFFERING)
         runCatching { mediaSession?.isActive = true }
         updateMediaSessionPlayback(playing, buffering, pos, force = true)
     }
@@ -693,7 +823,7 @@ class AudioEngine(private val context: Context) {
         if (!force && now - lastSessionStatePushMs < 900L && isPlaying) return
         lastSessionStatePushMs = now
         runCatching {
-            if (isPlaying) mediaSession?.isActive = true
+            if (isPlaying || lastMetaTrack != null) mediaSession?.isActive = true
             val actions = PlaybackState.ACTION_PLAY or
                 PlaybackState.ACTION_PAUSE or
                 PlaybackState.ACTION_PLAY_PAUSE or
@@ -701,8 +831,8 @@ class AudioEngine(private val context: Context) {
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                 PlaybackState.ACTION_SEEK_TO
             val stateCode = when {
-                isBuffering -> PlaybackState.STATE_BUFFERING
                 isPlaying -> PlaybackState.STATE_PLAYING
+                isBuffering -> PlaybackState.STATE_BUFFERING
                 else -> PlaybackState.STATE_PAUSED
             }
             val pbState = PlaybackState.Builder()
@@ -771,10 +901,11 @@ class AudioEngine(private val context: Context) {
                 if (!webEngine.isActive()) {
                     val rawPos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                    val playing = player.isPlaying
-                    val buffering = player.playbackState == Player.STATE_BUFFERING
-
                     val now = System.currentTimeMillis()
+                    val rawPlaying = player.isPlaying
+                    val buffering = player.playbackState == Player.STATE_BUFFERING
+                    val playing = if (!rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs) true else rawPlaying
+
                     val pos = if (pendingExoSeekMs >= 0L && now < exoSeekLockUntilMs) {
                         if (abs(rawPos - pendingExoSeekMs) <= 2_200L) {
                             pendingExoSeekMs = -1L
@@ -789,7 +920,7 @@ class AudioEngine(private val context: Context) {
 
                     val cfSec = effectiveCrossfadeSec()
                     val mediaId = player.currentMediaItem?.mediaId.orEmpty()
-                    if (playing && pendingExoSeekMs < 0L && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
+                    if (rawPlaying && pendingExoSeekMs < 0L && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
                         val remainingMs = dur - pos
                         val cfMs = cfSec * 1000L
                         if (remainingMs in 1L..cfMs) {
@@ -909,6 +1040,8 @@ class AudioEngine(private val context: Context) {
     ) {
         webEngine.stopAndDeactivate()
         lastWebPlaying = false
+        desiredPlayState = autoPlay
+        desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 1_800L else 0L
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = if (startPositionMs > 0L) startPositionMs else -1L
         exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 2_000L else 0L
@@ -978,6 +1111,9 @@ class AudioEngine(private val context: Context) {
 
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String) {
         runCatching { player.stop(); player.clearMediaItems() }
+        desiredPlayState = true
+        desiredPlayGraceUntilMs = System.currentTimeMillis() + 2_200L
+        lastWebPlaying = true
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = -1L
         crossfadeMultiplier = 1f
@@ -994,53 +1130,55 @@ class AudioEngine(private val context: Context) {
     }
 
     fun togglePlayPause(onNeedRetry: () -> Unit = {}) {
-        if (webEngine.isActive()) {
-            if (player.isPlaying) player.pause()
-            val willPlay = !webEngine.isPlaying()
-            if (willPlay) webEngine.play() else webEngine.pause()
-            updateMediaSessionPlayback(willPlay, false, webEngine.currentPositionMs(), force = true)
-            return
-        }
-        when {
-            player.isPlaying -> {
-                player.pause()
-                updateMediaSessionPlayback(false, false, player.currentPosition, force = true)
-            }
-            player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0 -> onNeedRetry()
-            player.playbackState == Player.STATE_ENDED -> {
-                player.seekTo(0L)
-                player.play()
-                updateMediaSessionPlayback(true, false, 0L, force = true)
-            }
-            else -> {
-                player.play()
-                updateMediaSessionPlayback(true, false, player.currentPosition, force = true)
-            }
-        }
+        setPlaying(!isCurrentlyPlaying(), onNeedRetry)
     }
 
     fun setPlaying(playing: Boolean, onNeedRetry: () -> Unit = {}) {
+        desiredPlayState = playing
+        desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_600L else 0L
+
         if (webEngine.isActive()) {
-            if (playing) webEngine.play() else webEngine.pause()
+            if (playing) {
+                webEngine.play()
+                acquireLocksIfAllowed()
+            } else {
+                webEngine.pause()
+                releaseLocks()
+            }
+            lastWebPlaying = playing
             updateMediaSessionPlayback(playing, false, webEngine.currentPositionMs(), force = true)
             return
         }
+
         if (playing) {
+            runCatching { mediaSession?.isActive = true }
             when {
-                player.playbackState == Player.STATE_IDLE || player.mediaItemCount == 0 -> onNeedRetry()
+                player.mediaItemCount == 0 -> {
+                    onNeedRetry()
+                    return
+                }
+                player.playbackState == Player.STATE_IDLE -> {
+                    player.prepare()
+                    player.playWhenReady = true
+                    player.play()
+                }
                 player.playbackState == Player.STATE_ENDED -> {
                     player.seekTo(0L)
+                    player.playWhenReady = true
                     player.play()
-                    updateMediaSessionPlayback(true, false, 0L, force = true)
                 }
                 else -> {
+                    player.playWhenReady = true
                     player.play()
-                    updateMediaSessionPlayback(true, false, player.currentPosition, force = true)
                 }
             }
+            acquireLocksIfAllowed()
+            updateMediaSessionPlayback(true, false, player.currentPosition.coerceAtLeast(0L), force = true)
         } else {
+            player.playWhenReady = false
             player.pause()
-            updateMediaSessionPlayback(false, false, player.currentPosition, force = true)
+            releaseLocks()
+            updateMediaSessionPlayback(false, false, player.currentPosition.coerceAtLeast(0L), force = true)
         }
     }
 
@@ -1048,14 +1186,14 @@ class AudioEngine(private val context: Context) {
         val clamped = ms.coerceAtLeast(0L)
         if (webEngine.isActive()) {
             webEngine.seekTo(clamped)
-            updateMediaSessionPlayback(webEngine.isPlaying(), false, clamped, force = true)
+            updateMediaSessionPlayback(isCurrentlyPlaying(), false, clamped, force = true)
         } else {
             val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             val safeTarget = if (dur > 2_000L && clamped >= dur - 600L) (dur - 800L).coerceAtLeast(0L) else clamped
             pendingExoSeekMs = safeTarget
             exoSeekLockUntilMs = System.currentTimeMillis() + 2_000L
             player.seekTo(safeTarget)
-            updateMediaSessionPlayback(player.isPlaying, false, safeTarget, force = true)
+            updateMediaSessionPlayback(isCurrentlyPlaying(), false, safeTarget, force = true)
         }
     }
 
