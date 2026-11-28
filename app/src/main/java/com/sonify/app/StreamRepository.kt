@@ -1542,7 +1542,6 @@ class StreamRepository(private val context: Context) {
         startAttempt: Int,
         strictAudioOnly: Boolean = false
     ): ResolvedStreams? {
-        // Attempt 0: 3-client non-blocking parallel race — prevents falling back to WebView!
         if (startAttempt == 0) {
             val winner = CompletableDeferred<ResolvedStreams?>()
             val finished = AtomicBoolean(false)
@@ -1788,7 +1787,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 4. Upgraded Multi-Provider AI Engine (Clean Editorial Naming) ----------
+    // ---------- 4. Upgraded Multi-Provider AI Engine (Clean Naming + Strict DJ Style Mode) ----------
     private fun computeWeightedTasteArtists(
         likedTracks: List<Track>,
         recentTracks: List<Track>,
@@ -1899,7 +1898,7 @@ class StreamRepository(private val context: Context) {
                             },
                             description = query,
                             coverUrl = found.first().artworkUrl,
-                            coverMode = if (artPhoto.isNotBlank() && (styleTag == "ARTIST" || styleTag == "RADIO")) "ARTIST_ONLY" else "AUTO",
+                            coverMode = "AUTO",
                             artistCoverUrl = artPhoto,
                             tracks = found,
                             isRemote = true,
@@ -2029,25 +2028,36 @@ class StreamRepository(private val context: Context) {
     suspend fun buildAiPlaylist(
         config: AiPlaylistConfig,
         settings: AppSettings,
-        likedContext: List<Track> = emptyList()
+        likedContext: List<Track> = emptyList(),
+        strictStyle: Boolean = false,
+        excludeTrackIds: Set<String> = emptySet()
     ): Pair<String, List<Track>> = withContext(Dispatchers.IO) {
         val targetCount = if (config.autoCountByAi) inferAutoTrackCount(config.prompt) else config.targetCount.coerceIn(10, 50)
+        val effectiveLikedContext = if (strictStyle) emptyList() else likedContext
 
         if (aiClient.hasValidConfig(settings)) {
-            val aiPlan = runCatching { requestAiSongList(config, likedContext, settings) }.getOrNull()
+            val aiPlan = runCatching { requestAiSongList(config, effectiveLikedContext, settings, strictStyle = strictStyle) }.getOrNull()
             if (aiPlan != null && aiPlan.second.isNotEmpty()) {
                 val limit = if (config.autoCountByAi) aiPlan.second.size.coerceIn(12, 45) else targetCount
-                val curated = resolveSongQueriesParallel(aiPlan.second.take(limit), settings)
-                if (curated.size >= 5) return@withContext aiPlan.first to curated
+                val resolved = resolveSongQueriesParallel(aiPlan.second.take(limit), settings)
+                if (resolved.size >= 5) {
+                    val filtered = if (excludeTrackIds.isNotEmpty()) {
+                        val fresh = resolved.filterNot { it.id in excludeTrackIds }
+                        if (fresh.size >= 4) fresh else resolved
+                    } else resolved
+                    val finalOrder = if (strictStyle) filtered.shuffled() else filtered
+                    return@withContext aiPlan.first to finalOrder
+                }
             }
         }
 
-        val (playlistTitle, queries) = expandConfigIntoSmartQueries(config, likedContext)
+        val (playlistTitle, queries) = expandConfigIntoSmartQueries(config, effectiveLikedContext, strictStyle = strictStyle)
         val curated = mutableListOf<Track>()
         val seenTitles = mutableSetOf<String>()
-        for (q in queries) {
-            val results = searchTracks(q, settings, maxResults = 15)
+        for (q in queries.shuffled()) {
+            val results = searchTracks(q, settings, maxResults = 12).shuffled()
             for (t in results) {
+                if (t.id in excludeTrackIds) continue
                 val normTitle = t.title.lowercase().replace(Regex("[^a-z0-9א-ת]"), "").take(18)
                 if (curated.none { it.id == t.id } && seenTitles.add(normTitle)) {
                     curated.add(t)
@@ -2071,7 +2081,11 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    private fun expandConfigIntoSmartQueries(config: AiPlaylistConfig, likedContext: List<Track>): Pair<String, List<String>> {
+    private fun expandConfigIntoSmartQueries(
+        config: AiPlaylistConfig,
+        likedContext: List<Track>,
+        strictStyle: Boolean = false
+    ): Pair<String, List<String>> {
         val prompt = config.prompt.trim()
         val lower = prompt.lowercase()
         val isHeb = config.languagePref == "עברית" || (config.languagePref == "משולב" && prompt.any { it in '\u0590'..'\u05FF' })
@@ -2090,15 +2104,18 @@ class StreamRepository(private val context: Context) {
 
         val queries = mutableListOf<String>()
         when {
+            lower.contains("פוקוס") || lower.contains("לימודים") || lower.contains("focus") || lower.contains("study") || lower.contains("lofi") || lower.contains("synthwave") -> {
+                queries += listOf("lofi hip hop chill beats", "synthwave chill instrumental", "ambient study music", "Tycho Bonobo instrumental", "calm piano focus beats")
+            }
             lower.contains("אימון") || lower.contains("כושר") || lower.contains("ריצה") || lower.contains("workout") || lower.contains("gym") -> {
                 if (isHeb) queries += listOf("נועה קירל", "טונה", "סטטיק", "אודיה", "רביד פלוטניק", "עומר אדם קצבי")
                 if (isEng) queries += listOf("Eminem workout", "Kanye West Stronger", "Travis Scott FEIN", "The Weeknd Blinding Lights", "Imagine Dragons Believer", "David Guetta workout", "Linkin Park workout")
             }
-            lower.contains("לילה") || lower.contains("רגוע") || lower.contains("שינה") || lower.contains("צ'יל") || lower.contains("chill") -> {
+            lower.contains("לילה") || lower.contains("רגוע") || lower.contains("שינה") || lower.contains("צ'יל") || lower.contains("chill") || lower.contains("r&b") || lower.contains("acoustic") -> {
                 if (isHeb) queries += listOf("עידן רייכל", "ישי ריבו", "נתן גושן", "אביתר בנאי", "יסמין מועלם")
-                if (isEng) queries += listOf("Billie Eilish chill", "Frank Ocean", "The Weeknd slow", "Lana Del Rey", "Cigarettes After Sex", "Radiohead calm")
+                if (isEng) queries += listOf("Frank Ocean chill", "Billie Eilish slow", "Lana Del Rey", "Cigarettes After Sex", "Daniel Caesar R&B", "SZA chill", "Khalid chill")
             }
-            lower.contains("מסיבה") || lower.contains("קלאב") || lower.contains("ריקוד") || lower.contains("party") || lower.contains("dance") -> {
+            lower.contains("מסיבה") || lower.contains("קלאב") || lower.contains("ריקוד") || lower.contains("party") || lower.contains("dance") || lower.contains("club") -> {
                 if (isHeb) queries += listOf("עומר אדם", "עדן בן זקן", "אנה זק", "אושר כהן", "פאר טסי")
                 if (isEng) queries += listOf("Dua Lipa dance", "Calvin Harris hits", "David Guetta hits", "Pitbull party", "Rihanna club", "Lady Gaga dance")
             }
@@ -2108,32 +2125,40 @@ class StreamRepository(private val context: Context) {
             }
             lower.contains("רוק") || lower.contains("rock") || lower.contains("מטאל") -> {
                 if (isHeb) queries += listOf("היהודים", "משינה", "מרסדס בנד", "מוניקה סקס", "ברי סחרוף")
-                if (isEng) queries += listOf("Linkin Park", "Arctic Monkeys", "Queen greatest hits", "Nirvana", "Red Hot Chili Peppers", "Green Day", "Radiohead")
+                if (isEng) queries += listOf("Linkin Park", "Arctic Monkeys", "Queen greatest hits", "Nirvana", "Red Hot Chili Peppers", "Green Day", "Foo Fighters")
             }
             lower.contains("ראפ") || lower.contains("היפ") || lower.contains("rap") || lower.contains("hip hop") -> {
                 if (isHeb) queries += listOf("רביד פלוטניק", "טונה", "ג'ימבו ג'יי", "שחר סאול", "נורוז", "פלד")
                 if (isEng) queries += listOf("Kendrick Lamar", "Drake hits", "Travis Scott", "21 Savage", "Metro Boomin", "Future rap", "Eminem")
             }
-            lower.contains("מזרחית") || lower.contains("ים תיכוני") -> {
-                queries += listOf("עומר אדם", "עדן חסון", "פאר טסי", "אושר כהן", "אייל גולן", "איתי לוי", "שרית חדד", "משה פרץ")
+            lower.contains("ישראלי") || lower.contains("מזרחית") || lower.contains("ים תיכוני") || lower.contains("israeli") -> {
+                queries += listOf("עומר אדם", "עדן חסון", "פאר טסי", "אושר כהן", "אודיה", "איתי לוי", "עידן רייכל", "טונה")
             }
-            lower.contains("אנימה") || lower.contains("anime") || lower.contains("גיימינג") || lower.contains("gaming") -> {
+            lower.contains("אנימה") || lower.contains("anime") || lower.contains("גיימינג") || lower.contains("gaming") || lower.contains("phonk") -> {
                 queries += listOf("Arcane soundtrack", "YOASOBI anime", "LiSA anime", "Cyberpunk Edgerunners soundtrack", "Imagine Dragons Enemy", "phonk gaming")
             }
             else -> {
                 queries += listOf("$prompt$eraSuffix$energySuffix", "$prompt best songs", "$prompt top hits", "$prompt similar artists", "$prompt essentials")
             }
         }
-        likedContext.map { lyricsEngine.cleanArtist(it.artist) }.distinct().take(2).forEach { fav ->
-            queries.add("$fav$energySuffix")
+        // Only blend user's liked artists when NOT in strict style mode (prevents DJ from injecting unrelated tracks!)
+        if (!strictStyle) {
+            likedContext.map { lyricsEngine.cleanArtist(it.artist) }.distinct().take(2).forEach { fav ->
+                queries.add("$fav$energySuffix")
+            }
         }
         val cleanTitle = AiPlaylistPrompts.sanitizeTitle(prompt, "מיקס אישי")
         return cleanTitle to queries.distinct()
     }
 
-    private suspend fun requestAiSongList(config: AiPlaylistConfig, likedContext: List<Track>, settings: AppSettings): Pair<String, List<String>>? {
+    private suspend fun requestAiSongList(
+        config: AiPlaylistConfig,
+        likedContext: List<Track>,
+        settings: AppSettings,
+        strictStyle: Boolean = false
+    ): Pair<String, List<String>>? {
         val isEn = settings.language == AppLanguage.ENGLISH
-        val sysPrompt = AiPlaylistPrompts.buildCustomPlaylistPrompt(config, likedContext, isEn)
+        val sysPrompt = AiPlaylistPrompts.buildCustomPlaylistPrompt(config, likedContext, isEn, strictStyle = strictStyle)
         val (text, _) = aiClient.generateText(sysPrompt, settings, expectJson = true, maxTokens = 2048)
         if (text.isNullOrBlank()) return null
         return runCatching {
