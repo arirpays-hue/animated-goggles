@@ -120,7 +120,7 @@ class LyricsEngine(private val context: Context) {
 
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val androidMusicUa = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip"
-    private val songCacheSuffix = "_v4"
+    private val songCacheSuffix = "_v5"
 
     private val lyricsCacheDir: File
         get() = File(context.filesDir, "lyrics_cache").apply { if (!exists()) mkdirs() }
@@ -200,7 +200,7 @@ class LyricsEngine(private val context: Context) {
 
     /**
      * Strict song identity verification so lyrics from a DIFFERENT song by the same artist
-     * are NEVER accepted.
+     * or a different-length version (e.g. extended intro / live) are NEVER accepted.
      */
     private fun isLyricsCandidateMatch(
         expectedTitle: String,
@@ -216,10 +216,10 @@ class LyricsEngine(private val context: Context) {
         val candTokens = normalizeTokens(candTitleClean)
         if (expTokens.isEmpty() || candTokens.isEmpty()) return false
 
-        // Reject drastically different duration when both are known (>35s diff)
+        // Reject different-length versions when both durations are known (>12s diff)
         if (expectedDurationMs > 30_000L && candDurationMs > 30_000L) {
             val diffSec = abs(expectedDurationMs - candDurationMs) / 1000L
-            if (diffSec > 35L) return false
+            if (diffSec > 12L) return false
         }
 
         val expJoined = expTokens.joinToString(" ")
@@ -654,12 +654,14 @@ class LyricsEngine(private val context: Context) {
         if (lines.size < 3) return false
         val d1 = lines[1].timeMs - lines[0].timeMs
         val d2 = lines[2].timeMs - lines[1].timeMs
-        return d1 != 3500L || d2 != 3500L
+        val d3 = if (lines.size > 3) lines[3].timeMs - lines[2].timeMs else -1L
+        val uniformSynthetic = (d1 == d2 && (d1 == 3200L || d1 == 3400L || d1 == 3500L)) && (d3 < 0L || d3 == d1)
+        return !uniformSynthetic
     }
 
     private fun sanitizeTimedLyrics(raw: List<LyricLine>, expectedDurationMs: Long): List<LyricLine> {
         if (raw.isEmpty()) return emptyList()
-        val maxAllowed = if (expectedDurationMs > 30_000L) expectedDurationMs + 25_000L else Long.MAX_VALUE
+        val maxAllowed = if (expectedDurationMs > 30_000L) expectedDurationMs + 15_000L else Long.MAX_VALUE
         return raw
             .filter { it.text.isNotBlank() && it.timeMs in 0L..maxAllowed }
             .sortedBy { it.timeMs }
@@ -677,7 +679,7 @@ class LyricsEngine(private val context: Context) {
                     if (!resp.isSuccessful) return@use emptyList()
                     val obj = JSONObject(resp.body?.string() ?: return@use emptyList())
                     val cDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
-                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && abs(expectedDurationMs - cDurMs) > 25_000L) {
+                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && abs(expectedDurationMs - cDurMs) > 10_000L) {
                         return@use emptyList()
                     }
                     parseLrclibObject(obj, expectedDurationMs)
@@ -765,6 +767,7 @@ class LyricsEngine(private val context: Context) {
                     val durSec = item.optLong("durationSeconds", item.optLong("duration", 0L))
                     val cDurMs = if (durSec > 10_000L) durSec else durSec * 1000L
                     val delta = if (expectedDurationMs > 30_000L && cDurMs > 30_000L) abs(expectedDurationMs - cDurMs) else 9_999_999L
+                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && delta > 12_000L) continue
                     add(item to delta)
                 }
             }.sortedBy { it.second }.map { it.first }
@@ -1187,13 +1190,13 @@ class LyricsEngine(private val context: Context) {
     /**
      * Full LRC parser:
      * - Parses ALL `[mm:ss.xx]` timestamps on each line (fixes repeated chorus jumps)
-     * - Applies standard `[offset:+/-ms]` LRC tag automatically
+     * - Applies standard `[offset:+/-ms]` LRC tag automatically (clamped safely to ±10s)
      * - Strips inline enhanced-LRC `<mm:ss.xx>` word tags
      * - Drops corrupted timestamps exceeding song duration
      */
     private fun parseLrc(lrc: String, expectedDurationMs: Long = 0L): List<LyricLine> {
         val offsetRegex = Regex("\\[offset\\s*:\\s*([+-]?\\d+)\\s*]", RegexOption.IGNORE_CASE)
-        val offsetMs = offsetRegex.find(lrc)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val offsetMs = offsetRegex.find(lrc)?.groupValues?.get(1)?.toLongOrNull()?.coerceIn(-10_000L, 10_000L) ?: 0L
 
         val tsTagRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?]")
         val enhancedWordTag = Regex("<\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?>")
