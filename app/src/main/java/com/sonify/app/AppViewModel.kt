@@ -382,6 +382,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val officialVideoCache = ConcurrentHashMap<String, String>()
     private val resolvedStreamCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
     private val resolvedVideoCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
+    private val webFallbackTrackIds = ConcurrentHashMap.newKeySet<String>()
     private val translatedLyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
     private val nowPlayingExtrasCache = ConcurrentHashMap<String, NowPlayingExtras>()
     private val categoryHubCache = ConcurrentHashMap<String, CategoryHubState>()
@@ -1448,7 +1449,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             openedLiveEvent = null
         )
     }
-    fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show, settingsSection = SettingsSection.ROOT) }
+    fun setShowSettings(show: Boolean) = _uiState.update {
+        it.copy(
+            showSettings = show,
+            settingsSection = SettingsSection.ROOT,
+            showNowPlaying = if (show) false else it.showNowPlaying
+        )
+    }
     fun setSettingsSection(section: SettingsSection) = _uiState.update { it.copy(settingsSection = section) }
     fun openAiApiSettings() = _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
     fun setShowNowPlaying(show: Boolean) = _uiState.update { it.copy(showNowPlaying = show) }
@@ -1860,6 +1867,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         PlaybackDiskManager.clearPlaybackDisk(getApplication())
         resolvedStreamCache.clear()
         resolvedVideoCache.clear()
+        webFallbackTrackIds.clear()
         val s = _uiState.value.strings
         _uiState.update {
             it.copy(
@@ -1873,6 +1881,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repo.clearCache()
         resolvedStreamCache.clear()
         resolvedVideoCache.clear()
+        webFallbackTrackIds.clear()
         categoryHubCache.clear()
         liveEventsCache.clear()
         val s = _uiState.value.strings
@@ -2184,6 +2193,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val fresh = repo.resolveStreams(track, settings, attemptIndex = attempt)
         if (fresh != null && !fresh.isOffline && track.source == StreamSource.YOUTUBE) {
             resolvedStreamCache[track.id] = fresh to System.currentTimeMillis()
+            webFallbackTrackIds.remove(track.id)
         }
         return fresh
     }
@@ -2503,6 +2513,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun activateWebFallback(track: Track, startAtMs: Long = 0L, autoPlay: Boolean = true) {
         if (_uiState.value.settings.offlineMode) return
+        webFallbackTrackIds.add(track.id)
         _uiState.update { it.copy(isUsingWebEngine = true, isResolvingStream = false, isPlayerBuffering = autoPlay) }
         audioEngine.playViaWebEngine(track.id, startAtMs, track.title, track.artist)
         if (!autoPlay) audioEngine.setPlaying(false)
@@ -2602,8 +2613,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (state.isVideoMode) {
             val pos = state.positionMs
-            _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false) }
-            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = pos, autoPlay = state.isPlaying)
+            val playing = state.isPlaying
+
+            // 1. Instant local offline / disk-cached file check
+            val offlineFile = repo.getOfflineFile(track.id)
+            val precacheFile = repo.getPrecachedAudioFile(track.id)
+            val instantLocal: ResolvedStreams? = when {
+                offlineFile.exists() && offlineFile.length() > 4096 ->
+                    ResolvedStreams(offlineFile.toURI().toString(), isLossless = track.source != StreamSource.YOUTUBE, isOffline = true, codecLabel = "OFFLINE")
+                precacheFile.exists() && precacheFile.length() > 48_000 ->
+                    ResolvedStreams(precacheFile.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
+                track.source == StreamSource.LOCAL && !track.localUri.isNullOrBlank() ->
+                    ResolvedStreams(track.localUri, codecLabel = "LOCAL")
+                else -> null
+            }
+
+            // 2. Instant cached audio stream (saved before entering video mode or active stream's audio track)
+            val cachedAudio = instantLocal
+                ?: resolvedStreamCache[track.id]
+                    ?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }
+                    ?.first
+                ?: state.resolvedStreams?.takeIf {
+                    it.audioUrl.isNotBlank() && (state.activeVideoClipId == null || state.activeVideoClipId == track.id)
+                }
+
+            if (cachedAudio != null) {
+                audioEngine.playResolved(cachedAudio, track, videoMode = false, startPositionMs = pos, autoPlay = playing)
+                _uiState.update {
+                    it.copy(
+                        isVideoMode = false,
+                        isFindingVideoClip = false,
+                        isUsingWebEngine = false,
+                        resolvedStreams = cachedAudio,
+                        isResolvingStream = false
+                    )
+                }
+                return
+            }
+
+            // 3. If already playing the exact same track ID in WebEngine, just hide video frame with 0ms lag
+            if (state.isUsingWebEngine && (state.activeVideoClipId == null || state.activeVideoClipId == track.id)) {
+                _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = false) }
+                return
+            }
+
+            // 4. If this track previously required WebEngine fallback, return straight to it without waiting
+            if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode &&
+                (state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || track.id in webFallbackTrackIds)
+            ) {
+                _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = false) }
+                activateWebFallback(track, startAtMs = pos, autoPlay = playing)
+                return
+            }
+
+            // 5. Fallback: resolve audio stream normally
+            _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = true) }
+            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = pos, autoPlay = playing)
             return
         }
 
