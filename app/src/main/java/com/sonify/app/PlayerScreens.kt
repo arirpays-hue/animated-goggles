@@ -271,8 +271,8 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
     val isLiked = state.likedTracks.any { it.id == track.id }
     val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val accent by animateColorAsState(Color(state.dynamicAccentColor), animationSpec = tween(480), label = "mini_accent")
-    val devices = remember(state.strings.isEn, state.showDevicesSheet) { vm.audioEngine.getOutputDevices(state.strings.isEn) }
-    val activeExternal = devices.firstOrNull { it.isActive && !it.typeLabelEn.contains("Built-in", true) }
+    val adaptiveState by vm.audioEngine.adaptiveAudioState.collectAsState()
+    val hasExternalOutput = adaptiveState.detectedType != DetectedAudioOutputType.PHONE_SPEAKER
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     val likePop by animateFloatAsState(
@@ -313,20 +313,20 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
                         modifier = Modifier.basicMarquee()
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (activeExternal != null || state.jamState.active) {
+                        if (hasExternalOutput || state.jamState.active) {
                             SpotifyConnectIcon(true, SpotifyGreen, size = 12.dp)
                             Spacer(Modifier.width(4.dp))
                         }
                         Text(
                             text = when {
                                 state.jamState.active -> "Jam • ${state.jamState.code}"
-                                activeExternal != null -> activeExternal.name
+                                hasExternalOutput -> adaptiveState.deviceName
                                 state.isVideoMode -> "${track.artist} • Video"
                                 else -> track.artist
                             },
-                            color = if (activeExternal != null || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.78f),
+                            color = if (hasExternalOutput || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.78f),
                             fontSize = 11.sp,
-                            fontWeight = if (activeExternal != null || state.jamState.active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (hasExternalOutput || state.jamState.active) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -335,8 +335,8 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
             }
             IconButton(onClick = { vm.setShowDevicesSheet(true) }, modifier = Modifier.size(36.dp)) {
                 SpotifyConnectIcon(
-                    isConnectedExternal = activeExternal != null || state.jamState.active,
-                    tint = if (activeExternal != null || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                    isConnectedExternal = hasExternalOutput || state.jamState.active,
+                    tint = if (hasExternalOutput || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
                     size = 20.dp
                 )
             }
@@ -712,8 +712,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         computeLyricsContrastPalette(state.dynamicAccentColor, isPodcast = isPodcast)
     }
 
-    val devices = remember(str.isEn, state.showDevicesSheet) { vm.audioEngine.getOutputDevices(str.isEn) }
-    val activeExternal = devices.firstOrNull { it.isActive && !it.typeLabelEn.contains("Built-in", true) }
+    val adaptiveState by vm.audioEngine.adaptiveAudioState.collectAsState()
+    val hasExternalOutput = adaptiveState.detectedType != DetectedAudioOutputType.PHONE_SPEAKER
 
     val canvasPulse by rememberInfiniteTransition(label = "canvas_loop").animateFloat(
         initialValue = 1.0f, targetValue = 1.055f,
@@ -1111,28 +1111,30 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(14.dp))
 
-            // Devices, QR, Share & Queue Row
+            // Devices (with Live Adaptive Audio), QR, Share & Queue Row
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(50))
-                        .background(if (activeExternal != null || state.jamState.active) SpotifyGreen.copy(alpha = 0.14f) else Color.Transparent)
+                        .background(if (hasExternalOutput || state.jamState.active) SpotifyGreen.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f))
                         .spotifyPressClickable { vm.setShowDevicesSheet(true) }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SpotifyConnectIcon(
-                        isConnectedExternal = activeExternal != null || state.jamState.active,
-                        tint = if (activeExternal != null || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
-                        size = 21.dp
+                        isConnectedExternal = hasExternalOutput || state.jamState.active,
+                        tint = if (hasExternalOutput || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                        size = 20.dp
                     )
-                    if (activeExternal != null || state.jamState.active) {
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = if (state.jamState.active) "Jam • ${state.jamState.code}" else activeExternal?.name.orEmpty(),
-                            color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp)
-                        )
-                    }
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = if (state.jamState.active) "Jam • ${state.jamState.code}" else adaptiveState.deviceName,
+                        color = if (hasExternalOutput || state.jamState.active) SpotifyGreen else SpotifyWhite.copy(alpha = 0.88f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 155.dp)
+                    )
                 }
                 Row {
                     if (isPodcast) {
@@ -1496,7 +1498,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 16.dp)) {
                                     SpotifyMelodyDots(isPlaying = true, tint = contrastPalette.activeLine, dotSize = 9.dp)
                                     Spacer(Modifier.width(12.dp))
-                                    Text(str.t("מחפש מילים מ-8 מקורות במקביל...", "Searching lyrics across 8 sources..."), color = contrastPalette.pastLine, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(str.t("מחפש מילים מ-8 מקורות + YouTube Music...", "Searching lyrics across 8 sources + YouTube Music..."), color = contrastPalette.pastLine, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                 }
                             } else if (lyricDisplayRows.isEmpty()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -1726,7 +1728,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 5. Credits Card
+                // 5. Credits & Live Adaptive Audio Profile Card
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1769,6 +1771,30 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             val sizeInfo = if (isOffline) " • ${String.format("%.1f", vm.repo.getOfflineFileSizeMb(track.id))} MB" else ""
                             Text("${str.t("מנוע שמע", "Audio")}: $qualityLabel$sizeInfo", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Text("${state.settings.playbackSpeed}x", color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SpotifyCard)
+                                .clickable { vm.setShowDevicesSheet(true) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = adaptiveState.badge(str.isEn),
+                                    color = SpotifyWhite,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(str.t("כוונן", "Tune"), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }
@@ -1922,6 +1948,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 10.dp))
                 Text("${str.t("מקור", "Source")}: ${track.source.label(str.isEn)}", color = SpotifySubtle, fontSize = 12.sp)
                 Text("${str.t("איכות פעילה", "Stream")}: $qualityLabel • ${state.settings.playbackSpeed}x", color = SpotifySubtle, fontSize = 12.sp)
+                Text("${str.t("פרופיל יצוא שמע", "Output Profile")}: ${adaptiveState.badge(str.isEn)}", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 if (isOffline) {
                     Text("${str.t("גודל קובץ אופליין", "Offline File Size")}: ${String.format("%.2f", vm.repo.getOfflineFileSizeMb(track.id))} MB", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
@@ -2176,9 +2203,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 @Composable
 fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
     val str = state.strings
+    val isEn = str.isEn
+    val s = state.settings
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val devices = remember(str.isEn) { vm.audioEngine.getOutputDevices(str.isEn) }
+    val adaptiveState by vm.audioEngine.adaptiveAudioState.collectAsState()
+    val devices = remember(isEn, adaptiveState.deviceName) { vm.audioEngine.getOutputDevices(isEn) }
     var volumeFrac by remember { mutableFloatStateOf(vm.audioEngine.getSystemVolumeFraction()) }
     var joinCodeInput by remember { mutableStateOf("") }
 
@@ -2191,6 +2221,130 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
             }
             Spacer(Modifier.height(14.dp))
 
+            // 1. Live Adaptive Device-Aware Sound Mastering Card
+            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = when (adaptiveState.detectedType) {
+                                        DetectedAudioOutputType.BLUETOOTH_HEADPHONES -> Icons.Rounded.BluetoothAudio
+                                        DetectedAudioOutputType.WIRED_HEADPHONES -> Icons.Rounded.Headphones
+                                        DetectedAudioOutputType.USB_DAC -> Icons.Rounded.Usb
+                                        DetectedAudioOutputType.CAR_OR_EXTERNAL -> Icons.Rounded.Speaker
+                                        DetectedAudioOutputType.PHONE_SPEAKER -> Icons.Rounded.PhoneAndroid
+                                    },
+                                    contentDescription = null,
+                                    tint = SpotifyGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(str.t("התאמת סאונד למכשיר (מונע צליל שטוח)", "Adaptive Device Sound Mastering"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                                Text(adaptiveState.badge(isEn), color = SpotifyGreen, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Switch(
+                            checked = s.adaptiveAudioEnabled,
+                            onCheckedChange = { vm.updateSettings(s.copy(adaptiveAudioEnabled = it)) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        )
+                    }
+
+                    if (s.adaptiveAudioEnabled) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(str.t("פרופיל יצוא סאונד (מתעדכן חי):", "Output Sound Profile (Live):"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(AudioOutputProfileMode.entries) { mode ->
+                                FilterChip(
+                                    selected = s.audioOutputProfile == mode,
+                                    onClick = { vm.updateSettings(s.copy(audioOutputProfile = mode)) },
+                                    label = { Text(mode.label(isEn).substringBefore(" •"), fontSize = 11.5.sp) }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(str.t("עומק בס", "Bass Depth"), color = SpotifySubtle, fontSize = 11.5.sp)
+                            Text("${(s.adaptiveBassDepth * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Slider(
+                                value = s.adaptiveBassDepth,
+                                onValueChange = { vm.updateSettings(s.copy(adaptiveBassDepth = it)) },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
+                            )
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(str.t("בהירות ושירה", "Vocal Clarity"), color = SpotifySubtle, fontSize = 11.5.sp)
+                            Text("${(s.adaptiveClarity * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Slider(
+                                value = s.adaptiveClarity,
+                                onValueChange = { vm.updateSettings(s.copy(adaptiveClarity = it)) },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
+                            )
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(str.t("רוחב במת סטריאו (אוזניות)", "Stereo Stage Width"), color = SpotifySubtle, fontSize = 11.5.sp)
+                            Text("${(s.adaptiveSpatialWidth * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Slider(
+                                value = s.adaptiveSpatialWidth,
+                                onValueChange = { vm.updateSettings(s.copy(adaptiveSpatialWidth = it)) },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { vm.audioEngine.refreshAdaptiveAudioOutput() },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("זהה מחדש", "Re-detect"), color = SpotifyWhite, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                vm.setShowDevicesSheet(false)
+                                vm.setShowSettings(true)
+                                vm.setSettingsSection(SettingsSection.EQUALIZER)
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Equalizer, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("אקולייזר 10 ערוצים", "10-Band EQ"), color = SpotifyWhite, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // 2. Detected Audio Output Devices
             devices.forEach { d ->
                 Row(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -2209,7 +2363,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(d.name, color = if (d.isActive) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(d.typeLabel(str.isEn), color = SpotifySubtle, fontSize = 12.sp)
+                        Text(d.typeLabel(isEn), color = SpotifySubtle, fontSize = 12.sp)
                     }
                     if (d.isActive) SpotifyPlayingBars(isPlaying = state.isPlaying, color = SpotifyGreen, size = 16.dp)
                 }
@@ -2263,7 +2417,10 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { clipboard.setText(AnnotatedString(smartLink)) }, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(onClick = {
+                                clipboard.setText(AnnotatedString(smartLink))
+                                vm.notifyStatus(str.t("קישור ה-Jam הועתק!", "Jam link copied!"))
+                            }, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.ContentCopy, null, tint = SpotifyWhite, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text(str.t("העתק קישור", "Copy Link"), color = SpotifyWhite, fontSize = 12.sp)
                             }
                             OutlinedButton(
@@ -2315,4 +2472,3 @@ private fun formatTime(ms: Long): String {
     val totalSec = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(totalSec / 60, totalSec % 60)
 }
-
