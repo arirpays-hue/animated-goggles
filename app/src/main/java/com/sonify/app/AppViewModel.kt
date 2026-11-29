@@ -299,7 +299,7 @@ data class UiState(
     val bulkDownloadDone: Int = 0,
     val bulkDownloadTotal: Int = 0,
 
-    // Playback, Weak-Network Shield, Now Playing Extras & Lyrics
+    // Playback, Weak-Network Shield, Dynamic Video Aspect Ratio, Now Playing Extras & Lyrics
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
     val currentTrack: Track? = null,
@@ -307,6 +307,7 @@ data class UiState(
     val isLoadingNowPlayingExtras: Boolean = false,
     val resolvedStreams: ResolvedStreams? = null,
     val activeVideoClipId: String? = null,
+    val videoAspectRatio: Float = 16f / 9f,
     val isFindingVideoClip: Boolean = false,
     val isUsingWebEngine: Boolean = false,
     val isWeakNetworkActive: Boolean = false,
@@ -371,6 +372,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsJob: Job? = null
     private var extrasJob: Job? = null
     private var samplesJob: Job? = null
+    private var samplePrefetchJob: Job? = null
+    private var sampleWatchdogJob: Job? = null
     private var sampleReturnSnapshot: SampleReturnSnapshot? = null
     private var activePlaylistContext: Playlist? = null
     private var homeInfinitePage = 0
@@ -378,6 +381,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var isApplyingRemoteJam = false
     @Volatile private var pendingUiSeekMs: Long = -1L
     @Volatile private var uiSeekLockUntilMs: Long = 0L
+    @Volatile private var sampleUserPaused: Boolean = false
+
+    // Behind-the-scenes Playback Position Stabilizer (prevents random lyrics jumps forward/backward)
+    @Volatile private var lastStableTrackId: String = ""
+    @Volatile private var lastStablePosMs: Long = 0L
+    @Volatile private var lastStableWallMs: Long = 0L
+    @Volatile private var pendingJumpPosMs: Long = -1L
+    @Volatile private var pendingJumpConfirmCount: Int = 0
 
     private val officialVideoCache = ConcurrentHashMap<String, String>()
     private val resolvedStreamCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
@@ -469,6 +480,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         WidgetActionBridge.onNext = { skipNext() }
         WidgetActionBridge.onLike = { _uiState.value.currentTrack?.let { toggleLike(it) } }
 
+        // Dynamic video aspect ratio from ExoPlayer or WebView so the player frame matches every clip shape
+        audioEngine.onVideoSizeChanged = { width, height ->
+            if (width > 0 && height > 0) {
+                val ratio = (width.toFloat() / height.toFloat()).coerceIn(0.56f, 2.40f)
+                if (abs(_uiState.value.videoAspectRatio - ratio) > 0.02f) {
+                    _uiState.update { it.copy(videoAspectRatio = ratio) }
+                }
+            }
+        }
+
         // Wire Top Media Pill (HyperIsland / Now Bar), Lockscreen & Bluetooth controls with EXPLICIT play/pause
         audioEngine.onMediaPlay = { setPlayingExplicit(true) }
         audioEngine.onMediaPause = { setPlayingExplicit(false) }
@@ -508,7 +529,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val effectiveDur = if (dur > 0) dur else track?.durationMs ?: 0L
             val now = System.currentTimeMillis()
 
-            val pos = if (pendingUiSeekMs >= 0L && now < uiSeekLockUntilMs) {
+            val seekGuardedPos = if (pendingUiSeekMs >= 0L && now < uiSeekLockUntilMs) {
                 if (abs(rawPos - pendingUiSeekMs) <= 2_200L) {
                     pendingUiSeekMs = -1L
                     rawPos
@@ -519,6 +540,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pendingUiSeekMs = -1L
                 rawPos
             }
+
+            // Behind-the-scenes clock stabilizer: filters single-tick backward/forward glitches
+            // so synced lyrics NEVER jump several seconds forward or backward out of sync.
+            val pos = stabilizePlaybackPosition(
+                trackId = track?.id.orEmpty(),
+                candidatePosMs = seekGuardedPos,
+                durationMs = effectiveDur,
+                playing = playing,
+                buffering = buffering,
+                speed = prevState.settings.playbackSpeed,
+                nowWallMs = now
+            )
 
             if (track != null && prevState.samplesFeed == null) {
                 val isLiked = prevState.likedTracks.any { it.id == track.id }
@@ -558,7 +591,111 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pushWidgetQuickTiles()
     }
 
+    private fun resetPositionStabilizer(trackId: String, posMs: Long) {
+        lastStableTrackId = trackId
+        lastStablePosMs = posMs.coerceAtLeast(0L)
+        lastStableWallMs = System.currentTimeMillis()
+        pendingJumpPosMs = -1L
+        pendingJumpConfirmCount = 0
+    }
+
+    private fun stabilizePlaybackPosition(
+        trackId: String,
+        candidatePosMs: Long,
+        durationMs: Long,
+        playing: Boolean,
+        buffering: Boolean,
+        speed: Float,
+        nowWallMs: Long
+    ): Long {
+        val clampedCand = if (durationMs > 0L) candidatePosMs.coerceIn(0L, durationMs) else candidatePosMs.coerceAtLeast(0L)
+        if (trackId.isBlank() || trackId != lastStableTrackId) {
+            resetPositionStabilizer(trackId, clampedCand)
+            return clampedCand
+        }
+        if (pendingUiSeekMs >= 0L && nowWallMs < uiSeekLockUntilMs) {
+            lastStablePosMs = clampedCand
+            lastStableWallMs = nowWallMs
+            pendingJumpPosMs = -1L
+            pendingJumpConfirmCount = 0
+            return clampedCand
+        }
+        if (!playing || buffering) {
+            // While paused or buffering, reject random backward/forward jumps (>1.5s) unless confirmed twice
+            val delta = abs(clampedCand - lastStablePosMs)
+            if (delta > 1_500L) {
+                if (pendingJumpPosMs >= 0L && abs(clampedCand - pendingJumpPosMs) <= 1_200L) {
+                    pendingJumpConfirmCount++
+                    if (pendingJumpConfirmCount >= 2) {
+                        lastStablePosMs = clampedCand
+                        lastStableWallMs = nowWallMs
+                        pendingJumpPosMs = -1L
+                        pendingJumpConfirmCount = 0
+                        return clampedCand
+                    }
+                } else {
+                    pendingJumpPosMs = clampedCand
+                    pendingJumpConfirmCount = 1
+                }
+                return lastStablePosMs
+            }
+            lastStablePosMs = clampedCand
+            lastStableWallMs = nowWallMs
+            pendingJumpPosMs = -1L
+            pendingJumpConfirmCount = 0
+            return clampedCand
+        }
+
+        val elapsedWall = (nowWallMs - lastStableWallMs).coerceIn(0L, 2_500L)
+        val expectedPos = (lastStablePosMs + (elapsedWall * speed.coerceIn(0.5f, 3.5f)).toLong())
+            .let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+        val drift = clampedCand - expectedPos
+
+        // Allow clean repeat-one loop back to start (near 0:00)
+        if (clampedCand <= 1_500L && lastStablePosMs > 10_000L && _uiState.value.repeatMode == RepeatMode.ONE) {
+            resetPositionStabilizer(trackId, clampedCand)
+            return clampedCand
+        }
+
+        // Normal healthy tick (within ±2.2s of expected monotonic progression)
+        if (drift in -350L..2_200L) {
+            // Avoid tiny backward jitter (e.g., -200ms) while actively playing
+            val smoothPos = if (clampedCand < lastStablePosMs && (lastStablePosMs - clampedCand) <= 400L) {
+                lastStablePosMs
+            } else {
+                clampedCand
+            }
+            lastStablePosMs = smoothPos
+            lastStableWallMs = nowWallMs
+            pendingJumpPosMs = -1L
+            pendingJumpConfirmCount = 0
+            return smoothPos
+        }
+
+        // Unexpected spike forward (>2.2s) or backward (>0.35s): require 2 consecutive ticks to confirm it's real
+        if (pendingJumpPosMs >= 0L && abs(clampedCand - pendingJumpPosMs) <= 1_800L) {
+            pendingJumpConfirmCount++
+            if (pendingJumpConfirmCount >= 2) {
+                lastStablePosMs = clampedCand
+                lastStableWallMs = nowWallMs
+                pendingJumpPosMs = -1L
+                pendingJumpConfirmCount = 0
+                return clampedCand
+            }
+        } else {
+            pendingJumpPosMs = clampedCand
+            pendingJumpConfirmCount = 1
+        }
+
+        // Hold smooth monotonic progression while verifying the glitch
+        lastStablePosMs = expectedPos
+        lastStableWallMs = nowWallMs
+        return expectedPos
+    }
+
     override fun onCleared() {
+        samplePrefetchJob?.cancel()
+        sampleWatchdogJob?.cancel()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
         audioEngine.releaseSession()
@@ -961,6 +1098,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        sampleUserPaused = false
         _uiState.update {
             it.copy(
                 samplesFeed = SamplesFeedState(
@@ -979,6 +1117,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { cur ->
                 val active = cur.samplesFeed ?: return@update cur
                 cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
+            }
+            if (found.isNotEmpty()) {
+                prefetchSampleStreams(found, 0)
             }
         }
     }
@@ -1043,7 +1184,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val d5 = async { runCatching { repo.searchTracks(q5, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
             val dDay = async { runCatching { repo.searchTracks(dayQuery, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
 
-            // Community collaborative taste engine from YouTube Music (songs real listeners with your taste loved!)
             val dCommunity = async {
                 if (!isPod && !isBook) {
                     runCatching {
@@ -1061,7 +1201,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else emptyList()
             }
 
-            // Community taste playlists from YouTube Music ranked by AI ("פלייליסטים שאנשים בטעם שלך אהבו")
             val dCommunityPlaylists = async {
                 if (!isPod && !isBook) {
                     runCatching {
@@ -1283,7 +1422,86 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Vertical Song Samples Feed (Auto-Restores Original Song on Exit!) ----------
+    // ---------- Vertical Song Samples Feed (Instant Prefetch + Anti-Stall Watchdog + Auto-Restore) ----------
+    private fun computeSampleHookStartMs(track: Track): Long {
+        val dur = track.durationMs
+        return when {
+            dur > 100_000L -> (dur * 0.25f).toLong().coerceIn(18_000L, 35_000L).coerceAtMost(dur - 30_000L)
+            dur > 50_000L -> 12_000L
+            else -> 0L
+        }
+    }
+
+    private fun prefetchSampleStreams(tracks: List<Track>, startIndex: Int) {
+        val st = _uiState.value
+        if (st.settings.offlineMode || tracks.isEmpty()) return
+        val targets = tracks.drop(startIndex.coerceAtLeast(0)).take(3)
+        if (targets.isEmpty()) return
+
+        samplePrefetchJob?.cancel()
+        samplePrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val settings = _uiState.value.settings
+            coroutineScope {
+                targets.map { cand ->
+                    async {
+                        if (cand.source != StreamSource.YOUTUBE) return@async
+                        val cached = resolvedStreamCache[cand.id]
+                        if (cached != null && (System.currentTimeMillis() - cached.second) < 35L * 60_000L) return@async
+                        val resolved = runCatching { resolveFastWithCache(cand, settings, attempt = 0) }.getOrNull()
+                        if (resolved != null && !resolved.isOffline) {
+                            audioEngine.prewarmNextTrackDiskCache(cand, resolved)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    private fun startSamplePlaybackWatchdog(track: Track, hookStartMs: Long) {
+        sampleWatchdogJob?.cancel()
+        sampleWatchdogJob = viewModelScope.launch {
+            var stalledChecks = 0
+            delay(1_800L)
+            while (isActive) {
+                val st = _uiState.value
+                if (st.samplesFeed == null || st.currentTrack?.id != track.id) break
+                if (sampleUserPaused) {
+                    stalledChecks = 0
+                    delay(900L)
+                    continue
+                }
+                if (st.isResolvingStream || st.isPlayerBuffering) {
+                    delay(800L)
+                    continue
+                }
+                val actuallyPlaying = audioEngine.isCurrentlyPlaying()
+                if (!actuallyPlaying) {
+                    stalledChecks++
+                    if (stalledChecks == 1) {
+                        // Gentle resume first (handles focus/buffer hiccup without reload)
+                        audioEngine.setPlaying(true)
+                        _uiState.update { it.copy(isPlaying = true) }
+                    } else if (stalledChecks >= 2) {
+                        // Hard recovery: switch seamlessly to fallback / restart from safe position
+                        stalledChecks = 0
+                        val dur = st.durationMs.coerceAtLeast(track.durationMs)
+                        val safePos = if (dur > 25_000L && hookStartMs < dur - 15_000L) hookStartMs else 0L
+                        if (!st.isUsingWebEngine && track.source == StreamSource.YOUTUBE && !st.settings.offlineMode) {
+                            activateWebFallback(track, startAtMs = safePos, autoPlay = true)
+                        } else {
+                            audioEngine.seekTo(safePos)
+                            audioEngine.setPlaying(true)
+                            _uiState.update { it.copy(isPlaying = true) }
+                        }
+                    }
+                } else {
+                    stalledChecks = 0
+                }
+                delay(1_200L)
+            }
+        }
+    }
+
     fun openSamplesFeed(mode: String, seedTrack: Track) {
         val st = _uiState.value
         val s = st.strings
@@ -1317,6 +1535,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else -> s.t("שירים דומים", "Similar songs")
         }
 
+        sampleUserPaused = false
         _uiState.update {
             it.copy(
                 samplesFeed = SamplesFeedState(
@@ -1337,22 +1556,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val active = cur.samplesFeed ?: return@update cur
                 cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
             }
+            if (found.isNotEmpty()) {
+                prefetchSampleStreams(found, 0)
+            }
         }
     }
 
     fun playSampleTrack(track: Track) {
-        val muted = _uiState.value.samplesFeed?.isMuted == true
+        val feed = _uiState.value.samplesFeed
+        val muted = feed?.isMuted == true
+        sampleUserPaused = false
         audioEngine.setMuted(muted)
-        val hookStartMs = when {
-            track.durationMs > 90_000L -> (track.durationMs * 0.28f).toLong().coerceIn(22_000L, 55_000L)
-            track.durationMs > 45_000L -> 15_000L
-            else -> 0L
+        val hookStartMs = computeSampleHookStartMs(track)
+        playTrack(track, listOf(track), startAtMs = hookStartMs, isSamplePreview = true, autoPlay = true)
+        startSamplePlaybackWatchdog(track, hookStartMs)
+
+        // Immediately pre-resolve & prewarm the next 2 sample tracks so swiping is instant
+        if (feed != null && feed.tracks.isNotEmpty()) {
+            val curIdx = feed.tracks.indexOfFirst { it.id == track.id }
+            if (curIdx >= 0 && curIdx + 1 < feed.tracks.size) {
+                prefetchSampleStreams(feed.tracks, curIdx + 1)
+            }
         }
-        playTrack(track, listOf(track), startAtMs = hookStartMs, isSamplePreview = true)
     }
 
     fun playFullTrackFromSample(track: Track, list: List<Track>) {
         samplesJob?.cancel()
+        samplePrefetchJob?.cancel()
+        sampleWatchdogJob?.cancel()
+        sampleUserPaused = false
         sampleReturnSnapshot = null
         audioEngine.setMuted(false)
         _uiState.update { it.copy(samplesFeed = null) }
@@ -1369,6 +1601,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeSamplesFeed() {
         samplesJob?.cancel()
+        samplePrefetchJob?.cancel()
+        sampleWatchdogJob?.cancel()
+        sampleUserPaused = false
         audioEngine.setMuted(false)
         val snap = sampleReturnSnapshot
         sampleReturnSnapshot = null
@@ -1396,7 +1631,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             audioEngine.setPlaying(false)
         }
     }
-
     // ---------- Podcast Specific Controls & Comments ----------
     fun skipByDelta(deltaMs: Long) {
         val st = _uiState.value
@@ -2171,7 +2405,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Playback, Instant Local-Disk Pre-Caching, Clean Video & 8-Source + YTM Lyrics ----------
+    // ---------- Playback, Instant Local-Disk Pre-Caching, HD Video & 8-Source + YTM Lyrics ----------
     private suspend fun resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
         if (attempt == 0) {
             val offlineFile = repo.getOfflineFile(track.id)
@@ -2204,6 +2438,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return@withContext cached.first
         }
 
+        // 1. Primary: 1080p/720p HD extractor (InnerTube HD + yt-dlp HD fallback) -> full ExoPlayer + 10-band DSP EQ!
+        val hd = runCatching { repo.resolveHdVideoStreams(videoId) }.getOrNull()
+        if (hd != null && hd.hasVideoClip) {
+            resolvedVideoCache[videoId] = hd to System.currentTimeMillis()
+            return@withContext hd
+        }
+
+        // 2. Direct InnerTube secondary fallback (up to 1080p)
         data class ClientSpec(val name: String, val ver: String, val ua: String, val idHdr: String, val extra: JSONObject.() -> Unit)
         val clients = listOf(
             ClientSpec(
@@ -2270,12 +2512,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 if (kbps >= bestAudioKbps) { bestAudioKbps = kbps; bestAudio = u }
                             } else if (mime.startsWith("video/mp4")) {
                                 val h = f.optInt("height", 360)
-                                if (h in 240..720) videoCandidates.add(h to u)
+                                if (h in 360..1080) videoCandidates.add(h to u)
                             }
                         }
                     }
 
-                    val bestVideoOnly = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 720 }?.second
+                    val bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 1080 }
+                    val bestVideoOnly = bestVideoPair?.second
                     val chosenAudio = bestAudio ?: hls ?: muxedVideo ?: return@use null
                     val chosenMuxed = muxedVideo ?: hls
                     if (bestVideoOnly.isNullOrBlank() && chosenMuxed.isNullOrBlank()) return@use null
@@ -2285,7 +2528,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         videoUrl = chosenMuxed,
                         videoOnlyUrl = bestVideoOnly,
                         userAgent = spec.ua,
-                        codecLabel = if (!bestVideoOnly.isNullOrBlank()) "HD Video" else "Video Stream"
+                        codecLabel = if (bestVideoPair != null && bestVideoPair.first >= 720) "${bestVideoPair.first}p HD" else "HD Video"
                     )
                 }
             }.getOrNull()
@@ -2383,6 +2626,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (!isSamplePreview) {
+            sampleWatchdogJob?.cancel()
+            samplePrefetchJob?.cancel()
+            sampleUserPaused = false
             if (sourcePlaylist != null) {
                 activePlaylistContext = sourcePlaylist
                 recordRecentPlaylistProgress(sourcePlaylist, track)
@@ -2399,6 +2645,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         retryAttemptForCurrent = 0
         pendingUiSeekMs = if (startAtMs > 0L) startAtMs else -1L
         uiSeekLockUntilMs = if (startAtMs > 0L) System.currentTimeMillis() + 1_800L else 0L
+        resetPositionStabilizer(track.id, startAtMs)
 
         val cleanList = list.filterNot { it.id in state.hiddenTrackIds && it.id != track.id }
         val finalQueue = if (cleanList.any { it.id == track.id }) cleanList else listOf(track) + cleanList
@@ -2419,28 +2666,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else state.stats
 
         val settings = state.settings
+        val cachedStream = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+            resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }?.first
+        } else null
         val useWebDirect = track.source == StreamSource.YOUTUBE &&
-            settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT &&
+            cachedStream == null &&
             !isOfflineReady &&
             !isDiskWarmed &&
-            !settings.offlineMode
+            !settings.offlineMode &&
+            (settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || (isSamplePreview && track.id in webFallbackTrackIds))
 
         val updatedJam = if (!isSamplePreview && state.jamState.active) {
             state.jamState.copy(joinUrl = SonifyShareLinks.jamUrl(state.jamState.code, track, startAtMs))
         } else state.jamState
 
-        val weakNet = !isOfflineReady && !isDiskWarmed && !settings.offlineMode && repo.isWeakNetwork()
+        val weakNet = !isOfflineReady && !isDiskWarmed && cachedStream == null && !settings.offlineMode && repo.isWeakNetwork()
         val cachedExtras = nowPlayingExtrasCache[track.id]
 
         _uiState.update {
             it.copy(
                 queue = finalQueue, currentIndex = idx, currentTrack = track, recentTracks = updatedRecent,
-                stats = updatedStats, resolvedStreams = null, activeVideoClipId = null, isFindingVideoClip = false,
+                stats = updatedStats, resolvedStreams = cachedStream, activeVideoClipId = null,
+                videoAspectRatio = 16f / 9f, isFindingVideoClip = false,
                 nowPlayingExtras = cachedExtras, isLoadingNowPlayingExtras = !isSamplePreview && cachedExtras == null && !settings.offlineMode,
                 isAiDjActive = if (keepDjActive) it.isAiDjActive else false,
                 activeDjStyleLabel = if (keepDjActive) it.activeDjStyleLabel else "",
                 isUsingWebEngine = useWebDirect, isWeakNetworkActive = weakNet,
-                isResolvingStream = !useWebDirect && !isOfflineReady && !isDiskWarmed,
+                isResolvingStream = !useWebDirect && cachedStream == null && !isOfflineReady && !isDiskWarmed,
                 isPlayerBuffering = useWebDirect,
                 isVideoMode = false, positionMs = startAtMs, durationMs = track.durationMs,
                 lyrics = emptyList(), isLoadingLyrics = !isSamplePreview, showTranslatedLyrics = false,
@@ -2461,6 +2713,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (useWebDirect) {
             audioEngine.playViaWebEngine(track.id, startAtMs, track.title, track.artist)
             if (!autoPlay) audioEngine.setPlaying(false)
+        } else if (cachedStream != null) {
+            audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = startAtMs, autoPlay = autoPlay)
         } else {
             resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = startAtMs, autoPlay = autoPlay)
         }
@@ -2556,10 +2810,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val track = state.currentTrack ?: return
         resolvedStreamCache.remove(track.id)
         if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode) {
-            if (retryAttemptForCurrent < 5) {
+            val maxRetries = if (state.samplesFeed != null) 1 else 5
+            if (retryAttemptForCurrent < maxRetries) {
                 retryAttemptForCurrent++
                 val resumePos = state.positionMs
-                val backoffMs = if (code.contains("NETWORK", true) || code.contains("TIMEOUT", true)) 1200L else 250L
+                val backoffMs = if (code.contains("NETWORK", true) || code.contains("TIMEOUT", true)) 900L else 200L
                 _uiState.update { it.copy(isResolvingStream = true, isWeakNetworkActive = repo.isWeakNetwork()) }
                 viewModelScope.launch {
                     delay(backoffMs)
@@ -2614,6 +2869,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (state.isVideoMode) {
             val pos = state.positionMs
             val playing = state.isPlaying
+            resetPositionStabilizer(track.id, pos)
 
             // 1. Instant local offline / disk-cached file check
             val offlineFile = repo.getOfflineFile(track.id)
@@ -2712,6 +2968,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> null
             }
 
+            resetPositionStabilizer(track.id, pos)
             if (nativeVideo != null && nativeVideo.hasVideoClip) {
                 audioEngine.playResolved(nativeVideo, clipTrack, videoMode = true, startPositionMs = pos, autoPlay = true)
                 _uiState.update {
@@ -2720,6 +2977,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         isUsingWebEngine = false,
                         resolvedStreams = nativeVideo,
                         activeVideoClipId = officialId,
+                        videoAspectRatio = 16f / 9f,
                         isFindingVideoClip = false,
                         statusMessage = switchNotice
                     )
@@ -2731,6 +2989,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         isVideoMode = true,
                         isUsingWebEngine = true,
                         activeVideoClipId = officialId,
+                        videoAspectRatio = 16f / 9f,
                         isFindingVideoClip = false,
                         statusMessage = switchNotice
                     )
@@ -2740,12 +2999,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Explicit Play / Pause controller used by both the in-app player and Top Media Pill / Lockscreen.
+     * Explicit Play / Pause controller used by both the in-app player, Samples Feed and Top Media Pill / Lockscreen.
      * Passes `playingOverride = willPlay` so MediaSession never flashes back to STATE_PAUSED during startup.
      */
     fun setPlayingExplicit(willPlay: Boolean) {
         val state = _uiState.value
         val current = state.currentTrack
+        if (state.samplesFeed != null) {
+            sampleUserPaused = !willPlay
+        }
         audioEngine.setPlaying(
             playing = willPlay,
             onNeedRetry = {
@@ -2780,6 +3042,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = if (dur > 2_000L) ms.coerceIn(0L, dur - 600L) else ms.coerceAtLeast(0L)
         pendingUiSeekMs = clamped
         uiSeekLockUntilMs = System.currentTimeMillis() + 2_200L
+        resetPositionStabilizer(_uiState.value.currentTrack?.id.orEmpty(), clamped)
         _uiState.update { it.copy(positionMs = clamped) }
         audioEngine.seekTo(clamped)
         val state = _uiState.value
@@ -2833,7 +3096,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.samplesFeed != null) {
             val trk = state.currentTrack ?: return
-            playSampleTrack(trk)
+            val hookMs = computeSampleHookStartMs(trk)
+            val dur = state.durationMs.coerceAtLeast(trk.durationMs)
+            val safeLoopMs = if (dur > 20_000L && hookMs < dur - 12_000L) hookMs else 0L
+            resetPositionStabilizer(trk.id, safeLoopMs)
+            audioEngine.seekTo(safeLoopMs)
+            audioEngine.setPlaying(true) {
+                playSampleTrack(trk)
+            }
             return
         }
         if (state.repeatMode == RepeatMode.ONE) {
@@ -3968,6 +4238,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 val drift = abs(st.positionMs - targetPos)
                 if (ev.type == "SEEK" || drift > toleranceMs) {
+                    resetPositionStabilizer(st.currentTrack?.id.orEmpty(), targetPos)
                     audioEngine.seekTo(targetPos)
                     _uiState.update { it.copy(positionMs = targetPos) }
                 }
