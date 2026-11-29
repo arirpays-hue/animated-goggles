@@ -774,7 +774,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     if (isFullscreenVideo && state.isVideoMode && !state.settings.offlineMode) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             if (state.isUsingWebEngine) {
-                Box(modifier = Modifier.fillMaxHeight().aspectRatio(16f / 9f)) {
+                val safeFullRatio = state.videoAspectRatio.coerceIn(0.56f, 2.40f)
+                Box(modifier = Modifier.aspectRatio(safeFullRatio)) {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx).also { vm.audioEngine.attachWebView(it) } },
                         update = { vm.audioEngine.attachWebView(it) },
@@ -862,9 +863,19 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Cover Art / Video Frame
+            // Cover Art / Video Frame (Adapts dynamically to the video's true aspect ratio)
+            val targetFrameRatio = when {
+                state.isVideoMode -> state.videoAspectRatio.coerceIn(0.75f, 2.40f)
+                isPodcast -> 16f / 9f
+                else -> 1f
+            }
+            val animatedFrameRatio by animateFloatAsState(
+                targetValue = targetFrameRatio,
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                label = "video_frame_ratio"
+            )
             Box(
-                modifier = Modifier.fillMaxWidth().aspectRatio(if (state.isVideoMode || isPodcast) 16f / 9f else 1f)
+                modifier = Modifier.fillMaxWidth().aspectRatio(animatedFrameRatio)
                     .clip(RoundedCornerShape(12.dp)).background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -1155,7 +1166,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     IconButton(onClick = { showQueueSheet = true }) { Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f)) }
                 }
             }
-
             if (isPodcast) {
                 Spacer(Modifier.height(16.dp))
 
@@ -1212,7 +1222,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 // 2. Podcast Episode Transcript Card (WCAG Contrast Engine)
                 val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-                    lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
+                    lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs + 180L }.coerceAtLeast(0)
                 }
                 val inlinePodState = rememberLazyListState()
                 val density = LocalDensity.current
@@ -1266,7 +1276,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         if (row is LyricDisplayRow.TextLine) {
                                             SpotifyAnimatedLyricLine(
                                                 line = row.line,
-                                                isCurrent = idx == activeRowIdx && state.positionMs >= row.timeMs,
+                                                isCurrent = idx == activeRowIdx && (state.positionMs + 180L) >= row.timeMs,
                                                 isPast = idx < activeRowIdx,
                                                 showTranslation = state.showTranslatedLyrics,
                                                 fontScale = state.lyricsFontScale,
@@ -1429,7 +1439,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 if (!state.isVideoMode) {
                     Spacer(Modifier.height(18.dp))
                     val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-                        lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
+                        lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs + 180L }.coerceAtLeast(0)
                     }
                     val inlineLyricsState = rememberLazyListState()
                     val density = LocalDensity.current
@@ -1520,7 +1530,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         modifier = Modifier.fillMaxSize()
                                     ) {
                                         itemsIndexed(lyricDisplayRows, key = { _, row -> "in_${row.keyId}" }) { idx, row ->
-                                            val isCurrent = idx == activeRowIdx && state.positionMs >= row.timeMs
+                                            val isCurrent = idx == activeRowIdx && (state.positionMs + 180L) >= row.timeMs
                                             val isPast = idx < activeRowIdx
                                             when (row) {
                                                 is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, false, contrastPalette) { vm.seekTo(row.timeMs) }
@@ -2096,7 +2106,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     if (showFullLyrics && !state.isVideoMode) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
         val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-            lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
+            lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs + 180L }.coerceAtLeast(0)
         }
         val lyricsListState = rememberLazyListState()
         val density = LocalDensity.current
@@ -2183,7 +2193,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Box(modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)) {
                         LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(top = 18.dp, bottom = 180.dp)) {
                             itemsIndexed(lyricDisplayRows, key = { _, row -> "fl_${row.keyId}" }) { idx, row ->
-                                val isCurrent = idx == activeRowIdx && state.positionMs >= row.timeMs
+                                val isCurrent = idx == activeRowIdx && (state.positionMs + 180L) >= row.timeMs
                                 val isPast = idx < activeRowIdx
                                 when (row) {
                                     is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, true, contrastPalette) { vm.seekTo(row.timeMs) }
