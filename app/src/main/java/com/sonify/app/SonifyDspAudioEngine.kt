@@ -252,18 +252,18 @@ class SonifyRealTimeDspProcessor : BaseAudioProcessor() {
         return when (detected) {
             DetectedAudioOutputType.BLUETOOTH_HEADPHONES -> AudioOutputProfileMode.BLUETOOTH_RICH
             DetectedAudioOutputType.WIRED_HEADPHONES -> AudioOutputProfileMode.WIRED_HIFI
-            DetectedAudioOutputType.USB_DAC -> AudioOutputProfileMode.USB_DAC_PURE
-            DetectedAudioOutputType.CAR_OR_EXTERNAL -> AudioOutputProfileMode.CAR_AUDIO
-            DetectedAudioOutputType.PHONE_SPEAKER -> AudioOutputProfileMode.PHONE_SPEAKER
+            DetectedAudioOutputType.USB_DAC -> AudioOutputProfileMode.USB_AUDIOPHILE
+            DetectedAudioOutputType.CAR_OR_EXTERNAL -> AudioOutputProfileMode.CAR_DYNAMIC
+            DetectedAudioOutputType.PHONE_SPEAKER -> AudioOutputProfileMode.SPEAKER_BOOST
         }
     }
 
     private fun deviceCurveFor(profile: AudioOutputProfileMode): DoubleArray = when (profile) {
-        AudioOutputProfileMode.BLUETOOTH_RICH -> doubleArrayOf(2.2, 2.0, 1.0, -0.8, -0.5, 0.4, 1.2, 1.8, 1.5, 1.0)
-        AudioOutputProfileMode.WIRED_HIFI -> doubleArrayOf(1.2, 1.0, 0.4, -0.3, 0.0, 0.3, 0.8, 1.1, 1.0, 0.8)
-        AudioOutputProfileMode.USB_DAC_PURE -> doubleArrayOf(0.5, 0.4, 0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.4, 0.3)
-        AudioOutputProfileMode.PHONE_SPEAKER -> doubleArrayOf(-2.5, -1.0, 1.2, 1.4, 0.6, 0.5, 1.4, 1.8, 1.0, 0.2)
-        AudioOutputProfileMode.CAR_AUDIO -> doubleArrayOf(2.5, 2.2, 0.8, -1.2, -0.6, 0.6, 1.4, 1.6, 1.2, 0.8)
+        AudioOutputProfileMode.BLUETOOTH_RICH -> doubleArrayOf(2.4, 2.2, 1.0, -0.8, -0.5, 0.4, 1.3, 2.0, 1.8, 1.2)
+        AudioOutputProfileMode.WIRED_HIFI -> doubleArrayOf(1.2, 1.0, 0.4, -0.3, 0.0, 0.3, 0.8, 1.2, 1.1, 0.8)
+        AudioOutputProfileMode.USB_AUDIOPHILE -> doubleArrayOf(0.5, 0.4, 0.0, 0.0, 0.0, 0.0, 0.3, 0.5, 0.4, 0.3)
+        AudioOutputProfileMode.SPEAKER_BOOST -> doubleArrayOf(-2.8, -0.8, 1.4, 1.6, 0.8, 0.8, 1.6, 2.0, 1.2, 0.3)
+        AudioOutputProfileMode.CAR_DYNAMIC -> doubleArrayOf(2.6, 2.2, 0.8, -1.2, -0.6, 0.6, 1.5, 1.8, 1.3, 0.9)
         AudioOutputProfileMode.STUDIO_FLAT, AudioOutputProfileMode.AUTO -> DoubleArray(10) { 0.0 }
     }
 
@@ -284,13 +284,12 @@ class SonifyRealTimeDspProcessor : BaseAudioProcessor() {
 
         val normDb = if (s.normalizeVolume) {
             when (s.normalizationLevel) {
-                NormalizationLevel.QUIET -> -3.0
+                NormalizationLevel.QUIET -> -3.5
                 NormalizationLevel.NORMAL -> 0.0
                 NormalizationLevel.LOUD -> if (isHeadphones) 0.5 else 1.8
             }
         } else 0.0
 
-        // Pure pass-through only if everything is disabled & centered
         if (!s.eqEnabled && !s.adaptiveAudioEnabled && !s.monoAudio && abs(bal) < 0.02 && abs(normDb) < 0.05) {
             return buildPassThroughSnapshot()
         }
@@ -316,39 +315,39 @@ class SonifyRealTimeDspProcessor : BaseAudioProcessor() {
         // 2. Real-time Custom Adaptive Sliders (Bass Depth, Vocal Clarity & Air, Stereo Stage Width)
         var stereoWidth = 1.0
         if (s.adaptiveAudioEnabled && effectiveProfile != AudioOutputProfileMode.STUDIO_FLAT) {
-            // Bass Depth slider: 0% -> -4.5 dB, 50% -> +1.5 dB, 100% -> +7.5 dB (instant, unmistakable bass punch)
-            val bassDb = ((s.adaptiveBassDepth.coerceIn(0f, 1f) - 0.38f) * 12.0).coerceIn(-4.5, 7.5)
+            // Bass Depth: 0% -> -6.0 dB, 50% -> +0.8 dB, 100% -> +7.5 dB
+            val bassDb = ((s.adaptiveBassDepth.coerceIn(0f, 1f) - 0.44f) * 13.5).coerceIn(-6.0, 7.5)
             if (abs(bassDb) >= 0.15) {
-                stages[10] = makeLowShelf(88.0, fs, bassDb)
+                stages[10] = makeLowShelf(90.0, fs, bassDb)
                 if (bassDb > 0.0) maxPositiveBoostDb += bassDb * 0.65
             }
 
-            // Vocal Clarity slider: 0% -> -3.5 dB, 50% -> +1.2 dB, 100% -> +6.0 dB presence + air sparkle
-            val clarityNorm = s.adaptiveClarity.coerceIn(0f, 1f) - 0.38f
-            val vocalDb = (clarityNorm * 9.5).coerceIn(-3.5, 6.0)
-            val airDb = (clarityNorm * 7.0).coerceIn(-2.5, 4.5)
+            // Vocal Clarity: 0% -> -4.5 dB, 50% -> +0.8 dB, 100% -> +6.5 dB presence + air
+            val clarityNorm = s.adaptiveClarity.coerceIn(0f, 1f) - 0.44f
+            val vocalDb = (clarityNorm * 11.0).coerceIn(-4.5, 6.5)
+            val airDb = (clarityNorm * 8.0).coerceIn(-3.5, 5.0)
             if (abs(vocalDb) >= 0.15) {
-                stages[11] = makePeaking(3100.0, fs, vocalDb, q = 1.05)
+                stages[11] = makePeaking(3000.0, fs, vocalDb, q = 1.05)
                 if (vocalDb > 0.0) maxPositiveBoostDb += vocalDb * 0.45
             }
             if (abs(airDb) >= 0.15) {
-                stages[12] = makeHighShelf(10500.0, fs, airDb)
+                stages[12] = makeHighShelf(10000.0, fs, airDb)
                 if (airDb > 0.0) maxPositiveBoostDb += airDb * 0.30
             }
 
-            // Mid-Side Stereo Width (active on Headphones / Bluetooth / DAC / Car, neutral on small phone speaker)
-            stereoWidth = if (effectiveProfile == AudioOutputProfileMode.PHONE_SPEAKER) {
+            // Mid-Side Stereo Stage Width (active on Headphones / Bluetooth / DAC / Car)
+            stereoWidth = if (effectiveProfile == AudioOutputProfileMode.SPEAKER_BOOST) {
                 1.0
             } else {
-                (0.75 + s.adaptiveSpatialWidth.coerceIn(0f, 1f) * 0.90).coerceIn(0.75, 1.65)
+                (0.65 + s.adaptiveSpatialWidth.coerceIn(0f, 1f) * 1.05).coerceIn(0.65, 1.70)
             }
         }
 
         // 3. Unity-Gain Automatic Headroom Compensation + Safe Headphone Leveling
-        // Guarantees boosting EQ or Bass makes tonal balance richer WITHOUT ever making 20% volume too loud!
+        // Prevents 20% volume on Bluetooth headphones from blasting loud while keeping full EQ impact!
         val autoHeadroomTrimDb = -(maxPositiveBoostDb * 0.56).coerceIn(0.0, 10.0)
         val safeHeadphoneTrimDb = if (isHeadphones) -2.2 else 0.0
-        val totalPreGainDb = (normDb + autoHeadroomTrimDb + safeHeadphoneTrimDb).coerceIn(-14.0, 2.0)
+        val totalPreGainDb = (normDb + autoHeadroomTrimDb + safeHeadphoneTrimDb).coerceIn(-14.0, 1.8)
         val preGainLinear = 10.0.pow(totalPreGainDb / 20.0)
 
         return DspSnapshot(
