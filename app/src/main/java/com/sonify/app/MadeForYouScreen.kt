@@ -490,7 +490,8 @@ fun MadeForYouHubView(
         else (raw + listOf("The Weeknd", "Imagine Dragons", "Alan Walker", "Billie Eilish", "Avicii", "עידן רייכל")).distinct().take(10)
     }
 
-    var artistPhotos by remember { mutableStateOf>(emptyMap()) }
+    val initialArtistPhotos: Map<String, String> = emptyMap()
+    var artistPhotos by remember { mutableStateOf(initialArtistPhotos) }
     var openingMixId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(topUserArtists) {
