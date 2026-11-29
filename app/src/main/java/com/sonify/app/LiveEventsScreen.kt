@@ -2,14 +2,13 @@
 
 package com.sonify.app
 
-import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.location.Geocoder
 import android.net.Uri
 import android.provider.CalendarContract
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,15 +25,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -49,7 +57,12 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.tan
 
 data class LiveEventItem(
     val id: String,
@@ -84,7 +97,7 @@ data class LiveVenueCardData(
 )
 
 /**
- * Real-World Verified Live Concert Fetcher.
+ * Real-World Verified Live Concert Fetcher + Venue Coordinate Geocoder.
  * Pulls genuine upcoming concerts from public Songkick & Bandsintown MusicEvent JSON-LD / REST feeds.
  * NEVER invents fake or non-existent events!
  */
@@ -99,10 +112,97 @@ object RealLiveEventsFetcher {
         .build()
 
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private val geocodeCache = ConcurrentHashMap<String, Pair<Double, Double>>()
 
     private val heMonths = listOf("ינו'", "פבר'", "מרץ", "אפר'", "מאי", "יוני", "יולי", "אוג'", "ספט'", "אוק'", "נוב'", "דצמ'")
     private val heMonthsFull = listOf("בינואר", "בפברואר", "במרץ", "באפריל", "במאי", "ביוני", "ביולי", "באוגוסט", "בספטמבר", "באוקטובר", "בנובמבר", "בדצמבר")
     private val heDays = listOf("", "יום א'", "יום ב'", "יום ג'", "יום ד'", "יום ה'", "יום ו'", "שבת")
+
+    /**
+     * Resolves exact (latitude, longitude) for any concert venue using:
+     * 1. Verified coordinates from the event feed (if present)
+     * 2. Android system Geocoder (Google Play Services backend — knows Israeli venues accurately)
+     * 3. OpenStreetMap Nominatim REST API (including cleaned Hebrew venue names like "קיבוץ הזורע")
+     * 4. City center coordinates fallback so the map ALWAYS renders cleanly.
+     */
+    suspend fun resolveVenueCoordinates(context: Context, event: LiveEventItem): Pair<Double, Double> = withContext(Dispatchers.IO) {
+        if (event.latitude != null && event.longitude != null &&
+            event.latitude in -85.0..85.0 && event.longitude in -180.0..180.0 &&
+            (event.latitude != 0.0 || event.longitude != 0.0)
+        ) {
+            return@withContext event.latitude to event.longitude
+        }
+
+        val cacheKey = "${event.venue.lowercase().trim()}|${event.city.lowercase().trim()}|${event.country.lowercase().trim()}"
+        geocodeCache[cacheKey]?.let { return@withContext it }
+
+        val cleanedVenue = event.venue
+            .replace(Regex("^(אולם מופעים|אולם|היכל התרבות|היכל|מועדון|תיאטרון|אמפי|ביתן|מתחם)\\s+"), "")
+            .trim()
+
+        val candidates = buildList {
+            if (event.venue.isNotBlank() && event.country.isNotBlank()) add("${event.venue}, ${event.country}")
+            if (event.venue.isNotBlank() && event.city.isNotBlank()) add("${event.venue}, ${event.city}, ${event.country}")
+            if (cleanedVenue.length >= 2 && cleanedVenue != event.venue) add("$cleanedVenue, ${event.country}")
+            if (event.addressLine.isNotBlank()) add(event.addressLine)
+            if (event.city.isNotBlank()) add("${event.city}, ${event.country}")
+        }.distinct()
+
+        // 1. Try Android built-in Geocoder (fast, accurate for Hebrew + English venues)
+        if (Geocoder.isPresent()) {
+            val geocoder = Geocoder(context.applicationContext, Locale("he", "IL"))
+            for (q in candidates) {
+                val hit = runCatching {
+                    @Suppress("DEPRECATION")
+                    geocoder.getFromLocationName(q, 1)?.firstOrNull()?.let { addr ->
+                        if (addr.hasLatitude() && addr.hasLongitude()) addr.latitude to addr.longitude else null
+                    }
+                }.getOrNull()
+                if (hit != null) {
+                    geocodeCache[cacheKey] = hit
+                    return@withContext hit
+                }
+            }
+        }
+
+        // 2. Try OpenStreetMap Nominatim public API
+        for (q in candidates) {
+            val hit = runCatching { geocodeViaNominatim(q) }.getOrNull()
+            if (hit != null) {
+                geocodeCache[cacheKey] = hit
+                return@withContext hit
+            }
+        }
+
+        // 3. Clean city center fallback so map never appears blank
+        val fallback = when (event.city.lowercase().trim()) {
+            "jerusalem", "ירושלים" -> 31.7683 to 35.2137
+            "haifa", "חיפה" -> 32.7940 to 34.9896
+            "beer sheva", "beersheba", "באר שבע" -> 31.2530 to 34.7915
+            "amman" -> 31.9539 to 35.9106
+            else -> 32.0853 to 34.7818 // Tel Aviv
+        }
+        geocodeCache[cacheKey] = fallback
+        fallback
+    }
+
+    private fun geocodeViaNominatim(query: String): Pair<Double, Double>? {
+        val enc = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=$enc"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "SonifyMusicApp/1.0 (Android)")
+            .header("Accept-Language", "he,en")
+            .build()
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val arr = JSONArray(resp.body?.string() ?: return null)
+            val first = arr.optJSONObject(0) ?: return null
+            val lat = first.optString("lat").toDoubleOrNull() ?: return null
+            val lon = first.optString("lon").toDoubleOrNull() ?: return null
+            lat to lon
+        }
+    }
 
     suspend fun fetchRealEvents(
         selectedCity: String,
@@ -163,7 +263,6 @@ object RealLiveEventsFetcher {
             .sortedBy { if (it.startTimestampMs > 0L) it.startTimestampMs else Long.MAX_VALUE }
             .take(36)
 
-        // Enrich missing artist photos from YouTube Music so cards always look sharp
         coroutineScope {
             deduped.map { ev ->
                 async {
@@ -643,7 +742,6 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                 }
             }
         } else {
-            // Featured Upcoming / Weekend Event Card
             val featured = filteredEvents.firstOrNull { it.isWeekend } ?: filteredEvents.first()
             item(key = "le_featured") {
                 Spacer(Modifier.height(14.dp))
@@ -711,7 +809,6 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                 }
             }
 
-            // Popular in Selected City Horizontal Cards
             item(key = "le_popular_city") {
                 Spacer(Modifier.height(22.dp))
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -764,7 +861,6 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                 }
             }
 
-            // "מיקומי הופעות שאנחנו חושבים שתאהבו" (Spotify-style VENUE cards!)
             if (venueGroups.isNotEmpty()) {
                 item(key = "le_venues") {
                     Spacer(Modifier.height(24.dp))
@@ -833,7 +929,6 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
             }
         }
 
-        // Recorded Live Performances Tracks (always real YouTube streams)
         if (hub.topTracks.isNotEmpty()) {
             item(key = "le_live_tracks_hdr") {
                 Spacer(Modifier.height(24.dp))
@@ -860,9 +955,8 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
 }
 
 // =====================================================================
-// 2. DEDICATED CONCERT / LIVE EVENT DETAIL PAGE (Matches 10051 & 10052!)
+// 2. DEDICATED CONCERT / LIVE EVENT DETAIL PAGE (With Native Map Card!)
 // =====================================================================
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun LiveEventDetailScreen(
     event: LiveEventItem,
@@ -876,6 +970,12 @@ fun LiveEventDetailScreen(
 
     var artistTracks by remember(event.id) { mutableStateOf<List<Track>>(emptyList()) }
     var isLoadingTracks by remember(event.id) { mutableStateOf(true) }
+    var resolvedCoords by remember(event.id) {
+        mutableStateOf(
+            if (event.latitude != null && event.longitude != null) event.latitude to event.longitude
+            else null
+        )
+    }
 
     LaunchedEffect(event.id) {
         isLoadingTracks = true
@@ -883,6 +983,12 @@ fun LiveEventDetailScreen(
             runCatching { vm.repo.searchTracks(event.artistName, state.settings, maxResults = 10) }.getOrDefault(emptyList())
         } else emptyList()
         isLoadingTracks = false
+    }
+
+    LaunchedEffect(event.id) {
+        if (resolvedCoords == null) {
+            resolvedCoords = RealLiveEventsFetcher.resolveVenueCoordinates(context, event)
+        }
     }
 
     val similarEvents = remember(state.realLiveEvents, event.id) {
@@ -909,14 +1015,19 @@ fun LiveEventDetailScreen(
     }
 
     fun openInGoogleMaps() {
-        val q = if (event.latitude != null && event.longitude != null) {
-            "geo:${event.latitude},${event.longitude}?q=${event.latitude},${event.longitude}(${Uri.encode(event.venue)})"
+        val coords = resolvedCoords
+        val q = if (coords != null) {
+            "geo:${coords.first},${coords.second}?q=${coords.first},${coords.second}(${Uri.encode(event.venue)})"
         } else {
-            "geo:0,0?q=${Uri.encode("${event.venue}, ${event.city}, ${event.country}")}"
+            "geo:0,0?q=${Uri.encode("${event.venue}, ${event.country}")}"
         }
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(q))) }
             .onFailure {
-                val web = "https://www.google.com/maps/search/?api=1&query=${Uri.encode("${event.venue}, ${event.city}")}"
+                val web = if (coords != null) {
+                    "https://www.google.com/maps/search/?api=1&query=${coords.first},${coords.second}"
+                } else {
+                    "https://www.google.com/maps/search/?api=1&query=${Uri.encode("${event.venue}, ${event.country}")}"
+                }
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) }
             }
     }
@@ -1016,7 +1127,6 @@ fun LiveEventDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Artist Chip + Calendar + Share + Bookmark
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1068,7 +1178,7 @@ fun LiveEventDetailScreen(
             }
         }
 
-        // 3. Tickets Card ("מכירה כללית / המכירה החלה") + Start Time Card
+        // 3. Tickets Card + Start Time Card
         item(key = "ev_tickets") {
             Spacer(Modifier.height(18.dp))
             Column(
@@ -1143,7 +1253,7 @@ fun LiveEventDetailScreen(
             }
         }
 
-        // 4. Artist Preview Songs / Setlist Warmup ("פלייליסטים ושירים של האמן")
+        // 4. Artist Preview Songs / Setlist Warmup
         if (isLoadingTracks || artistTracks.isNotEmpty()) {
             item(key = "ev_artist_songs") {
                 Spacer(Modifier.height(22.dp))
@@ -1179,7 +1289,7 @@ fun LiveEventDetailScreen(
             }
         }
 
-        // 5. Venue Address + Start Time + Real Embedded Google Map with Pin (Matches 10052!)
+        // 5. Venue Address + Start Time + Reliable Native Tile Map with Red Pin & Zoom
         item(key = "ev_venue_map") {
             Spacer(Modifier.height(24.dp))
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
@@ -1207,70 +1317,17 @@ fun LiveEventDetailScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                val mapQuery = if (event.latitude != null && event.longitude != null) {
-                    "${event.latitude},${event.longitude}"
-                } else {
-                    Uri.encode("${event.venue}, ${event.city}, ${event.country}")
-                }
-                val mapHtml = remember(mapQuery) {
-                    """
-                    <!DOCTYPE html>
-                    <html><head>
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-                    <style>html,body,iframe{margin:0;padding:0;width:100%;height:100%;border:0;background:#1e1e1e;}</style>
-                    </head><body>
-                    <iframe src="https://maps.google.com/maps?q=$mapQuery&t=&z=15&ie=UTF8&iwloc=&output=embed" allowfullscreen loading="lazy"></iframe>
-                    </body></html>
-                    """.trimIndent()
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(215.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SpotifyCard)
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                webViewClient = WebViewClient()
-                                loadDataWithBaseURL("https://maps.google.com", mapHtml, "text/html", "UTF-8", null)
-                            }
-                        },
-                        update = { wv ->
-                            if (wv.tag != mapQuery) {
-                                wv.tag = mapQuery
-                                wv.loadDataWithBaseURL("https://maps.google.com", mapHtml, "text/html", "UTF-8", null)
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    // Floating Open-in-Google-Maps pill
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .clickable { openInGoogleMaps() }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Directions, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(str.t("פתח במפות", "Open Maps"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
+                VenueNativeMapCard(
+                    coords = resolvedCoords,
+                    venueName = event.venue,
+                    isEn = isEn,
+                    openMapsLabel = str.t("פתח במפות", "Open Maps"),
+                    onOpenMaps = { openInGoogleMaps() }
+                )
             }
         }
 
-        // 6. Similar Events List ("אירועים עם ז'אנרים דומים" — Matches 10052!)
+        // 6. Similar Events List
         if (similarEvents.isNotEmpty()) {
             item(key = "ev_similar_hdr") {
                 Spacer(Modifier.height(24.dp))
@@ -1329,4 +1386,226 @@ fun LiveEventDetailScreen(
             }
         }
     }
+}
+
+/**
+ * Native Jetpack Compose 3x3 Raster Tile Map (Zero WebView iframe blocks, zero LazyColumn scroll bugs).
+ * Loads crisp Google Maps tiles in Hebrew/English with automatic fallback to CartoDB Voyager & OpenStreetMap.
+ */
+@Composable
+private fun VenueNativeMapCard(
+    coords: Pair<Double, Double>?,
+    venueName: String,
+    isEn: Boolean,
+    openMapsLabel: String,
+    onOpenMaps: () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    var zoom by remember(coords) { mutableIntStateOf(15) }
+    val tileDp = 256.dp
+    val tilePx = with(density) { tileDp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(224.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clipToBounds()
+            .background(Color(0xFFE9ECEF))
+            .clickable { onOpenMaps() },
+        contentAlignment = Alignment.Center
+    ) {
+        if (coords == null) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(SpotifyCard),
+                contentAlignment = Alignment.Center
+            ) {
+                SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 9.dp)
+            }
+        } else {
+            val (lat, lng) = coords
+            val clampedLat = lat.coerceIn(-85.0, 85.0)
+            val n = (1 shl zoom).toDouble()
+            val xExact = ((lng + 180.0) / 360.0) * n
+            val latRad = Math.toRadians(clampedLat)
+            val yExact = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / Math.PI) / 2.0 * n
+
+            val centerTileX = floor(xExact).toInt()
+            val centerTileY = floor(yExact).toInt()
+            val fracX = (xExact - centerTileX).toFloat()
+            val fracY = (yExact - centerTileY).toFloat()
+            val maxTile = 1 shl zoom
+            val langParam = if (isEn) "en" else "iw"
+
+            // Force LTR strictly for map tile grid so West is always left and East is always right
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Column(
+                    modifier = Modifier
+                        .requiredSize(tileDp * 3)
+                        .graphicsLayer {
+                            translationX = (0.5f - fracX) * tilePx
+                            translationY = (0.5f - fracY) * tilePx
+                        }
+                ) {
+                    for (dy in -1..1) {
+                        Row(modifier = Modifier.height(tileDp)) {
+                            for (dx in -1..1) {
+                                val tx = ((centerTileX + dx) % maxTile + maxTile) % maxTile
+                                val ty = (centerTileY + dy).coerceIn(0, maxTile - 1)
+                                MapTileCell(
+                                    context = context,
+                                    zoom = zoom,
+                                    tx = tx,
+                                    ty = ty,
+                                    langParam = langParam,
+                                    modifier = Modifier.size(tileDp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Crisp Google-Maps-style Red Location Pin centered on the exact venue coordinate
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = (-16).dp)
+                    .size(40.dp)
+            ) {
+                val cx = size.width / 2f
+                // Soft ground shadow
+                drawOval(
+                    color = Color.Black.copy(alpha = 0.28f),
+                    topLeft = Offset(cx - 10.dp.toPx(), size.height - 5.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(20.dp.toPx(), 6.dp.toPx())
+                )
+                // Red teardrop pin
+                val pinPath = Path().apply {
+                    moveTo(cx, size.height - 2.dp.toPx())
+                    cubicTo(
+                        cx - 16.dp.toPx(), size.height * 0.58f,
+                        cx - 15.dp.toPx(), 4.dp.toPx(),
+                        cx, 4.dp.toPx()
+                    )
+                    cubicTo(
+                        cx + 15.dp.toPx(), 4.dp.toPx(),
+                        cx + 16.dp.toPx(), size.height * 0.58f,
+                        cx, size.height - 2.dp.toPx()
+                    )
+                    close()
+                }
+                drawPath(pinPath, color = Color(0xFFEA4335))
+                drawCircle(
+                    color = Color(0xFF8A1812),
+                    radius = 5.5.dp.toPx(),
+                    center = Offset(cx, 16.dp.toPx())
+                )
+            }
+
+            // Zoom +/- Controls
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+            ) {
+                IconButton(
+                    onClick = { if (zoom < 17) zoom++ },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, "Zoom In", tint = SpotifyWhite, modifier = Modifier.size(18.dp))
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.2f), modifier = Modifier.width(34.dp))
+                IconButton(
+                    onClick = { if (zoom > 12) zoom-- },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Remove, "Zoom Out", tint = SpotifyWhite, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Floating "Open Maps" Pill
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.80f))
+                .clickable { onOpenMaps() }
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Directions, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(openMapsLabel, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Subtle venue badge on bottom-start
+        if (venueName.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .widthIn(max = 190.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.70f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = venueName,
+                    color = SpotifyWhite,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapTileCell(
+    context: Context,
+    zoom: Int,
+    tx: Int,
+    ty: Int,
+    langParam: String,
+    modifier: Modifier = Modifier
+) {
+    val tileKey = "${zoom}_${tx}_${ty}_$langParam"
+    var providerIndex by remember(tileKey) { mutableIntStateOf(0) }
+
+    val url = when (providerIndex) {
+        0 -> "https://mt${(tx + ty) and 3}.google.com/vt/lyrs=m&hl=$langParam&x=$tx&y=$ty&z=$zoom"
+        1 -> "https://a.basemaps.cartocdn.com/rastertiles/voyager/$zoom/$tx/$ty.png"
+        else -> "https://tile.openstreetmap.org/$zoom/$tx/$ty.png"
+    }
+
+    val req = remember(url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .addHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            .crossfade(false)
+            .build()
+    }
+
+    SubcomposeAsyncImage(
+        model = req,
+        contentDescription = null,
+        contentScale = ContentScale.FillBounds,
+        modifier = modifier,
+        loading = { Box(Modifier.fillMaxSize().background(Color(0xFFE5E9EC))) },
+        error = {
+            if (providerIndex < 2) {
+                LaunchedEffect(tileKey, providerIndex) { providerIndex++ }
+            }
+            Box(Modifier.fillMaxSize().background(Color(0xFFE5E9EC)))
+        }
+    )
 }
