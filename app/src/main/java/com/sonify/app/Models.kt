@@ -207,9 +207,9 @@ enum class StreamSource(val labelHe: String, val labelEn: String, val subHe: Str
 }
 
 enum class YouTubeEngineMode(val labelHe: String, val labelEn: String, val subHe: String, val subEn: String) {
-    AUTO("אוטומטי (ExoPlayer + גיבוי Web)", "Auto (ExoPlayer + Web Fallback)", "מנסה אודיו ישיר עם אקולייזר ומטמון דיסק ועובר לגיבוי אוטומטי בעת חסימה", "Direct audio with EQ & disk cache, auto web fallback if blocked"),
+    AUTO("אוטומטי (ExoPlayer + גיבוי Web)", "Auto (ExoPlayer + Web Fallback)", "מנסה אודיו ישיר עם התאמת מכשיר, אקולייזר ומטמון דיסק ועובר לגיבוי בעת חסימה", "Direct audio with Adaptive Sound, EQ & disk cache, auto web fallback if blocked"),
     WEB_DIRECT("נגן YouTube מובנה (מהיר וללא 403)", "Built-in YouTube Engine (Fast, No 403)", "ניגון מיידי ללא חסימות סלולר + מעבר לקליפ רשמי", "Instant playback on cellular + official video switch"),
-    EXOPLAYER_ONLY("ExoPlayer בלבד", "ExoPlayer Only", "הזרמה ישירה בלבד (אקולייזר 10 ערוצים, מונו ואיזון)", "Direct stream only (10-band EQ, Mono & Balance)");
+    EXOPLAYER_ONLY("ExoPlayer בלבד", "ExoPlayer Only", "הזרמה ישירה בלבד (התאמת סאונד למכשיר, אקולייזר 10 ערוצים, מונו ואיזון)", "Direct stream only (Adaptive Sound, 10-band EQ, Mono & Balance)");
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
     fun sub(isEn: Boolean) = if (isEn) subEn else subHe
 }
@@ -271,6 +271,25 @@ data class RemotePlaylist(
     val subtitle: String,
     val artworkUrl: String
 )
+
+data class RecentPlaylistEntry(
+    val playlistId: String,
+    val name: String,
+    val creator: String = "",
+    val coverUrl: String = "",
+    val isRemote: Boolean = false,
+    val totalTracks: Int = 0,
+    val listenedTrackIds: List<String> = emptyList(),
+    val lastTrackIndex: Int = 0,
+    val lastPlayedAt: Long = System.currentTimeMillis()
+) {
+    val progressFraction: Float
+        get() = when {
+            totalTracks <= 0 -> 0f
+            listenedTrackIds.isNotEmpty() -> (listenedTrackIds.size.toFloat() / totalTracks.toFloat()).coerceIn(0.06f, 1f)
+            else -> ((lastTrackIndex + 1).toFloat() / totalTracks.toFloat()).coerceIn(0.06f, 1f)
+        }
+}
 
 data class SearchArtistResult(
     val name: String,
@@ -643,6 +662,12 @@ data class AppSettings(
     val eqEnabled: Boolean = false,
     val eqPresetIndex: Int = 0,
     val eqBands: List<Int> = listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    // Adaptive Device-Aware Audio Mastering (fixes flat sound on Bluetooth / Wired / Speaker / USB DAC)
+    val adaptiveAudioEnabled: Boolean = true,
+    val audioOutputProfile: AudioOutputProfileMode = AudioOutputProfileMode.AUTO,
+    val adaptiveBassDepth: Float = 0.62f,
+    val adaptiveClarity: Float = 0.58f,
+    val adaptiveSpatialWidth: Float = 0.38f,
     val canvasEnabled: Boolean = true,
     val autoVideoOnWifi: Boolean = false,
     val dataSaver: Boolean = false,
