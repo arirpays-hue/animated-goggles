@@ -227,6 +227,10 @@ data class UiState(
     val openedArtist: ArtistPageState? = null,
     val openedArtistProfile: ArtistProfileDetails? = null,
     val openedCategoryHub: CategoryHubState? = null,
+    val openedLiveEvent: LiveEventItem? = null,
+    val realLiveEvents: List<LiveEventItem> = emptyList(),
+    val isLoadingLiveEvents: Boolean = false,
+    val liveEventsSelectedCity: String = "Tel Aviv",
     val savedLiveEventIds: Set<String> = emptySet(),
     val samplesFeed: SamplesFeedState? = null,
     val isLoadingPlaylist: Boolean = false,
@@ -257,6 +261,7 @@ data class UiState(
     val recentTracks: List<Track> = emptyList(),
     val recentPlaylists: List<RecentPlaylistEntry> = emptyList(),
     val communityTasteTracks: List<Track> = emptyList(),
+    val communityTastePlaylists: List<RemotePlaylist> = emptyList(),
     val homeMixPlaylists: List<Playlist> = emptyList(),
     val readyYoutubePlaylists: List<RemotePlaylist> = emptyList(),
     val infiniteSections: List<HomeFeedSection> = emptyList(),
@@ -361,6 +366,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var homeJob: Job? = null
     private var infiniteHomeJob: Job? = null
     private var categoryHubJob: Job? = null
+    private var liveEventsJob: Job? = null
     private var prefetchJob: Job? = null
     private var lyricsJob: Job? = null
     private var extrasJob: Job? = null
@@ -379,6 +385,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val translatedLyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
     private val nowPlayingExtrasCache = ConcurrentHashMap<String, NowPlayingExtras>()
     private val categoryHubCache = ConcurrentHashMap<String, CategoryHubState>()
+    private val liveEventsCache = ConcurrentHashMap<String, List<LiveEventItem>>()
 
     val browseCategories = listOf(
         // Top Browse & Discovery (Spotify-style primary hubs)
@@ -797,6 +804,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- Verified Real Live Events & Concert Detail Screen ----------
+    fun loadRealLiveEvents(city: String, forceRefresh: Boolean = false) {
+        val cleanCity = city.trim().ifBlank { "Tel Aviv" }
+        val st = _uiState.value
+        if (st.settings.offlineMode) {
+            _uiState.update { it.copy(liveEventsSelectedCity = cleanCity, realLiveEvents = emptyList(), isLoadingLiveEvents = false) }
+            return
+        }
+
+        if (!forceRefresh) {
+            liveEventsCache[cleanCity]?.let { cached ->
+                _uiState.update { it.copy(liveEventsSelectedCity = cleanCity, realLiveEvents = cached, isLoadingLiveEvents = false) }
+                return
+            }
+        }
+
+        _uiState.update { it.copy(liveEventsSelectedCity = cleanCity, isLoadingLiveEvents = true) }
+        liveEventsJob?.cancel()
+        liveEventsJob = viewModelScope.launch {
+            val cur = _uiState.value
+            val favArtists = (
+                cur.followedArtists.toList() +
+                cur.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
+                cur.likedTracks.map { it.artist } +
+                cur.recentTracks.map { it.artist }
+            )
+                .map { repo.lyricsEngine.cleanArtist(it) }
+                .filter { it.length >= 2 && !it.equals("YouTube", true) }
+                .distinct()
+                .take(10)
+
+            val verified = runCatching { repo.fetchRealLiveEvents(cleanCity, favArtists) }.getOrDefault(emptyList())
+            if (verified.isNotEmpty()) {
+                liveEventsCache[cleanCity] = verified
+            }
+            _uiState.update { latest ->
+                if (latest.liveEventsSelectedCity == cleanCity) {
+                    latest.copy(realLiveEvents = verified, isLoadingLiveEvents = false)
+                } else latest
+            }
+        }
+    }
+
+    fun openLiveEventDetail(event: LiveEventItem) {
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                openedLiveEvent = event
+            )
+        }
+    }
+
+    fun closeLiveEventDetail() {
+        _uiState.update { it.copy(openedLiveEvent = null) }
+    }
+
     // ---------- Dedicated Spotify-Style Category Hub Management ----------
     fun openCategoryHub(category: BrowseCategory) {
         val spec = CategoryHubBlueprints.specFor(category)
@@ -809,6 +872,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 openedPlaylist = null,
                 openedArtist = null,
                 openedArtistProfile = null,
+                openedLiveEvent = null,
                 openedCategoryHub = cached ?: CategoryHubState(
                     category = category,
                     layout = spec.layout,
@@ -817,6 +881,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     isLoading = true
                 )
             )
+        }
+
+        if (spec.layout == CategoryHubLayout.LIVE_EVENTS) {
+            loadRealLiveEvents(_uiState.value.liveEventsSelectedCity)
         }
         if (cached != null) return
 
@@ -856,7 +924,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeCategoryHub() {
         categoryHubJob?.cancel()
-        _uiState.update { it.copy(openedCategoryHub = null) }
+        _uiState.update { it.copy(openedCategoryHub = null, openedLiveEvent = null) }
     }
 
     fun toggleSavedLiveEvent(eventId: String) {
@@ -992,6 +1060,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } else emptyList()
             }
 
+            // Community taste playlists from YouTube Music ranked by AI ("פלייליסטים שאנשים בטעם שלך אהבו")
+            val dCommunityPlaylists = async {
+                if (!isPod && !isBook) {
+                    runCatching {
+                        repo.fetchCommunityTastePlaylists(
+                            likedTracks = stNow.likedTracks,
+                            recentTracks = stNow.recentTracks,
+                            followedArtists = stNow.followedArtists,
+                            stats = stNow.stats,
+                            excludedArtists = stNow.excludedArtistsFromTaste,
+                            settings = s,
+                            maxResults = 14
+                        )
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+
             val p1Job = async { if (!isPod && !isBook && seed1 != null) runCatching { repo.fetchArtistPhotoUrl(seed1) }.getOrDefault("") else "" }
             val p2Job = async { if (!isPod && !isBook && seed2 != null) runCatching { repo.fetchArtistPhotoUrl(seed2) }.getOrDefault("") else "" }
             val p3Job = async { if (!isPod && !isBook && seed3 != null) runCatching { repo.fetchArtistPhotoUrl(seed3) }.getOrDefault("") else "" }
@@ -1017,6 +1102,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val list5 = filterByTaste(d5.await())
             val dayT = filterByTaste(dDay.await())
             val communityTaste = filterByTaste(dCommunity.await())
+            val communityPlaylists = dCommunityPlaylists.await()
             val ytPls = dYtPls.await()
 
             val photo1 = p1Job.await()
@@ -1081,6 +1167,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     isLoadingHome = false,
                     communityTasteTracks = communityTaste,
+                    communityTastePlaylists = communityPlaylists,
                     homeMixPlaylists = mixes,
                     readyYoutubePlaylists = ytPls,
                     daylistPlaylist = dayPlaylist,
@@ -1185,6 +1272,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isLoadingHome = false,
                 communityTasteTracks = emptyList(),
+                communityTastePlaylists = emptyList(),
                 homeMixPlaylists = listOfNotNull(buildOfflineBackupPlaylist(), buildOnRepeatPlaylist()),
                 readyYoutubePlaylists = emptyList(),
                 infiniteSections = emptyList(),
@@ -1356,7 +1444,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             openedPlaylist = null,
             openedArtist = null,
             openedArtistProfile = null,
-            openedCategoryHub = null
+            openedCategoryHub = null,
+            openedLiveEvent = null
         )
     }
     fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show, settingsSection = SettingsSection.ROOT) }
@@ -1386,6 +1475,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             openedPlaylist = playlist,
             openedArtist = null,
             openedArtistProfile = null,
+            openedLiveEvent = if (playlist != null) null else it.openedLiveEvent,
             openedCategoryHub = if (playlist != null) null else it.openedCategoryHub,
             showSettings = false
         )
@@ -1464,6 +1554,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 showNowPlaying = false,
                 openedPlaylist = null,
                 openedCategoryHub = null,
+                openedLiveEvent = null,
                 openedArtist = ArtistPageState(cleanName, artworkUrl, emptyList(), isLoading = true),
                 openedArtistProfile = null
             )
@@ -1492,6 +1583,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 openedArtist = null,
                 openedArtistProfile = null,
                 openedCategoryHub = null,
+                openedLiveEvent = null,
                 openedPlaylist = Playlist(
                     id = release.id,
                     name = release.title,
@@ -1755,6 +1847,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
         if (sourceChanged) {
             categoryHubCache.clear()
+            liveEventsCache.clear()
             refreshHomeContent()
         }
     }
@@ -1781,6 +1874,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         resolvedStreamCache.clear()
         resolvedVideoCache.clear()
         categoryHubCache.clear()
+        liveEventsCache.clear()
         val s = _uiState.value.strings
         _uiState.update {
             it.copy(
@@ -2975,6 +3069,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 openedArtist = null,
                 openedArtistProfile = null,
                 openedCategoryHub = null,
+                openedLiveEvent = null,
                 openedPlaylist = Playlist(remote.id, remote.title, remote.subtitle, coverUrl = remote.artworkUrl, isRemote = true)
             )
         }
