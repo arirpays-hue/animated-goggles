@@ -50,9 +50,9 @@ enum class SpotifyCoverStyle(
     val labelHe: String,
     val labelEn: String
 ) {
-    SPOTIFY_CLEAN("SPOTIFY_CLEAN", "ספוטיפיי נקי (תמונה מלאה)", "Spotify Clean Photo"),
+    SPOTIFY_CLEAN("SPOTIFY_CLEAN", "ספוטיפיי מיקס (תמונה + פס)", "Spotify Mix Photo"),
     CUTOUT_MIX("CUTOUT_MIX", "חיתוך אמן + באנר", "Artist Cutout Mix"),
-    DIAGONAL_STRIPES("DIAGONAL_STRIPES", "פסים אלכסוניים", "Diagonal Stripes"),
+    DIAGONAL_STRIPES("DIAGONAL_STRIPES", "נישה גיאומטרי (Niche Mix)", "Niche Geometric"),
     DUOTONE_POP("DUOTONE_POP", "דואו-טון ספוטיפיי", "Duotone Pop"),
     EDITORIAL_HALO("EDITORIAL_HALO", "פוסטר עם הילה", "Editorial Halo"),
     MINIMAL_TYPE("MINIMAL_TYPE", "טיפוגרפיה נקייה", "Minimal Type"),
@@ -364,7 +364,12 @@ object ArtistCutoutProcessor {
 }
 
 /**
- * Renders crisp 720x720 Spotify-grade Playlist Covers.
+ * Renders crisp 720x720 pixel-accurate Spotify Playlist Covers:
+ * - Spotify Lower-Bar Mix (Artist/Mood/Genre Mixes: crisp photo + solid pastel bottom label bar + side strip)
+ * - Spotify Daily Mix 01 / 02 / 03 (Neon badge + bold number block)
+ * - Spotify Discover Weekly (Vibrant mosaic blocks + stacked bold white typography)
+ * - Spotify Release Radar (Crisp photo + angled blue Release / Radar ribbons)
+ * - Spotify Niche Mix (Bold diagonal geometric shapes on deep color + white title)
  */
 object SpotifyCoverRenderer {
 
@@ -383,6 +388,37 @@ object SpotifyCoverRenderer {
         val darkerAccent = shiftBrightness(accentColor, 0.42f)
         val lighterAccent = shiftBrightness(accentColor, 1.38f)
 
+        val lowerName = playlistName.lowercase()
+
+        // Exact iconic Spotify layouts for Daily Mix / Discover Weekly / Release Radar
+        if (style == SpotifyCoverStyle.SPOTIFY_CLEAN) {
+            when {
+                lowerName.contains("discover weekly") -> {
+                    drawDiscoverWeeklyCover(canvas)
+                    drawCornerSonifyMark(canvas, Color.WHITE)
+                    return out
+                }
+                lowerName.contains("release radar") -> {
+                    drawReleaseRadarCover(canvas, artistSourceBitmap)
+                    drawCornerSonifyMark(canvas, Color.WHITE)
+                    return out
+                }
+                lowerName.startsWith("daily mix") -> {
+                    val numMatch = Regex("\\d+").find(playlistName)?.value?.toIntOrNull() ?: 1
+                    val badgeNum = "%02d".format(numMatch)
+                    val neonColor = when (numMatch) {
+                        1 -> Color.rgb(40, 224, 212)   // Cyan
+                        2 -> Color.rgb(244, 228, 52)   // Yellow
+                        3 -> Color.rgb(255, 82, 82)    // Coral Red
+                        else -> Color.rgb(255, 102, 178)
+                    }
+                    drawDailyMixCover(canvas, artistSourceBitmap, badgeNum, neonColor)
+                    drawCornerSonifyMark(canvas, neonColor)
+                    return out
+                }
+            }
+        }
+
         val needsCutout = style == SpotifyCoverStyle.CUTOUT_MIX ||
             style == SpotifyCoverStyle.DUOTONE_POP ||
             style == SpotifyCoverStyle.EDITORIAL_HALO
@@ -391,14 +427,19 @@ object SpotifyCoverRenderer {
             runCatching { ArtistCutoutProcessor.extractArtistCutout(artistSourceBitmap) }.getOrNull()
         } else null
 
+        var cornerTint = accentColor
+
         when (style) {
             SpotifyCoverStyle.SPOTIFY_CLEAN -> {
-                drawSpotifyCleanCover(canvas, playlistName, artistSourceBitmap, accentColor, darkerAccent, lighterAccent, sticker)
+                val pastelBar = makeSpotifyMixPastel(accentColor)
+                cornerTint = pastelBar
+                drawSpotifyCleanCover(canvas, playlistName, artistSourceBitmap, pastelBar, darkerAccent, sticker)
             }
             SpotifyCoverStyle.CUTOUT_MIX -> {
                 drawCutoutMixCover(canvas, playlistName, cutout, accentColor, darkerAccent, lighterAccent, sticker)
             }
             SpotifyCoverStyle.DIAGONAL_STRIPES -> {
+                cornerTint = Color.WHITE
                 drawDiagonalStripesCover(canvas, playlistName, accentColor, darkerAccent, lighterAccent, sticker)
             }
             SpotifyCoverStyle.DUOTONE_POP -> {
@@ -408,28 +449,28 @@ object SpotifyCoverRenderer {
                 drawEditorialHaloCover(canvas, playlistName, cutout, accentColor, darkerAccent, lighterAccent, sticker)
             }
             SpotifyCoverStyle.MINIMAL_TYPE, SpotifyCoverStyle.AI_API -> {
+                cornerTint = Color.WHITE
                 drawMinimalTypeCover(canvas, playlistName, accentColor, darkerAccent, lighterAccent, sticker)
             }
         }
 
-        drawCornerSonifyMark(canvas)
+        drawCornerSonifyMark(canvas, cornerTint)
 
         cutout?.recycle()
         return out
     }
 
     /**
-     * Spotify Editorial Clean Style:
-     * Full crisp unchewed artist/album photo (zero cutout artifacts, zero weird color washes),
-     * sleek dark bottom gradient for text contrast, Spotify accent bar & crisp title.
+     * Exact Spotify Artist/Mood/Genre Mix Cover (matches screenshots 10189, 10191, 10196):
+     * Full crisp unchewed photo + subtle top/bottom depth + solid pastel/vibrant label bar near the bottom
+     * with bold dark text + separated matching side vertical strip + thin matching bottom border.
      */
     private fun drawSpotifyCleanCover(
         canvas: Canvas,
         title: String,
         sourceBitmap: Bitmap?,
-        accent: Int,
+        barColor: Int,
         dark: Int,
-        light: Int,
         sticker: String
     ) {
         if (sourceBitmap != null) {
@@ -438,40 +479,192 @@ object SpotifyCoverRenderer {
             if (cropped !== sourceBitmap) cropped.recycle()
         } else {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), accent, dark, Shader.TileMode.CLAMP)
+                shader = LinearGradient(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), barColor, dark, Shader.TileMode.CLAMP)
             }
             canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
             if (sticker.isNotBlank()) drawCenterSticker(canvas, sticker)
         }
 
-        // Clean Spotify editorial dark scrim ONLY on the bottom third so faces stay 100% clear
-        val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, SIZE * 0.56f, 0f, SIZE.toFloat(),
-                intArrayOf(Color.TRANSPARENT, Color.argb(145, 8, 8, 10), Color.argb(232, 8, 8, 10)),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP
+        // Subtle top vignette for the corner emblem + bottom contrast depth
+        val topVig = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, 0f, SIZE * 0.25f, Color.argb(110, 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE * 0.25f, topVig)
+
+        val bottomVig = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, SIZE * 0.66f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(170, 0, 0, 0), Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, SIZE * 0.66f, SIZE.toFloat(), SIZE.toFloat(), bottomVig)
+
+        // Exact Spotify Mix lower bar geometry: [Side strip] [gap] [Main label bar]
+        val barTop = SIZE * 0.775f
+        val barBottom = SIZE * 0.905f
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barColor }
+        val isHeb = title.any { it in '\u0590'..'\u05FF' }
+        val textColor = if (isLightColor(barColor)) Color.rgb(16, 16, 16) else Color.WHITE
+
+        if (isHeb) {
+            // RTL layout: matching vertical strip on the right edge, main bar extending left
+            canvas.drawRect(SIZE - 30f, barTop, SIZE.toFloat(), barBottom, barPaint)
+            val mainLeft = 46f
+            val mainRight = SIZE - 52f
+            canvas.drawRect(mainLeft, barTop, mainRight, barBottom, barPaint)
+            drawBannerText(
+                canvas = canvas,
+                text = title,
+                left = mainLeft + 22f,
+                right = mainRight - 22f,
+                centerY = (barTop + barBottom) / 2f,
+                textColor = textColor,
+                maxSpPx = 56f,
+                alignRight = true
+            )
+        } else {
+            // LTR layout: matching vertical strip on the left edge, main bar extending right
+            canvas.drawRect(0f, barTop, 30f, barBottom, barPaint)
+            val mainLeft = 52f
+            val mainRight = SIZE - 46f
+            canvas.drawRect(mainLeft, barTop, mainRight, barBottom, barPaint)
+            drawBannerText(
+                canvas = canvas,
+                text = title,
+                left = mainLeft + 22f,
+                right = mainRight - 22f,
+                centerY = (barTop + barBottom) / 2f,
+                textColor = textColor,
+                maxSpPx = 56f,
+                alignRight = false
             )
         }
-        canvas.drawRect(0f, SIZE * 0.56f, SIZE.toFloat(), SIZE.toFloat(), scrim)
 
-        val isHeb = title.any { it in '\u0590'..'\u05FF' }
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = light }
-        val pillX = if (isHeb) SIZE - 42f else 28f
-        canvas.drawRoundRect(RectF(pillX, SIZE * 0.775f, pillX + 12f, SIZE * 0.895f), 6f, 6f, pillPaint)
+        // Signature thin matching bottom trim line
+        canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), barPaint)
+    }
 
-        drawBannerText(
-            canvas = canvas,
-            text = title,
-            left = if (isHeb) 32f else 56f,
-            right = if (isHeb) SIZE - 56f else SIZE - 32f,
-            centerY = SIZE * 0.835f,
-            textColor = Color.WHITE,
-            maxSpPx = 52f
-        )
+    private fun drawDailyMixCover(
+        canvas: Canvas,
+        sourceBitmap: Bitmap?,
+        badgeNumber: String,
+        neonColor: Int
+    ) {
+        if (sourceBitmap != null) {
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, SIZE, SIZE)
+            canvas.drawBitmap(cropped, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+        } else {
+            canvas.drawColor(Color.rgb(24, 24, 28))
+        }
 
-        // Signature thin Spotify bottom color strip
-        canvas.drawRect(0f, SIZE - 14f, SIZE.toFloat(), SIZE.toFloat(), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
+        val bottomVig = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, SIZE * 0.56f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(195, 0, 0, 0), Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, SIZE * 0.56f, SIZE.toFloat(), SIZE.toFloat(), bottomVig)
+
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = neonColor }
+
+        // Left "Daily Mix" neon rectangle
+        val leftRect = RectF(34f, SIZE * 0.785f, SIZE * 0.52f, SIZE * 0.905f)
+        canvas.drawRect(leftRect, badgePaint)
+        val dmTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 54f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val dmFm = dmTextPaint.fontMetrics
+        canvas.drawText("Daily Mix", leftRect.centerX(), leftRect.centerY() - (dmFm.ascent + dmFm.descent) / 2f, dmTextPaint)
+
+        // Right big "01" / "02" / "03" neon square block
+        val rightRect = RectF(SIZE * 0.70f, SIZE * 0.745f, SIZE - 34f, SIZE * 0.905f)
+        canvas.drawRect(rightRect, badgePaint)
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 86f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val numFm = numPaint.fontMetrics
+        canvas.drawText(badgeNumber, rightRect.centerX(), rightRect.centerY() - (numFm.ascent + numFm.descent) / 2f, numPaint)
+
+        // Thin matching bottom neon trim
+        canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), badgePaint)
+    }
+
+    private fun drawDiscoverWeeklyCover(canvas: Canvas) {
+        val f = SIZE.toFloat()
+        canvas.drawColor(Color.rgb(26, 16, 43))
+
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = Color.rgb(139, 61, 255)
+        canvas.drawRect(0f, 0f, f * 0.46f, f * 0.50f, p)
+        p.color = Color.rgb(255, 59, 107)
+        canvas.drawRect(f * 0.46f, 0f, f, f * 0.38f, p)
+        p.color = Color.rgb(255, 106, 61)
+        canvas.drawRect(f * 0.52f, f * 0.34f, f, f * 0.70f, p)
+        p.color = Color.rgb(233, 30, 99)
+        canvas.drawRect(0f, f * 0.48f, f * 0.42f, f, p)
+        p.color = Color.rgb(92, 36, 255)
+        canvas.drawRect(f * 0.38f, f * 0.66f, f, f, p)
+
+        // Dark diagonal contrast band
+        val band = Path().apply {
+            moveTo(0f, f * 0.18f)
+            lineTo(f, f * 0.28f)
+            lineTo(f, f * 0.82f)
+            lineTo(0f, f * 0.72f)
+            close()
+        }
+        canvas.drawPath(band, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(208, 18, 11, 31) })
+
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 116f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            letterSpacing = -0.04f
+        }
+        canvas.drawText("DISCOVER", f * 0.5f, f * 0.48f, tp)
+        tp.textSize = 122f
+        canvas.drawText("WEEKLY", f * 0.5f, f * 0.64f, tp)
+    }
+
+    private fun drawReleaseRadarCover(canvas: Canvas, sourceBitmap: Bitmap?) {
+        if (sourceBitmap != null) {
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, SIZE, SIZE)
+            canvas.drawBitmap(cropped, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+        } else {
+            canvas.drawColor(Color.rgb(20, 26, 48))
+        }
+
+        val bottomVig = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, SIZE * 0.54f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(205, 0, 0, 0), Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, SIZE * 0.54f, SIZE.toFloat(), SIZE.toFloat(), bottomVig)
+
+        val bluePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(25, 66, 216) }
+
+        val r1 = RectF(36f, SIZE * 0.70f, SIZE * 0.48f, SIZE * 0.785f)
+        canvas.drawRect(r1, bluePaint)
+        val t1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 48f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm1 = t1.fontMetrics
+        canvas.drawText("Release", r1.centerX(), r1.centerY() - (fm1.ascent + fm1.descent) / 2f, t1)
+
+        val r2 = RectF(SIZE * 0.28f, SIZE * 0.795f, SIZE - 36f, SIZE * 0.92f)
+        canvas.drawRect(r2, bluePaint)
+        val t2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 88f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm2 = t2.fontMetrics
+        canvas.drawText("Radar", r2.centerX(), r2.centerY() - (fm2.ascent + fm2.descent) / 2f, t2)
     }
 
     private fun drawCutoutMixCover(
@@ -527,13 +720,17 @@ object SpotifyCoverRenderer {
             right = barRect.right - (if (isHeb) 36f else 24f),
             centerY = barRect.centerY(),
             textColor = textOnStrip,
-            maxSpPx = 54f
+            maxSpPx = 54f,
+            alignRight = isHeb
         )
 
         val bottomRule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), bottomRule)
     }
 
+    /**
+     * Exact Spotify "Your Niche Mixes" Bold Geometric Cover (matches 2000s Pop Mix & Soft Indie Mix in 10191.jpg)
+     */
     private fun drawDiagonalStripesCover(
         canvas: Canvas,
         title: String,
@@ -545,36 +742,28 @@ object SpotifyCoverRenderer {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dark }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bgPaint)
 
-        val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val geoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accent
-            style = Paint.Style.FILL
+            style = Paint.Style.STROKE
+            strokeWidth = SIZE * 0.092f
         }
+        val f = SIZE.toFloat()
         canvas.save()
-        canvas.rotate(-42f, SIZE * 0.5f, SIZE * 0.5f)
-        val stripeW = 46f
-        val gap = 42f
-        var x = -SIZE.toFloat() * 0.6f
-        var idx = 0
-        while (x < SIZE * 1.6f) {
-            val hBar = if (idx % 3 == 0) SIZE * 0.62f else if (idx % 2 == 0) SIZE * 0.44f else SIZE * 0.78f
-            val topY = if (idx % 2 == 0) -SIZE * 0.25f else SIZE * 0.08f
-            canvas.drawRoundRect(RectF(x, topY, x + stripeW, topY + hBar), 24f, 24f, stripePaint)
-            x += stripeW + gap
-            idx++
-        }
+        canvas.rotate(45f, f * 0.78f, f * 0.22f)
+        canvas.drawRect(f * 0.42f, -f * 0.14f, f * 0.76f, f * 0.20f, geoPaint)
+        canvas.drawRect(f * 0.86f, -f * 0.08f, f * 1.14f, f * 0.20f, geoPaint)
+        canvas.drawRect(f * 0.56f, f * 0.28f, f * 0.86f, f * 0.58f, geoPaint)
+        geoPaint.strokeWidth = SIZE * 0.068f
+        canvas.drawLine(f * 0.18f, -f * 0.12f, f * 0.38f, f * 0.08f, geoPaint)
+        canvas.drawLine(f * 0.26f, f * 0.02f, f * 0.46f, f * 0.22f, geoPaint)
         canvas.restore()
 
-        if (sticker.isNotBlank()) drawCenterSticker(canvas, sticker, alpha = 220)
-
-        val bottomGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, SIZE * 0.58f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(235, 12, 12, 12), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRect(0f, SIZE * 0.58f, SIZE.toFloat(), SIZE.toFloat(), bottomGrad)
+        if (sticker.isNotBlank()) drawCenterSticker(canvas, sticker, alpha = 210)
 
         val isHeb = title.any { it in '\u0590'..'\u05FF' }
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = light }
         val pillX = if (isHeb) SIZE - 44f else 28f
-        canvas.drawRoundRect(RectF(pillX, SIZE * 0.77f, pillX + 14f, SIZE * 0.90f), 7f, 7f, pillPaint)
+        canvas.drawRoundRect(RectF(pillX, SIZE * 0.77f, pillX + 16f, SIZE * 0.895f), 6f, 6f, pillPaint)
 
         drawBannerText(
             canvas = canvas,
@@ -583,10 +772,11 @@ object SpotifyCoverRenderer {
             right = if (isHeb) SIZE - 62f else SIZE - 36f,
             centerY = SIZE * 0.835f,
             textColor = Color.WHITE,
-            maxSpPx = 56f
+            maxSpPx = 56f,
+            alignRight = isHeb
         )
 
-        val bottomRule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = light }
+        val bottomRule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), bottomRule)
     }
 
@@ -760,21 +950,21 @@ object SpotifyCoverRenderer {
         canvas.drawText(sticker, SIZE * 0.5f, SIZE * 0.48f, p)
     }
 
-    private fun drawCornerSonifyMark(canvas: Canvas) {
-        val cx = 44f
-        val cy = 44f
-        val r = 20f
-        canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 0, 0, 0) })
+    private fun drawCornerSonifyMark(canvas: Canvas, circleTint: Int = Color.rgb(29, 185, 84)) {
+        val cx = 48f
+        val cy = 48f
+        val r = 24f
+        canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = circleTint })
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(29, 185, 84)
+            color = Color.rgb(16, 16, 18)
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = 3.5f
+            strokeWidth = 4.2f
             style = Paint.Style.STROKE
         }
-        canvas.drawArc(RectF(cx - 11f, cy - 8f, cx + 11f, cy + 4f), 205f, 130f, false, barPaint)
-        canvas.drawArc(RectF(cx - 8f, cy - 1f, cx + 8f, cy + 9f), 205f, 130f, false, barPaint)
-        barPaint.strokeWidth = 2.8f
-        canvas.drawArc(RectF(cx - 5f, cy + 5f, cx + 5f, cy + 13f), 205f, 130f, false, barPaint)
+        canvas.drawArc(RectF(cx - 13f, cy - 10f, cx + 13f, cy + 4f), 205f, 130f, false, barPaint)
+        canvas.drawArc(RectF(cx - 10f, cy - 2f, cx + 10f, cy + 10f), 205f, 130f, false, barPaint)
+        barPaint.strokeWidth = 3.4f
+        canvas.drawArc(RectF(cx - 6f, cy + 5f, cx + 6f, cy + 15f), 205f, 130f, false, barPaint)
     }
 
     private fun drawBannerText(
@@ -785,13 +975,18 @@ object SpotifyCoverRenderer {
         centerY: Float,
         textColor: Int,
         maxSpPx: Float,
-        centered: Boolean = false
+        centered: Boolean = false,
+        alignRight: Boolean = false
     ) {
         val clean = text.trim().ifBlank { "Sonify Mix" }
         val maxW = (right - left).toInt().coerceAtLeast(100)
         var sizePx = maxSpPx
         var layout: StaticLayout
-        val alignment = if (centered) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL
+        val alignment = when {
+            centered -> Layout.Alignment.ALIGN_CENTER
+            alignRight -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
 
         while (true) {
             val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -801,12 +996,12 @@ object SpotifyCoverRenderer {
             }
             layout = StaticLayout.Builder.obtain(clean, 0, clean.length, tp, maxW)
                 .setAlignment(alignment)
-                .setMaxLines(2)
+                .setMaxLines(1)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .setIncludePad(false)
                 .build()
-            if (layout.lineCount <= 1 || sizePx <= 30f) break
-            sizePx -= 5f
+            if (layout.getLineWidth(0) <= maxW || sizePx <= 28f) break
+            sizePx -= 4f
         }
 
         val drawTop = centerY - layout.height / 2f
@@ -814,6 +1009,13 @@ object SpotifyCoverRenderer {
         canvas.translate(left, drawTop)
         layout.draw(canvas)
         canvas.restore()
+    }
+
+    private fun makeSpotifyMixPastel(color: Int): Int {
+        val r = (Color.red(color) * 0.45f + 255f * 0.55f).toInt().coerceIn(135, 245)
+        val g = (Color.green(color) * 0.45f + 255f * 0.55f).toInt().coerceIn(135, 245)
+        val b = (Color.blue(color) * 0.45f + 255f * 0.55f).toInt().coerceIn(135, 245)
+        return Color.rgb(r, g, b)
     }
 
     private fun shiftBrightness(color: Int, factor: Float): Int {
@@ -825,13 +1027,13 @@ object SpotifyCoverRenderer {
 
     private fun isLightColor(color: Int): Boolean {
         val luma = 0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)
-        return luma > 160f
+        return luma > 145f
     }
 }
 
 /**
  * Generates real Playlist Cover Art via the user's configured AI API (Gemini / OpenAI / OpenRouter / Custom),
- * AND renders cached Spotify Clean / Cutout / Graphic Covers automatically across the app.
+ * AND renders cached Spotify Mix / Cutout / Geometric Covers automatically across the app.
  */
 object SpotifyCoverEngine {
 
@@ -866,8 +1068,8 @@ object SpotifyCoverEngine {
         val id = playlist.id.lowercase()
         val explicitAccent = playlist.customCoverBgHex
         val palette = listOf(
-            0xFFE8115BL, 0xFF1DB954L, 0xFF0D73ECL, 0xFF8D67ABL,
-            0xFFBC5900L, 0xFF007A5EL, 0xFFE91429L, 0xFF2D46B9L
+            0xFFE6C8F4L, 0xFFE5B887L, 0xFF9DB5D8L, 0xFFEF6C57L,
+            0xFFC5B4E3L, 0xFFB8E2DCL, 0xFFF2D04EL, 0xFFF4B9C8L
         )
         val pickedAccent = explicitAccent ?: when {
             id == "offline_backup" || id == "virtual_offline" -> 0xFF007A5EL
@@ -876,16 +1078,15 @@ object SpotifyCoverEngine {
             id == "virtual_liked" -> 0xFF503750L
             id == "virtual_local" -> 0xFF1E3264L
             id.startsWith("home_daylist") -> 0xFFBC5900L
-            id == "home_daily_1" -> 0xFF1DB954L
-            id == "home_daily_2" -> 0xFFE8115BL
-            id == "home_daily_3" -> 0xFF0D73ECL
-            id == "home_discover" -> 0xFF8D67ABL
-            id == "home_radar" -> 0xFFE91429L
+            id == "home_daily_1" -> 0xFF28E0D4L
+            id == "home_daily_2" -> 0xFFF4E434L
+            id == "home_daily_3" -> 0xFFFF5252L
+            id == "home_discover" -> 0xFF8B3DFFL
+            id == "home_radar" -> 0xFF1942D8L
             playlist.isBlend -> 0xFF9C27B0L
             else -> palette[abs((playlist.id + playlist.name).hashCode()) % palette.size]
         }
 
-        // Graphic stripe cards for pure system utility playlists
         if (id == "offline_backup" || id == "virtual_offline" || id == "virtual_local" || playlist.isBlend) {
             return SpotifyCoverStyle.DIAGONAL_STRIPES to pickedAccent
         }
@@ -893,12 +1094,10 @@ object SpotifyCoverEngine {
             return SpotifyCoverStyle.MINIMAL_TYPE to pickedAccent
         }
 
-        // In SPOTIFY_CLEAN mode: crisp full unchewed artist/album photo with clean Spotify bottom accent
         if (styleMode != PlaylistCoverStyleMode.ARTIST_CUTOUT) {
             return SpotifyCoverStyle.SPOTIFY_CLEAN to pickedAccent
         }
 
-        // In ARTIST_CUTOUT mode: rotate Spotify graphic cutout styles
         val cutoutStyles = listOf(
             SpotifyCoverStyle.CUTOUT_MIX,
             SpotifyCoverStyle.EDITORIAL_HALO,
@@ -927,7 +1126,7 @@ object SpotifyCoverEngine {
             !settings.offlineMode &&
             (playlist.id.startsWith("ai_inf_") || !playlist.isRemote)
 
-        val keyRaw = "v4|${playlist.id}|$displayTitle|${style.id}|${styleMode.name}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
+        val keyRaw = "v5|${playlist.id}|$displayTitle|${style.id}|${styleMode.name}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
         val hash = shortMd5(keyRaw)
         val target = File(autoCoversDir(context), "auto_$hash.png")
         if (target.exists() && target.length() > 1024L) {
@@ -1031,7 +1230,7 @@ object SpotifyCoverEngine {
             return@withContext saved to null
         }
 
-        val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
+        val palettePool = listOf(0xFFE6C8F4L, 0xFFE5B887L, 0xFF9DB5D8L, 0xFFEF6C57L, 0xFFB8E2DCL, 0xFFF2D04EL)
         val pickedAccent = palettePool[abs(playlistTitle.hashCode()) % palettePool.size]
         val renderedFile = renderAndSaveSpotifyCover(
             context = context,
@@ -1042,9 +1241,9 @@ object SpotifyCoverEngine {
             accentColorHex = pickedAccent
         )
         val note = if (isEn) {
-            "Image model unavailable on this API tier — created Spotify Clean cover instead"
+            "Image model unavailable on this API tier — created Spotify Mix cover instead"
         } else {
-            "מודל התמונות לא זמין במפתח זה — נוצרה עטיפת ספוטיפיי נקייה"
+            "מודל התמונות לא זמין במפתח זה — נוצרה עטיפת ספוטיפיי מיקס"
         }
         renderedFile to note
     }
