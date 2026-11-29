@@ -398,7 +398,7 @@ private fun formatTrackDuration(ms: Long): String {
 }
 
 // =====================================================================
-// 1. INFINITE AI HOME SCREEN (Recent Playlists with Progress Bar + Community Taste Songs & Playlists + Recent Artists)
+// 1. INFINITE AI HOME SCREEN (Progress Bar ONLY on Podcasts + Community Taste + Recent Artists)
 // =====================================================================
 @Composable
 fun HomeScreen(state: UiState, vm: AppViewModel) {
@@ -498,35 +498,61 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        // Top 2-Column Quick Access Grid: Liked Songs + Recently Played Playlists (with Green Progress Bar) + Mixes / Recent Tracks
+        // Top 2-Column Quick Access Grid: Liked Songs + Recent Podcasts (Progress Bar ONLY on Podcasts!) + Recent Playlists & Mixes
         item(key = "quick_grid") {
             val quickTiles = buildList {
-                val likedRecent = state.recentPlaylists.firstOrNull { it.playlistId == "virtual_liked" }
                 add(
                     HomeQuickTileData(
                         title = str.likedSongs,
                         artworkUrl = state.likedTracks.firstOrNull()?.artworkUrl ?: "",
                         playlistObj = Playlist("virtual_liked", str.likedSongs, "Sonify", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"),
-                        progressFraction = likedRecent?.takeIf { it.totalTracks > 0 }?.progressFraction,
-                        progressLabel = likedRecent?.takeIf { it.totalTracks > 0 }?.let { "${it.listenedTrackIds.size.coerceAtLeast(1)}/${it.totalTracks}" }.orEmpty(),
                         onTap = { vm.openLikedSongsPlaylist() }
                     )
                 )
 
                 val addedPlaylistIds = mutableSetOf("virtual_liked")
+                val addedTrackIds = mutableSetOf<String>()
+
+                // Recently played Podcast episodes appear with Spotify-style green progress bar
+                state.recentTracks
+                    .filter { it.isPodcast }
+                    .take(2)
+                    .forEach { pod ->
+                        if (size >= 8) return@forEach
+                        addedTrackIds.add(pod.id)
+                        val isCurrentPod = state.currentTrack?.id == pod.id
+                        val effDur = if (isCurrentPod) state.durationMs.coerceAtLeast(pod.durationMs) else pod.durationMs
+                        val podProgress = if (isCurrentPod && effDur > 0L && state.positionMs > 0L) {
+                            (state.positionMs.toFloat() / effDur.toFloat()).coerceIn(0.04f, 1f)
+                        } else null
+                        add(
+                            HomeQuickTileData(
+                                title = pod.title,
+                                artworkUrl = pod.artworkUrl,
+                                progressFraction = podProgress,
+                                onTap = { vm.playTrack(pod, state.recentTracks.filter { it.isPodcast }) }
+                            )
+                        )
+                    }
+
                 state.recentPlaylists.forEach { entry ->
                     if (size >= 8) return@forEach
                     if (entry.playlistId in addedPlaylistIds) return@forEach
                     addedPlaylistIds.add(entry.playlistId)
                     val matchedPl = state.playlists.firstOrNull { it.id == entry.playlistId }
                         ?: state.homeMixPlaylists.firstOrNull { it.id == entry.playlistId }
+                    val isPodcastPl = matchedPl?.isPodcastPlaylist == true ||
+                        entry.playlistId.startsWith("pod_") ||
+                        entry.creator.equals("Podcasts", true) ||
+                        entry.name.contains("פודקאסט") ||
+                        entry.name.contains("podcast", true)
                     add(
                         HomeQuickTileData(
                             title = entry.name,
                             artworkUrl = entry.coverUrl,
                             playlistObj = matchedPl,
-                            progressFraction = if (entry.totalTracks > 0) entry.progressFraction else null,
-                            progressLabel = if (entry.totalTracks > 0) "${entry.listenedTrackIds.size.coerceAtLeast(1)}/${entry.totalTracks}" else "",
+                            progressFraction = if (isPodcastPl && entry.totalTracks > 0) entry.progressFraction else null,
+                            progressLabel = if (isPodcastPl && entry.totalTracks > 0) "${entry.listenedTrackIds.size.coerceAtLeast(1)}/${entry.totalTracks}" else "",
                             onTap = { vm.openRecentPlaylistEntry(entry) }
                         )
                     )
@@ -563,6 +589,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 if (!state.settings.offlineMode) {
                     state.recentTracks.forEach { trk ->
                         if (size >= 8) return@forEach
+                        if (trk.id in addedTrackIds) return@forEach
+                        addedTrackIds.add(trk.id)
                         add(HomeQuickTileData(title = trk.title, artworkUrl = trk.artworkUrl, onTap = { vm.playTrack(trk, state.recentTracks) }))
                     }
                 }
