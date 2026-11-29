@@ -81,16 +81,16 @@ class StreamRepository(private val context: Context) {
         .build()
 
     private val fastProxyClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(11, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -575,9 +575,7 @@ class StreamRepository(private val context: Context) {
         val pool = coroutineScope {
             queries.flatMap { q ->
                 listOf(
-                    // Community user-created playlists on YouTube Music
                     async { runCatching { searchYtMusicPlaylistsByParam(q, "EgeKAQQoAEABagoQAxAEEAkQChAF").take(6) }.getOrDefault(emptyList()) },
-                    // Curated mood/taste playlists
                     async { runCatching { searchYtMusicPlaylistsByParam(q, "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=").take(3) }.getOrDefault(emptyList()) }
                 )
             }.awaitAll().flatten()
@@ -2058,7 +2056,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution (2KB Probe) ----------
+    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution + yt-dlp Direct Stream Engine ----------
     suspend fun resolveStreams(track: Track, settings: AppSettings, attemptIndex: Int = 0, forDownload: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
         val offlineFile = getOfflineFile(track.id)
         if (!forDownload && offlineFile.exists() && offlineFile.length() > 4096) {
@@ -2131,11 +2129,12 @@ class StreamRepository(private val context: Context) {
         return manifest.lines().map { it.trim() }.firstOrNull { it.startsWith("http") }
     }
 
-    private fun youtubeStrategies(videoId: String, quality: AudioQuality, strictAudioOnly: Boolean = false): List<() -> ResolvedStreams?> = listOf(
+    private fun youtubeStrategies(videoId: String, quality: AudioQuality, strictAudioOnly: Boolean = false): List<suspend () -> ResolvedStreams?> = listOf(
         { fetchInnerTubeClient(videoId, "ANDROID_VR", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchInnerTubeClient(videoId, "IOS", quality, preferHls = true, strictAudioOnly = strictAudioOnly) },
         { fetchInnerTubeClient(videoId, "TV_SIMPLY", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
         { fetchInnerTubeClient(videoId, "ANDROID_VR_LEGACY", quality, preferHls = false, strictAudioOnly = strictAudioOnly) },
+        { fetchYtDlpDirectStream(videoId, quality) },
         { fetchCobaltAudio(videoId) },
         { fetchPipedStream(videoId, quality, strictAudioOnly = strictAudioOnly) },
         { fetchInvidiousProxiedStream(videoId, strictAudioOnly = strictAudioOnly) }
@@ -2169,7 +2168,7 @@ class StreamRepository(private val context: Context) {
             launchRacer("IOS", preferHls = true)
             launchRacer("TV_SIMPLY", preferHls = false)
 
-            val fastWinner = withTimeoutOrNull(4_800L) { winner.await() }
+            val fastWinner = withTimeoutOrNull(7_200L) { winner.await() }
             if (fastWinner != null) {
                 finished.set(true)
                 return fastWinner
@@ -2184,6 +2183,67 @@ class StreamRepository(private val context: Context) {
             if (res != null) return res
         }
         return null
+    }
+
+    /**
+     * Direct ExoPlayer audio URL extractor powered by the bundled yt-dlp engine (via safe reflection).
+     * Extracts exact stream URL + matching User-Agent + bitrate so tracks play in ExoPlayer with
+     * Adaptive Device Audio & 10-band EQ even when InnerTube direct clients are throttled or blocked.
+     */
+    private suspend fun fetchYtDlpDirectStream(videoId: String, quality: AudioQuality): ResolvedStreams? = withContext(Dispatchers.IO) {
+        runCatching { downloadEngine.prewarmYtDlp() }
+        val fmt = when (quality) {
+            AudioQuality.LOW -> "bestaudio[abr<=64]/bestaudio/best"
+            AudioQuality.NORMAL -> "bestaudio[abr<=105]/bestaudio/best"
+            AudioQuality.HIGH -> "bestaudio[abr<=160]/bestaudio/best"
+            AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> "bestaudio[ext=m4a]/bestaudio/best"
+        }
+        val pkgCandidates = listOf(
+            "com.yausername.youtubedl_android",
+            "io.github.junkfood02.youtubedl_android"
+        )
+        for (pkg in pkgCandidates) {
+            val resolved = withTimeoutOrNull(14_000L) {
+                runCatching {
+                    val ytdlClass = Class.forName("$pkg.YoutubeDL")
+                    val reqClass = Class.forName("$pkg.YoutubeDLRequest")
+                    val ytdl = ytdlClass.getMethod("getInstance").invoke(null) ?: return@runCatching null
+                    val req = reqClass.getConstructor(String::class.java)
+                        .newInstance("https://www.youtube.com/watch?v=$videoId")
+                    val addOpt2 = reqClass.getMethod("addOption", String::class.java, String::class.java)
+                    val addOpt1 = reqClass.getMethod("addOption", String::class.java)
+                    addOpt2.invoke(req, "-f", fmt)
+                    addOpt1.invoke(req, "--no-playlist")
+                    addOpt1.invoke(req, "--no-warnings")
+                    addOpt1.invoke(req, "-J")
+
+                    val resp = ytdlClass.getMethod("execute", reqClass).invoke(ytdl, req) ?: return@runCatching null
+                    val rawOut = (resp.javaClass.getMethod("getOut").invoke(resp) as? String)?.trim().orEmpty()
+                    if (!rawOut.startsWith("{")) return@runCatching null
+
+                    val json = JSONObject(rawOut)
+                    val directUrl = json.optString("url").takeIf { it.startsWith("http") }
+                        ?: json.optJSONArray("requested_formats")?.optJSONObject(0)?.optString("url")?.takeIf { it.startsWith("http") }
+                        ?: return@runCatching null
+
+                    val headersObj = json.optJSONObject("http_headers")
+                        ?: json.optJSONArray("requested_formats")?.optJSONObject(0)?.optJSONObject("http_headers")
+                    val ua = headersObj?.optString("User-Agent")?.takeIf { it.isNotBlank() }
+                        ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    val cookie = headersObj?.optString("Cookie")?.takeIf { it.isNotBlank() }
+                    val abr = json.optDouble("abr", 0.0).toInt().takeIf { it > 0 } ?: quality.kbps.coerceAtMost(160)
+
+                    ResolvedStreams(
+                        audioUrl = directUrl,
+                        userAgent = ua,
+                        cookie = cookie,
+                        codecLabel = "${abr}kbps Audio"
+                    )
+                }.getOrNull()
+            }
+            if (resolved != null) return@withContext resolved
+        }
+        null
     }
 
     private fun fetchInnerTubeClient(
