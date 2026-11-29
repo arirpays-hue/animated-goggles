@@ -187,6 +187,16 @@ class StreamRepository(private val context: Context) {
 
     suspend fun testAiConnection(settings: AppSettings): Pair<Boolean, String> = aiClient.testConnection(settings)
 
+    // ---------- Verified Real Live Events ----------
+    suspend fun fetchRealLiveEvents(
+        selectedCity: String,
+        favoriteArtists: List<String>
+    ): List<LiveEventItem> = RealLiveEventsFetcher.fetchRealEvents(
+        selectedCity = selectedCity,
+        favoriteArtists = favoriteArtists,
+        resolveArtistPhoto = { name -> fetchArtistPhotoUrl(name) }
+    )
+
     // ---------- 1. Search Songs, Artists, Podcasts & Audiobooks ----------
     suspend fun searchTracks(
         query: String,
@@ -332,7 +342,6 @@ class StreamRepository(private val context: Context) {
         val isPod = category.searchMode == SearchMode.PODCASTS || spec.shelves.any { it.podcastsOnly }
         val isBook = category.searchMode == SearchMode.AUDIOBOOKS || spec.shelves.any { it.audiobooksOnly }
 
-        // If user clicked a sub-filter chip (e.g. "דאנס לאימון כושר"), load focused shelves + tracks for it
         val activeShelvesSpec = if (chosenSub != null) {
             listOf(
                 CategoryShelfSpec(
@@ -429,14 +438,7 @@ class StreamRepository(private val context: Context) {
         )
     }
 
-    // ---------- 1C. Community Collaborative Taste Engine (YouTube Music Radio + Community Playlists + AI) ----------
-    /**
-     * Extracts songs that real YouTube Music listeners with the user's taste loved:
-     * 1. Pulls real YouTube Music collaborative Radio/Up-Next (`RDAMVM{id}`) for top user seeds.
-     * 2. Pulls human-curated YouTube Music Community Playlists featuring the user's top artists.
-     * 3. Scores tracks by multi-source co-occurrence (tracks appearing across multiple radios/playlists rank highest).
-     * 4. Optionally uses the user's AI API to refine & re-rank the community pool for peak accuracy.
-     */
+    // ---------- 1C. Community Collaborative Taste Engine (Songs + Community Playlists from YouTube Music + AI) ----------
     suspend fun fetchCommunityTasteRecommendations(
         likedTracks: List<Track>,
         recentTracks: List<Track>,
@@ -452,7 +454,6 @@ class StreamRepository(private val context: Context) {
         val knownIds = (likedTracks.map { it.id } + recentTracks.take(16).map { it.id } + hiddenTrackIds).toSet()
         val topArtists = computeWeightedTasteArtists(likedTracks, recentTracks, followedArtists, stats, excludedArtists)
 
-        // Pick 3 diverse YouTube seed songs representing the user's core taste
         val seedTracks = (
             likedTracks.filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !it.isPodcastOrAudiobook } +
                 recentTracks.filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !it.isPodcastOrAudiobook }
@@ -487,7 +488,6 @@ class StreamRepository(private val context: Context) {
             radioJobs.awaitAll() + communityPlJob.await()
         }
 
-        // Collaborative co-occurrence scoring
         val scoreMap = LinkedHashMap<String, Int>()
         val trackMap = LinkedHashMap<String, Track>()
         val seedArtistsLower = (seedTracks.map { lyricsEngine.cleanArtist(it.artist).lowercase() } + topArtists.take(3).map { it.lowercase() }).toSet()
@@ -518,14 +518,12 @@ class StreamRepository(private val context: Context) {
 
         if (rankedPool.isEmpty()) return@withContext emptyList()
 
-        // Optional AI curation pass over the REAL YouTube Music community candidates
         val aiRefined = if (aiClient.hasValidConfig(settings) && rankedPool.size >= 8) {
             runCatching { refineCommunityPoolWithAi(rankedPool, topArtists.take(8), likedTracks.take(10), maxResults, settings) }.getOrNull()
         } else null
 
         val ordered = if (!aiRefined.isNullOrEmpty()) aiRefined else rankedPool
 
-        // Ensure artist diversity (max 2 songs per artist)
         val artistCounts = HashMap<String, Int>()
         val finalTracks = mutableListOf<Track>()
         for (t in ordered) {
@@ -538,6 +536,103 @@ class StreamRepository(private val context: Context) {
             }
         }
         finalTracks
+    }
+
+    /**
+     * Pulls real YouTube Music Community Playlists created & loved by listeners with the user's taste,
+     * and optionally uses the configured AI API to rank the best matching playlists.
+     */
+    suspend fun fetchCommunityTastePlaylists(
+        likedTracks: List<Track>,
+        recentTracks: List<Track>,
+        followedArtists: Set<String>,
+        stats: ListeningStats,
+        excludedArtists: Set<String>,
+        settings: AppSettings,
+        maxResults: Int = 14
+    ): List<RemotePlaylist> = withContext(Dispatchers.IO) {
+        if (settings.offlineMode || settings.streamSource != StreamSource.YOUTUBE) return@withContext emptyList()
+
+        val topArtists = computeWeightedTasteArtists(likedTracks, recentTracks, followedArtists, stats, excludedArtists)
+        val a1 = topArtists.getOrNull(0)
+        val a2 = topArtists.getOrNull(1)
+        val a3 = topArtists.getOrNull(2)
+        val a4 = topArtists.getOrNull(3)
+
+        val queries = buildList {
+            if (a1 != null && a2 != null) add("$a1 $a2")
+            if (a1 != null) add("$a1 vibes playlist")
+            if (a2 != null && a3 != null) add("$a2 $a3")
+            if (a3 != null) add("$a3 similar artists")
+            if (a1 != null && a4 != null) add("$a1 $a4")
+            if (isEmpty()) {
+                add("top hits vibes 2026")
+                add("best indie pop chill")
+                add("israeli hits favorites")
+            }
+        }.distinct().take(4)
+
+        val pool = coroutineScope {
+            queries.flatMap { q ->
+                listOf(
+                    // Community user-created playlists on YouTube Music
+                    async { runCatching { searchYtMusicPlaylistsByParam(q, "EgeKAQQoAEABagoQAxAEEAkQChAF").take(6) }.getOrDefault(emptyList()) },
+                    // Curated mood/taste playlists
+                    async { runCatching { searchYtMusicPlaylistsByParam(q, "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=").take(3) }.getOrDefault(emptyList()) }
+                )
+            }.awaitAll().flatten()
+        }
+            .filter { rp ->
+                rp.title.isNotBlank() &&
+                    rp.artworkUrl.isNotBlank() &&
+                    excludedArtists.none { ex -> rp.title.contains(ex, true) }
+            }
+            .distinctBy { it.id.removePrefix("VL") }
+            .take(28)
+
+        if (pool.isEmpty()) return@withContext emptyList()
+
+        val aiRanked = if (aiClient.hasValidConfig(settings) && pool.size >= 6) {
+            runCatching { refineCommunityPlaylistsWithAi(pool, topArtists.take(8), likedTracks.take(8), maxResults, settings) }.getOrNull()
+        } else null
+
+        (aiRanked?.takeIf { it.size >= 4 } ?: pool).take(maxResults)
+    }
+
+    private suspend fun refineCommunityPlaylistsWithAi(
+        candidates: List<RemotePlaylist>,
+        topArtists: List<String>,
+        likedSample: List<Track>,
+        targetCount: Int,
+        settings: AppSettings
+    ): List<RemotePlaylist> {
+        val numbered = candidates.mapIndexed { idx, p -> "$idx: ${p.title} (${p.subtitle})" }.joinToString("\n")
+        val likedStr = likedSample.joinToString(", ") { "${it.artist} - ${it.title}" }
+        val prompt = """
+            You are a music discovery curator.
+            User's favorite artists: ${topArtists.joinToString(", ")}.
+            Liked songs: $likedStr.
+            Below are real YouTube Music community playlists loved by similar listeners.
+            Pick the best $targetCount diverse indices that best fit the user's musical taste.
+            Return ONLY JSON: {"indices": [0, 2, 4, ...]}
+            
+            Playlists:
+            $numbered
+        """.trimIndent()
+
+        val (raw, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 320)
+        if (raw.isNullOrBlank()) return emptyList()
+        val jsonBody = raw.substringAfter("{").substringBeforeLast("}")
+        val arr = JSONObject("{$jsonBody}").optJSONArray("indices") ?: return emptyList()
+        val picked = mutableListOf<RemotePlaylist>()
+        for (i in 0 until arr.length()) {
+            val idx = arr.optInt(i, -1)
+            if (idx in candidates.indices) {
+                val p = candidates[idx]
+                if (picked.none { it.id == p.id }) picked.add(p)
+            }
+        }
+        return picked
     }
 
     private suspend fun refineCommunityPoolWithAi(
@@ -576,9 +671,6 @@ class StreamRepository(private val context: Context) {
         return if (picked.size >= 6) picked else emptyList()
     }
 
-    /**
-     * Queries YouTube Music's collaborative Up-Next Radio (`RDAMVM{videoId}`) via `/youtubei/v1/next`.
-     */
     private fun fetchYtMusicRadioTracks(seedVideoId: String, limit: Int = 16): List<Track> {
         val bodyJson = JSONObject().apply {
             put("videoId", seedVideoId)
@@ -1254,11 +1346,9 @@ class StreamRepository(private val context: Context) {
     suspend fun findOfficialMusicVideoId(track: Track): String? = withContext(Dispatchers.IO) {
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return@withContext null
 
-        // STEP 1: Ask YouTube Music directly for the exact Official Music Video (OMV) counterpart linked to this song!
         val ytmCounterpart = runCatching { fetchYtMusicOmvCounterpartId(track.id) }.getOrNull()
         if (!ytmCounterpart.isNullOrBlank()) return@withContext ytmCounterpart
 
-        // STEP 2: Strict search on YouTube Music Videos tab + YouTube Web with mandatory title & artist token verification
         val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
         val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
         val titleTokens = tokenizeMatchText(cleanTitle)
@@ -1300,7 +1390,6 @@ class StreamRepository(private val context: Context) {
             if (cand.artist.endsWith("- Topic", true)) continue
             if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 600_000L)) continue
 
-            // Duration sanity guard (official clips can have cinematic intros, so allow up to 150s difference)
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
                 if (diffSec > 150L) continue
@@ -1310,11 +1399,9 @@ class StreamRepository(private val context: Context) {
             val candArtistLower = cand.artist.lowercase()
             val candCombinedLower = "$candTitleLower $candArtistLower"
 
-            // Reject covers / fan edits / reactions / remixes unless the original track itself has that word
             val hasBanned = bannedWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
             if (hasBanned) continue
 
-            // Mandatory title token overlap (at least 60% of clean title tokens must appear)
             val candTitleTokens = tokenizeMatchText(cand.title)
             val matchedTitleCount = titleTokens.count { t ->
                 candTitleTokens.contains(t) || candTitleLower.contains(t)
@@ -1322,7 +1409,6 @@ class StreamRepository(private val context: Context) {
             val titleRatio = matchedTitleCount.toFloat() / titleTokens.size.toFloat()
             if (titleRatio < 0.60f) continue
 
-            // Mandatory artist match (in channel name OR in video title)
             val artistMatched = artistTokens.isEmpty() || artistTokens.any { a ->
                 candCombinedLower.contains(a)
             }
@@ -1347,7 +1433,6 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        // Strict threshold: if nothing looks genuinely official & matched, return null so we stay on original track
         if (bestScore >= 55) bestId else null
     }
 
@@ -1390,13 +1475,12 @@ class StreamRepository(private val context: Context) {
                     val wrap = node.optJSONObject("playlistPanelVideoWrapperRenderer")
                     val primary = wrap?.optJSONObject("primaryRenderer")?.optJSONObject("playlistPanelVideoRenderer")
                     val primaryId = primary?.optString("videoId").orEmpty()
-                     if (wrap != null && primary != null && primaryId == currentId) {
+                    if (wrap != null && primary != null && primaryId == currentId) {
                         val primaryType = primary.optJSONObject("navigationEndpoint")
                             ?.optJSONObject("watchEndpoint")
                             ?.optJSONObject("watchEndpointMusicSupportedConfigs")
                             ?.optJSONObject("watchEndpointMusicConfig")
                             ?.optString("musicVideoType").orEmpty()
-                        // Already playing the Official Music Video itself!
                         if (primaryType == "MUSIC_VIDEO_TYPE_OMV") return currentId
 
                         val counterparts = wrap.optJSONArray("counterpart")
@@ -2757,7 +2841,7 @@ class StreamRepository(private val context: Context) {
         else result.toList() to null
     }
 
-    // ---------- 6. Delegated 8-Source + YouTube Music Original-Language Lyrics & Podcast Transcript Engine ----------
+    // ---------- 6. Delegated 8-Source + Verified YouTube Music Original-Language Lyrics & Podcast Transcript Engine ----------
     suspend fun fetchSyncedLyrics(
         track: Track,
         manualOverrideQuery: String? = null,
