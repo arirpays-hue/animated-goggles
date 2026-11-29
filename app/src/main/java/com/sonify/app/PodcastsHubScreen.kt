@@ -149,7 +149,8 @@ fun PodcastsHubView(
     var selectedTopic by remember { mutableStateOf<PodcastCategoryTile?>(null) }
     var topicEpisodes by remember { mutableStateOf<List<Track>>(emptyList()) }
     var isLoadingTopic by remember { mutableStateOf(false) }
-    var tileArtworks by remember { mutableStateOf>(emptyMap()) }
+    val initialTileArtworks: Map<String, String> = emptyMap()
+    var tileArtworks by remember { mutableStateOf(initialTileArtworks) }
     var featuredHebrewPodcasts by remember { mutableStateOf<List<Track>>(emptyList()) }
 
     // Fetch real Israeli/Hebrew podcast thumbnails for the primary grid cards
