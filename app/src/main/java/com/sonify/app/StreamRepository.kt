@@ -197,6 +197,8 @@ class StreamRepository(private val context: Context) {
         resolveArtistPhoto = { name -> fetchArtistPhotoUrl(name) }
     )
 
+    private fun hasHebrewChars(text: String): Boolean = text.any { it in '\u0590'..'\u05FF' }
+
     // ---------- 1. Search Songs, Artists, Podcasts & Audiobooks ----------
     suspend fun searchTracks(
         query: String,
@@ -207,18 +209,29 @@ class StreamRepository(private val context: Context) {
     ): List<Track> = withContext(Dispatchers.IO) {
         if (settings.offlineMode && settings.streamSource != StreamSource.LOCAL) return@withContext emptyList()
 
+        val isHebrewUi = settings.language == AppLanguage.HEBREW
         val cleanQuery = when {
             audiobooksOnly && !query.contains("audiobook", true) && !query.contains("ספר שמע") -> "$query full audiobook"
-            podcastsOnly && !query.contains("podcast", true) && !query.contains("פודקאסט") -> "$query podcast"
+            podcastsOnly && isHebrewUi && !query.contains("פודקאסט") -> "$query פודקאסט בעברית"
+            podcastsOnly && !isHebrewUi && !query.contains("podcast", true) && !query.contains("פודקאסט") -> "$query podcast"
             else -> query
         }
 
-        val list = when (settings.streamSource) {
+        val rawList = when (settings.streamSource) {
             StreamSource.YOUTUBE -> searchYouTubeStrict(cleanQuery, podcastsOnly, audiobooksOnly, maxResults)
             StreamSource.OPENSUBSONIC -> searchSubsonic(cleanQuery, settings)
             StreamSource.LOCAL -> searchLocalAudio(cleanQuery)
         }
-        if (!settings.allowExplicit) list.filterNot { it.isExplicit } else list
+
+        // Strict Hebrew filter for Podcasts when UI is in Hebrew (prevents English podcasts from leaking in)
+        val langFiltered = if (podcastsOnly && isHebrewUi && settings.streamSource == StreamSource.YOUTUBE) {
+            val hebrewOnly = rawList.filter { hasHebrewChars(it.title) || hasHebrewChars(it.artist) }
+            if (hebrewOnly.isNotEmpty()) hebrewOnly else rawList
+        } else {
+            rawList
+        }
+
+        if (!settings.allowExplicit) langFiltered.filterNot { it.isExplicit } else langFiltered
     }
 
     suspend fun searchArtists(query: String, maxResults: Int = 8): List<SearchArtistResult> = withContext(Dispatchers.IO) {
@@ -309,14 +322,22 @@ class StreamRepository(private val context: Context) {
 
     suspend fun fetchRelatedPodcastEpisodes(track: Track, settings: AppSettings): List<Track> = withContext(Dispatchers.IO) {
         if (settings.offlineMode) return@withContext emptyList()
+        val isHebrewUi = settings.language == AppLanguage.HEBREW
         val showName = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
         val topicHint = lyricsEngine.cleanTitle(track.title).take(32)
         val (sameShow, relatedTopic) = coroutineScope {
-            val j1 = async { runCatching { searchYouTubeWeb("$showName פרק podcast", isPodcast = true, isAudiobook = false, maxLimit = 8) }.getOrDefault(emptyList()) }
-            val j2 = async { runCatching { searchYouTubeWeb("$topicHint podcast", isPodcast = true, isAudiobook = false, maxLimit = 6) }.getOrDefault(emptyList()) }
+            val q1 = if (isHebrewUi) "$showName פרק פודקאסט" else "$showName episode podcast"
+            val q2 = if (isHebrewUi) "$topicHint פודקאסט בעברית" else "$topicHint podcast"
+            val j1 = async { runCatching { searchYouTubeWeb(q1, isPodcast = true, isAudiobook = false, maxLimit = 10) }.getOrDefault(emptyList()) }
+            val j2 = async { runCatching { searchYouTubeWeb(q2, isPodcast = true, isAudiobook = false, maxLimit = 8) }.getOrDefault(emptyList()) }
             j1.await() to j2.await()
         }
-        (sameShow + relatedTopic).filter { it.id != track.id }.distinctBy { it.id }.take(10)
+        val combined = (sameShow + relatedTopic).filter { it.id != track.id }.distinctBy { it.id }
+        val filtered = if (isHebrewUi) {
+            val heOnly = combined.filter { hasHebrewChars(it.title) || hasHebrewChars(it.artist) }
+            if (heOnly.isNotEmpty()) heOnly else combined
+        } else combined
+        filtered.take(10)
     }
 
     // ---------- 1B. Dedicated Spotify-Style Category Hub Content Loader ----------
@@ -343,11 +364,14 @@ class StreamRepository(private val context: Context) {
         val isBook = category.searchMode == SearchMode.AUDIOBOOKS || spec.shelves.any { it.audiobooksOnly }
 
         val activeShelvesSpec = if (chosenSub != null) {
+            val subQuery = if (isPod && !isEn && !chosenSub.query.contains("פודקאסט")) {
+                "${chosenSub.labelHe} פודקאסט ישראלי"
+            } else chosenSub.query
             listOf(
                 CategoryShelfSpec(
                     titleHe = chosenSub.labelHe,
                     titleEn = chosenSub.labelEn,
-                    query = chosenSub.query,
+                    query = subQuery,
                     playlistsMode = true,
                     podcastsOnly = isPod,
                     audiobooksOnly = isBook
@@ -355,7 +379,7 @@ class StreamRepository(private val context: Context) {
                 CategoryShelfSpec(
                     titleHe = "מובילים ב${chosenSub.labelHe}",
                     titleEn = "Top in ${chosenSub.labelEn}",
-                    query = chosenSub.query.replace("playlist", "", true).trim(),
+                    query = subQuery.replace("playlist", "", true).trim(),
                     playlistsMode = false,
                     podcastsOnly = isPod,
                     audiobooksOnly = isBook
@@ -372,11 +396,19 @@ class StreamRepository(private val context: Context) {
         coroutineScope {
             val shelfJobs = activeShelvesSpec.mapIndexed { idx, sSpec ->
                 async {
+                    val effectiveQuery = if (sSpec.podcastsOnly && !isEn && !sSpec.query.contains("פודקאסט")) {
+                        "${sSpec.titleHe} פודקאסט ישראלי"
+                    } else sSpec.query
+
                     if (sSpec.playlistsMode) {
-                        val pls = runCatching { searchPlaylists(sSpec.query).take(14) }.getOrDefault(emptyList())
+                        val rawPls = runCatching { searchPlaylists(effectiveQuery).take(14) }.getOrDefault(emptyList())
+                        val pls = if (sSpec.podcastsOnly && !isEn) {
+                            rawPls.filter { hasHebrewChars(it.title) || hasHebrewChars(it.subtitle) }
+                        } else rawPls
+
                         val fallbackShows = if (pls.size < 4 && (sSpec.podcastsOnly || sSpec.audiobooksOnly)) {
                             runCatching {
-                                searchTracks(sSpec.query, settings, podcastsOnly = sSpec.podcastsOnly, audiobooksOnly = sSpec.audiobooksOnly, maxResults = 15)
+                                searchTracks(effectiveQuery, settings, podcastsOnly = sSpec.podcastsOnly, audiobooksOnly = sSpec.audiobooksOnly, maxResults = 15)
                                     .distinctBy { it.artist.lowercase().trim() }
                                     .map { t ->
                                         RemotePlaylist("VL_${t.id}", t.title, t.artist, t.artworkUrl)
@@ -388,7 +420,7 @@ class StreamRepository(private val context: Context) {
                     } else {
                         val trks = runCatching {
                             searchTracks(
-                                query = sSpec.query,
+                                query = effectiveQuery,
                                 settings = settings,
                                 podcastsOnly = sSpec.podcastsOnly,
                                 audiobooksOnly = sSpec.audiobooksOnly,
@@ -826,7 +858,8 @@ class StreamRepository(private val context: Context) {
                     if (track.isPodcastOrAudiobook) {
                         fetchRelatedPodcastEpisodes(track, settings).take(6)
                     } else {
-                        searchYouTubeWeb("$mainArtist interview podcast", isPodcast = true, isAudiobook = false, maxLimit = 5)
+                        val q = if (!isEn && hasHebrewChars(mainArtist)) "$mainArtist ראיון פודקאסט" else "$mainArtist interview podcast"
+                        searchYouTubeWeb(q, isPodcast = true, isAudiobook = false, maxLimit = 5)
                             .filter { it.id != track.id }
                             .take(3)
                     }
@@ -1340,28 +1373,37 @@ class StreamRepository(private val context: Context) {
         return rawAuthor.ifBlank { "YouTube" } to cleanedTitle
     }
 
-    // ---------- Strict Official Music Video Finder (OMV Counterpart + Strict Title/Artist Verification) ----------
+    // ---------- Ultra-Strict Official Music Video Finder (Zero Unrelated Clips!) ----------
     suspend fun findOfficialMusicVideoId(track: Track): String? = withContext(Dispatchers.IO) {
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return@withContext null
-
-        val ytmCounterpart = runCatching { fetchYtMusicOmvCounterpartId(track.id) }.getOrNull()
-        if (!ytmCounterpart.isNullOrBlank()) return@withContext ytmCounterpart
 
         val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
         val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
         val titleTokens = tokenizeMatchText(cleanTitle)
         val artistTokens = tokenizeMatchText(cleanArtist)
-        if (titleTokens.isEmpty()) return@withContext null
+
+        // 1. Official YouTube Music OMV Counterpart (strictly MUSIC_VIDEO_TYPE_OMV only, verified against title/artist)
+        val ytmCounterpart = runCatching { fetchYtMusicOmvCounterpartId(track.id) }.getOrNull()
+        if (!ytmCounterpart.isNullOrBlank()) {
+            if (ytmCounterpart == track.id) return@withContext ytmCounterpart
+            // Quick metadata sanity check on OMV counterpart so mismatched YTM links are blocked
+            val meta = runCatching { fetchTrackMetadataById(ytmCounterpart) }.getOrNull()
+            if (meta != null && isStrictVideoCandidateMatch(track, meta, titleTokens, artistTokens)) {
+                return@withContext ytmCounterpart
+            }
+        }
+
+        if (titleTokens.isEmpty() || artistTokens.isEmpty()) return@withContext null
 
         val origLower = track.title.lowercase()
-        val hasHebrew = cleanTitle.any { it in '\u0590'..'\u05FF' } || cleanArtist.any { it in '\u0590'..'\u05FF' }
+        val hasHebrew = hasHebrewChars(cleanTitle) || hasHebrewChars(cleanArtist)
 
         val candidates = coroutineScope {
             val ytmVidJob = async {
                 runCatching { searchYouTubeMusicVideos("$cleanArtist $cleanTitle", limit = 8) }.getOrDefault(emptyList())
             }
             val webJob1 = async {
-                val q = if (hasHebrew) "$cleanArtist $cleanTitle קליפ רשמי" else "$cleanArtist $cleanTitle official music video"
+                val q = if (hasHebrew) "\"$cleanArtist\" \"$cleanTitle\" קליפ רשמי" else "\"$cleanArtist\" \"$cleanTitle\" official music video"
                 runCatching { searchYouTubeWeb(q, false, false, 10) }.getOrDefault(emptyList())
             }
             val webJob2 = async {
@@ -1376,8 +1418,11 @@ class StreamRepository(private val context: Context) {
             "sped up", "slowed", "reverb", "nightcore", "8d audio", "parody",
             "fan made", "fan video", "amv", "gacha", "roblox", "minecraft",
             "remix", "mashup", "live", "concert", "acoustic", "unplugged",
-            "lyrics", "lyric video", "audio only", "official audio",
-            "קאבר", "קריוקי", "תגובה", "רמיקס", "לייב", "הופעה", "מילים", "מחרוזת"
+            "lyrics", "lyric video", "audio only", "official audio", "instrumental",
+            "shorts", "#shorts", "tiktok", "trailer", "teaser", "behind the scenes",
+            "making of", "interview", "podcast", "episode", "ringtone", "bass boosted",
+            "קאבר", "קריוקי", "תגובה", "רמיקס", "לייב", "הופעה", "מילים", "מחרוזת",
+            "טריילר", "ראיון", "מאחורי הקלעים", "פלייבק", "אינסטרומנטלי", "מעריצים"
         )
 
         var bestId: String? = null
@@ -1386,43 +1431,47 @@ class StreamRepository(private val context: Context) {
         for (cand in candidates) {
             if (cand.id == track.id) continue
             if (cand.artist.endsWith("- Topic", true)) continue
-            if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 600_000L)) continue
+            if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 540_000L)) continue
 
+            // Tighter duration tolerance: official music videos rarely differ by more than 75s from the audio
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
-                if (diffSec > 150L) continue
+                if (diffSec > 75L) continue
             }
 
             val candTitleLower = cand.title.lowercase()
             val candArtistLower = cand.artist.lowercase()
-            val candCombinedLower = "$candTitleLower $candArtistLower"
 
             val hasBanned = bannedWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
             if (hasBanned) continue
+
+            if (!isStrictVideoCandidateMatch(track, cand, titleTokens, artistTokens)) continue
 
             val candTitleTokens = tokenizeMatchText(cand.title)
             val matchedTitleCount = titleTokens.count { t ->
                 candTitleTokens.contains(t) || candTitleLower.contains(t)
             }
             val titleRatio = matchedTitleCount.toFloat() / titleTokens.size.toFloat()
-            if (titleRatio < 0.60f) continue
 
-            val artistMatched = artistTokens.isEmpty() || artistTokens.any { a ->
-                candCombinedLower.contains(a)
-            }
-            if (!artistMatched) continue
+            var score = (titleRatio * 42f).toInt()
+            val channelMatchesArtist = artistTokens.any { candArtistLower.contains(it) }
+            if (channelMatchesArtist) score += 32
+            if (candArtistLower.contains("vevo") || candArtistLower.contains("official")) score += 18
 
-            var score = (titleRatio * 40f).toInt()
-            if (artistTokens.isNotEmpty() && artistTokens.any { candArtistLower.contains(it) }) score += 28
-            if (candArtistLower.contains("vevo") || candArtistLower.contains("official")) score += 22
-            if (candTitleLower.contains("official music video") || candTitleLower.contains("קליפ רשמי") || candTitleLower.contains("הקליפ הרשמי")) {
-                score += 40
-            } else if (candTitleLower.contains("official video") || candTitleLower.contains("music video") || candTitleLower.contains("קליפ")) {
-                score += 24
-            }
+            val hasOfficialTag = candTitleLower.contains("official music video") ||
+                candTitleLower.contains("קליפ רשמי") ||
+                candTitleLower.contains("הקליפ הרשמי")
+            val hasVideoTag = candTitleLower.contains("official video") ||
+                candTitleLower.contains("music video") ||
+                candTitleLower.contains("קליפ")
+
+            if (hasOfficialTag) score += 36
+            else if (hasVideoTag) score += 20
+            else if (!channelMatchesArtist) continue // Must either be on artist's channel OR explicitly labeled official video
+
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
-                if (diffSec <= 35L) score += 18 else if (diffSec <= 75L) score += 8
+                if (diffSec <= 25L) score += 20 else if (diffSec <= 50L) score += 10
             }
 
             if (score > bestScore) {
@@ -1431,7 +1480,43 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        if (bestScore >= 55) bestId else null
+        if (bestScore >= 72) bestId else null
+    }
+
+    private fun isStrictVideoCandidateMatch(
+        original: Track,
+        cand: Track,
+        titleTokens: List<String>,
+        artistTokens: List<String>
+    ): Boolean {
+        if (titleTokens.isEmpty()) return false
+        val candTitleLower = cand.title.lowercase()
+        val candArtistLower = cand.artist.lowercase()
+        val candCombinedLower = "$candTitleLower $candArtistLower"
+        val candTitleTokens = tokenizeMatchText(cand.title)
+
+        val matchedTitleCount = titleTokens.count { t ->
+            candTitleTokens.contains(t) || candTitleLower.contains(t)
+        }
+        val titleRatio = matchedTitleCount.toFloat() / titleTokens.size.toFloat()
+        val titlePass = when (titleTokens.size) {
+            1 -> matchedTitleCount == 1
+            2 -> matchedTitleCount == 2
+            else -> titleRatio >= 0.78f
+        }
+        if (!titlePass) return false
+
+        if (artistTokens.isNotEmpty()) {
+            val matchedArtistTokens = artistTokens.count { a -> candCombinedLower.contains(a) }
+            val artistPass = if (artistTokens.size == 1) matchedArtistTokens == 1 else matchedArtistTokens >= 1
+            if (!artistPass) return false
+        }
+
+        if (original.durationMs > 30_000L && cand.durationMs > 30_000L) {
+            val diffSec = abs(original.durationMs - cand.durationMs) / 1000L
+            if (diffSec > 85L) return false
+        }
+        return true
     }
 
     private fun tokenizeMatchText(raw: String): List<String> {
@@ -1439,7 +1524,7 @@ class StreamRepository(private val context: Context) {
             .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .split(Regex("\\s+"))
             .map { it.trim() }
-            .filter { it.length >= 2 && it !in setOf("the", "and", "feat", "ft", "official", "video", "music", "audio", "hd", "4k") }
+            .filter { it.length >= 2 && it !in setOf("the", "and", "feat", "ft", "official", "video", "music", "audio", "hd", "4k", "קליפ", "רשמי") }
             .distinct()
     }
 
@@ -1493,7 +1578,8 @@ class StreamRepository(private val context: Context) {
                                     ?.optJSONObject("watchEndpointMusicSupportedConfigs")
                                     ?.optJSONObject("watchEndpointMusicConfig")
                                     ?.optString("musicVideoType").orEmpty()
-                                if (cpId.length == 11 && cpId != currentId && (cpType == "MUSIC_VIDEO_TYPE_OMV" || cpType.contains("OMV"))) {
+                                // Strictly accept Official Music Videos only (reject UGC / random fan uploads)
+                                if (cpId.length == 11 && cpId != currentId && cpType == "MUSIC_VIDEO_TYPE_OMV") {
                                     return cpId
                                 }
                             }
@@ -2086,6 +2172,44 @@ class StreamRepository(private val context: Context) {
     }
 
     /**
+     * Ultra-fast parallel video clip resolver dedicated to the Spotify-style Samples Feed.
+     * Races ANDROID_VR and IOS InnerTube clients (4.5s cap, skips slow yt-dlp) for instant clip playback.
+     */
+    suspend fun resolveFastSampleVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val winner = CompletableDeferred<ResolvedStreams?>()
+        val finished = AtomicBoolean(false)
+        val remaining = AtomicInteger(2)
+
+        fun launchFast(clientType: String, preferHls: Boolean) {
+            raceScope.launch {
+                val res = runCatching {
+                    fetchInnerTubeClient(
+                        videoId = videoId,
+                        clientType = clientType,
+                        quality = AudioQuality.HIGH,
+                        preferHls = preferHls,
+                        strictAudioOnly = false,
+                        abortFlag = finished,
+                        maxVideoHeight = 720
+                    )
+                }.getOrNull()
+                if (res != null && res.hasVideoClip && finished.compareAndSet(false, true)) {
+                    winner.complete(res)
+                } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                    winner.complete(null)
+                }
+            }
+        }
+
+        launchFast("ANDROID_VR", preferHls = false)
+        launchFast("IOS", preferHls = true)
+
+        val fast = withTimeoutOrNull(4_500L) { winner.await() }
+        finished.set(true)
+        fast
+    }
+
+    /**
      * Resolves crisp 1080p / 720p HD video + audio directly for ExoPlayer (InnerTube -> yt-dlp HD fallback)
      * so clips play with sharp HD resolution, true aspect ratio detection, and full 10-band DSP EQ!
      */
@@ -2357,7 +2481,8 @@ class StreamRepository(private val context: Context) {
         quality: AudioQuality,
         preferHls: Boolean,
         strictAudioOnly: Boolean = false,
-        abortFlag: AtomicBoolean? = null
+        abortFlag: AtomicBoolean? = null,
+        maxVideoHeight: Int = 1080
     ): ResolvedStreams? {
         if (abortFlag?.get() == true) return null
         val (clientObj, ua, idHeader, verHeader) = when (clientType) {
@@ -2437,7 +2562,7 @@ class StreamRepository(private val context: Context) {
                         audioCandidates.add((f.optInt("bitrate", 128000) / 1000).coerceAtLeast(16) to u)
                     } else if (mime.startsWith("video/mp4")) {
                         val h = f.optInt("height", 360)
-                        if (h in 360..1080) videoCandidates.add(h to u)
+                        if (h in 360..maxVideoHeight) videoCandidates.add(h to u)
                     }
                 }
             }
@@ -2456,7 +2581,7 @@ class StreamRepository(private val context: Context) {
                 if (abortFlag?.get() == true) return null
                 verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly)
             } ?: return null
-            val bestVideoPair = if (strictAudioOnly) null else videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 1080 }
+            val bestVideoPair = if (strictAudioOnly) null else videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= maxVideoHeight }
             val chosenKbps = audioCandidates.firstOrNull { it.second == verifiedAudio }?.first ?: quality.kbps.coerceAtMost(160)
             ResolvedStreams(
                 audioUrl = verifiedAudio,
@@ -2708,14 +2833,14 @@ class StreamRepository(private val context: Context) {
         if (homeFilter == HomeFilter.PODCASTS) {
             val podThemes = listOf(
                 Triple(if (isEn) "Deep Dive Podcasts" else "פודקאסטים להעמקה", if (isEn) "Curated Picks" else "מומלצים להיום", listOf(
-                    Triple(if (isEn) "True Crime" else "פשע אמיתי", "true crime podcast", "POD"),
-                    Triple(if (isEn) "Tech & AI" else "טכנולוגיה ו-AI", "AI technology podcast", "POD"),
-                    Triple(if (isEn) "Mind & Psychology" else "פסיכולוגיה ומוח", "psychology mind podcast", "POD")
+                    Triple(if (isEn) "True Crime" else "פשע אמיתי", if (isEn) "true crime podcast" else "פודקאסט ישראלי פשע אמיתי חקירה", "POD"),
+                    Triple(if (isEn) "Tech & AI" else "טכנולוגיה ו-AI", if (isEn) "AI technology podcast" else "פודקאסט ישראלי הייטק טכנולוגיה בינה מלאכותית", "POD"),
+                    Triple(if (isEn) "Mind & Psychology" else "פסיכולוגיה ומוח", if (isEn) "psychology mind podcast" else "פודקאסט ישראלי עושים פסיכולוגיה נפש", "POD")
                 )),
                 Triple(if (isEn) "Stories & Culture" else "סיפורים ותרבות", if (isEn) "For You" else "בשבילך", listOf(
-                    Triple(if (isEn) "World History" else "היסטוריה עולמית", "history stories podcast", "POD"),
-                    Triple(if (isEn) "Sports & Fitness" else "ספורט וכושר", "fitness sports podcast", "POD"),
-                    Triple(if (isEn) "Israeli Talks" else "ראיונות בישראל", "פודקאסט ראיונות ישראלי", "POD")
+                    Triple(if (isEn) "World History" else "היסטוריה", if (isEn) "history stories podcast" else "פודקאסט ישראלי עושים היסטוריה קטעים בהיסטוריה", "POD"),
+                    Triple(if (isEn) "Sports & Fitness" else "ספורט וכושר", if (isEn) "fitness sports podcast" else "פודקאסט ישראלי ספורט כושר תזונה", "POD"),
+                    Triple(if (isEn) "Israeli Talks" else "ראיונות בישראל", if (isEn) "interview podcast" else "פודקאסט ישראלי ראיונות שיחות", "POD")
                 ))
             )
             return podThemes[pageIndex % podThemes.size]
