@@ -106,6 +106,8 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var activeVideoId: String = ""
     @Volatile private var currentPosMs: Long = 0L
     @Volatile private var currentDurMs: Long = 0L
+    @Volatile private var initialStartMs: Long = 0L
+    @Volatile private var hasActuallyStarted: Boolean = false
     @Volatile private var isPlayingNow: Boolean = false
     @Volatile private var userWantsPlayFlag: Boolean = false
     @Volatile private var isBufferingNow: Boolean = false
@@ -296,9 +298,11 @@ class WebYouTubeEngine(private val context: Context) {
         activeMode = true
         userWantsPlayFlag = true
         activeVideoId = videoId
-        currentPosMs = startAtMs
+        initialStartMs = startAtMs.coerceAtLeast(0L)
+        currentPosMs = initialStartMs
+        hasActuallyStarted = false
         pendingSeekMs = if (startAtMs > 0L) startAtMs else -1L
-        seekLockUntilMs = if (startAtMs > 0L) System.currentTimeMillis() + 2_200L else 0L
+        seekLockUntilMs = if (startAtMs > 0L) System.currentTimeMillis() + 2_400L else 0L
         isBufferingNow = true
         val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
         mobileStartSec = startSec
@@ -332,7 +336,7 @@ class WebYouTubeEngine(private val context: Context) {
             usingMobileFallback = false
             iframePlayerReady = false
 
-            // Exact 100% fit (NO height:320% cropping/overflow!) + HD1080 quality request
+            // Exact 100% fit + zero touch / pointer leak + fast 150ms real clock reporting
             val html = """
                 <!DOCTYPE html>
                 <html><head>
@@ -351,6 +355,7 @@ class WebYouTubeEngine(private val context: Context) {
                   html, body {
                     margin: 0; padding: 0; width: 100%; height: 100%;
                     background: #000; overflow: hidden; user-select: none;
+                    -webkit-user-select: none; touch-action: none;
                   }
                   #cropWrap {
                     position: fixed; inset: 0; width: 100%; height: 100%;
@@ -499,7 +504,7 @@ class WebYouTubeEngine(private val context: Context) {
                       }
                       SonifyBridge.onTick(reportPos, dur, st === 1, st === 3 || st === -1);
                     } catch(err){}
-                  }, 350);
+                  }, 150);
                 </script>
                 </body></html>
             """.trimIndent()
@@ -524,25 +529,50 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Aggressively hides 100% of YouTube mobile webpage UI (controls, titles, pause overlay,
+     * endscreen cards, branding, watermarks, topbar) and installs a MutationObserver so YouTube
+     * chrome can NEVER reappear during playback or buffering.
+     */
     private fun injectMobileCleanChromeCss() {
         val cssJs = """
             (function() {
-              if (document.getElementById('__sonifyCleanCss')) return;
-              var st = document.createElement('style');
-              st.id = '__sonifyCleanCss';
-              st.textContent =
-                'html, body { background:#000 !important; overflow:hidden !important; margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; } ' +
+              var cssText =
+                'html, body { background:#000 !important; overflow:hidden !important; margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; pointer-events:none !important; } ' +
+                'body > *:not(#player-container-id):not(ytm-app) { display:none !important; } ' +
                 'ytm-mobile-topbar-renderer, header, .watch-below-the-player, ytm-watch-metadata, ytm-item-section-renderer, ' +
                 '.player-controls-overlay, .player-controls-background, .player-controls-content, .player-controls-top, .player-controls-bottom, ' +
-                '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, .ytp-watermark, .ytp-pause-overlay, ' +
-                '.ytp-cued-thumbnail-overlay, .ytp-spinner, .ytp-bezel, .ytp-endscreen-content, .ytm-autonav-bar, ' +
-                'ytm-pivot-bar-renderer, .mobile-topbar-header, .ytp-unmute, .ytp-large-play-button, .ytp-title { ' +
-                '  display:none !important; opacity:0 !important; visibility:hidden !important; pointer-events:none !important; } ' +
+                '.player-controls-middle, .icon-button, .ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, ' +
+                '.ytp-watermark, .ytp-pause-overlay, .ytp-cued-thumbnail-overlay, .ytp-spinner, .ytp-bezel, .ytp-endscreen-content, ' +
+                '.ytp-ce-element, .ytp-cards-teaser, .ytp-suggested-action, .ytp-paid-content-overlay, .ytm-autonav-bar, ' +
+                'ytm-pivot-bar-renderer, .mobile-topbar-header, .ytp-unmute, .ytp-large-play-button, .ytp-title, ' +
+                '.ytp-youtube-button, .ytp-watch-later-button, .ytp-share-button, .ytp-overflow-button, .ytp-impression-link, ' +
+                'ytm-custom-control, .player-size-toggle, .ytm-bottom-sheet-overlay, c3-overlay { ' +
+                '  display:none !important; opacity:0 !important; visibility:hidden !important; width:0 !important; height:0 !important; pointer-events:none !important; } ' +
                 'video, .html5-main-video { ' +
                 '  position:fixed !important; inset:0 !important; top:0 !important; left:0 !important; ' +
-                '  width:100% !important; height:100% !important; object-fit:contain !important; ' +
-                '  background:#000 !important; z-index:2147483647 !important; pointer-events:none !important; }';
-              (document.head || document.documentElement).appendChild(st);
+                '  width:100vw !important; height:100vh !important; object-fit:contain !important; ' +
+                '  background:#000 !important; z-index:2147483647 !important; pointer-events:none !important; visibility:visible !important; opacity:1 !important; }';
+              var st = document.getElementById('__sonifyCleanCss');
+              if (!st) {
+                st = document.createElement('style');
+                st.id = '__sonifyCleanCss';
+                (document.head || document.documentElement).appendChild(st);
+              }
+              st.textContent = cssText;
+              if (!window.__sonifyCleanObserver && document.documentElement) {
+                window.__sonifyCleanObserver = new MutationObserver(function() {
+                  var v = document.querySelector('video');
+                  if (v) { v.controls = false; v.removeAttribute('controls'); }
+                  if (!document.getElementById('__sonifyCleanCss')) {
+                    var s2 = document.createElement('style');
+                    s2.id = '__sonifyCleanCss';
+                    s2.textContent = cssText;
+                    (document.head || document.documentElement).appendChild(s2);
+                  }
+                });
+                window.__sonifyCleanObserver.observe(document.documentElement, { childList: true, subtree: true });
+              }
             })();
         """.trimIndent()
         evalJs(cssJs)
@@ -572,7 +602,6 @@ class WebYouTubeEngine(private val context: Context) {
 
               function getVid() { return document.querySelector('video'); }
 
-              // Live Web Audio API 10-band EQ + Bass/Clarity for fallback WebView audio
               function ensureWebEqChain(v) {
                 if (!v || v.__sonifyEqReady) return;
                 try {
@@ -714,11 +743,11 @@ class WebYouTubeEngine(private val context: Context) {
                   }
                   var pos = Math.floor((v.currentTime || 0) * 1000);
                   var dur = (isFinite(v.duration) && v.duration > 0) ? Math.floor(v.duration * 1000) : 0;
-                  var playing = !v.paused && !v.ended && v.readyState >= 2;
+                  var playing = !v.paused && !v.ended && v.readyState >= 3;
                   var buffering = window.userWantsPlay && !playing && !v.ended;
                   SonifyBridge.onTick(pos, dur, playing, buffering);
                 } catch(e){}
-              }, 350);
+              }, 150);
             })();
         """.trimIndent()
         evalJs(script)
@@ -753,6 +782,7 @@ class WebYouTubeEngine(private val context: Context) {
         val gen = loadGeneration.incrementAndGet()
         activeMode = false
         userWantsPlayFlag = false
+        hasActuallyStarted = false
         isPlayingNow = false
         isBufferingNow = false
         usingMobileFallback = false
@@ -774,6 +804,7 @@ class WebYouTubeEngine(private val context: Context) {
         val dur = currentDurMs
         val safeMs = if (dur > 2_000L && ms >= dur - 800L) (dur - 1_000L).coerceAtLeast(0L) else ms.coerceAtLeast(0L)
         currentPosMs = safeMs
+        initialStartMs = safeMs
         pendingSeekMs = safeMs
         seekLockUntilMs = System.currentTimeMillis() + 2_200L
         val sec = safeMs / 1000.0
@@ -820,17 +851,25 @@ class WebYouTubeEngine(private val context: Context) {
         @JavascriptInterface
         fun onTick(pos: Long, dur: Long, playing: Boolean, buffering: Boolean) {
             if (!activeMode) return
+            if (playing && !buffering) {
+                hasActuallyStarted = true
+            }
             val now = System.currentTimeMillis()
-            val reportedPos = if (pendingSeekMs >= 0L && now < seekLockUntilMs) {
-                if (abs(pos - pendingSeekMs) <= 2_200L) {
+            val reportedPos = when {
+                !hasActuallyStarted -> initialStartMs
+                pendingSeekMs >= 0L && now < seekLockUntilMs -> {
+                    if (abs(pos - pendingSeekMs) <= 2_200L) {
+                        pendingSeekMs = -1L
+                        pos
+                    } else {
+                        pendingSeekMs
+                    }
+                }
+                buffering -> currentPosMs
+                else -> {
                     pendingSeekMs = -1L
                     pos
-                } else {
-                    pendingSeekMs
                 }
-            } else {
-                pendingSeekMs = -1L
-                pos
             }
             currentPosMs = reportedPos
             if (dur > 0L) currentDurMs = dur
@@ -885,6 +924,10 @@ class AudioEngine(private val context: Context) {
     @Volatile private var lastKnownDurationMs: Long = 0L
     @Volatile private var lastWebPlaying: Boolean = false
 
+    // Strict playback-start gate: lyrics & progress bar NEVER start counting before audio truly starts
+    @Volatile private var hasAudioStartedForCurrentItem: Boolean = false
+    @Volatile private var lastFrozenPosMs: Long = 0L
+
     @Volatile private var desiredPlayState: Boolean = false
     @Volatile private var desiredPlayGraceUntilMs: Long = 0L
 
@@ -934,7 +977,11 @@ class AudioEngine(private val context: Context) {
                 }
                 val now = System.currentTimeMillis()
                 val effectivePlaying = if (!playing && desiredPlayState && now < desiredPlayGraceUntilMs) true else playing
-                if (playing) desiredPlayGraceUntilMs = 0L
+                if (playing && !buffering) {
+                    desiredPlayGraceUntilMs = 0L
+                    hasAudioStartedForCurrentItem = true
+                    lastFrozenPosMs = pos
+                }
 
                 val changed = (effectivePlaying != lastWebPlaying)
                 if (changed) {
@@ -942,8 +989,9 @@ class AudioEngine(private val context: Context) {
                     if (effectivePlaying) acquireLocksIfAllowed() else releaseLocks()
                     onPlayingStateChanged?.invoke(effectivePlaying)
                 }
-                updateMediaSessionPlayback(effectivePlaying, buffering, pos, force = changed)
-                onProgressUpdate?.invoke(pos, dur, effectivePlaying, buffering)
+                val reportPos = if (!hasAudioStartedForCurrentItem || buffering) lastFrozenPosMs else pos
+                updateMediaSessionPlayback(effectivePlaying, buffering, reportPos, force = changed)
+                onProgressUpdate?.invoke(reportPos, dur, effectivePlaying, buffering)
             }
         }
         webEngine.onEnded = {
@@ -995,8 +1043,12 @@ class AudioEngine(private val context: Context) {
                             lastKnownDurationMs = dur
                             lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                         }
+                        if (player.isPlaying) {
+                            hasAudioStartedForCurrentItem = true
+                            lastFrozenPosMs = player.currentPosition.coerceAtLeast(0L)
+                        }
                         val playingNow = player.isPlaying || player.playWhenReady
-                        updateMediaSessionPlayback(playingNow, false, player.currentPosition, force = true)
+                        updateMediaSessionPlayback(playingNow, false, lastFrozenPosMs, force = true)
                     }
                     else -> {}
                 }
@@ -1006,6 +1058,8 @@ class AudioEngine(private val context: Context) {
                 if (webEngine.isActive()) return
                 val now = System.currentTimeMillis()
                 if (isPlaying) {
+                    hasAudioStartedForCurrentItem = true
+                    lastFrozenPosMs = player.currentPosition.coerceAtLeast(0L)
                     desiredPlayGraceUntilMs = 0L
                     acquireLocksIfAllowed()
                     runCatching { mediaSession?.isActive = true }
@@ -1020,7 +1074,7 @@ class AudioEngine(private val context: Context) {
                 updateMediaSessionPlayback(
                     effectivePlaying,
                     player.playbackState == Player.STATE_BUFFERING,
-                    player.currentPosition,
+                    if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs,
                     force = true
                 )
                 onPlayingStateChanged?.invoke(effectivePlaying)
@@ -1107,8 +1161,8 @@ class AudioEngine(private val context: Context) {
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 250,
-                /* bufferForPlaybackAfterRebufferMs = */ 850
+                /* bufferForPlaybackMs = */ 200,
+                /* bufferForPlaybackAfterRebufferMs = */ 650
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -1231,7 +1285,7 @@ class AudioEngine(private val context: Context) {
     }
 
     fun forceRefreshMediaSessionState(playingOverride: Boolean? = null) {
-        val pos = if (webEngine.isActive()) webEngine.currentPositionMs() else player.currentPosition.coerceAtLeast(0L)
+        val pos = if (webEngine.isActive()) webEngine.currentPositionMs() else if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs
         val playing = playingOverride ?: isCurrentlyPlaying()
         val buffering = if (webEngine.isActive()) false else (!playing && player.playbackState == Player.STATE_BUFFERING)
         runCatching { mediaSession?.isActive = true }
@@ -1260,7 +1314,7 @@ class AudioEngine(private val context: Context) {
                 .setState(
                     stateCode,
                     posMs.coerceAtLeast(0L),
-                    if (isPlaying) currentSettings.playbackSpeed else 0f,
+                    if (isPlaying && !isBuffering) currentSettings.playbackSpeed else 0f,
                     SystemClock.elapsedRealtime()
                 )
                 .build()
@@ -1314,33 +1368,51 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    /**
+     * High-precision 120ms progress ticker tightly coupled to real ExoPlayer audio output:
+     * - Stays pinned at startPositionMs (e.g. 0:00) until audio genuinely starts playing.
+     * - Freezes immediately during slow-network buffering so lyrics NEVER drift ahead of the audio.
+     */
     private fun startProgressTicker() {
         progressJob?.cancel()
         progressJob = scope.launch {
             while (isActive) {
                 if (!webEngine.isActive()) {
-                    val rawPos = player.currentPosition.coerceAtLeast(0L)
+                    val pbState = player.playbackState
+                    val rawPlaying = player.isPlaying
+                    val buffering = pbState == Player.STATE_BUFFERING ||
+                        (player.playWhenReady && pbState == Player.STATE_IDLE && player.mediaItemCount > 0)
                     val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
                     val now = System.currentTimeMillis()
-                    val rawPlaying = player.isPlaying
-                    val buffering = player.playbackState == Player.STATE_BUFFERING
                     val playing = if (!rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs) true else rawPlaying
 
-                    val pos = if (pendingExoSeekMs >= 0L && now < exoSeekLockUntilMs) {
-                        if (abs(rawPos - pendingExoSeekMs) <= 2_200L) {
-                            pendingExoSeekMs = -1L
-                            rawPos
-                        } else {
-                            pendingExoSeekMs
+                    if (rawPlaying && pbState == Player.STATE_READY) {
+                        hasAudioStartedForCurrentItem = true
+                    }
+
+                    val rawPos = player.currentPosition.coerceAtLeast(0L)
+                    val pos = when {
+                        !hasAudioStartedForCurrentItem -> lastFrozenPosMs
+                        pendingExoSeekMs >= 0L && now < exoSeekLockUntilMs -> {
+                            if (abs(rawPos - pendingExoSeekMs) <= 2_200L) {
+                                pendingExoSeekMs = -1L
+                                lastFrozenPosMs = rawPos
+                                rawPos
+                            } else {
+                                pendingExoSeekMs
+                            }
                         }
-                    } else {
-                        pendingExoSeekMs = -1L
-                        rawPos
+                        buffering || !rawPlaying -> lastFrozenPosMs
+                        else -> {
+                            pendingExoSeekMs = -1L
+                            lastFrozenPosMs = rawPos
+                            rawPos
+                        }
                     }
 
                     val cfSec = effectiveCrossfadeSec()
                     val mediaId = player.currentMediaItem?.mediaId.orEmpty()
-                    if (rawPlaying && pendingExoSeekMs < 0L && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
+                    if (rawPlaying && !buffering && pendingExoSeekMs < 0L && cfSec > 0 && dur > 30_000L && !sleepEndOfTrack) {
                         val remainingMs = dur - pos
                         val cfMs = cfSec * 1000L
                         if (remainingMs in 1L..cfMs) {
@@ -1359,7 +1431,7 @@ class AudioEngine(private val context: Context) {
                     updateMediaSessionPlayback(playing, buffering, pos, force = false)
                     onProgressUpdate?.invoke(pos, dur, playing, buffering)
                 }
-                delay(300L)
+                delay(120L)
             }
         }
     }
@@ -1462,6 +1534,8 @@ class AudioEngine(private val context: Context) {
     ) {
         webEngine.stopAndDeactivate()
         lastWebPlaying = false
+        hasAudioStartedForCurrentItem = false
+        lastFrozenPosMs = startPositionMs.coerceAtLeast(0L)
         desiredPlayState = autoPlay
         desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 2_200L else 0L
         crossfadeTriggeredForMediaId = ""
@@ -1535,6 +1609,8 @@ class AudioEngine(private val context: Context) {
 
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String) {
         runCatching { player.stop(); player.clearMediaItems() }
+        hasAudioStartedForCurrentItem = false
+        lastFrozenPosMs = startAtMs.coerceAtLeast(0L)
         desiredPlayState = true
         desiredPlayGraceUntilMs = System.currentTimeMillis() + 3_200L
         lastWebPlaying = true
@@ -1588,6 +1664,7 @@ class AudioEngine(private val context: Context) {
                     player.play()
                 }
                 player.playbackState == Player.STATE_ENDED -> {
+                    lastFrozenPosMs = 0L
                     player.seekTo(0L)
                     player.playWhenReady = true
                     player.play()
@@ -1599,23 +1676,25 @@ class AudioEngine(private val context: Context) {
             }
             attachAudioEffects()
             acquireLocksIfAllowed()
-            updateMediaSessionPlayback(true, false, player.currentPosition.coerceAtLeast(0L), force = true)
+            updateMediaSessionPlayback(true, false, if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs, force = true)
         } else {
             player.playWhenReady = false
             player.pause()
             releaseLocks()
-            updateMediaSessionPlayback(false, false, player.currentPosition.coerceAtLeast(0L), force = true)
+            updateMediaSessionPlayback(false, false, if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs, force = true)
         }
     }
 
     fun seekTo(ms: Long) {
         val clamped = ms.coerceAtLeast(0L)
+        lastFrozenPosMs = clamped
         if (webEngine.isActive()) {
             webEngine.seekTo(clamped)
             updateMediaSessionPlayback(isCurrentlyPlaying(), false, clamped, force = true)
         } else {
             val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             val safeTarget = if (dur > 2_000L && clamped >= dur - 600L) (dur - 800L).coerceAtLeast(0L) else clamped
+            lastFrozenPosMs = safeTarget
             pendingExoSeekMs = safeTarget
             exoSeekLockUntilMs = System.currentTimeMillis() + 2_000L
             player.seekTo(safeTarget)
@@ -1624,7 +1703,7 @@ class AudioEngine(private val context: Context) {
     }
 
     fun skipByDelta(deltaMs: Long) {
-        val cur = if (webEngine.isActive()) webEngine.currentPositionMs() else player.currentPosition
+        val cur = if (webEngine.isActive()) webEngine.currentPositionMs() else if (hasAudioStartedForCurrentItem) player.currentPosition else lastFrozenPosMs
         val dur = if (webEngine.isActive()) {
             webEngine.currentDurationMs().takeIf { it > 0L } ?: Long.MAX_VALUE
         } else {
