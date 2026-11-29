@@ -22,13 +22,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,7 +38,9 @@ enum class CategoryHubLayout {
     WORKOUT_CHIPS,
     GRID_SHOWS,
     LIVE_EVENTS,
-    MADE_FOR_YOU
+    MADE_FOR_YOU,
+    PODCASTS_HUB,
+    UPCOMING_RELEASES
 }
 
 data class CategorySubFilter(
@@ -129,10 +127,21 @@ object CategoryHubBlueprints {
                 layout = CategoryHubLayout.MADE_FOR_YOU,
                 heroAccentHex = 0xFF1DB954,
                 subFilters = emptyList(),
-                shelves = listOf(
-                    CategoryShelfSpec("מיקסים של ז'אנרים לטעמכם", "Genre Mixes For You", "personalized hits mix", playlistsMode = true),
-                    CategoryShelfSpec("תגליות חדשות בשבילכם", "Fresh Discoveries", "indie pop discovery mix", playlistsMode = true)
-                )
+                shelves = emptyList()
+            )
+
+            key == "podcasts" -> CategoryHubSpec(
+                layout = CategoryHubLayout.PODCASTS_HUB,
+                heroAccentHex = 0xFF006450,
+                subFilters = emptyList(),
+                shelves = emptyList()
+            )
+
+            key.contains("upcoming") -> CategoryHubSpec(
+                layout = CategoryHubLayout.UPCOMING_RELEASES,
+                heroAccentHex = 0xFF3E132B,
+                subFilters = emptyList(),
+                shelves = emptyList()
             )
 
             key.contains("gaming") -> CategoryHubSpec(
@@ -189,8 +198,8 @@ object CategoryHubBlueprints {
                 heroAccentHex = 0xFFA6268B,
                 subFilters = listOf(
                     CategorySubFilter("פודקאסטים ישראליים", "Israeli Comedy", "פודקאסט קומדיה ישראלי"),
-                    CategorySubFilter("סטנדאפ", "Stand-Up", "סטנדאפ ישראלי מערכונים"),
-                    CategorySubFilter("תוכניות בוקר ושיחות", "Morning Shows", "תוכנית בוקר רדיו קומדיה")
+                    CategorySubFilter("סטנדאפ", "Stand-Up", "סטנדאפ ישראלי מערכונים פודקאסט"),
+                    CategorySubFilter("תוכניות בוקר ושיחות", "Morning Shows", "תוכנית בוקר רדיו קומדיה פודקאסט ישראלי")
                 ),
                 shelves = listOf(
                     CategoryShelfSpec("קומדיה", "Comedy", "פודקאסט קומדיה ישראלי מצחיק", playlistsMode = true, podcastsOnly = true),
@@ -198,17 +207,17 @@ object CategoryHubBlueprints {
                 )
             )
 
-            key.contains("documentary") || key.contains("educational") || key.contains("podcasts") -> CategoryHubSpec(
+            key.contains("documentary") || key.contains("educational") -> CategoryHubSpec(
                 layout = CategoryHubLayout.GRID_SHOWS,
                 heroAccentHex = baseAccent,
                 subFilters = listOf(
-                    CategorySubFilter("מומלצים בישראל", "Top in Israel", "${category.query} ישראלי"),
-                    CategorySubFilter("מדע והיסטוריה", "Science & History", "פודקאסט מדע היסטוריה"),
-                    CategorySubFilter("פשע אמיתי ומסתורין", "True Crime", "true crime documentary podcast")
+                    CategorySubFilter("מומלצים בישראל", "Top in Israel", "פודקאסט ישראלי ${category.title}"),
+                    CategorySubFilter("מדע והיסטוריה", "Science & History", "פודקאסט ישראלי עושים היסטוריה מדע"),
+                    CategorySubFilter("פשע אמיתי ומסתורין", "True Crime", "פודקאסט ישראלי פשע אמיתי דוקומנטרי")
                 ),
                 shelves = listOf(
-                    CategoryShelfSpec(category.title, category.titleEn, "${category.query} podcast", playlistsMode = true, podcastsOnly = true),
-                    CategoryShelfSpec("פרקים מובילים", "Top Episodes", "${category.query} פרק", playlistsMode = false, podcastsOnly = true)
+                    CategoryShelfSpec(category.title, category.titleEn, "פודקאסט ישראלי ${category.title}", playlistsMode = true, podcastsOnly = true),
+                    CategoryShelfSpec("פרקים מובילים", "Top Episodes", "פודקאסט ישראלי ${category.title} פרק", playlistsMode = false, podcastsOnly = true)
                 )
             )
 
@@ -216,17 +225,18 @@ object CategoryHubBlueprints {
                 layout = CategoryHubLayout.GRID_SHOWS,
                 heroAccentHex = baseAccent,
                 subFilters = listOf(
-                    CategorySubFilter("התפתחות אישית", "Self-Growth", "self improvement audiobook"),
-                    CategorySubFilter("מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", "sci fi fantasy full audiobook"),
-                    CategorySubFilter("קלאסיקות", "Classics", "classic literature full audiobook")
+                    CategorySubFilter("התפתחות אישית", "Self-Growth", "ספר שמע מלא בעברית התפתחות אישית"),
+                    CategorySubFilter("מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", "ספר שמע מלא בעברית פנטזיה מדע בדיוני"),
+                    CategorySubFilter("קלאסיקות וסיפורת", "Classics", "ספר שמע מלא בעברית סיפורת רומן"),
+                    CategorySubFilter("ספרי ילדים ונוער", "Kids & YA", "ספר שמע בעברית לילדים סיפור")
                 ),
                 shelves = listOf(
-                    CategoryShelfSpec("ספרי שמע פופולריים", "Popular Audiobooks", "full audiobook english", playlistsMode = true, audiobooksOnly = true),
-                    CategoryShelfSpec("ספרים מלאים להאזנה", "Full Books", "best full audiobook", playlistsMode = false, audiobooksOnly = true)
+                    CategoryShelfSpec("ספרי אודיו בעברית", "Audiobooks", "ספר שמע מלא בעברית", playlistsMode = true, audiobooksOnly = true),
+                    CategoryShelfSpec("ספרים מוקלטים להאזנה", "Full Books", "ספר מוקלט מלא בעברית", playlistsMode = false, audiobooksOnly = true)
                 )
             )
 
-            key.contains("what's new") || key.contains("new releases") || key.contains("upcoming") -> CategoryHubSpec(
+            key.contains("what's new") || key.contains("new releases") -> CategoryHubSpec(
                 layout = CategoryHubLayout.STANDARD,
                 heroAccentHex = baseAccent,
                 subFilters = listOf(
@@ -342,7 +352,7 @@ fun DiscoverSomethingNewShelf(
 }
 
 // =====================================================================
-// FULL DEDICATED CATEGORY HUB SCREEN (Replaces Raw Search On Category Tap)
+// FULL DEDICATED CATEGORY HUB SCREEN (Routes to Dedicated Spotify Hubs)
 // =====================================================================
 @Composable
 fun CategoryHubScreen(
@@ -362,7 +372,15 @@ fun CategoryHubScreen(
             return
         }
         CategoryHubLayout.MADE_FOR_YOU -> {
-            MadeForYouHubView(hub = hub, state = state, vm = vm)
+            MadeForYouHubView(state = state, vm = vm)
+            return
+        }
+        CategoryHubLayout.PODCASTS_HUB -> {
+            PodcastsHubView(state = state, vm = vm)
+            return
+        }
+        CategoryHubLayout.UPCOMING_RELEASES -> {
+            UpcomingReleasesHubView(state = state, vm = vm)
             return
         }
         else -> Unit
@@ -581,7 +599,7 @@ fun CategoryHubScreen(
                 Spacer(Modifier.height(22.dp))
                 val label = when (hub.category.searchMode) {
                     SearchMode.PODCASTS -> str.t("פרקים מובילים ב$title", "Top $title Episodes")
-                    SearchMode.AUDIOBOOKS -> str.t("ספרי שמע מובילים", "Top Audiobooks")
+                    SearchMode.AUDIOBOOKS -> str.t("ספרי אודיו מובילים בעברית", "Top Audiobooks")
                     else -> str.t("שירים פופולריים • $title", "Popular $title Tracks")
                 }
                 Text(label, color = SpotifyWhite, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 16.dp))
@@ -603,286 +621,6 @@ fun CategoryHubScreen(
                 }
             }
         }
-    }
-}
-
-// =====================================================================
-// MADE FOR YOU ("במיוחד בשבילכם") HUB VIEW
-// =====================================================================
-@Composable
-private fun MadeForYouHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
-    val str = state.strings
-    val isEn = str.isEn
-    val context = LocalContext.current
-
-    val onRepeatPl = state.homeMixPlaylists.firstOrNull { it.id == "on_repeat" }
-        ?: Playlist(
-            id = "on_repeat_fallback",
-            name = str.t("חוזר חלילה", "On Repeat"),
-            creator = "Sonify",
-            tracks = (state.recentTracks + state.likedTracks).distinctBy { it.id }.take(25),
-            isRemote = true
-        )
-    val rewindPl = state.homeMixPlaylists.firstOrNull { it.id == "repeat_rewind" }
-        ?: Playlist(
-            id = "rewind_fallback",
-            name = str.t("בשידור חוזר", "Repeat Rewind"),
-            creator = "Sonify",
-            tracks = state.likedTracks.reversed().take(25),
-            isRemote = true
-        )
-    val genreMixes = state.homeMixPlaylists.filterNot { it.id == "on_repeat" || it.id == "repeat_rewind" }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
-        contentPadding = PaddingValues(bottom = 165.dp)
-    ) {
-        item(key = "mfy_top") {
-            CleanDarkHubHeader(
-                title = str.t("במיוחד בשבילכם", "Made For You"),
-                accentColor = SpotifyGreen,
-                isEn = isEn,
-                onBack = { vm.closeCategoryHub() },
-                onShare = { shareCategoryHub(context, str.t("במיוחד בשבילכם", "Made For You")) }
-            )
-        }
-
-        // Section 1: "תפור עליכם" (On Repeat + Repeat Rewind bold Spotify graphic cards)
-        item(key = "mfy_tailored") {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                str.t("תפור עליכם", "Uniquely Yours"),
-                color = SpotifyWhite,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f).spotifyPressClickable {
-                        if (onRepeatPl.tracks.isNotEmpty()) vm.openPlaylist(onRepeatPl)
-                        else vm.openLikedSongsPlaylist()
-                    }
-                ) {
-                    SpotifySpecialRepeatCard(
-                        title = str.t("חוזר חלילה", "On Repeat"),
-                        isRewind = false,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(str.t("שירים שאהובים עליכם עכשיו", "Songs you love right now"), color = SpotifySubtle, fontSize = 12.sp, maxLines = 2)
-                }
-                Column(
-                    modifier = Modifier.weight(1f).spotifyPressClickable {
-                        if (rewindPl.tracks.isNotEmpty()) vm.openPlaylist(rewindPl)
-                        else vm.openLikedSongsPlaylist()
-                    }
-                ) {
-                    SpotifySpecialRepeatCard(
-                        title = str.t("בשידור חוזר", "Repeat Rewind"),
-                        isRewind = true,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(str.t("מועדפים מהעבר", "Your past favorites"), color = SpotifySubtle, fontSize = 12.sp, maxLines = 2)
-                }
-            }
-        }
-
-        // Section 2: "במיוחד בשבילנו" (Green + Create Blend Card)
-        item(key = "mfy_blend") {
-            Spacer(Modifier.height(24.dp))
-            Text(
-                str.t("במיוחד בשבילנו", "Made For Us"),
-                color = SpotifyWhite,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-            Spacer(Modifier.height(12.dp))
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .width(164.dp)
-                    .spotifyPressClickable {
-                        vm.closeCategoryHub()
-                        vm.setShowCreateSheet(true)
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(164.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF9EE09E), Color(0xFF6CC070)))),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Add, "Create Blend", tint = SpotifyWhite, modifier = Modifier.size(64.dp))
-                }
-                Spacer(Modifier.height(7.dp))
-                Text(str.t("יצירת Blend", "Create a Blend"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(str.t("פלייליסט בשבילך ובשביל חבר", "A playlist for you and a friend"), color = SpotifySubtle, fontSize = 12.sp, maxLines = 2)
-            }
-        }
-
-        // Section 3: Community Taste Playlists ("פלייליסטים שאנשים בטעם שלך אהבו")
-        if (state.communityTastePlaylists.isNotEmpty()) {
-            item(key = "mfy_community_pls") {
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    str.t("פלייליסטים שאנשים בטעם שלך אהבו", "Playlists Listeners Like You Loved"),
-                    color = SpotifyWhite,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                Spacer(Modifier.height(10.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(state.communityTastePlaylists, key = { "mfycpl_${it.id}" }) { rp ->
-                        Column(modifier = Modifier.width(150.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(150.dp))
-                            Spacer(Modifier.height(6.dp))
-                            Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Section 4: Community Taste Tracks ("אנשים בטעם שלך אהבו")
-        if (state.communityTasteTracks.isNotEmpty()) {
-            item(key = "mfy_community") {
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    str.t("שירים שאנשים בטעם שלך אהבו", "Songs Listeners With Your Taste Loved"),
-                    color = SpotifyWhite,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                Spacer(Modifier.height(10.dp))
-                state.communityTasteTracks.take(6).forEach { trk ->
-                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
-                        TrackRowItem(
-                            track = trk,
-                            isOffline = trk.id in state.offlineTrackIds,
-                            isDownloading = trk.id in state.downloadingIds,
-                            downloadPct = state.downloadProgress[trk.id],
-                            isPlayingCurrent = state.currentTrack?.id == trk.id,
-                            isAudioPlaying = state.isPlaying,
-                            onClick = { vm.playTrack(trk, state.communityTasteTracks) },
-                            onDownloadClick = { vm.downloadOffline(trk) },
-                            onMoreClick = { vm.openTrackOptions(trk) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Section 5: "מיקסים של ז'אנרים לטעמכם"
-        if (genreMixes.isNotEmpty()) {
-            item(key = "mfy_genre_mixes") {
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    str.t("מיקסים של ז'אנרים לטעמכם", "Your Top Genre Mixes"),
-                    color = SpotifyWhite,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                Spacer(Modifier.height(12.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(genreMixes, key = { "mfyg_${it.id}" }) { pl ->
-                        Column(modifier = Modifier.width(152.dp).spotifyPressClickable { vm.openPlaylist(pl) }) {
-                            EnhancedPlaylistCoverArt(
-                                playlist = pl,
-                                useAiCovers = state.settings.aiUniqueCovers,
-                                modifier = Modifier.size(152.dp),
-                                coverRefreshKey = state.coverRefreshKey,
-                                settings = state.settings
-                            )
-                            Spacer(Modifier.height(7.dp))
-                            Text(pl.name, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(pl.countLabel(str), color = SpotifySubtle, fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Extra remote personalized shelves if loaded
-        items(hub.shelves, key = { "mfys_${it.id}" }) { shelf ->
-            if (shelf.remotePlaylists.isNotEmpty()) {
-                Spacer(Modifier.height(22.dp))
-                Text(shelf.title, color = SpotifyWhite, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 16.dp))
-                Spacer(Modifier.height(10.dp))
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(shelf.remotePlaylists, key = { "mfyrp_${it.id}" }) { rp ->
-                        Column(modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(148.dp))
-                            Spacer(Modifier.height(6.dp))
-                            Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpotifySpecialRepeatCard(title: String, isRewind: Boolean, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF282B8A), Color(0xFF1F2366))))
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(22.dp)) {
-            val w = size.width
-            val h = size.height
-            val pink = Color(0xFFE93E9D)
-            val stroke = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            if (!isRewind) {
-                val r = w * 0.19f
-                drawCircle(color = pink, radius = r, center = Offset(w * 0.33f, h * 0.40f), style = stroke)
-                drawCircle(color = pink, radius = r, center = Offset(w * 0.67f, h * 0.40f), style = stroke)
-            } else {
-                val p = Path().apply {
-                    moveTo(w * 0.20f, h * 0.36f)
-                    lineTo(w * 0.78f, h * 0.36f)
-                    moveTo(w * 0.62f, h * 0.22f)
-                    lineTo(w * 0.78f, h * 0.36f)
-                    lineTo(w * 0.62f, h * 0.50f)
-                }
-                drawPath(p, color = pink, style = stroke)
-                val p2 = Path().apply {
-                    moveTo(w * 0.80f, h * 0.56f)
-                    lineTo(w * 0.22f, h * 0.56f)
-                    moveTo(w * 0.38f, h * 0.44f)
-                    lineTo(w * 0.22f, h * 0.56f)
-                    lineTo(w * 0.38f, h * 0.68f)
-                }
-                drawPath(p2, color = pink, style = stroke)
-            }
-        }
-        Text(
-            text = title,
-            color = SpotifyWhite,
-            fontWeight = FontWeight.Black,
-            fontSize = 16.sp,
-            modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
-        )
     }
 }
 
