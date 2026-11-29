@@ -7,7 +7,6 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
-import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -34,7 +33,6 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -52,7 +50,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -84,7 +81,6 @@ import androidx.compose.ui.zIndex
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
@@ -721,23 +717,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     )
     val useCanvasMotion = !isPodcast && state.settings.canvasEnabled && !state.settings.dataSaver && state.isPlaying && !state.isVideoMode
 
-    // Zero-UI curtain for fallback WebView: hides YouTube pause/title chrome immediately
-    var revealWebVideo by remember(track.id, state.activeVideoClipId, state.isVideoMode) { mutableStateOf(false) }
-    LaunchedEffect(state.isVideoMode, state.isUsingWebEngine, state.isPlaying, state.isBusyLoading, state.isFindingVideoClip) {
-        if (state.isVideoMode && state.isUsingWebEngine && state.isPlaying && !state.isBusyLoading && !state.isFindingVideoClip) {
-            delay(1450)
-            revealWebVideo = true
-        } else {
-            revealWebVideo = false
-        }
-    }
-    val showCurtainNow = !state.isVideoMode || (state.isUsingWebEngine && (!revealWebVideo || !state.isPlaying || state.isBusyLoading))
-    val curtainAlpha by animateFloatAsState(
-        targetValue = if (showCurtainNow) 1f else 0f,
-        animationSpec = tween(durationMillis = if (showCurtainNow) 0 else 280),
-        label = "video_curtain"
-    )
-
     var isFullscreenVideo by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
@@ -775,22 +754,15 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             if (state.isUsingWebEngine) {
                 val safeFullRatio = state.videoAspectRatio.coerceIn(0.56f, 2.40f)
-                Box(modifier = Modifier.aspectRatio(safeFullRatio)) {
-                    AndroidView(
-                        factory = { ctx -> FrameLayout(ctx).also { vm.audioEngine.attachWebView(it) } },
-                        update = { vm.audioEngine.attachWebView(it) },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (curtainAlpha > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().alpha(curtainAlpha).background(Color.Black), contentAlignment = Alignment.Center) {
-                            ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize())
-                            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
-                            if (state.isBusyLoading || state.isFindingVideoClip) CircularProgressIndicator(color = SpotifyGreen)
-                            else if (!state.isPlaying) Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyWhite, modifier = Modifier.size(64.dp))
-                        }
-                    }
-                    Box(modifier = Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.togglePlayPause() })
-                }
+                CleanYouTubeWebVideoSurface(
+                    track = track,
+                    isPlaying = state.isPlaying,
+                    isBusy = state.isBusyLoading || state.isFindingVideoClip,
+                    isFullscreen = true,
+                    onAttachWebView = { vm.audioEngine.attachWebView(it) },
+                    onTogglePlayPause = { vm.togglePlayPause() },
+                    modifier = Modifier.aspectRatio(safeFullRatio)
+                )
             } else {
                 AndroidView(
                     factory = { ctx -> PlayerView(ctx).apply { player = vm.audioEngine.player; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
@@ -863,7 +835,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Cover Art / Video Frame (Adapts dynamically to the video's true aspect ratio)
+            // Cover Art / Video Frame (Adapts dynamically to the video's true aspect ratio + Zero YouTube UI)
             val targetFrameRatio = when {
                 state.isVideoMode -> state.videoAspectRatio.coerceIn(0.75f, 2.40f)
                 isPodcast -> 16f / 9f
@@ -881,9 +853,13 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             ) {
                 if (state.isVideoMode && !state.settings.offlineMode) {
                     if (state.isUsingWebEngine) {
-                        AndroidView(
-                            factory = { ctx -> FrameLayout(ctx).also { vm.audioEngine.attachWebView(it) } },
-                            update = { vm.audioEngine.attachWebView(it) },
+                        CleanYouTubeWebVideoSurface(
+                            track = track,
+                            isPlaying = state.isPlaying,
+                            isBusy = state.isBusyLoading || state.isFindingVideoClip,
+                            isFullscreen = false,
+                            onAttachWebView = { vm.audioEngine.attachWebView(it) },
+                            onTogglePlayPause = { vm.togglePlayPause() },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -892,29 +868,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             update = { it.player = vm.audioEngine.player }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize()
                         )
                     }
-                }
-
-                if (!state.isVideoMode || curtainAlpha > 0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().alpha(if (state.isVideoMode) curtainAlpha else 1f)) {
-                        ArtworkImage(
-                            track.artworkUrl, track.title,
-                            Modifier.fillMaxSize().graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } }
-                        )
-                        if (state.isVideoMode) {
-                            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)), contentAlignment = Alignment.Center) {
-                                if (state.isBusyLoading || state.isFindingVideoClip) CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
-                                else if (!state.isPlaying) {
-                                    Box(modifier = Modifier.size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyWhite, modifier = Modifier.size(34.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (state.isVideoMode && state.isUsingWebEngine) {
-                    Box(modifier = Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.togglePlayPause() })
+                } else {
+                    ArtworkImage(
+                        track.artworkUrl, track.title,
+                        Modifier.fillMaxSize().graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } }
+                    )
                 }
 
                 if (canSwitchVideo) {
@@ -1166,6 +1124,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     IconButton(onClick = { showQueueSheet = true }) { Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f)) }
                 }
             }
+
             if (isPodcast) {
                 Spacer(Modifier.height(16.dp))
 
@@ -1220,17 +1179,18 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(14.dp))
 
-                // 2. Podcast Episode Transcript Card (WCAG Contrast Engine)
+                // 2. Podcast Episode Transcript Card (WCAG Contrast Engine + 1:1 Progress Sync)
+                val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
                 val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-                    lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs + 180L }.coerceAtLeast(0)
+                    lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
                 }
                 val inlinePodState = rememberLazyListState()
                 val density = LocalDensity.current
                 val podOffsetPx = remember(density) { with(density) { 42.dp.roundToPx() } }
 
                 LaunchedEffect(track.id) { runCatching { inlinePodState.scrollToItem(0) } }
-                LaunchedEffect(activeRowIdx, lyricDisplayRows.size) {
-                    if (lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+                LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
+                    if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
                         runCatching { smoothGlideToLyric(inlinePodState, activeRowIdx, podOffsetPx) }
                     }
                 }
@@ -1276,8 +1236,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         if (row is LyricDisplayRow.TextLine) {
                                             SpotifyAnimatedLyricLine(
                                                 line = row.line,
-                                                isCurrent = idx == activeRowIdx && (state.positionMs + 180L) >= row.timeMs,
-                                                isPast = idx < activeRowIdx,
+                                                isCurrent = playbackStarted && idx == activeRowIdx && state.positionMs >= row.timeMs,
+                                                isPast = playbackStarted && idx < activeRowIdx,
                                                 showTranslation = state.showTranslatedLyrics,
                                                 fontScale = state.lyricsFontScale,
                                                 baseFontSp = 16.5f,
@@ -1435,19 +1395,20 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
-                // 1. Synced Lyrics Card with WCAG Contrast Engine
+                // 1. Synced Lyrics Card with WCAG Contrast Engine + 1:1 Progress Sync
                 if (!state.isVideoMode) {
                     Spacer(Modifier.height(18.dp))
+                    val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
                     val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-                        lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs + 180L }.coerceAtLeast(0)
+                        lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
                     }
                     val inlineLyricsState = rememberLazyListState()
                     val density = LocalDensity.current
                     val inlineTopOffsetPx = remember(density) { with(density) { 46.dp.roundToPx() } }
 
                     LaunchedEffect(track.id) { runCatching { inlineLyricsState.scrollToItem(0) } }
-                    LaunchedEffect(activeRowIdx, lyricDisplayRows.size) {
-                        if (lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+                    LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
+                        if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
                             runCatching { smoothGlideToLyric(inlineLyricsState, activeRowIdx, inlineTopOffsetPx) }
                         }
                     }
@@ -1530,8 +1491,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         modifier = Modifier.fillMaxSize()
                                     ) {
                                         itemsIndexed(lyricDisplayRows, key = { _, row -> "in_${row.keyId}" }) { idx, row ->
-                                            val isCurrent = idx == activeRowIdx && (state.positionMs + 180L) >= row.timeMs
-                                            val isPast = idx < activeRowIdx
+                                            val isCurrent = playbackStarted && idx == activeRowIdx && state.positionMs >= row.timeMs
+                                            val isPast = playbackStarted && idx < activeRowIdx
                                             when (row) {
                                                 is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, false, contrastPalette) { vm.seekTo(row.timeMs) }
                                                 is LyricDisplayRow.TextLine -> SpotifyAnimatedLyricLine(row.line, isCurrent, isPast, state.showTranslatedLyrics, state.lyricsFontScale, 18.5f, 20.5f, 12.5f, contrastPalette) { vm.seekTo(row.timeMs) }
@@ -2102,18 +2063,19 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
-    // Full-Screen Synced Lyrics / Podcast Transcript Sheet with WCAG Contrast Engine
+    // Full-Screen Synced Lyrics / Podcast Transcript Sheet with WCAG Contrast Engine + 1:1 Progress Sync
     if (showFullLyrics && !state.isVideoMode) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
+        val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
         val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-            lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs + 180L }.coerceAtLeast(0)
+            lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
         }
         val lyricsListState = rememberLazyListState()
         val density = LocalDensity.current
         val fullTopOffsetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
 
-        LaunchedEffect(activeRowIdx, lyricDisplayRows.size) {
-            if (lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+        LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
+            if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
                 runCatching { smoothGlideToLyric(lyricsListState, activeRowIdx, fullTopOffsetPx) }
             }
         }
@@ -2193,8 +2155,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Box(modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)) {
                         LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(top = 18.dp, bottom = 180.dp)) {
                             itemsIndexed(lyricDisplayRows, key = { _, row -> "fl_${row.keyId}" }) { idx, row ->
-                                val isCurrent = idx == activeRowIdx && (state.positionMs + 180L) >= row.timeMs
-                                val isPast = idx < activeRowIdx
+                                val isCurrent = playbackStarted && idx == activeRowIdx && state.positionMs >= row.timeMs
+                                val isPast = playbackStarted && idx < activeRowIdx
                                 when (row) {
                                     is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, true, contrastPalette) { vm.seekTo(row.timeMs) }
                                     is LyricDisplayRow.TextLine -> SpotifyAnimatedLyricLine(row.line, isCurrent, isPast, state.showTranslatedLyrics, state.lyricsFontScale, if (isPodcast) 19f else 22f, if (isPodcast) 21f else 25.5f, 14.5f, contrastPalette, isPodcastTranscript = isPodcast) { vm.seekTo(row.timeMs) }
