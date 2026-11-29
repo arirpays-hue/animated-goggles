@@ -1,15 +1,19 @@
 @file:kotlin.OptIn(ExperimentalFoundationApi::class)
+@file:androidx.annotation.OptIn(UnstableApi::class)
 
 package com.sonify.app
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -23,21 +27,27 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 
 /**
- * Spotify-style Vertical Song Samples Discovery Feed.
- * Triggered when tapping "דומה ל..." or "שירים של..." in Now Playing.
- * Swiping up/down instantly previews each song's chorus/hook, lets you follow the artist,
- * save the song with +, share a clickable link, or tap the bottom card to play the full track!
+ * Spotify-style Vertical Song Samples Discovery Feed with Full-Screen Looping Music Video Clips.
+ * Swiping up/down instantly previews each song's 22-second hook with full-screen video adapted to the screen,
+ * lets you follow the artist, save the song with +, share a clickable link, or tap the bottom card to play full track.
  */
 @Composable
 fun SongSamplesScreen(
@@ -49,11 +59,12 @@ fun SongSamplesScreen(
     val isEn = str.isEn
     val context = LocalContext.current
     val tracks = feed.tracks
+    var fillScreenVideo by remember { mutableStateOf(true) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF141414))
+            .background(Color.Black)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -104,77 +115,206 @@ fun SongSamplesScreen(
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val sampleTrack = tracks[page]
+                val isCurrentPage = pagerState.currentPage == page
+                val isTrackActive = isCurrentPage && state.currentTrack?.id == sampleTrack.id
                 val isLiked = state.likedTracks.any { it.id == sampleTrack.id }
                 val isFollowed = state.followedArtists.contains(sampleTrack.artist)
-                val isCurrentlyPlayingSample = state.currentTrack?.id == sampleTrack.id && state.isPlaying
+                val isCurrentlyPlayingSample = isTrackActive && state.isPlaying
+                val showLiveVideo = isTrackActive &&
+                    state.isVideoMode &&
+                    state.isSampleVideoReady &&
+                    !state.isUsingWebEngine
+
+                val videoAlpha by animateFloatAsState(
+                    targetValue = if (showLiveVideo && !state.isResolvingStream) 1f else 0f,
+                    animationSpec = tween(durationMillis = 320),
+                    label = "sample_vid_alpha"
+                )
+
                 val tags = remember(sampleTrack.id, feed.tags) {
                     if (feed.tags.isNotEmpty()) feed.tags
                     else buildSampleHashtags(sampleTrack, isEn)
                 }
 
+                // Compute 22-second looping sample progress fraction
+                val hookStartMs = remember(sampleTrack.id, sampleTrack.durationMs) {
+                    val dur = sampleTrack.durationMs
+                    when {
+                        dur > 100_000L -> (dur * 0.25f).toLong().coerceIn(18_000L, 35_000L).coerceAtMost(dur - 30_000L)
+                        dur > 50_000L -> 12_000L
+                        else -> 0L
+                    }
+                }
+                val sampleProgress = if (isTrackActive) {
+                    ((state.positionMs - hookStartMs).coerceAtLeast(0L).toFloat() / 22_000f).coerceIn(0f, 1f)
+                } else 0f
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color(state.dynamicAccentColor).copy(alpha = 0.65f),
-                                0.45f to Color(0xFF161616),
-                                1f to Color(0xFF0C0C0C)
-                            )
-                        )
+                        .background(Color.Black)
                 ) {
-                    // Ambient Artwork Centerpiece
+                    // Layer 1: Full-Bleed Atmospheric Artwork Backdrop (instant while video clip resolves)
+                    ArtworkImage(
+                        url = sampleTrack.artworkUrl,
+                        contentDescription = sampleTrack.title,
+                        modifier = Modifier.fillMaxSize().alpha(if (showLiveVideo) 0.25f else 0.42f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color(state.dynamicAccentColor).copy(alpha = 0.55f),
+                                    0.45f to Color.Black.copy(alpha = 0.52f),
+                                    1f to Color.Black.copy(alpha = 0.92f)
+                                )
+                            )
+                    )
+
+                    // Layer 2: Live ExoPlayer Short Music Video Clip adapted to vertical screen
+                    if (showLiveVideo) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    player = vm.audioEngine.player
+                                    useController = false
+                                    resizeMode = if (fillScreenVideo) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                            },
+                            update = { pv ->
+                                pv.player = vm.audioEngine.player
+                                pv.resizeMode = if (fillScreenVideo) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            },
+                            onRelease = { it.player = null },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(videoAlpha)
+                        )
+                    }
+
+                    // Layer 3: Top & Bottom Readability Gradients over the video clip
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 0.62f),
+                                    0.20f to Color.Transparent,
+                                    0.58f to Color.Transparent,
+                                    0.80f to Color.Black.copy(alpha = 0.72f),
+                                    1f to Color.Black.copy(alpha = 0.94f)
+                                )
+                            )
+                    )
+
+                    // Layer 4: Full-screen tap target to Pause/Resume sample anytime
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (isTrackActive) {
+                                    vm.togglePlayPause()
+                                } else {
+                                    vm.playSampleTrack(sampleTrack)
+                                }
+                            }
+                    )
+
+                    // Layer 5: Foreground UI Content
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 20.dp)
-                            .padding(top = 68.dp, bottom = 20.dp),
+                            .padding(top = 64.dp, bottom = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Spacer(Modifier.weight(0.6f))
-
-                        // Large Square Cover Art with Tap-to-Pause/Resume Sample
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.76f)
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.Black)
-                                .clickable { vm.togglePlayPause() },
-                            contentAlignment = Alignment.Center
+                        // Sample index pill (e.g. 1/18) + Video Clip badge
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            ArtworkImage(sampleTrack.artworkUrl, sampleTrack.title, Modifier.fillMaxSize())
-                            if (state.isBusyLoading && state.currentTrack?.id == sampleTrack.id) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
-                                    contentAlignment = Alignment.Center
-                                ) { CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp) }
-                            } else if (!isCurrentlyPlayingSample && state.currentTrack?.id == sampleTrack.id) {
-                                Box(
-                                    modifier = Modifier.size(58.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f)),
-                                    contentAlignment = Alignment.Center
-                                ) { Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyWhite, modifier = Modifier.size(36.dp)) }
-                            }
-
-                            // Top badge showing sample progress index (e.g. 1 / 12)
                             Box(
-                                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
-                                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.62f))
-                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (isCurrentlyPlayingSample) {
                                         SpotifyPlayingBars(isPlaying = true, color = SpotifyGreen, size = 11.dp)
                                         Spacer(Modifier.width(5.dp))
                                     }
+                                    if (showLiveVideo) {
+                                        Icon(Icons.Rounded.Videocam, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                    }
                                     Text("${page + 1}/${tracks.size}", color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
 
-                        Spacer(Modifier.weight(0.5f))
+                        Spacer(Modifier.weight(0.6f))
 
-                        // Swipe Hint (matches Spotify screenshot!)
+                        // Center Cover Card (shown cleanly when audio-only / while video is warming up)
+                        // OR crisp Play/Loading indicator over full-screen video when paused/buffering
+                        if (!showLiveVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.74f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.Black)
+                                    .clickable {
+                                        if (isTrackActive) vm.togglePlayPause()
+                                        else vm.playSampleTrack(sampleTrack)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ArtworkImage(sampleTrack.artworkUrl, sampleTrack.title, Modifier.fillMaxSize())
+                                if (state.isBusyLoading && isTrackActive) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
+                                        contentAlignment = Alignment.Center
+                                    ) { CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp) }
+                                } else if (!isCurrentlyPlayingSample && isTrackActive) {
+                                    Box(
+                                        modifier = Modifier.size(62.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.70f)),
+                                        contentAlignment = Alignment.Center
+                                    ) { Icon(Icons.Rounded.PlayArrow, "Play", tint = SpotifyWhite, modifier = Modifier.size(38.dp)) }
+                                }
+                            }
+                        } else {
+                            // Over full-screen video: show subtle spinner while buffering or Play icon if paused
+                            Box(
+                                modifier = Modifier.size(72.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (state.isBusyLoading && isTrackActive) {
+                                    CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                                } else if (!isCurrentlyPlayingSample && isTrackActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .clickable { vm.setPlayingExplicit(true) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, "Play", tint = SpotifyWhite, modifier = Modifier.size(40.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.weight(0.55f))
+
+                        // Swipe Hint (matches Spotify!)
                         AnimatedVisibility(
                             visible = !hasSwipedOnce && page == 0 && tracks.size > 1,
                             enter = fadeIn(),
@@ -211,7 +351,7 @@ fun SongSamplesScreen(
                                     Text(sampleTrack.artist, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         str.t("דגימת שיר • ${feed.subtitle.ifBlank { feed.title }}", "Sample • ${feed.subtitle.ifBlank { feed.title }}"),
-                                        color = SpotifySubtle,
+                                        color = SpotifyWhite.copy(alpha = 0.78f),
                                         fontSize = 11.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -222,7 +362,7 @@ fun SongSamplesScreen(
                             OutlinedButton(
                                 onClick = { vm.toggleFollowArtist(sampleTrack.artist) },
                                 shape = RoundedCornerShape(50),
-                                border = BorderStroke(1.dp, if (isFollowed) SpotifyGreen else SpotifyWhite.copy(alpha = 0.6f)),
+                                border = BorderStroke(1.dp, if (isFollowed) SpotifyGreen else SpotifyWhite.copy(alpha = 0.7f)),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                 modifier = Modifier.height(32.dp)
                             ) {
@@ -241,14 +381,14 @@ fun SongSamplesScreen(
                                     }, str.t("שתף", "Share")))
                                 },
                                 modifier = Modifier.size(36.dp)
-                            ) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(20.dp)) }
+                            ) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite.copy(alpha = 0.90f), modifier = Modifier.size(20.dp)) }
                             IconButton(
                                 onClick = { vm.openTrackOptions(sampleTrack) },
                                 modifier = Modifier.size(34.dp)
-                            ) { Icon(Icons.Rounded.MoreVert, "More", tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(20.dp)) }
+                            ) { Icon(Icons.Rounded.MoreVert, "More", tint = SpotifyWhite.copy(alpha = 0.90f), modifier = Modifier.size(20.dp)) }
                         }
 
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
 
                         // Hashtags Row (#צ'יל #heartache ...)
                         LazyRow(
@@ -258,21 +398,36 @@ fun SongSamplesScreen(
                             items(tags) { tag ->
                                 Text(
                                     text = "#$tag",
-                                    color = SpotifySubtle,
+                                    color = SpotifyWhite.copy(alpha = 0.78f),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(10.dp))
+
+                        // Thin 22-Second Sample Hook Progress Bar
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            LinearProgressIndicator(
+                                progress = { sampleProgress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = SpotifyWhite,
+                                trackColor = SpotifyWhite.copy(alpha = 0.25f)
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
 
                         // Bottom Track Card (tap to play full track from 0:00, tap + to save!)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.09f))
+                                .background(Color.Black.copy(alpha = 0.62f))
                                 .clickable { vm.playFullTrackFromSample(sampleTrack, tracks) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -310,7 +465,7 @@ fun SongSamplesScreen(
             }
         }
 
-        // Fixed Transparent Top Bar: Back Arrow + Feed Title + Mute Toggle
+        // Fixed Transparent Top Bar: Back Arrow + Feed Title + Fit/Fill Aspect Toggle + Mute Toggle
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -324,7 +479,7 @@ fun SongSamplesScreen(
             }
             Text(
                 text = feed.title,
-                color = SpotifyWhite.copy(alpha = 0.92f),
+                color = SpotifyWhite.copy(alpha = 0.94f),
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
                 maxLines = 1,
@@ -332,12 +487,23 @@ fun SongSamplesScreen(
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 textAlign = TextAlign.Center
             )
-            IconButton(onClick = { vm.toggleSamplesMute() }) {
-                Icon(
-                    imageVector = if (feed.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
-                    contentDescription = "Mute",
-                    tint = if (feed.isMuted) Color(0xFFFF8A80) else SpotifyWhite
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state.isSampleVideoReady && !state.isUsingWebEngine) {
+                    IconButton(onClick = { fillScreenVideo = !fillScreenVideo }) {
+                        Icon(
+                            imageVector = if (fillScreenVideo) Icons.Rounded.FitScreen else Icons.Rounded.Fullscreen,
+                            contentDescription = "Aspect",
+                            tint = SpotifyWhite.copy(alpha = 0.88f)
+                        )
+                    }
+                }
+                IconButton(onClick = { vm.toggleSamplesMute() }) {
+                    Icon(
+                        imageVector = if (feed.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                        contentDescription = "Mute",
+                        tint = if (feed.isMuted) Color(0xFFFF8A80) else SpotifyWhite
+                    )
+                }
             }
         }
     }
