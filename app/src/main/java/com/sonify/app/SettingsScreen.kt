@@ -46,6 +46,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val isEn = str.isEn
     val s = state.settings
     val context = LocalContext.current
+    val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
     var settingsSearch by remember { mutableStateOf("") }
     var showResetConfirm by remember { mutableStateOf(false) }
 
@@ -54,8 +55,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("ספק AI, מפתח API, מודלים ועטיפות AI", "AI Provider, API Key, Models & AI Covers", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj עטיפות תמונות imagen dalle", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מקור שמע (YouTube / שרת / קבצים)", "Stream Source (YouTube / Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת איכות wifi סלולר", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality),
             SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
-            SettingsSearchEntry("מהירות ניגון, Crossfade והגנת רשת", "Playback Speed, Crossfade & Buffer", "מהירות speed crossfade gapless automix autoplay mono איזון canvas קליפ וידאו wakelock buffer", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline),
-            SettingsSearchEntry("אקולייזר 10 ערוצים (EQ)", "10-Band Equalizer (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
+            SettingsSearchEntry("התאמת סאונד למכשיר, מהירות, Crossfade ורשת", "Adaptive Device Sound, Speed, Crossfade & Buffer", "אוזניות bluetooth רמקול dac בס בהירות סאונד שטוח מאסטרינג התאמת מכשיר מהירות speed crossfade gapless automix autoplay mono איזון canvas קליפ וידאו wakelock buffer", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline),
+            SettingsSearchEntry("אקולייזר 10 ערוצים והתאמת אוזניות (EQ)", "10-Band Equalizer & Device Mastering (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל אוזניות bluetooth רמקול", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
             SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט וקישורי שיתוף", "Live Jam, Display Name, Chat & Share Links", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay שיתוף קישורים פתיחה אוטומטית", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
             SettingsSearchEntry("שפה, ממשק, פס עליון וסגנון עטיפות (ישן/חדש)", "Language, UI, Top Pill & Cover Style (Classic/New)", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה סגנון ישן קלאסי חיתוך", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
             SettingsSearchEntry("פרטיות, תוכן בוטה ופרופיל טעם", "Privacy, Explicit & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
@@ -81,8 +82,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     SettingsSection.ROOT -> str.settings
                     SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill")
                     SettingsSection.STREAM_QUALITY -> str.t("מקור שמע ואיכות", "Audio Source & Quality")
-                    SettingsSection.PLAYBACK_AUDIO -> str.t("ניגון, מהירות והגנת רשת", "Playback, Speed & Buffer")
-                    SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים", "10-Band Equalizer")
+                    SettingsSection.PLAYBACK_AUDIO -> str.t("סאונד מותאם למכשיר וניגון", "Adaptive Sound & Playback")
+                    SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים ומאסטרינג", "10-Band Equalizer & Mastering")
                     SettingsSection.PRIVACY_TASTE -> str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile")
                     SettingsSection.STORAGE_OFFLINE -> str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads")
                     SettingsSection.AI_NOTIFICATIONS -> str.t("בינה מלאכותית, API ועטיפות", "AI API, Covers & Notifications")
@@ -101,7 +102,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     OutlinedTextField(
                         value = settingsSearch,
                         onValueChange = { settingsSearch = it },
-                        placeholder = { Text(str.t("חפש בהגדרות (סגנון ישן, פס עליון, עטיפות AI, API...)", "Search settings (classic covers, top pill, AI, API...)"), fontSize = 13.sp) },
+                        placeholder = { Text(str.t("חפש בהגדרות (אוזניות, סגנון ישן, פס עליון, API...)", "Search settings (headphones, classic covers, top pill, API...)"), fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle) },
                         trailingIcon = {
                             if (settingsSearch.isNotBlank()) {
@@ -142,7 +143,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API ועטיפות AI", "AI API, Models & AI Covers"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { vm.setSettingsSection(SettingsSection.AI_NOTIFICATIONS) }
                         SettingsNavTile(Icons.Rounded.HighQuality, str.t("מקור שמע ואיכות הזרמה", "Stream Source & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { vm.setSettingsSection(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.STORAGE_OFFLINE) }
-                        SettingsNavTile(Icons.Rounded.PlayCircleOutline, str.t("ניגון, מהירות, Crossfade ורשת חלשה", "Playback, Speed, Crossfade & Buffer"), "${s.playbackSpeed}x • ${s.audioBufferProfile.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }
+                        SettingsNavTile(Icons.Rounded.Headphones, str.t("התאמת סאונד למכשיר, ניגון ומהירות", "Adaptive Device Sound & Playback"), adaptiveAudioState.badge(isEn), isEn) { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }
                         SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים", "10-Band Equalizer"), if (s.eqEnabled) str.t("פעיל", "ON") else str.t("כבוי", "OFF"), isEn) { vm.setSettingsSection(SettingsSection.EQUALIZER) }
                         SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Share Links"), s.jamUserDisplayName.ifBlank { str.t("שם תצוגה, צ'אט ופתיחת קישורים", "Display name, chat & deep links") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
                         SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill"), "${s.playlistCoverStyle.label(isEn)} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
@@ -159,7 +160,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("אפס הגדרות לברירת מחדל", "Reset Settings to Defaults"), color = SpotifySubtle, fontSize = 13.sp)
                         }
-                        Text("Sonify v11.4.0 • Persistent Top Pill, Classic/Spotify Covers & Direct Deep Links", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text("Sonify v12.0 • Adaptive Device Audio, Category Hubs & Community Taste AI", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
 
@@ -610,6 +611,86 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.PLAYBACK_AUDIO -> {
+                    SettingsSectionCard(str.t("התאמת סאונד חכמה למכשיר המחובר (מונע צליל שטוח)", "Adaptive Device Sound Mastering (Fixes Flat Audio)")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1A3A2E)).padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(str.t("פלט שמע מזוהה כרגע:", "Active Detected Output:"), color = SpotifySubtle, fontSize = 11.sp)
+                                    Text(adaptiveAudioState.badge(isEn), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            IconButton(onClick = { vm.audioEngine.refreshAdaptiveAudioOutput() }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        SettingsSwitchRow(
+                            title = str.t("התאם אוטומטית את הסאונד למכשיר המחובר", "Auto-Adapt Sound to Connected Device"),
+                            subtitle = str.t("מאסטרינג 10 ערוצים + קומפרסור רב-תחומי והגנת עיוות לאוזניות, Bluetooth, DAC ורמקול", "10-band mastering + multi-band punch & safe limiter for Bluetooth, Wired, DAC & Speaker"),
+                            checked = s.adaptiveAudioEnabled
+                        ) { vm.updateSettings(s.copy(adaptiveAudioEnabled = it)) }
+
+                        if (s.adaptiveAudioEnabled) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(str.t("פרופיל יצוא שמע:", "Audio Output Profile:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            AudioOutputProfileMode.entries.forEach { mode ->
+                                val selected = s.audioOutputProfile == mode
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) Color(0xFF1A3A2E) else SpotifyCard)
+                                        .clickable { vm.updateSettings(s.copy(audioOutputProfile = mode)) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = selected,
+                                        onClick = { vm.updateSettings(s.copy(audioOutputProfile = mode)) },
+                                        colors = RadioButtonDefaults.colors(selectedColor = SpotifyGreen)
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Text(mode.label(isEn), color = if (selected) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(mode.desc(isEn), color = SpotifySubtle, fontSize = 11.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(5.dp))
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+                            Text("${str.t("עומק ועוצמת בס", "Bass Depth & Punch")}: ${(s.adaptiveBassDepth * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
+                            Slider(
+                                value = s.adaptiveBassDepth,
+                                onValueChange = { vm.updateSettings(s.copy(adaptiveBassDepth = it)) },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
+                            )
+
+                            Text("${str.t("בהירות, פירוט ושירה", "Vocal Clarity & Detail")}: ${(s.adaptiveClarity * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
+                            Slider(
+                                value = s.adaptiveClarity,
+                                onValueChange = { vm.updateSettings(s.copy(adaptiveClarity = it)) },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
+                            )
+
+                            Text("${str.t("רוחב במת סטריאו (באוזניות)", "Stereo Stage Width (Headphones)")}: ${(s.adaptiveSpatialWidth * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
+                            Slider(
+                                value = s.adaptiveSpatialWidth,
+                                onValueChange = { vm.updateSettings(s.copy(adaptiveSpatialWidth = it)) },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
+                            )
+                        }
+                    }
+
                     SettingsSectionCard(str.t("מהירות ניגון", "Playback Speed")) {
                         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f, 3.5f)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -666,8 +747,20 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         "Late Night" to listOf(3, 2, 0, -1, 0, 1, 1, 0, -2, -3)
                     )
                     val freqs = listOf("31Hz", "62Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
-                    SettingsSectionCard(str.t("אקולייזר 10 ערוצים", "10-Band Equalizer")) {
-                        SettingsSwitchRow(str.t("הפעל אקולייזר", "Enable Equalizer"), "", s.eqEnabled) { vm.updateSettings(s.copy(eqEnabled = it)) }
+                    SettingsSectionCard(str.t("פרופיל מכשיר פעיל", "Active Device Mastering")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(adaptiveAudioState.badge(isEn), color = SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }) {
+                                Text(str.t("כוונן מכשיר", "Tune Device"), color = SpotifyWhite, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    SettingsSectionCard(str.t("אקולייזר 10 ערוצים (מצטרף לפרופיל המכשיר)", "10-Band Equalizer (Layered on Device Profile)")) {
+                        SettingsSwitchRow(str.t("הפעל אקולייזר ידני", "Enable Manual Equalizer"), "", s.eqEnabled) { vm.updateSettings(s.copy(eqEnabled = it)) }
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(presets.indices.toList()) { idx ->
