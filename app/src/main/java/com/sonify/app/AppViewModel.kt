@@ -408,7 +408,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         BrowseCategory("מוזיקה", "Music", "להיטים מובילים", 0xFFE8115B, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("פודקאסטים", "Podcasts", "פודקאסט ישראלי", 0xFF006450, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
         BrowseCategory("אירועים חיים", "Live Events", "live concert performance", 0xFF8D67AB, "תוכן וגילוי", "Content & Discovery"),
-        BrowseCategory("ספרי אודיו", "Audiobooks", "audiobook english", 0xFF1E3264, "תוכן וגילוי", "Content & Discovery", SearchMode.AUDIOBOOKS),
+        BrowseCategory("ספרי אודיו", "Audiobooks", "ספר שמע מלא בעברית", 0xFF1E3264, "תוכן וגילוי", "Content & Discovery", SearchMode.AUDIOBOOKS),
         BrowseCategory("במיוחד בשבילכם", "Made For You", "top personalized hits", 0xFF7B5EA7, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("מה חדש?", "What's New?", "new music friday 2026", 0xFF537A16, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("ריליסים שצפויים בקרוב", "Upcoming Releases", "new music releases 2026", 0xFF1E5E4B, "תוכן וגילוי", "Content & Discovery"),
@@ -1002,6 +1002,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Dedicated Spotify-Style Category Hub Management ----------
     fun openCategoryHub(category: BrowseCategory) {
         val spec = CategoryHubBlueprints.specFor(category)
+        val isSelfManagedHub = spec.layout == CategoryHubLayout.MADE_FOR_YOU ||
+            spec.layout == CategoryHubLayout.PODCASTS_HUB ||
+            spec.layout == CategoryHubLayout.UPCOMING_RELEASES
         val cacheKey = "${category.titleEn}_-1"
         val cached = categoryHubCache[cacheKey]
 
@@ -1017,10 +1020,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     layout = spec.layout,
                     subFilters = spec.subFilters,
                     selectedSubFilterIndex = -1,
-                    isLoading = true
+                    isLoading = !isSelfManagedHub
                 )
             )
         }
+
+        if (isSelfManagedHub) return
 
         if (spec.layout == CategoryHubLayout.LIVE_EVENTS) {
             loadRealLiveEvents(_uiState.value.liveEventsSelectedCity)
@@ -1127,7 +1132,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun computeDaylistMeta(isEn: Boolean, filter: HomeFilter): Pair<String, String> {
-        if (filter == HomeFilter.AUDIOBOOKS) return (if (isEn) "Audiobook Pick of the Hour" else "ספר השמע לשעה זו") to "classic literature full audiobook"
+        if (filter == HomeFilter.AUDIOBOOKS) return (if (isEn) "Audiobook Pick of the Hour" else "ספר האודיו לשעה זו") to (if (isEn) "classic literature full audiobook" else "ספר שמע מלא בעברית")
         if (filter == HomeFilter.PODCASTS) return (if (isEn) "Podcast Episodes For You" else "פרקי פודקאסט נבחרים להיום") to (if (isEn) "top trending podcast episodes" else "פודקאסט ישראלי סיפורים")
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         return when (hour) {
@@ -1168,7 +1173,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val seed3 = tasteSeeds.getOrNull(2)
 
             val (q1, q2, q3, q4, q5) = when (filter) {
-                HomeFilter.AUDIOBOOKS -> Quint("best self help audiobook", "sci fi fantasy audiobook", "history biography audiobook", "mystery thriller audiobook", "philosophy audiobook")
+                HomeFilter.AUDIOBOOKS -> if (isEn) {
+                    Quint("best self help audiobook", "sci fi fantasy audiobook", "history biography audiobook", "mystery thriller audiobook", "philosophy audiobook")
+                } else {
+                    Quint("ספר שמע מלא בעברית התפתחות אישית", "ספר שמע מלא בעברית פנטזיה מדע בדיוני", "ספר שמע מלא בעברית היסטוריה ביוגרפיה", "ספר שמע מלא בעברית מתח סיפורת", "ספר מוקלט מלא בעברית פילוסופיה קלאסיקה")
+                }
                 HomeFilter.PODCASTS -> if (isEn) {
                     Quint("top trending podcast", "science technology podcast", "history stories podcast", "tech business podcast", "comedy talk podcast")
                 } else {
@@ -1243,7 +1252,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             fun enforcePodLang(raw: List<Track>): List<Track> {
                 val base = filterByTaste(raw)
-                if (!isPod || isEn) return base
+                if ((!isPod && !isBook) || isEn) return base
                 val heOnly = base.filter { t -> t.title.any { it in '\u0590'..'\u05FF' } || t.artist.any { it in '\u0590'..'\u05FF' } }
                 return if (heOnly.isNotEmpty()) heOnly else base
             }
