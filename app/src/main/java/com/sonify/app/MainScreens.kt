@@ -99,6 +99,15 @@ private suspend fun fetchLiveYouTubeSuggestions(query: String): List<String> = w
     }.getOrDefault(emptyList())
 }
 
+private data class HomeQuickTileData(
+    val title: String,
+    val artworkUrl: String = "",
+    val playlistObj: Playlist? = null,
+    val progressFraction: Float? = null,
+    val progressLabel: String = "",
+    val onTap: () -> Unit
+)
+
 @Composable
 fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -389,7 +398,7 @@ private fun formatTrackDuration(ms: Long): String {
 }
 
 // =====================================================================
-// 1. INFINITE AI HOME SCREEN (Full Offline Support + Classic/Spotify Covers + Recent Artists)
+// 1. INFINITE AI HOME SCREEN (Recent Playlists with Progress Bar + Community Taste + Recent Artists)
 // =====================================================================
 @Composable
 fun HomeScreen(state: UiState, vm: AppViewModel) {
@@ -489,63 +498,133 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
+        // Top 2-Column Quick Access Grid: Liked Songs + Recently Played Playlists (with Green Progress Bar) + Mixes / Recent Tracks
         item(key = "quick_grid") {
-            val quickCards = buildList<Pair<String, () -> Unit>> {
-                add(str.likedSongs to { vm.openLikedSongsPlaylist() })
-                if (state.offlineTrackIds.isNotEmpty()) {
-                    add(str.offlineDownloads to { vm.openOfflineDownloadsPlaylist() })
-                }
-                if (state.localAudioTracks.isNotEmpty()) {
-                    add(str.t("קבצי המכשיר", "Device Audio") to { vm.openLocalFilesPlaylist() })
-                }
-                state.homeMixPlaylists.take(3).forEach { pl -> add(pl.name to { vm.openPlaylist(pl) }) }
-                if (!state.settings.offlineMode) {
-                    state.recentTracks.take(4).forEach { trk -> add(trk.title to { vm.playTrack(trk, state.recentTracks) }) }
-                }
-            }.take(6)
+            val quickTiles = buildList {
+                val likedRecent = state.recentPlaylists.firstOrNull { it.playlistId == "virtual_liked" }
+                add(
+                    HomeQuickTileData(
+                        title = str.likedSongs,
+                        artworkUrl = state.likedTracks.firstOrNull()?.artworkUrl ?: "",
+                        playlistObj = Playlist("virtual_liked", str.likedSongs, "Sonify", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"),
+                        progressFraction = likedRecent?.takeIf { it.totalTracks > 0 }?.progressFraction,
+                        progressLabel = likedRecent?.takeIf { it.totalTracks > 0 }?.let { "${it.listenedTrackIds.size.coerceAtLeast(1)}/${it.totalTracks}" }.orEmpty(),
+                        onTap = { vm.openLikedSongsPlaylist() }
+                    )
+                )
 
-            val quickArt = buildList<Pair<String, Playlist?>> {
-                add((state.likedTracks.firstOrNull()?.artworkUrl ?: "") to Playlist("virtual_liked", str.likedSongs, "Sonify", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"))
-                if (state.offlineTrackIds.isNotEmpty()) {
-                    add("" to Playlist("virtual_offline", str.offlineDownloads, "Sonify", customCoverBgHex = 0xFF007A5E, aiStyleTag = "OFFLINE"))
+                val addedPlaylistIds = mutableSetOf("virtual_liked")
+                state.recentPlaylists.forEach { entry ->
+                    if (size >= 8) return@forEach
+                    if (entry.playlistId in addedPlaylistIds) return@forEach
+                    addedPlaylistIds.add(entry.playlistId)
+                    val matchedPl = state.playlists.firstOrNull { it.id == entry.playlistId }
+                        ?: state.homeMixPlaylists.firstOrNull { it.id == entry.playlistId }
+                    add(
+                        HomeQuickTileData(
+                            title = entry.name,
+                            artworkUrl = entry.coverUrl,
+                            playlistObj = matchedPl,
+                            progressFraction = if (entry.totalTracks > 0) entry.progressFraction else null,
+                            progressLabel = if (entry.totalTracks > 0) "${entry.listenedTrackIds.size.coerceAtLeast(1)}/${entry.totalTracks}" else "",
+                            onTap = { vm.openRecentPlaylistEntry(entry) }
+                        )
+                    )
                 }
-                if (state.localAudioTracks.isNotEmpty()) {
-                    add((state.localAudioTracks.firstOrNull()?.artworkUrl ?: "") to Playlist("virtual_local", str.t("קבצי המכשיר", "Device Audio"), "Device", customCoverBgHex = 0xFF1E3264, aiStyleTag = "LOCAL"))
+
+                if (size < 8 && state.offlineTrackIds.isNotEmpty() && "virtual_offline" !in addedPlaylistIds) {
+                    addedPlaylistIds.add("virtual_offline")
+                    add(
+                        HomeQuickTileData(
+                            title = str.offlineDownloads,
+                            playlistObj = Playlist("virtual_offline", str.offlineDownloads, "Sonify", customCoverBgHex = 0xFF007A5E, aiStyleTag = "OFFLINE"),
+                            onTap = { vm.openOfflineDownloadsPlaylist() }
+                        )
+                    )
                 }
-                state.homeMixPlaylists.take(3).forEach { pl -> add(pl.coverUrl to pl) }
+                if (size < 8 && state.localAudioTracks.isNotEmpty() && "virtual_local" !in addedPlaylistIds) {
+                    addedPlaylistIds.add("virtual_local")
+                    add(
+                        HomeQuickTileData(
+                            title = str.t("קבצי המכשיר", "Device Audio"),
+                            artworkUrl = state.localAudioTracks.firstOrNull()?.artworkUrl ?: "",
+                            playlistObj = Playlist("virtual_local", str.t("קבצי המכשיר", "Device Audio"), "Device", customCoverBgHex = 0xFF1E3264, aiStyleTag = "LOCAL"),
+                            onTap = { vm.openLocalFilesPlaylist() }
+                        )
+                    )
+                }
+                state.homeMixPlaylists.forEach { pl ->
+                    if (size >= 8) return@forEach
+                    if (pl.id !in addedPlaylistIds) {
+                        addedPlaylistIds.add(pl.id)
+                        add(HomeQuickTileData(title = pl.name, artworkUrl = pl.coverUrl, playlistObj = pl, onTap = { vm.openPlaylist(pl) }))
+                    }
+                }
                 if (!state.settings.offlineMode) {
-                    state.recentTracks.take(4).forEach { trk -> add(trk.artworkUrl to null) }
+                    state.recentTracks.forEach { trk ->
+                        if (size >= 8) return@forEach
+                        add(HomeQuickTileData(title = trk.title, artworkUrl = trk.artworkUrl, onTap = { vm.playTrack(trk, state.recentTracks) }))
+                    }
                 }
-            }.take(6)
+            }.take(8)
 
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                quickCards.chunked(2).forEachIndexed { rowIdx, pair ->
+                quickTiles.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        pair.forEachIndexed { colIdx, (title, onTap) ->
-                            val idx = rowIdx * 2 + colIdx
-                            val (artUrl, plObj) = quickArt.getOrElse(idx) { "" to null }
+                        pair.forEach { tile ->
                             Row(
-                                modifier = Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(6.dp))
-                                    .background(SpotifyCard).spotifyPressClickable(pressedScale = 0.96f, onClick = onTap),
+                                modifier = Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(SpotifyCard).spotifyPressClickable(pressedScale = 0.96f, onClick = tile.onTap),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (plObj != null) {
+                                if (tile.playlistObj != null) {
                                     EnhancedPlaylistCoverArt(
-                                        playlist = plObj,
+                                        playlist = tile.playlistObj,
                                         useAiCovers = state.settings.aiUniqueCovers,
-                                        modifier = Modifier.size(56.dp),
+                                        modifier = Modifier.size(58.dp),
                                         isCompactTile = true,
                                         coverRefreshKey = state.coverRefreshKey,
                                         settings = state.settings
                                     )
                                 } else {
-                                    ArtworkImage(artUrl, title, Modifier.size(56.dp))
+                                    ArtworkImage(tile.artworkUrl, tile.title, Modifier.size(58.dp))
                                 }
-                                Text(
-                                    title, color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                    maxLines = 2, lineHeight = 14.sp, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp).weight(1f)
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalArrangement = if (tile.progressFraction != null) Arrangement.SpaceBetween else Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = tile.title,
+                                        color = SpotifyWhite,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        lineHeight = 14.sp,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    tile.progressFraction?.let { prog ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            LinearProgressIndicator(
+                                                progress = { prog },
+                                                modifier = Modifier.weight(1f).height(3.5.dp).clip(RoundedCornerShape(50)),
+                                                color = SpotifyGreen,
+                                                trackColor = Color.White.copy(alpha = 0.16f)
+                                            )
+                                            if (tile.progressLabel.isNotBlank()) {
+                                                Text(
+                                                    text = tile.progressLabel,
+                                                    color = SpotifySubtle,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -599,6 +678,64 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.height(4.dp))
                             Text("AI DJ", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                             Text(str.t("בחר סגנון וקול", "Pick Style & Voice"), color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Community Taste Engine from YouTube Music ("אנשים בטעם שלך אהבו")
+        if (state.communityTasteTracks.isNotEmpty() && !state.settings.offlineMode && state.homeFilter != HomeFilter.PODCASTS && state.homeFilter != HomeFilter.AUDIOBOOKS) {
+            item(key = "home_community_taste") {
+                Spacer(Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = str.t("אנשים בטעם שלך אהבו", "People With Your Taste Loved"),
+                            color = SpotifyWhite,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = str.t("נשלף מקהילת YouTube Music לפי ההאזנות שלך", "Curated from YouTube Music listeners like you"),
+                            color = SpotifySubtle,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    TextButton(onClick = { vm.playTrack(state.communityTasteTracks.first(), state.communityTasteTracks) }) {
+                        Text(str.t("הפעל הכל", "Play All"), color = SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.communityTasteTracks.take(14), key = { "comm_${it.id}" }) { trk ->
+                        Column(
+                            modifier = Modifier.width(136.dp).spotifyPressClickable {
+                                vm.playTrack(trk, state.communityTasteTracks)
+                            }
+                        ) {
+                            Box(modifier = Modifier.size(136.dp)) {
+                                ArtworkImage(trk.artworkUrl, trk.title, Modifier.fillMaxSize())
+                                if (state.currentTrack?.id == trk.id) {
+                                    Box(
+                                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(28.dp)
+                                            .clip(CircleShape).background(SpotifyGreen),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        SpotifyPlayingBars(isPlaying = state.isPlaying, color = Color.Black, size = 14.dp)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(trk.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(trk.artist, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -825,7 +962,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
 }
 
 // =====================================================================
-// 2. SEARCH SCREEN (Shows Artists + Live Type-Ahead + Offline Search)
+// 2. SEARCH SCREEN (Live Type-Ahead + Dedicated Spotify Category Hubs + #Hashtag Discovery)
 // =====================================================================
 @Composable
 fun SearchScreen(state: UiState, vm: AppViewModel) {
@@ -1192,7 +1329,30 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
-                val grouped = vm.browseCategories.groupBy { it.displayGroup(isEn) }
+                // Top 5 Primary Spotify-Style Category Hubs (Music, Podcasts, Live Events, Audiobooks, Made For You)
+                val topFeatured = vm.browseCategories.take(5)
+                items(topFeatured.chunked(2), key = { pair -> "topcat_${pair.first().titleEn}" }) { rowPair ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rowPair.forEach { cat ->
+                            SpotifyMoodBrowseCard(
+                                category = cat,
+                                isEn = isEn,
+                                onClick = { vm.openCategoryHub(cat) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowPair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+
+                // "רוצים לגלות משהו חדש?" Vertical #Hashtag Samples Shelf
+                item(key = "search_discover_tags") {
+                    DiscoverSomethingNewShelf(state = state, vm = vm)
+                }
+
+                // All Remaining Categories opening Dedicated Category Hub Screens (Comedy, Documentary, Educational, Gaming, Anime, Workout, Genres...)
+                val remaining = vm.browseCategories.drop(5)
+                val grouped = remaining.groupBy { it.displayGroup(isEn) }
                 grouped.forEach { (groupTitle, categories) ->
                     item(key = "grp_$groupTitle") {
                         Text(groupTitle, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
@@ -1203,7 +1363,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                                 SpotifyMoodBrowseCard(
                                     category = cat,
                                     isEn = isEn,
-                                    onClick = { vm.performSearch(cat.query, modeOverride = cat.searchMode) },
+                                    onClick = { vm.openCategoryHub(cat) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -1516,7 +1676,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
 }
 
 // =====================================================================
-// 4. PLAYLIST / LIKED SONGS / ALBUM / LOCAL DETAIL SCREEN (Cover Studio + Drag-Reorder + Offline Filter)
+// 4. PLAYLIST / LIKED SONGS / ALBUM / LOCAL DETAIL SCREEN (Cover Studio + Drag-Reorder + Home Progress Tracking)
 // =====================================================================
 @Composable
 fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
@@ -1797,8 +1957,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconButton(onClick = {
                             val playableList = visibleByOffline.filter { isTrackPlayableNow(it, state) }
-                            if (playableList.isNotEmpty()) vm.playTrack(playableList.random(), playableList.shuffled())
-                            else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.random(), playlist.tracks.shuffled())
+                            if (playableList.isNotEmpty()) vm.playTrack(playableList.random(), playableList.shuffled(), sourcePlaylist = playlist)
+                            else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.random(), playlist.tracks.shuffled(), sourcePlaylist = playlist)
                         }) {
                             Icon(Icons.Rounded.Shuffle, str.shuffle, tint = SpotifySubtle, modifier = Modifier.size(24.dp))
                         }
@@ -1806,8 +1966,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyGreen)
                                 .spotifyPressClickable(pressedScale = 0.90f) {
                                     val playableList = visibleByOffline.filter { isTrackPlayableNow(it, state) }
-                                    if (playableList.isNotEmpty()) vm.playTrack(playableList.first(), playableList)
-                                    else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.first(), playlist.tracks)
+                                    if (playableList.isNotEmpty()) vm.playTrack(playableList.first(), playableList, sourcePlaylist = playlist)
+                                    else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.first(), playlist.tracks, sourcePlaylist = playlist)
                                 },
                             contentAlignment = Alignment.Center
                         ) { Icon(Icons.Rounded.PlayArrow, str.playAll, tint = Color.Black, modifier = Modifier.size(32.dp)) }
@@ -1915,7 +2075,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             isBeingDragged = isBeingDragged,
                             onRemoveFromPlaylist = if (isUserOwned) { { vm.removeTrackFromPlaylist(playlist.id, track.id) } } else null,
                             onKeepSmartClick = if (track.isSmartInjected) { { vm.keepSmartTrackInPlaylist(playlist.id, track) } } else null,
-                            onClick = { if (draggedTrackId == null) vm.playTrack(track, playlist.tracks) },
+                            onClick = { if (draggedTrackId == null) vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist) },
                             onDownloadClick = { vm.downloadOffline(track) },
                             onMoreClick = { vm.openTrackOptions(track) }
                         )
