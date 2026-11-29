@@ -19,6 +19,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.pow
 
 data class LyricsContrastPalette(
@@ -43,7 +44,6 @@ fun computeLyricsContrastPalette(accentColorLong: Long, isPodcast: Boolean = fal
     val hsv = FloatArray(3)
     AndroidColor.colorToHSV(rawArgb, hsv)
 
-    // Shape card surface into a rich, Spotify-style vibrant tone (never pitch black, never blinding white)
     val hue = if (isPodcast && hsv[1] < 0.18f) 6f else hsv[0]
     val sat = if (isPodcast) hsv[1].coerceIn(0.42f, 0.78f) else hsv[1].coerceIn(0.24f, 0.72f)
     val value = if (isPodcast) hsv[2].coerceIn(0.36f, 0.64f) else hsv[2].coerceIn(0.28f, 0.54f)
@@ -55,7 +55,6 @@ fun computeLyricsContrastPalette(accentColorLong: Long, isPodcast: Boolean = fal
     val whiteContrast = contrastRatio(1.0, bgLum)
     val darkContrast = contrastRatio(bgLum, 0.015)
 
-    // Choose high-contrast foreground polarity automatically
     val preferLightText = whiteContrast >= darkContrast || whiteContrast >= 4.2
 
     return if (preferLightText) {
@@ -102,8 +101,8 @@ private fun contrastRatio(l1: Double, l2: Double): Double {
 }
 
 /**
- * Dedicated 8-Source Synced Lyrics + YouTube Music Original-Language Fallback + Hebrew-First Podcast Transcript Engine.
- * Uses HTTP/1.1 + browser-safe headers to avoid mobile carrier / Cloudflare rejections.
+ * Dedicated 8-Source Synced Lyrics + Strictly-Verified YouTube Music Original-Language Fallback
+ * + Hebrew-First Podcast Transcript Engine.
  */
 class LyricsEngine(private val context: Context) {
 
@@ -119,6 +118,7 @@ class LyricsEngine(private val context: Context) {
 
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val androidMusicUa = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip"
+    private val songCacheSuffix = "_v3"
 
     private val lyricsCacheDir: File
         get() = File(context.filesDir, "lyrics_cache").apply { if (!exists()) mkdirs() }
@@ -129,7 +129,7 @@ class LyricsEngine(private val context: Context) {
         return if (v.equals("null", true)) "" else v
     }
 
-    private fun cacheFile(trackId: String, suffix: String = ""): File {
+    private fun cacheFile(trackId: String, suffix: String = songCacheSuffix): File {
         val safe = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         return File(lyricsCacheDir, "$safe$suffix.json")
     }
@@ -138,7 +138,7 @@ class LyricsEngine(private val context: Context) {
         runCatching { lyricsCacheDir.listFiles()?.forEach { it.delete() } }
     }
 
-    fun getCached(trackId: String, suffix: String = ""): List<LyricLine> {
+    fun getCached(trackId: String, suffix: String = songCacheSuffix): List<LyricLine> {
         val f = cacheFile(trackId, suffix)
         if (!f.exists()) return emptyList()
         return runCatching {
@@ -150,7 +150,7 @@ class LyricsEngine(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveCache(trackId: String, lines: List<LyricLine>, suffix: String = "") {
+    private fun saveCache(trackId: String, lines: List<LyricLine>, suffix: String = songCacheSuffix) {
         if (lines.isEmpty()) return
         runCatching {
             val arr = JSONArray()
@@ -186,10 +186,74 @@ class LyricsEngine(private val context: Context) {
 
     private fun containsHebrew(text: String): Boolean = text.any { it in '\u0590'..'\u05FF' }
 
+    private fun normalizeTokens(text: String): List<String> {
+        val stopWords = setOf("the", "a", "an", "of", "official", "video", "audio", "music", "lyrics", "feat", "ft", "topic")
+        return text.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .split(Regex("\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 && it !in stopWords }
+            .distinct()
+    }
+
     /**
-     * Detects the song's original language code from script & title/artist markers so YouTube Music
-     * returns lyrics strictly in the song's original language (never auto-translated).
+     * Strict song identity verification so lyrics from a DIFFERENT song by the same artist
+     * (e.g. "לצאת מדיכאון" instead of "זמר של שיר אחד") are NEVER accepted!
      */
+    private fun isLyricsCandidateMatch(
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationMs: Long,
+        candTitle: String,
+        candArtist: String,
+        candDurationMs: Long = 0L
+    ): Boolean {
+        val expTitleClean = cleanTitle(expectedTitle)
+        val candTitleClean = cleanTitle(candTitle)
+        val expTokens = normalizeTokens(expTitleClean)
+        val candTokens = normalizeTokens(candTitleClean)
+        if (expTokens.isEmpty() || candTokens.isEmpty()) return false
+
+        // Reject drastically different duration when both are known (>45s diff)
+        if (expectedDurationMs > 30_000L && candDurationMs > 30_000L) {
+            val diffSec = abs(expectedDurationMs - candDurationMs) / 1000L
+            if (diffSec > 45L) return false
+        }
+
+        // Exact normalized title check
+        val expJoined = expTokens.joinToString(" ")
+        val candJoined = candTokens.joinToString(" ")
+        val titleMatches = if (expJoined == candJoined) {
+            true
+        } else {
+            val forwardMatches = expTokens.count { t -> candTokens.any { c -> c == t || (t.length >= 4 && c.contains(t)) } }
+            val reverseMatches = candTokens.count { c -> expTokens.any { t -> t == c || (c.length >= 4 && t.contains(c)) } }
+            val forwardRatio = forwardMatches.toFloat() / expTokens.size.toFloat()
+            val reverseRatio = reverseMatches.toFloat() / candTokens.size.toFloat()
+
+            when (expTokens.size) {
+                1 -> forwardMatches == 1 && reverseRatio >= 0.50f
+                2 -> forwardMatches == 2 && reverseRatio >= 0.55f
+                else -> forwardRatio >= 0.72f && reverseRatio >= 0.50f
+            }
+        }
+        if (!titleMatches) return false
+
+        // Artist verification (if expected artist is known)
+        val expArtistTokens = normalizeTokens(cleanArtist(expectedArtist))
+        val candArtistTokens = normalizeTokens(cleanArtist(candArtist))
+        if (expArtistTokens.isNotEmpty() && candArtistTokens.isNotEmpty()) {
+            val artistOverlap = expArtistTokens.any { ea ->
+                candArtistTokens.any { ca -> ca == ea || (ea.length >= 3 && (ca.contains(ea) || ea.contains(ca))) }
+            }
+            if (!artistOverlap) {
+                // Allow only if title is very specific (3+ words and exact match)
+                if (!(expTokens.size >= 3 && expJoined == candJoined)) return false
+            }
+        }
+        return true
+    }
+
     private fun detectSongLanguageCode(title: String, artist: String): String {
         val sample = "$title $artist"
         return when {
@@ -205,10 +269,6 @@ class LyricsEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Dedicated timestamped transcript fetcher for Podcasts.
-     * Detects Hebrew podcasts and strictly prioritizes Hebrew (manual or ASR) captions over English!
-     */
     suspend fun fetchPodcastTranscript(track: Track, offlineOnly: Boolean = false): List<LyricLine> = withContext(Dispatchers.IO) {
         val preferHebrew = containsHebrew(track.title) || containsHebrew(track.artist)
         val cacheSuffix = "_pod_v2"
@@ -235,27 +295,27 @@ class LyricsEngine(private val context: Context) {
     }
 
     /**
-     * 8-Source Parallel Synced Lyrics Engine + Wave 3 YouTube Music Original-Language Song Fallback.
+     * 8-Source Strictly-Verified Synced Lyrics Engine + Wave 3 YouTube Music Original-Language Fallback.
      */
     suspend fun fetchSongLyrics(
         track: Track,
         manualOverrideQuery: String? = null,
         offlineOnly: Boolean = false
     ): List<LyricLine> = withContext(Dispatchers.IO) {
-        if (manualOverrideQuery.isNullOrBlank()) {
-            val cached = getCached(track.id)
+        val isManual = !manualOverrideQuery.isNullOrBlank()
+        if (!isManual) {
+            val cached = getCached(track.id, songCacheSuffix)
             if (cached.isNotEmpty()) return@withContext cached
         }
         if (offlineOnly) return@withContext emptyList()
 
-        // If it's a podcast, route to dedicated transcript engine
-        if (track.isPodcastOrAudiobook && manualOverrideQuery.isNullOrBlank()) {
+        if (track.isPodcastOrAudiobook && !isManual) {
             return@withContext fetchPodcastTranscript(track, offlineOnly = false)
         }
 
-        val rawCleanTitle = if (!manualOverrideQuery.isNullOrBlank()) manualOverrideQuery.trim() else cleanTitle(track.title)
+        val rawCleanTitle = if (isManual) manualOverrideQuery!!.trim() else cleanTitle(track.title)
         val titleNoParens = rawCleanTitle.replace(Regex("\\([^)]*\\)"), "").replace(Regex("\\s+"), " ").trim()
-        val rawCleanArtist = if (!manualOverrideQuery.isNullOrBlank()) "" else cleanArtist(track.artist)
+        val rawCleanArtist = if (isManual) "" else cleanArtist(track.artist)
         val originalLang = detectSongLanguageCode(rawCleanTitle, rawCleanArtist)
         val preferHebrew = originalLang == "he"
 
@@ -277,35 +337,41 @@ class LyricsEngine(private val context: Context) {
                 else fetchLrclibExact(encArtist, listOf(encTitle, encTitleNoP).distinct())
             }
             val j2 = async {
-                fetchLrclibSearch(rawCleanArtist, rawCleanTitle, titleNoParens, searchQueries)
+                fetchLrclibSearch(
+                    artist = rawCleanArtist,
+                    title = rawCleanTitle,
+                    titleNoP = titleNoParens,
+                    expectedDurationMs = if (isManual) 0L else track.durationMs,
+                    queries = searchQueries,
+                    strictVerify = !isManual
+                )
             }
             val j3 = async {
-                if (track.source == StreamSource.YOUTUBE && manualOverrideQuery.isNullOrBlank()) {
+                if (track.source == StreamSource.YOUTUBE && !isManual) {
                     runCatching { fetchSimpMusicLyrics(track.id) }.getOrDefault(emptyList())
                 } else emptyList()
             }
             val j4 = async {
-                if (track.source == StreamSource.YOUTUBE && manualOverrideQuery.isNullOrBlank()) {
+                if (track.source == StreamSource.YOUTUBE && !isManual) {
                     runCatching { fetchYouTubeMusicNativeLyrics(track.id, originalLang) }.getOrDefault(emptyList())
                 } else emptyList()
             }
             Quad(j1.await(), j2.await(), j3.await(), j4.await())
         }
 
-        // Prefer true synced results over plain text
         val wave1Synced = listOf(lrcExact, lrcStructured, simpRes, ytmNative)
             .firstOrNull { it.size >= 3 && hasRealTimestamps(it) }
         if (wave1Synced != null) {
-            saveCache(track.id, wave1Synced)
+            saveCache(track.id, wave1Synced, songCacheSuffix)
             return@withContext wave1Synced
         }
         val wave1Plain = listOf(ytmNative, lrcExact, lrcStructured, simpRes).firstOrNull { it.isNotEmpty() }
         if (wave1Plain != null) {
-            saveCache(track.id, wave1Plain)
+            saveCache(track.id, wave1Plain, songCacheSuffix)
             return@withContext wave1Plain
         }
 
-        // WAVE 2: Lyrist + NetEase Synced LRC + YouTube Captions (Original Language) + Lyrics.ovh in parallel!
+        // WAVE 2: Lyrist + Verified NetEase + YouTube Manual Captions (Original Language) + Lyrics.ovh
         val (lyristRes, netEaseRes, ytCapRes, ovhRes) = coroutineScope {
             val j1 = async {
                 if (rawCleanArtist.isNotBlank() && titleNoParens.isNotBlank()) {
@@ -314,14 +380,24 @@ class LyricsEngine(private val context: Context) {
             }
             val j2 = async {
                 val q = searchQueries.firstOrNull().orEmpty()
-                if (q.isNotBlank()) runCatching { fetchNetEaseSyncedLyrics(q) }.getOrDefault(emptyList()) else emptyList()
+                if (q.isNotBlank()) {
+                    runCatching {
+                        fetchNetEaseSyncedLyrics(
+                            query = q,
+                            expectedTitle = titleNoParens.ifBlank { rawCleanTitle },
+                            expectedArtist = rawCleanArtist,
+                            expectedDurationMs = if (isManual) 0L else track.durationMs,
+                            strictVerify = !isManual
+                        )
+                    }.getOrDefault(emptyList())
+                } else emptyList()
             }
             val j3 = async {
-                if (track.source == StreamSource.YOUTUBE && manualOverrideQuery.isNullOrBlank()) {
+                if (track.source == StreamSource.YOUTUBE && !isManual) {
                     runCatching {
                         fetchYouTubeCaptionsMultiClient(
                             videoId = track.id,
-                            allowAutoGenerated = true,
+                            allowAutoGenerated = false, // Manual lyrics captions only in Wave 2
                             preferHebrew = preferHebrew,
                             mergeShortCues = false,
                             targetLangCode = originalLang,
@@ -340,13 +416,11 @@ class LyricsEngine(private val context: Context) {
 
         val wave2Winner = listOf(netEaseRes, ytCapRes, lyristRes, ovhRes).firstOrNull { it.isNotEmpty() }
         if (wave2Winner != null) {
-            saveCache(track.id, wave2Winner)
+            saveCache(track.id, wave2Winner, songCacheSuffix)
             return@withContext wave2Winner
         }
 
-        // WAVE 3: Dedicated YouTube Music Original-Language Song Counterpart Fallback
-        // Finds the official YouTube Music Song ATV counterpart and extracts lyrics directly from YouTube Music
-        // via WEB_REMIX + ANDROID_MUSIC in the track's original language (strictly without auto-translation).
+        // WAVE 3: Strictly-Verified YouTube Music Original-Language Counterpart Fallback
         val wave3Ytm = runCatching {
             fetchYouTubeMusicOriginalLanguageFallback(
                 track = track,
@@ -357,7 +431,7 @@ class LyricsEngine(private val context: Context) {
         }.getOrDefault(emptyList())
 
         if (wave3Ytm.isNotEmpty()) {
-            saveCache(track.id, wave3Ytm)
+            saveCache(track.id, wave3Ytm, songCacheSuffix)
             return@withContext wave3Ytm
         }
 
@@ -365,8 +439,10 @@ class LyricsEngine(private val context: Context) {
     }
 
     /**
-     * Wave 3 fallback: resolves the official YouTube Music Song ID (ATV) matching the track
-     * and pulls native lyrics directly from YouTube Music in the song's original language.
+     * Wave 3 fallback:
+     * 1. Tries ANDROID_MUSIC directly on the exact current videoId.
+     * 2. Searches YouTube Music Songs tab and STRICTLY verifies title + artist match before pulling MPLYt lyrics!
+     * 3. Never grabs unrelated songs by the same artist.
      */
     private fun fetchYouTubeMusicOriginalLanguageFallback(
         track: Track,
@@ -376,22 +452,25 @@ class LyricsEngine(private val context: Context) {
     ): List<LyricLine> {
         val hlCode = if (originalLang == "he") "iw" else originalLang
 
-        // 1. Try ANDROID_MUSIC client directly on current videoId (sometimes exposes MPLYt where WEB_REMIX hides it)
+        // 1. Try ANDROID_MUSIC client directly on current videoId
         if (track.source == StreamSource.YOUTUBE && track.id.length == 11) {
             val fromAndroidMusic = runCatching { fetchYouTubeMusicAndroidClientLyrics(track.id, hlCode) }.getOrDefault(emptyList())
             if (fromAndroidMusic.isNotEmpty()) return fromAndroidMusic
         }
 
-        // 2. Search YouTube Music specifically in the Songs tab to locate official ATV song IDs
+        // 2. Search YouTube Music Songs tab and STRICTLY verify song title & artist match!
         val searchQuery = listOf(cleanArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
         if (searchQuery.length < 2) return emptyList()
 
-        val candidateIds = findYouTubeMusicSongIds(searchQuery, hlCode)
-            .filter { it != track.id }
-            .take(3)
+        val verifiedSongIds = findVerifiedYouTubeMusicSongIds(
+            query = searchQuery,
+            expectedTitle = cleanTitle,
+            expectedArtist = cleanArtist,
+            expectedDurationMs = track.durationMs,
+            hlCode = hlCode
+        ).filter { it != track.id }.take(2)
 
-        // 3. Try native YouTube Music lyrics (WEB_REMIX + ANDROID_MUSIC) on each official song counterpart
-        for (candId in candidateIds) {
+        for (candId in verifiedSongIds) {
             val fromWebRemix = runCatching { fetchYouTubeMusicNativeLyrics(candId, originalLang) }.getOrDefault(emptyList())
             if (fromWebRemix.isNotEmpty()) return fromWebRemix
 
@@ -399,12 +478,13 @@ class LyricsEngine(private val context: Context) {
             if (fromAndroid.isNotEmpty()) return fromAndroid
         }
 
-        // 4. Last resort: original-language captions on the matched YouTube Music song counterpart (never translated)
-        for (candId in candidateIds.take(2)) {
+        // 3. Last resort: manual captions on the verified counterpart or original video (never auto-translated)
+        val captionIds = (listOf(track.id).filter { it.length == 11 } + verifiedSongIds).distinct()
+        for (cid in captionIds.take(2)) {
             val cap = runCatching {
                 fetchYouTubeCaptionsMultiClient(
-                    videoId = candId,
-                    allowAutoGenerated = true,
+                    videoId = cid,
+                    allowAutoGenerated = false,
                     preferHebrew = originalLang == "he",
                     mergeShortCues = false,
                     targetLangCode = originalLang,
@@ -417,7 +497,15 @@ class LyricsEngine(private val context: Context) {
         return emptyList()
     }
 
-    private fun findYouTubeMusicSongIds(query: String, hlCode: String): List<String> {
+    private data class YtmSongCandidate(val videoId: String, val title: String, val artist: String)
+
+    private fun findVerifiedYouTubeMusicSongIds(
+        query: String,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationMs: Long,
+        hlCode: String
+    ): List<String> {
         val bodyJson = JSONObject().apply {
             put("query", query)
             put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
@@ -441,15 +529,68 @@ class LyricsEngine(private val context: Context) {
         return runCatching {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
-                val text = resp.body?.string().orEmpty()
-                Regex("\"videoId\"\\s*:\\s*\"([a-zA-Z0-9_-]{11})\"")
-                    .findAll(text)
-                    .map { it.groupValues[1] }
+                val root = JSONObject(resp.body?.string() ?: return@use emptyList())
+                val parsed = mutableListOf<YtmSongCandidate>()
+                extractYtmSongCandidates(root, parsed)
+                parsed
+                    .filter { cand ->
+                        isLyricsCandidateMatch(
+                            expectedTitle = expectedTitle,
+                            expectedArtist = expectedArtist,
+                            expectedDurationMs = expectedDurationMs,
+                            candTitle = cand.title,
+                            candArtist = cand.artist
+                        )
+                    }
+                    .map { it.videoId }
                     .distinct()
-                    .take(5)
-                    .toList()
+                    .take(3)
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun extractYtmSongCandidates(node: Any?, out: MutableList<YtmSongCandidate>) {
+        if (out.size >= 12 || node == null) return
+        when (node) {
+            is JSONObject -> {
+                if (node.has("musicResponsiveListItemRenderer")) {
+                    val item = node.optJSONObject("musicResponsiveListItemRenderer") ?: return
+                    val vid = item.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+                        .ifBlank {
+                            item.optJSONObject("overlay")
+                                ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                                ?.optJSONObject("content")
+                                ?.optJSONObject("musicPlayButtonRenderer")
+                                ?.optJSONObject("playNavigationEndpoint")
+                                ?.optJSONObject("watchEndpoint")
+                                ?.optString("videoId").orEmpty()
+                        }
+                    if (vid.length == 11) {
+                        val cols = item.optJSONArray("flexColumns")
+                        val title = extractRuns(cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text"))
+                        val metaRuns = cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.optJSONArray("runs")
+                        val artist = buildString {
+                            if (metaRuns != null) {
+                                for (i in 0 until metaRuns.length()) {
+                                    val t = metaRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                                    if (t.isNotBlank() && t != "•" && t != "·" && t != "שיר" && !t.equals("Song", true) && !t.equals("Video", true)) {
+                                        append(t)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        if (title.isNotBlank()) out.add(YtmSongCandidate(vid, title, artist))
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) extractYtmSongCandidates(node.opt(keys.next()), out)
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) extractYtmSongCandidates(node.opt(i), out)
+            }
+        }
     }
 
     private fun fetchYouTubeMusicAndroidClientLyrics(videoId: String, hlCode: String): List<LyricLine> {
@@ -536,7 +677,14 @@ class LyricsEngine(private val context: Context) {
         return emptyList()
     }
 
-    private fun fetchLrclibSearch(artist: String, title: String, titleNoP: String, queries: List<String>): List<LyricLine> {
+    private fun fetchLrclibSearch(
+        artist: String,
+        title: String,
+        titleNoP: String,
+        expectedDurationMs: Long,
+        queries: List<String>,
+        strictVerify: Boolean
+    ): List<LyricLine> {
         val urls = buildList {
             if (artist.isNotBlank() && titleNoP.isNotBlank()) {
                 val eA = URLEncoder.encode(artist, "UTF-8")
@@ -548,21 +696,36 @@ class LyricsEngine(private val context: Context) {
             }
         }.distinct()
 
+        val expectedTitle = titleNoP.ifBlank { title }
+
         for (url in urls) {
             val found = runCatching {
                 val req = Request.Builder().url(url).header("User-Agent", browserUa).header("Accept", "application/json").build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use emptyList()
                     val arr = JSONArray(resp.body?.string() ?: return@use emptyList())
-                    for (i in 0 until arr.length().coerceAtMost(10)) {
-                        val obj = arr.optJSONObject(i) ?: continue
+                    val matchingObjs = buildList {
+                        for (i in 0 until arr.length().coerceAtMost(12)) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            if (strictVerify) {
+                                val cTitle = obj.safeStr("trackName").ifBlank { obj.safeStr("name") }
+                                val cArtist = obj.safeStr("artistName")
+                                val cDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
+                                if (!isLyricsCandidateMatch(expectedTitle, artist, expectedDurationMs, cTitle, cArtist, cDurMs)) {
+                                    continue
+                                }
+                            }
+                            add(obj)
+                        }
+                    }
+                    for (obj in matchingObjs) {
                         if (obj.safeStr("syncedLyrics").isNotBlank()) {
                             val parsed = parseLrclibObject(obj)
                             if (parsed.isNotEmpty()) return@use parsed
                         }
                     }
-                    for (i in 0 until arr.length().coerceAtMost(10)) {
-                        val parsed = parseLrclibObject(arr.optJSONObject(i) ?: continue)
+                    for (obj in matchingObjs) {
+                        val parsed = parseLrclibObject(obj)
                         if (parsed.isNotEmpty()) return@use parsed
                     }
                     emptyList()
@@ -731,20 +894,36 @@ class LyricsEngine(private val context: Context) {
         }
     }
 
-    private fun fetchNetEaseSyncedLyrics(query: String): List<LyricLine> {
+    private fun fetchNetEaseSyncedLyrics(
+        query: String,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationMs: Long,
+        strictVerify: Boolean
+    ): List<LyricLine> {
         val encQ = URLEncoder.encode(query, "UTF-8")
         val sReq = Request.Builder()
-            .url("https://music.163.com/api/search/get/web?s=$encQ&type=1&limit=4")
+            .url("https://music.163.com/api/search/get/web?s=$encQ&type=1&limit=5")
             .header("User-Agent", browserUa)
             .header("Referer", "https://music.163.com/")
             .build()
         val songId = http.newCall(sReq).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
-            JSONObject(resp.body?.string() ?: return emptyList())
+            val songs = JSONObject(resp.body?.string() ?: return emptyList())
                 .optJSONObject("result")
-                ?.optJSONArray("songs")
-                ?.optJSONObject(0)
-                ?.optLong("id", 0L) ?: 0L
+                ?.optJSONArray("songs") ?: return emptyList()
+            var matchedId = 0L
+            for (i in 0 until songs.length()) {
+                val sObj = songs.optJSONObject(i) ?: continue
+                val cTitle = sObj.safeStr("name")
+                val cArtist = sObj.optJSONArray("artists")?.optJSONObject(0)?.safeStr("name").orEmpty()
+                val cDurMs = sObj.optLong("duration", 0L)
+                if (!strictVerify || isLyricsCandidateMatch(expectedTitle, expectedArtist, expectedDurationMs, cTitle, cArtist, cDurMs)) {
+                    matchedId = sObj.optLong("id", 0L)
+                    if (matchedId > 0L) break
+                }
+            }
+            matchedId
         }
         if (songId <= 0L) return emptyList()
 
@@ -765,11 +944,6 @@ class LyricsEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Language-aware YouTube Captions fetcher:
-     * - For podcasts (`allowServerTranslation = true`): prioritizes Hebrew manual -> Hebrew ASR -> Hebrew translation.
-     * - For songs (`allowServerTranslation = false`): strictly matches the song's original language (manual -> ASR -> any original).
-     */
     private fun fetchYouTubeCaptionsMultiClient(
         videoId: String,
         allowAutoGenerated: Boolean,
@@ -852,11 +1026,7 @@ class LyricsEngine(private val context: Context) {
                     }
 
                     if (!allowServerTranslation) {
-                        // Song original-language strict priority (never auto-translates into a foreign language)
-                        targetManual
-                            ?: (if (allowAutoGenerated) targetAuto else null)
-                            ?: anyManual
-                            ?: (if (allowAutoGenerated) anyAuto else null)
+                        targetManual ?: (if (allowAutoGenerated) targetAuto else null)
                     } else if (preferHebrew) {
                         val hebrewTranslated = translatableToHe?.let { u ->
                             val sep = if (u.contains("?")) "&" else "?"
@@ -879,7 +1049,6 @@ class LyricsEngine(private val context: Context) {
         }
         val baseCap = captionUrl ?: return emptyList()
 
-        // Try clean JSON3 caption format first (most reliable for both songs and podcasts)
         val json3Url = if (baseCap.contains("fmt=")) baseCap.replace(Regex("fmt=[^&]+"), "fmt=json3") else "$baseCap&fmt=json3"
         val fromJson3 = runCatching {
             http.newCall(Request.Builder().url(json3Url).header("User-Agent", browserUa).build()).execute().use { r ->
@@ -910,7 +1079,6 @@ class LyricsEngine(private val context: Context) {
             return if (mergeShortCues) mergeShortTranscriptLines(sorted) else sorted
         }
 
-        // Fallback: XML srv1 format
         val xmlUrl = if (baseCap.contains("fmt=")) baseCap else "$baseCap&fmt=srv1"
         val xml = http.newCall(Request.Builder().url(xmlUrl).header("User-Agent", browserUa).build()).execute().use { r ->
             if (!r.isSuccessful) return emptyList()
@@ -930,10 +1098,6 @@ class LyricsEngine(private val context: Context) {
         return if (mergeShortCues) mergeShortTranscriptLines(parsedXml) else parsedXml
     }
 
-    /**
-     * Merges choppy 1-2 word YouTube ASR fragments into smooth, readable podcast transcript sentences
-     * while preserving exact start timestamps for tapping & auto-scrolling.
-     */
     private fun mergeShortTranscriptLines(raw: List<LyricLine>): List<LyricLine> {
         if (raw.size <= 2) return raw
         val merged = mutableListOf<LyricLine>()
