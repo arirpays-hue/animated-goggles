@@ -123,6 +123,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
             state.showDjStudioSheet ||
             state.showNowPlaying ||
             state.showSettings ||
+            state.openedLiveEvent != null ||
             state.openedArtist != null ||
             state.openedPlaylist != null ||
             state.openedCategoryHub != null ||
@@ -137,6 +138,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                 if (state.settingsSection != SettingsSection.ROOT) vm.setSettingsSection(SettingsSection.ROOT)
                 else vm.setShowSettings(false)
             }
+            state.openedLiveEvent != null -> vm.closeLiveEventDetail()
             state.openedArtist != null -> vm.closeArtistPage()
             state.openedPlaylist != null -> vm.openPlaylist(null)
             state.openedCategoryHub != null -> vm.closeCategoryHub()
@@ -168,6 +170,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
 
                 when {
                     state.showSettings -> SettingsScreen(state, vm)
+                    state.openedLiveEvent != null -> LiveEventDetailScreen(state.openedLiveEvent, state, vm)
                     state.openedArtist != null -> ArtistPageScreen(state.openedArtist, state, vm)
                     state.openedPlaylist != null -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
                     state.openedCategoryHub != null -> CategoryHubScreen(state.openedCategoryHub, state, vm)
@@ -283,7 +286,10 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
 @Composable
 private fun SpotifyBottomNavBar(state: UiState, vm: AppViewModel) {
     val str = state.strings
-    val isTopLevel = state.openedPlaylist == null && state.openedArtist == null && state.openedCategoryHub == null
+    val isTopLevel = state.openedPlaylist == null &&
+        state.openedArtist == null &&
+        state.openedCategoryHub == null &&
+        state.openedLiveEvent == null
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
