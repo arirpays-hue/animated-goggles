@@ -211,7 +211,8 @@ class StreamRepository(private val context: Context) {
 
         val isHebrewUi = settings.language == AppLanguage.HEBREW
         val cleanQuery = when {
-            audiobooksOnly && !query.contains("audiobook", true) && !query.contains("ספר שמע") -> "$query full audiobook"
+            audiobooksOnly && isHebrewUi && !query.contains("ספר שמע") && !query.contains("ספר מוקלט") -> "$query ספר שמע בעברית"
+            audiobooksOnly && !isHebrewUi && !query.contains("audiobook", true) && !query.contains("ספר שמע") -> "$query full audiobook"
             podcastsOnly && isHebrewUi && !query.contains("פודקאסט") -> "$query פודקאסט בעברית"
             podcastsOnly && !isHebrewUi && !query.contains("podcast", true) && !query.contains("פודקאסט") -> "$query podcast"
             else -> query
@@ -223,8 +224,8 @@ class StreamRepository(private val context: Context) {
             StreamSource.LOCAL -> searchLocalAudio(cleanQuery)
         }
 
-        // Strict Hebrew filter for Podcasts when UI is in Hebrew (prevents English podcasts from leaking in)
-        val langFiltered = if (podcastsOnly && isHebrewUi && settings.streamSource == StreamSource.YOUTUBE) {
+        // Strict Hebrew filter for both Podcasts and Audiobooks when UI is in Hebrew
+        val langFiltered = if ((podcastsOnly || audiobooksOnly) && isHebrewUi && settings.streamSource == StreamSource.YOUTUBE) {
             val hebrewOnly = rawList.filter { hasHebrewChars(it.title) || hasHebrewChars(it.artist) }
             if (hebrewOnly.isNotEmpty()) hebrewOnly else rawList
         } else {
@@ -364,9 +365,11 @@ class StreamRepository(private val context: Context) {
         val isBook = category.searchMode == SearchMode.AUDIOBOOKS || spec.shelves.any { it.audiobooksOnly }
 
         val activeShelvesSpec = if (chosenSub != null) {
-            val subQuery = if (isPod && !isEn && !chosenSub.query.contains("פודקאסט")) {
-                "${chosenSub.labelHe} פודקאסט ישראלי"
-            } else chosenSub.query
+            val subQuery = when {
+                isPod && !isEn && !chosenSub.query.contains("פודקאסט") -> "${chosenSub.labelHe} פודקאסט ישראלי"
+                isBook && !isEn && !chosenSub.query.contains("ספר שמע") && !chosenSub.query.contains("ספר מוקלט") -> "${chosenSub.labelHe} ספר שמע בעברית"
+                else -> chosenSub.query
+            }
             listOf(
                 CategoryShelfSpec(
                     titleHe = chosenSub.labelHe,
@@ -396,13 +399,15 @@ class StreamRepository(private val context: Context) {
         coroutineScope {
             val shelfJobs = activeShelvesSpec.mapIndexed { idx, sSpec ->
                 async {
-                    val effectiveQuery = if (sSpec.podcastsOnly && !isEn && !sSpec.query.contains("פודקאסט")) {
-                        "${sSpec.titleHe} פודקאסט ישראלי"
-                    } else sSpec.query
+                    val effectiveQuery = when {
+                        sSpec.podcastsOnly && !isEn && !sSpec.query.contains("פודקאסט") -> "${sSpec.titleHe} פודקאסט ישראלי"
+                        sSpec.audiobooksOnly && !isEn && !sSpec.query.contains("ספר שמע") && !sSpec.query.contains("ספר מוקלט") -> "${sSpec.titleHe} ספר שמע בעברית"
+                        else -> sSpec.query
+                    }
 
                     if (sSpec.playlistsMode) {
                         val rawPls = runCatching { searchPlaylists(effectiveQuery).take(14) }.getOrDefault(emptyList())
-                        val pls = if (sSpec.podcastsOnly && !isEn) {
+                        val pls = if ((sSpec.podcastsOnly || sSpec.audiobooksOnly) && !isEn) {
                             rawPls.filter { hasHebrewChars(it.title) || hasHebrewChars(it.subtitle) }
                         } else rawPls
 
@@ -1386,7 +1391,6 @@ class StreamRepository(private val context: Context) {
         val ytmCounterpart = runCatching { fetchYtMusicOmvCounterpartId(track.id) }.getOrNull()
         if (!ytmCounterpart.isNullOrBlank()) {
             if (ytmCounterpart == track.id) return@withContext ytmCounterpart
-            // Quick metadata sanity check on OMV counterpart so mismatched YTM links are blocked
             val meta = runCatching { fetchTrackMetadataById(ytmCounterpart) }.getOrNull()
             if (meta != null && isStrictVideoCandidateMatch(track, meta, titleTokens, artistTokens)) {
                 return@withContext ytmCounterpart
@@ -2848,10 +2852,10 @@ class StreamRepository(private val context: Context) {
 
         if (homeFilter == HomeFilter.AUDIOBOOKS) {
             val bookThemes = listOf(
-                Triple(if (isEn) "More Audiobooks" else "עוד ספרי שמע", "Sonify", listOf(
-                    Triple(if (isEn) "Habits & Growth" else "הרגלים והצלחה", "atomic habits productivity audiobook", "BOOK"),
-                    Triple(if (isEn) "Classic Novels" else "רומנים קלאסיים", "classic novel full audiobook", "BOOK"),
-                    Triple(if (isEn) "Sci-Fi Worlds" else "מדע בדיוני", "sci fi space full audiobook", "BOOK")
+                Triple(if (isEn) "More Audiobooks" else "עוד ספרי אודיו בעברית", "Sonify", listOf(
+                    Triple(if (isEn) "Habits & Growth" else "התפתחות אישית", if (isEn) "atomic habits productivity audiobook" else "ספר שמע מלא בעברית התפתחות אישית", "BOOK"),
+                    Triple(if (isEn) "Classic Novels" else "רומנים וסיפורת", if (isEn) "classic novel full audiobook" else "ספר מוקלט מלא בעברית סיפורת רומן", "BOOK"),
+                    Triple(if (isEn) "Sci-Fi Worlds" else "מדע בדיוני ופנטזיה", if (isEn) "sci fi space full audiobook" else "ספר שמע בעברית פנטזיה מדע בדיוני", "BOOK")
                 ))
             )
             return bookThemes[pageIndex % bookThemes.size]
