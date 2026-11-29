@@ -39,8 +39,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -59,64 +58,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
-import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
-
-/**
- * Real-time 16-bit PCM AudioProcessor implementing Mono downmix & Left/Right stereo balance
- * without restarting playback.
- */
-class MonoBalanceAudioProcessor : BaseAudioProcessor() {
-
-    @Volatile var monoEnabled: Boolean = false
-    @Volatile var balance: Float = 0f
-
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount != 2) {
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        return inputAudioFormat
-    }
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        val remaining = inputBuffer.remaining()
-        if (remaining <= 0) return
-
-        val mono = monoEnabled
-        val bal = balance.coerceIn(-1f, 1f)
-        val out = replaceOutputBuffer(remaining)
-
-        if (!mono && abs(bal) < 0.02f) {
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
-
-        val leftGain = if (bal > 0f) (1f - bal) else 1f
-        val rightGain = if (bal < 0f) (1f + bal) else 1f
-
-        while (inputBuffer.remaining() >= 4) {
-            var l = inputBuffer.short.toInt()
-            var r = inputBuffer.short.toInt()
-            if (mono) {
-                val mid = (l + r) / 2
-                l = mid
-                r = mid
-            }
-            val outL = (l * leftGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            val outR = (r * rightGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            out.putShort(outL)
-            out.putShort(outR)
-        }
-        while (inputBuffer.hasRemaining()) {
-            out.put(inputBuffer.get())
-        }
-        out.flip()
-    }
-}
 
 /**
  * Background-resilient WebView that prevents Android / Xiaomi HyperOS from suspending
@@ -133,7 +78,7 @@ class BackgroundAudioWebView(context: Context) : WebView(context) {
         }
     }
 
-            override fun onVisibilityChanged(changedView: View, visibility: Int) {
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
         if (keepAudioAliveInBackground && visibility != View.VISIBLE) {
             super.onVisibilityChanged(changedView, View.VISIBLE)
         } else {
@@ -141,7 +86,7 @@ class BackgroundAudioWebView(context: Context) : WebView(context) {
         }
     }
 }
-        
+
 class WebYouTubeEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val capturedMap = ConcurrentHashMap<String, MutableList<CapturedMediaStream>>()
@@ -162,6 +107,7 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var currentPosMs: Long = 0L
     @Volatile private var currentDurMs: Long = 0L
     @Volatile private var isPlayingNow: Boolean = false
+    @Volatile private var userWantsPlayFlag: Boolean = false
     @Volatile private var isBufferingNow: Boolean = false
     @Volatile private var currentRate: Float = 1.0f
     @Volatile private var currentVolume: Float = 1.0f
@@ -169,11 +115,15 @@ class WebYouTubeEngine(private val context: Context) {
     @Volatile private var iframePlayerReady: Boolean = false
     @Volatile private var usingMobileFallback: Boolean = false
     @Volatile private var mobileStartSec: Double = 0.0
+    @Volatile private var latestWebEqGainsCsv: String = "0,0,0,0,0,0,0,0,0,0"
+    @Volatile private var latestWebBassDb: Double = 0.0
+    @Volatile private var latestWebClarityDb: Double = 0.0
 
     @Volatile private var pendingSeekMs: Long = -1L
     @Volatile private var seekLockUntilMs: Long = 0L
 
     var onStateChanged: ((posMs: Long, durMs: Long, playing: Boolean, buffering: Boolean) -> Unit)? = null
+    var onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null
     var onEnded: (() -> Unit)? = null
 
     fun isActive(): Boolean = activeMode
@@ -198,6 +148,8 @@ class WebYouTubeEngine(private val context: Context) {
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
+                useWideViewPort = true
+                loadWithOverviewMode = true
                 userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             }
             addJavascriptInterface(JsBridge(), "SonifyBridge")
@@ -230,10 +182,19 @@ class WebYouTubeEngine(private val context: Context) {
                     return super.shouldInterceptRequest(view, request)
                 }
 
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    if (usingMobileFallback || url.orEmpty().contains("m.youtube.com")) {
+                        injectMobileCleanChromeCss()
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (usingMobileFallback || url.orEmpty().contains("m.youtube.com")) {
+                        injectMobileCleanChromeCss()
                         injectMobileVideoBridgeJs()
+                        pushWebDspToJs()
                     } else {
                         injectPlayerControllerJs()
                     }
@@ -244,17 +205,69 @@ class WebYouTubeEngine(private val context: Context) {
         return wv
     }
 
+    /**
+     * Re-parents WebView safely across screens (e.g. NowPlaying <-> Equalizer/Settings)
+     * without letting Chromium's detach lifecycle pause active music playback.
+     */
     fun attachTo(container: FrameLayout) {
         mainHandler.post {
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
-            wv.onResume()
-            wv.resumeTimers()
-            if (wv.parent === container) return@post
+            if (wv.parent === container) {
+                wv.onResume()
+                wv.resumeTimers()
+                return@post
+            }
+            val shouldKeepPlaying = activeMode && (isPlayingNow || userWantsPlayFlag)
             (wv.parent as? ViewGroup)?.removeView(wv)
             container.removeAllViews()
             container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            wv.onResume()
+            wv.resumeTimers()
+            if (shouldKeepPlaying) {
+                val resumeJs = "window.userWantsPlay=true;window.bgProtectUntil=Date.now()+4000;" +
+                    "if(typeof sonifyPlay==='function'){sonifyPlay();}" +
+                    "else if(ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}"
+                evalJs(resumeJs)
+                mainHandler.postDelayed({
+                    if (activeMode && userWantsPlayFlag) evalJs(resumeJs)
+                }, 140L)
+                mainHandler.postDelayed({
+                    if (activeMode && userWantsPlayFlag) evalJs(resumeJs)
+                }, 380L)
+            }
         }
+    }
+
+    fun updateWebDsp(settings: AppSettings, detected: DetectedAudioOutputType) {
+        val gains = DoubleArray(10) { i ->
+            if (settings.eqEnabled) settings.eqBands.getOrElse(i) { 0 }.toDouble().coerceIn(-12.0, 12.0) else 0.0
+        }
+        val effectiveProfile = if (settings.audioOutputProfile == AudioOutputProfileMode.AUTO) {
+            when (detected) {
+                DetectedAudioOutputType.BLUETOOTH_HEADPHONES -> AudioOutputProfileMode.BLUETOOTH_RICH
+                DetectedAudioOutputType.WIRED_HEADPHONES -> AudioOutputProfileMode.WIRED_HIFI
+                DetectedAudioOutputType.USB_DAC -> AudioOutputProfileMode.USB_AUDIOPHILE
+                DetectedAudioOutputType.CAR_OR_EXTERNAL -> AudioOutputProfileMode.CAR_DYNAMIC
+                DetectedAudioOutputType.PHONE_SPEAKER -> AudioOutputProfileMode.SPEAKER_BOOST
+            }
+        } else settings.audioOutputProfile
+
+        val adaptiveOn = settings.adaptiveAudioEnabled && effectiveProfile != AudioOutputProfileMode.STUDIO_FLAT
+        latestWebBassDb = if (adaptiveOn) ((settings.adaptiveBassDepth.coerceIn(0f, 1f) - 0.44f) * 12.0).coerceIn(-6.0, 7.5) else 0.0
+        latestWebClarityDb = if (adaptiveOn) ((settings.adaptiveClarity.coerceIn(0f, 1f) - 0.44f) * 10.0).coerceIn(-4.5, 6.5) else 0.0
+        latestWebEqGainsCsv = gains.joinToString(",") { String.format(Locale.US, "%.2f", it) }
+
+        if (activeMode && usingMobileFallback) {
+            pushWebDspToJs()
+        }
+    }
+
+    private fun pushWebDspToJs() {
+        val gains = latestWebEqGainsCsv
+        val bass = String.format(Locale.US, "%.2f", latestWebBassDb)
+        val clarity = String.format(Locale.US, "%.2f", latestWebClarityDb)
+        evalJs("if(typeof window.sonifyApplyWebEq==='function'){window.sonifyApplyWebEq([$gains], $bass, $clarity);}")
     }
 
     fun ensureBackgroundAlive(resumePlaybackIfPlaying: Boolean = false) {
@@ -267,6 +280,7 @@ class WebYouTubeEngine(private val context: Context) {
                 wv.resumeTimers()
             }
             if (resumePlaybackIfPlaying) {
+                userWantsPlayFlag = true
                 evalJs(
                     "window.userWantsPlay=true;" +
                         "window.bgProtectUntil=Date.now()+4500;" +
@@ -280,6 +294,7 @@ class WebYouTubeEngine(private val context: Context) {
     fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String) {
         val gen = loadGeneration.incrementAndGet()
         activeMode = true
+        userWantsPlayFlag = true
         activeVideoId = videoId
         currentPosMs = startAtMs
         pendingSeekMs = if (startAtMs > 0L) startAtMs else -1L
@@ -306,7 +321,8 @@ class WebYouTubeEngine(private val context: Context) {
                         "ytPlayer.unMute();" +
                         "ytPlayer.setPlaybackRate($currentRate);" +
                         "ytPlayer.setVolume($volPct);" +
-                        "ytPlayer.loadVideoById({videoId:'$videoId',startSeconds:$startSec});" +
+                        "ytPlayer.loadVideoById({videoId:'$videoId',startSeconds:$startSec,suggestedQuality:'hd1080'});" +
+                        "if(ytPlayer.setPlaybackQuality){ytPlayer.setPlaybackQuality('hd1080');}" +
                         "setTimeout(function(){if(window.userWantsPlay&&ytPlayer&&ytPlayer.getPlayerState&&ytPlayer.getPlayerState()!==1){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}},650);" +
                         "}catch(e){}}"
                 )
@@ -316,6 +332,7 @@ class WebYouTubeEngine(private val context: Context) {
             usingMobileFallback = false
             iframePlayerReady = false
 
+            // Exact 100% fit (NO height:320% cropping/overflow!) + HD1080 quality request
             val html = """
                 <!DOCTYPE html>
                 <html><head>
@@ -333,15 +350,14 @@ class WebYouTubeEngine(private val context: Context) {
                 <style>
                   html, body {
                     margin: 0; padding: 0; width: 100%; height: 100%;
-                    background: #000; overflow: hidden;
+                    background: #000; overflow: hidden; user-select: none;
                   }
                   #cropWrap {
                     position: fixed; inset: 0; width: 100%; height: 100%;
                     overflow: hidden; background: #000; pointer-events: none;
                   }
                   #player, #cropWrap iframe {
-                    position: absolute; left: 0; width: 100%;
-                    height: 260%; top: -80%;
+                    position: absolute; inset: 0; width: 100%; height: 100%;
                     border: 0; pointer-events: none;
                   }
                 </style>
@@ -390,9 +406,20 @@ class WebYouTubeEngine(private val context: Context) {
                     } catch(err){}
                   }
 
+                  function requestBestQuality(p) {
+                    try {
+                      if (p && p.setPlaybackQuality) {
+                        p.setPlaybackQuality('hd1080');
+                        p.setPlaybackQuality('hd720');
+                      }
+                    } catch(e){}
+                  }
+
                   function onYouTubeIframeAPIReady() {
                     ytPlayer = new YT.Player('player', {
                       videoId: '$videoId',
+                      width: '100%',
+                      height: '100%',
                       playerVars: {
                         autoplay: 1,
                         controls: 0,
@@ -403,6 +430,8 @@ class WebYouTubeEngine(private val context: Context) {
                         cc_load_policy: 0,
                         modestbranding: 1,
                         playsinline: 1,
+                        showinfo: 0,
+                        vq: 'hd1080',
                         start: ${startSec.toInt()}
                       },
                       events: {
@@ -412,6 +441,7 @@ class WebYouTubeEngine(private val context: Context) {
                             e.target.unMute();
                             e.target.setPlaybackRate($currentRate);
                             e.target.setVolume($volPct);
+                            requestBestQuality(e.target);
                             if (window.userWantsPlay) e.target.playVideo();
                           } catch(err){}
                         },
@@ -421,6 +451,7 @@ class WebYouTubeEngine(private val context: Context) {
                         'onStateChange': function(e) {
                           if (e.data === 1) {
                             window.unstartedSince = 0;
+                            requestBestQuality(e.target);
                           } else if (e.data === 0) {
                             try { SonifyBridge.onTrackEnded(); } catch(err){}
                           } else if ((e.data === 2 || e.data === 5) && window.userWantsPlay && Date.now() < window.bgProtectUntil) {
@@ -476,10 +507,6 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Zero-embed-restriction fallback: loads https://m.youtube.com/watch?v=... directly
-     * when YouTube IFrame rejects a copyrighted/VEVO track with Error 101/150/152/153.
-     */
     private fun loadMobileWatchFallback(videoId: String, startAtMs: Long) {
         val gen = loadGeneration.get()
         usingMobileFallback = true
@@ -495,6 +522,30 @@ class WebYouTubeEngine(private val context: Context) {
             val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
             wv.loadUrl("https://m.youtube.com/watch?v=$videoId$tParam")
         }
+    }
+
+    private fun injectMobileCleanChromeCss() {
+        val cssJs = """
+            (function() {
+              if (document.getElementById('__sonifyCleanCss')) return;
+              var st = document.createElement('style');
+              st.id = '__sonifyCleanCss';
+              st.textContent =
+                'html, body { background:#000 !important; overflow:hidden !important; margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; } ' +
+                'ytm-mobile-topbar-renderer, header, .watch-below-the-player, ytm-watch-metadata, ytm-item-section-renderer, ' +
+                '.player-controls-overlay, .player-controls-background, .player-controls-content, .player-controls-top, .player-controls-bottom, ' +
+                '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-top, .ytp-gradient-bottom, .ytp-watermark, .ytp-pause-overlay, ' +
+                '.ytp-cued-thumbnail-overlay, .ytp-spinner, .ytp-bezel, .ytp-endscreen-content, .ytm-autonav-bar, ' +
+                'ytm-pivot-bar-renderer, .mobile-topbar-header, .ytp-unmute, .ytp-large-play-button, .ytp-title { ' +
+                '  display:none !important; opacity:0 !important; visibility:hidden !important; pointer-events:none !important; } ' +
+                'video, .html5-main-video { ' +
+                '  position:fixed !important; inset:0 !important; top:0 !important; left:0 !important; ' +
+                '  width:100% !important; height:100% !important; object-fit:contain !important; ' +
+                '  background:#000 !important; z-index:2147483647 !important; pointer-events:none !important; }';
+              (document.head || document.documentElement).appendChild(st);
+            })();
+        """.trimIndent()
+        evalJs(cssJs)
     }
 
     private fun injectMobileVideoBridgeJs() {
@@ -516,13 +567,90 @@ class WebYouTubeEngine(private val context: Context) {
               window.__sonifyRate = $rate;
               window.__sonifyVol = $vol;
               window.__sonifyEndedFired = false;
+              window.__sonifyLastW = 0;
+              window.__sonifyLastH = 0;
 
               function getVid() { return document.querySelector('video'); }
+
+              // Live Web Audio API 10-band EQ + Bass/Clarity for fallback WebView audio
+              function ensureWebEqChain(v) {
+                if (!v || v.__sonifyEqReady) return;
+                try {
+                  var AC = window.AudioContext || window.webkitAudioContext;
+                  if (!AC) return;
+                  var ctx = new AC();
+                  var src = ctx.createMediaElementSource(v);
+                  var freqs = [31,62,125,250,500,1000,2000,4000,8000,16000];
+                  var filters = freqs.map(function(f, idx) {
+                    var bq = ctx.createBiquadFilter();
+                    bq.type = idx === 0 ? 'lowshelf' : (idx === 9 ? 'highshelf' : 'peaking');
+                    bq.frequency.value = f;
+                    bq.Q.value = 1.15;
+                    bq.gain.value = 0;
+                    return bq;
+                  });
+                  var bassShelf = ctx.createBiquadFilter();
+                  bassShelf.type = 'lowshelf'; bassShelf.frequency.value = 90; bassShelf.gain.value = 0;
+                  var clarityPeak = ctx.createBiquadFilter();
+                  clarityPeak.type = 'peaking'; clarityPeak.frequency.value = 3000; clarityPeak.Q.value = 1.05; clarityPeak.gain.value = 0;
+                  var masterGain = ctx.createGain();
+                  masterGain.gain.value = 0.85;
+
+                  src.connect(filters[0]);
+                  for (var i = 0; i < filters.length - 1; i++) filters[i].connect(filters[i+1]);
+                  filters[filters.length - 1].connect(bassShelf);
+                  bassShelf.connect(clarityPeak);
+                  clarityPeak.connect(masterGain);
+                  masterGain.connect(ctx.destination);
+
+                  v.__sonifyEqReady = true;
+                  window.__sonifyAudioCtx = ctx;
+                  window.__sonifyEqFilters = filters;
+                  window.__sonifyBassShelf = bassShelf;
+                  window.__sonifyClarityPeak = clarityPeak;
+                  window.__sonifyMasterGain = masterGain;
+                } catch(err) {}
+              }
+
+              window.sonifyApplyWebEq = function(gainsArr, bassDb, clarityDb) {
+                var v = getVid();
+                if (v) ensureWebEqChain(v);
+                try {
+                  if (window.__sonifyAudioCtx && window.__sonifyAudioCtx.state === 'suspended') {
+                    window.__sonifyAudioCtx.resume();
+                  }
+                  var maxBoost = 0;
+                  if (window.__sonifyEqFilters && gainsArr) {
+                    for (var i = 0; i < window.__sonifyEqFilters.length; i++) {
+                      var g = Number(gainsArr[i] || 0);
+                      window.__sonifyEqFilters[i].gain.value = g;
+                      if (g > maxBoost) maxBoost = g;
+                    }
+                  }
+                  if (window.__sonifyBassShelf) {
+                    window.__sonifyBassShelf.gain.value = Number(bassDb || 0);
+                    if (bassDb > 0) maxBoost += bassDb * 0.5;
+                  }
+                  if (window.__sonifyClarityPeak) {
+                    window.__sonifyClarityPeak.gain.value = Number(clarityDb || 0);
+                    if (clarityDb > 0) maxBoost += clarityDb * 0.35;
+                  }
+                  if (window.__sonifyMasterGain) {
+                    var trimDb = -Math.min(9, maxBoost * 0.5) - 1.5;
+                    window.__sonifyMasterGain.gain.value = Math.pow(10, trimDb / 20);
+                  }
+                } catch(e){}
+              };
 
               window.sonifyPlay = function() {
                 window.userWantsPlay = true;
                 var v = getVid();
-                if (v) { try { v.muted = false; v.volume = window.__sonifyVol; v.playbackRate = window.__sonifyRate; v.play(); } catch(e){} }
+                if (v) {
+                  try {
+                    if (window.__sonifyAudioCtx && window.__sonifyAudioCtx.state === 'suspended') window.__sonifyAudioCtx.resume();
+                    v.muted = false; v.volume = window.__sonifyVol; v.playbackRate = window.__sonifyRate; v.play();
+                  } catch(e){}
+                }
               };
               window.sonifyPause = function() {
                 window.userWantsPlay = false;
@@ -556,6 +684,12 @@ class WebYouTubeEngine(private val context: Context) {
                   if (skipBtn) skipBtn.click();
                   var v = getVid();
                   if (!v) return;
+                  v.controls = false;
+                  if (v.videoWidth > 0 && v.videoHeight > 0 && (v.videoWidth !== window.__sonifyLastW || v.videoHeight !== window.__sonifyLastH)) {
+                    window.__sonifyLastW = v.videoWidth;
+                    window.__sonifyLastH = v.videoHeight;
+                    SonifyBridge.onVideoSize(v.videoWidth, v.videoHeight);
+                  }
                   var isAd = !!document.querySelector('.ad-showing');
                   if (isAd) {
                     v.muted = true;
@@ -596,6 +730,7 @@ class WebYouTubeEngine(private val context: Context) {
 
     fun play() {
         if (!activeMode) return
+        userWantsPlayFlag = true
         mainHandler.post {
             webView?.let { wv ->
                 wv.keepAudioAliveInBackground = true
@@ -609,6 +744,7 @@ class WebYouTubeEngine(private val context: Context) {
     }
 
     fun pause() {
+        userWantsPlayFlag = false
         isPlayingNow = false
         evalJs("if(typeof sonifyPause==='function'){sonifyPause();}else if(ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo();}catch(e){}}")
     }
@@ -616,6 +752,7 @@ class WebYouTubeEngine(private val context: Context) {
     fun stopAndDeactivate() {
         val gen = loadGeneration.incrementAndGet()
         activeMode = false
+        userWantsPlayFlag = false
         isPlayingNow = false
         isBufferingNow = false
         usingMobileFallback = false
@@ -662,6 +799,12 @@ class WebYouTubeEngine(private val context: Context) {
         @JavascriptInterface
         fun onPlayerReady() {
             iframePlayerReady = true
+        }
+
+        @JavascriptInterface
+        fun onVideoSize(w: Int, h: Int) {
+            if (!activeMode || w <= 0 || h <= 0) return
+            mainHandler.post { onVideoSizeChanged?.invoke(w, h) }
         }
 
         @JavascriptInterface
@@ -725,9 +868,9 @@ class AudioEngine(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     val webEngine = WebYouTubeEngine(context)
-    val adaptiveAudio = AdaptiveAudioOutputEngine(context)
+    val dspProcessor = SonifyRealTimeDspProcessor()
+    val adaptiveAudio = AdaptiveAudioOutputEngine(context, dspProcessor)
     val adaptiveAudioState: StateFlow<AdaptiveAudioState> = adaptiveAudio.state
-    private val monoBalanceProcessor = MonoBalanceAudioProcessor()
 
     @Volatile private var currentSettings: AppSettings = AppSettings()
     @Volatile private var sleepEndOfTrack: Boolean = false
@@ -761,6 +904,7 @@ class AudioEngine(private val context: Context) {
 
     var onProgressUpdate: ((pos: Long, dur: Long, playing: Boolean, buffering: Boolean) -> Unit)? = null
     var onPlayingStateChanged: ((playing: Boolean) -> Unit)? = null
+    var onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null
     var onTrackEnded: (() -> Unit)? = null
     var onPlaybackError: ((code: String) -> Unit)? = null
     var onMediaPlay: (() -> Unit)? = null
@@ -777,6 +921,10 @@ class AudioEngine(private val context: Context) {
         initTts()
         initMediaSession()
         attachAudioEffects()
+
+        webEngine.onVideoSizeChanged = { w, h ->
+            if (webEngine.isActive()) onVideoSizeChanged?.invoke(w, h)
+        }
 
         webEngine.onStateChanged = { pos, dur, playing, buffering ->
             if (webEngine.isActive()) {
@@ -812,6 +960,14 @@ class AudioEngine(private val context: Context) {
         }
 
         player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (webEngine.isActive()) return
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val effW = (videoSize.width * videoSize.pixelWidthHeightRatio).toInt().coerceAtLeast(1)
+                    onVideoSizeChanged?.invoke(effW, videoSize.height)
+                }
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                     adaptiveAudio.attachToSession(audioSessionId, currentSettings)
@@ -933,6 +1089,7 @@ class AudioEngine(private val context: Context) {
     fun refreshAdaptiveAudioOutput() {
         attachAudioEffects()
         adaptiveAudio.refreshDetectedDeviceAndApply()
+        webEngine.updateWebDsp(currentSettings, adaptiveAudio.state.value.detectedType)
     }
 
     private fun readSavedBufferProfile(): AudioBufferProfile {
@@ -966,7 +1123,7 @@ class AudioEngine(private val context: Context) {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(monoBalanceProcessor))
+                    .setAudioProcessors(arrayOf(dspProcessor))
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
@@ -1385,6 +1542,7 @@ class AudioEngine(private val context: Context) {
         pendingExoSeekMs = -1L
         crossfadeMultiplier = 1f
         webEngine.setPlaybackRate(currentSettings.playbackSpeed)
+        webEngine.updateWebDsp(currentSettings, adaptiveAudio.state.value.detectedType)
         applyCompositeVolume()
         updateMediaSessionPlayback(isPlaying = true, isBuffering = true, posMs = startAtMs, force = true)
         webEngine.loadVideo(videoId, startAtMs, title, artist)
@@ -1478,8 +1636,6 @@ class AudioEngine(private val context: Context) {
 
     fun applySettings(settings: AppSettings) {
         currentSettings = settings
-        monoBalanceProcessor.monoEnabled = settings.monoAudio
-        monoBalanceProcessor.balance = settings.audioBalance.coerceIn(-1f, 1f)
         player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
         webEngine.setPlaybackRate(settings.playbackSpeed)
         PlaybackDiskManager.setLimitMb(context, settings.playbackDiskLimitMb)
@@ -1487,13 +1643,13 @@ class AudioEngine(private val context: Context) {
             MediaPillBridge.stop(context)
         }
         adaptiveAudio.updateSettings(settings)
+        webEngine.updateWebDsp(settings, adaptiveAudio.state.value.detectedType)
         attachAudioEffects()
     }
 
     private fun attachAudioEffects() {
         val sessionId = player.audioSessionId
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
-        adaptiveAudio.attachToSession(sessionId, currentSettings)
+        adaptiveAudio.attachToSession(if (sessionId == C.AUDIO_SESSION_ID_UNSET) 0 else sessionId, currentSettings)
     }
 
     fun speakDjAnnouncement(text: String, isEn: Boolean, forceAllow: Boolean = false) {
