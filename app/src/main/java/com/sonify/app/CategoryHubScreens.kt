@@ -4,7 +4,6 @@ package com.sonify.app
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,11 +31,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Calendar
 
 enum class CategoryHubLayout {
     STANDARD,
@@ -80,20 +77,6 @@ data class CategoryHubShelfData(
     val remotePlaylists: List<RemotePlaylist> = emptyList(),
     val localPlaylists: List<Playlist> = emptyList(),
     val tracks: List<Track> = emptyList()
-)
-
-data class LiveEventItem(
-    val id: String,
-    val artistName: String,
-    val title: String,
-    val venue: String,
-    val city: String,
-    val monthShort: String,
-    val dayNumber: String,
-    val dateLine: String,
-    val genre: String,
-    val artworkUrl: String,
-    val isWeekend: Boolean = false
 )
 
 data class CategoryHubState(
@@ -389,7 +372,7 @@ fun CategoryHubScreen(
         modifier = Modifier.fillMaxSize().background(SpotifyBlack),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
-        // 1. Dynamic Hero Header (Gaming Graphic / Anime Banner / Workout / Grid Header / Standard)
+        // 1. Dynamic Hero Header
         item(key = "hub_hero") {
             when (hub.layout) {
                 CategoryHubLayout.GAMING_HERO -> {
@@ -431,7 +414,7 @@ fun CategoryHubScreen(
             }
         }
 
-        // 2. Interactive Sub-Filter Chips (like Workout "מוזיקת היפ-הופ לאימון כושר", "דאנס לאימון כושר"...)
+        // 2. Interactive Sub-Filter Chips
         if (hub.subFilters.isNotEmpty()) {
             item(key = "hub_sub_filters") {
                 Spacer(Modifier.height(10.dp))
@@ -532,7 +515,7 @@ fun CategoryHubScreen(
             }
         }
 
-        // 4. Horizontal Playlist & Mix Shelves (Gaming, Anime, Workout, Pop, Rock, Hip-Hop, etc.)
+        // 4. Horizontal Playlist & Mix Shelves
         items(hub.shelves, key = { it.id }) { shelf ->
             if (shelf.remotePlaylists.isNotEmpty() || shelf.localPlaylists.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
@@ -745,12 +728,40 @@ private fun MadeForYouHubView(hub: CategoryHubState, state: UiState, vm: AppView
             }
         }
 
-        // Section 3: Community Taste Picks ("אנשים בטעם שלך אהבו")
+        // Section 3: Community Taste Playlists ("פלייליסטים שאנשים בטעם שלך אהבו")
+        if (state.communityTastePlaylists.isNotEmpty()) {
+            item(key = "mfy_community_pls") {
+                Spacer(Modifier.height(24.dp))
+                Text(
+                    str.t("פלייליסטים שאנשים בטעם שלך אהבו", "Playlists Listeners Like You Loved"),
+                    color = SpotifyWhite,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.communityTastePlaylists, key = { "mfycpl_${it.id}" }) { rp ->
+                        Column(modifier = Modifier.width(150.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(150.dp))
+                            Spacer(Modifier.height(6.dp))
+                            Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 4: Community Taste Tracks ("אנשים בטעם שלך אהבו")
         if (state.communityTasteTracks.isNotEmpty()) {
             item(key = "mfy_community") {
                 Spacer(Modifier.height(24.dp))
                 Text(
-                    str.t("אנשים בטעם שלך אהבו", "Listeners With Your Taste Loved"),
+                    str.t("שירים שאנשים בטעם שלך אהבו", "Songs Listeners With Your Taste Loved"),
                     color = SpotifyWhite,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -775,7 +786,7 @@ private fun MadeForYouHubView(hub: CategoryHubState, state: UiState, vm: AppView
             }
         }
 
-        // Section 4: "מיקסים של ז'אנרים לטעמכם"
+        // Section 5: "מיקסים של ז'אנרים לטעמכם"
         if (genreMixes.isNotEmpty()) {
             item(key = "mfy_genre_mixes") {
                 Spacer(Modifier.height(24.dp))
@@ -843,12 +854,10 @@ private fun SpotifySpecialRepeatCard(title: String, isRewind: Boolean, modifier:
             val pink = Color(0xFFE93E9D)
             val stroke = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             if (!isRewind) {
-                // Bold Spotify On Repeat infinity-loop icon
                 val r = w * 0.19f
                 drawCircle(color = pink, radius = r, center = Offset(w * 0.33f, h * 0.40f), style = stroke)
                 drawCircle(color = pink, radius = r, center = Offset(w * 0.67f, h * 0.40f), style = stroke)
             } else {
-                // Bold Spotify Repeat Rewind double-arrow cycle
                 val p = Path().apply {
                     moveTo(w * 0.20f, h * 0.36f)
                     lineTo(w * 0.78f, h * 0.36f)
@@ -878,329 +887,6 @@ private fun SpotifySpecialRepeatCard(title: String, isRewind: Boolean, modifier:
 }
 
 // =====================================================================
-// LIVE EVENTS ("אירועים חיים") HUB VIEW
-// =====================================================================
-@Composable
-private fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
-    val str = state.strings
-    val isEn = str.isEn
-    val context = LocalContext.current
-
-    val cities = remember { listOf("Tel Aviv", "Jerusalem", "Haifa", "Beer Sheva", "All Israel") }
-    var selectedCity by remember { mutableStateOf("Tel Aviv") }
-    var weekendOnly by remember { mutableStateOf(false) }
-    var savedOnly by remember { mutableStateOf(false) }
-    var showCityMenu by remember { mutableStateOf(false) }
-
-    val events = remember(hub.liveEvents, state.followedArtists, state.likedTracks, state.recentTracks, selectedCity) {
-        if (hub.liveEvents.isNotEmpty()) hub.liveEvents
-        else buildDynamicLiveEvents(state, selectedCity)
-    }
-    val filteredEvents = remember(events, selectedCity, weekendOnly, savedOnly, state.savedLiveEventIds) {
-        events.filter { ev ->
-            (selectedCity == "All Israel" || ev.city.equals(selectedCity, true)) &&
-                (!weekendOnly || ev.isWeekend) &&
-                (!savedOnly || ev.id in state.savedLiveEventIds)
-        }.ifEmpty { events }
-    }
-
-    fun openTicketSearch(ev: LiveEventItem) {
-        val q = Uri.encode("${ev.artistName} ${ev.city} concert tickets הופעה כרטיסים")
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))) }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
-        contentPadding = PaddingValues(bottom = 165.dp)
-    ) {
-        item(key = "le_header") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xFF4A146B), Color(0xFF1A0E24), SpotifyBlack)))
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { vm.closeCategoryHub() }) {
-                            Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
-                        }
-                        Row {
-                            IconButton(onClick = { savedOnly = !savedOnly }) {
-                                Icon(
-                                    if (savedOnly) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                    "Saved Events",
-                                    tint = if (savedOnly) SpotifyGreen else SpotifyWhite
-                                )
-                            }
-                            IconButton(onClick = {
-                                val next = !state.settings.notifyConcerts
-                                vm.updateSettings(state.settings.copy(notifyConcerts = next))
-                                vm.notifyStatus(if (next) str.t("התראות הופעות הופעלו", "Concert alerts ON") else str.t("התראות הופעות כובו", "Concert alerts OFF"))
-                            }) {
-                                Icon(
-                                    if (state.settings.notifyConcerts) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
-                                    "Alerts",
-                                    tint = if (state.settings.notifyConcerts) SpotifyGreen else SpotifyWhite
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = str.t("אירועים חיים", "Live Events"),
-                        color = SpotifyWhite,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-
-                    // City + Date + Saved Filter Chips
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item {
-                            Box {
-                                OutlinedButton(
-                                    onClick = { showCityMenu = true },
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.2.dp, Color(0xFFE0B04B)),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(36.dp)
-                                ) {
-                                    Icon(Icons.Rounded.LocationOn, null, tint = Color(0xFFE0B04B), modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(selectedCity, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                }
-                                DropdownMenu(expanded = showCityMenu, onDismissRequest = { showCityMenu = false }) {
-                                    cities.forEach { c ->
-                                        DropdownMenuItem(
-                                            text = { Text(c) },
-                                            onClick = { selectedCity = c; showCityMenu = false }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            FilterChip(
-                                selected = weekendOnly,
-                                onClick = { weekendOnly = !weekendOnly },
-                                label = { Text(if (weekendOnly) str.t("סוף השבוע הקרוב", "This Weekend") else str.t("כל התאריכים", "All Dates"), fontSize = 12.sp) }
-                            )
-                        }
-                        item {
-                            FilterChip(
-                                selected = savedOnly,
-                                onClick = { savedOnly = !savedOnly },
-                                label = { Text("${str.t("שמורים", "Saved")} (${state.savedLiveEventIds.size})", fontSize = 12.sp) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Featured Weekend Event Card
-        filteredEvents.firstOrNull()?.let { featured ->
-            item(key = "le_featured") {
-                Spacer(Modifier.height(14.dp))
-                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    Text(str.t("הרשימה מתעדכנת לפי האמנים והאזור שלך", "Updated for your artists & area"), color = SpotifySubtle, fontSize = 11.5.sp)
-                    Text(str.t("בסוף השבוע הקרוב", "This Weekend"), color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                    Spacer(Modifier.height(10.dp))
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth().spotifyPressClickable { openTicketSearch(featured) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(modifier = Modifier.size(106.dp)) {
-                                ArtworkImage(featured.artworkUrl, featured.artistName, Modifier.fillMaxSize())
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.Black.copy(alpha = 0.80f))
-                                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(featured.monthShort, color = SpotifyWhite, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                        Text(featured.dayNumber, color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.Black)
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(featured.dateLine, color = SpotifySubtle, fontSize = 11.5.sp)
-                                Spacer(Modifier.height(3.dp))
-                                Text(featured.title, color = SpotifyWhite, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.height(3.dp))
-                                Text("${featured.venue}, ${featured.city}", color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen).padding(horizontal = 12.dp, vertical = 5.dp)
-                                    ) {
-                                        Text(str.t("מצא כרטיסים", "Find Tickets"), color = Color.Black, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                                    }
-                                    val saved = featured.id in state.savedLiveEventIds
-                                    IconButton(onClick = { vm.toggleSavedLiveEvent(featured.id) }, modifier = Modifier.size(30.dp)) {
-                                        Icon(
-                                            if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                            "Save",
-                                            tint = if (saved) SpotifyGreen else SpotifySubtle,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Popular in Selected City Horizontal Event Cards with Date Badges
-        item(key = "le_popular_city") {
-            Spacer(Modifier.height(22.dp))
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Text(str.t("מה פופולרי עכשיו", "Popular right now"), color = SpotifySubtle, fontSize = 11.5.sp)
-                Text("${str.t("פופולרי בקטגוריה", "Popular in")} $selectedCity", color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-            }
-            Spacer(Modifier.height(12.dp))
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(filteredEvents, key = { "lev_${it.id}" }) { ev ->
-                    val saved = ev.id in state.savedLiveEventIds
-                    Column(
-                        modifier = Modifier.width(148.dp).spotifyPressClickable { openTicketSearch(ev) }
-                    ) {
-                        Box(modifier = Modifier.size(148.dp)) {
-                            ArtworkImage(ev.artworkUrl, ev.artistName, Modifier.fillMaxSize())
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.Black.copy(alpha = 0.80f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(ev.monthShort, color = SpotifyWhite, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                    Text(ev.dayNumber, color = SpotifyWhite, fontSize = 15.sp, fontWeight = FontWeight.Black)
-                                }
-                            }
-                            IconButton(
-                                onClick = { vm.toggleSavedLiveEvent(ev.id) },
-                                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f))
-                            ) {
-                                Icon(
-                                    if (saved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                    "Save",
-                                    tint = if (saved) SpotifyGreen else SpotifyWhite,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(7.dp))
-                        Text(ev.artistName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${ev.venue} • ${ev.city}", color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-
-        // Recorded Live Performances Tracks
-        if (hub.topTracks.isNotEmpty()) {
-            item(key = "le_live_tracks_hdr") {
-                Spacer(Modifier.height(24.dp))
-                Text(str.t("הופעות חיות להאזנה עכשיו", "Live Performances to Stream"), color = SpotifyWhite, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 16.dp))
-                Spacer(Modifier.height(8.dp))
-            }
-            items(hub.topTracks.take(10), key = { "letrk_${it.id}" }) { trk ->
-                Box(modifier = Modifier.padding(horizontal = 10.dp)) {
-                    TrackRowItem(
-                        track = trk,
-                        isOffline = trk.id in state.offlineTrackIds,
-                        isDownloading = trk.id in state.downloadingIds,
-                        downloadPct = state.downloadProgress[trk.id],
-                        isPlayingCurrent = state.currentTrack?.id == trk.id,
-                        isAudioPlaying = state.isPlaying,
-                        onClick = { vm.playTrack(trk, hub.topTracks) },
-                        onDownloadClick = { vm.downloadOffline(trk) },
-                        onMoreClick = { vm.openTrackOptions(trk) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun buildDynamicLiveEvents(state: UiState, selectedCity: String): List<LiveEventItem> {
-    val cal = Calendar.getInstance()
-    val monthNames = listOf("ינו'", "פבר'", "מרץ", "אפר'", "מאי", "יוני", "יולי", "אוג'", "ספט'", "אוק'", "נוב'", "דצמ'")
-    val venuesByCity = mapOf(
-        "Tel Aviv" to listOf("Menora Mivtachim Arena", "Barby Tel Aviv", "Tel Aviv Performing Arts Center", "Park HaYarkon"),
-        "Jerusalem" to listOf("Pais Arena", "Sultan's Pool", "Yellow Submarine", "Jerusalem Theatre"),
-        "Haifa" to listOf("Haifa Congress Center", "Zappa Haifa", "Rappaport Hall"),
-        "Beer Sheva" to listOf("Mishkan Arts Center", "Forum Live Hall", "Amphi Park")
-    )
-
-    val artistSeeds = (
-        state.followedArtists.map { a ->
-            val art = (state.likedTracks + state.recentTracks).firstOrNull { it.artist.contains(a, true) }?.artworkUrl.orEmpty()
-            a to art
-        } +
-        (state.likedTracks + state.recentTracks + state.trendingSongs)
-            .filter { !it.isPodcastOrAudiobook && it.artist.length >= 2 }
-            .map { it.artist to it.artworkUrl }
-    ).distinctBy { it.first.lowercase().trim() }.take(8).ifEmpty {
-        listOf("Omer Adam" to "", "Idan Raichel" to "", "Imagine Dragons" to "", "Tuna" to "")
-    }
-
-    val cityPool = if (selectedCity == "All Israel") listOf("Tel Aviv", "Jerusalem", "Haifa", "Beer Sheva") else listOf(selectedCity)
-    return artistSeeds.mapIndexed { idx, (artist, art) ->
-        val c = Calendar.getInstance().apply { timeInMillis = cal.timeInMillis; add(Calendar.DAY_OF_YEAR, 3 + idx * 4) }
-        val mShort = monthNames[c.get(Calendar.MONTH)]
-        val dayNum = c.get(Calendar.DAY_OF_MONTH).toString()
-        val city = cityPool[idx % cityPool.size]
-        val venues = venuesByCity[city] ?: listOf("Live Concert Hall")
-        val venue = venues[idx % venues.size]
-        LiveEventItem(
-            id = "ev_${artist.hashCode()}_$idx",
-            artistName = artist,
-            title = "$artist • Live Tour",
-            venue = venue,
-            city = city,
-            monthShort = mShort,
-            dayNumber = dayNum,
-            dateLine = "$dayNum $mShort • 20:30",
-            genre = "Live",
-            artworkUrl = art,
-            isWeekend = idx < 3
-        )
-    }
-}
-
-// =====================================================================
 // HERO HEADER COMPOSABLES FOR CATEGORY HUBS
 // =====================================================================
 @Composable
@@ -1216,7 +902,6 @@ private fun GamingHeroHeader(
             .height(215.dp)
             .background(Color(0xFF141812))
     ) {
-        // Bold Spotify Gaming-style Neon Lime geometric graphic backdrop
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
