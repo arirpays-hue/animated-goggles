@@ -307,7 +307,7 @@ class SonifyRealTimeDspProcessor : BaseAudioProcessor() {
                 stages[i] = when (i) {
                     0 -> makeLowShelf(EQ_FREQS[i], fs, totalDb)
                     9 -> makeHighShelf(EQ_FREQS[i], fs, totalDb)
-                    else -> makePeaking(EQ_FREQS[i], fs, totalDb, q = 1.41)
+                    else -> makePeaking(EQ_FREQS[i], fs, totalDb, q = 1.12)
                 }
             }
         }
