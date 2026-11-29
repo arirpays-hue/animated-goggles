@@ -164,7 +164,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx).also { vm.audioEngine.attachWebView(it) } },
                         update = { vm.audioEngine.attachWebView(it) },
-                        modifier = Modifier.size(1.dp).alpha(0.01f)
+                        modifier = Modifier.size(240.dp).alpha(0.005f)
                     )
                 }
 
