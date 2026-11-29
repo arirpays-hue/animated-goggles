@@ -226,6 +226,8 @@ data class UiState(
     val openedPlaylist: Playlist? = null,
     val openedArtist: ArtistPageState? = null,
     val openedArtistProfile: ArtistProfileDetails? = null,
+    val openedCategoryHub: CategoryHubState? = null,
+    val savedLiveEventIds: Set<String> = emptySet(),
     val samplesFeed: SamplesFeedState? = null,
     val isLoadingPlaylist: Boolean = false,
     val isExpandingPlaylist: Boolean = false,
@@ -251,8 +253,10 @@ data class UiState(
     val settings: AppSettings = AppSettings(),
     val storageRefreshKey: Int = 0,
 
-    // Content & Infinite AI Discovery
+    // Content, Recent Playlists with Progress & Community Taste Discovery
     val recentTracks: List<Track> = emptyList(),
+    val recentPlaylists: List<RecentPlaylistEntry> = emptyList(),
+    val communityTasteTracks: List<Track> = emptyList(),
     val homeMixPlaylists: List<Playlist> = emptyList(),
     val readyYoutubePlaylists: List<RemotePlaylist> = emptyList(),
     val infiniteSections: List<HomeFeedSection> = emptyList(),
@@ -356,11 +360,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var homeJob: Job? = null
     private var infiniteHomeJob: Job? = null
+    private var categoryHubJob: Job? = null
     private var prefetchJob: Job? = null
     private var lyricsJob: Job? = null
     private var extrasJob: Job? = null
     private var samplesJob: Job? = null
     private var sampleReturnSnapshot: SampleReturnSnapshot? = null
+    private var activePlaylistContext: Playlist? = null
     private var homeInfinitePage = 0
     private val recentDjOpenerIds = ArrayDeque<String>()
     @Volatile private var isApplyingRemoteJam = false
@@ -372,20 +378,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val resolvedVideoCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
     private val translatedLyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
     private val nowPlayingExtrasCache = ConcurrentHashMap<String, NowPlayingExtras>()
+    private val categoryHubCache = ConcurrentHashMap<String, CategoryHubState>()
 
     val browseCategories = listOf(
+        // Top Browse & Discovery (Spotify-style primary hubs)
         BrowseCategory("מוזיקה", "Music", "להיטים מובילים", 0xFFE8115B, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("פודקאסטים", "Podcasts", "פודקאסט ישראלי", 0xFF006450, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
-        BrowseCategory("ספרי שמע", "Audiobooks", "audiobook english", 0xFF1E3264, "תוכן וגילוי", "Content & Discovery", SearchMode.AUDIOBOOKS),
-        BrowseCategory("הופעות חיות", "Live Events", "live concert performance", 0xFF8D67AB, "תוכן וגילוי", "Content & Discovery"),
-        BrowseCategory("נוצר עבורך", "Made For You", "top personalized hits", 0xFF1DB954, "תוכן וגילוי", "Content & Discovery"),
-        BrowseCategory("שחרורים חדשים", "New Releases", "new music releases 2026", 0xFFE91429, "תוכן וגילוי", "Content & Discovery"),
+        BrowseCategory("אירועים חיים", "Live Events", "live concert performance", 0xFF8D67AB, "תוכן וגילוי", "Content & Discovery"),
+        BrowseCategory("ספרי אודיו", "Audiobooks", "audiobook english", 0xFF1E3264, "תוכן וגילוי", "Content & Discovery", SearchMode.AUDIOBOOKS),
+        BrowseCategory("במיוחד בשבילכם", "Made For You", "top personalized hits", 0xFF7B5EA7, "תוכן וגילוי", "Content & Discovery"),
+        BrowseCategory("מה חדש?", "What's New?", "new music friday 2026", 0xFF537A16, "תוכן וגילוי", "Content & Discovery"),
+        BrowseCategory("ריליסים שצפויים בקרוב", "Upcoming Releases", "new music releases 2026", 0xFF1E5E4B, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("מצעדים", "Charts", "top charts global hits", 0xFF8C67AC, "תוכן וגילוי", "Content & Discovery"),
+        BrowseCategory("קומדיה", "Comedy", "פודקאסט קומדיה ישראלי", 0xFFA6268B, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
+        BrowseCategory("דוקומנטרי", "Documentary", "documentary true crime podcast", 0xFF7D4B32, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
+        BrowseCategory("לימודי", "Educational", "science history educational podcast", 0xFF3E7B8C, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
         BrowseCategory("מוזיקה ישראלית", "Israeli", "מוזיקה ישראלית חדשה", 0xFF0D73EC, "תוכן וגילוי", "Content & Discovery"),
-        BrowseCategory("פופ", "Pop", "pop hits", 0xFF148A08, "ז'אנרים", "Genres"),
-        BrowseCategory("היפ הופ", "Hip-Hop", "hip hop rap", 0xFFBC5900, "ז'אנרים", "Genres"),
-        BrowseCategory("רוק", "Rock", "rock classics", 0xFFE91429, "ז'אנרים", "Genres"),
-        BrowseCategory("לטיני", "Latin", "latin reggaeton hits", 0xFFE1118C, "ז'אנרים", "Genres"),
+
+        // Genres
+        BrowseCategory("פופ", "Pop", "pop hits", 0xFF477D95, "ז'אנרים", "Genres"),
+        BrowseCategory("היפ-הופ", "Hip-Hop", "hip hop rap", 0xFF4B7F9E, "ז'אנרים", "Genres"),
+        BrowseCategory("רוק", "Rock", "rock classics", 0xFF006450, "ז'אנרים", "Genres"),
+        BrowseCategory("לטיני", "Latin", "latin reggaeton hits", 0xFF0D73EC, "ז'אנרים", "Genres"),
         BrowseCategory("דאנס / אלקטרוני", "Dance / Electronic", "electronic dance edm", 0xFF0D73EC, "ז'אנרים", "Genres"),
         BrowseCategory("R&B", "R&B", "r&b hits", 0xFFDC148C, "ז'אנרים", "Genres"),
         BrowseCategory("אינדי", "Indie", "indie alternative", 0xFF608108, "ז'אנרים", "Genres"),
@@ -399,19 +413,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         BrowseCategory("רגאיי", "Reggae", "reggae bob marley", 0xFF006450, "ז'אנרים", "Genres"),
         BrowseCategory("K-Pop", "K-Pop", "kpop hits", 0xFFE8115B, "ז'אנרים", "Genres"),
         BrowseCategory("אפרוביטס", "Afrobeats", "afrobeats hits", 0xFFB02897, "ז'אנרים", "Genres"),
-        BrowseCategory("אימון", "Workout", "gym workout high energy", 0xFF777777, "מצב רוח ופעילות", "Mood & Activity"),
+
+        // Mood & Activity
+        BrowseCategory("מוזיקה לכושר", "Workout", "gym workout high energy", 0xFF6B162C, "מצב רוח ופעילות", "Mood & Activity"),
+        BrowseCategory("גיימינג", "Gaming", "gaming soundtrack phonk", 0xFFE8115B, "מצב רוח ופעילות", "Mood & Activity"),
+        BrowseCategory("אנימה", "Anime", "anime opening ost", 0xFFE91429, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("התמקדות ולימודים", "Focus", "focus study beats", 0xFF503750, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("שינה", "Sleep", "sleep ambient calm", 0xFF1E3264, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("צ'יל", "Chill", "chill vibes lofi", 0xFFD84000, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("מסיבה", "Party", "party club hits", 0xFFAF2896, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("נסיעה", "Commute", "driving road trip songs", 0xFF2D46B9, "מצב רוח ופעילות", "Mood & Activity"),
-        BrowseCategory("גיימינג", "Gaming", "gaming soundtrack phonk", 0xFFE8115B, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("בישול ואוכל", "Cooking", "cooking dinner jazz pop", 0xFFBA5D07, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("בריאות ורוגע", "Wellness", "wellness meditation calm", 0xFF006450, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("אהבה ורומנטיקה", "Romance", "romantic love songs", 0xFF8C1932, "מצב רוח ופעילות", "Mood & Activity"),
         BrowseCategory("ילדים ומשפחה", "Kids & Family", "kids family songs", 0xFF8D67AB, "מצב רוח ופעילות", "Mood & Activity"),
-        BrowseCategory("טלוויזיה וסרטים", "TV & Movies", "movie soundtrack theme", 0xFFAF2896, "מצב רוח ופעילות", "Mood & Activity"),
-        BrowseCategory("אנימה", "Anime", "anime opening ost", 0xFFE91429, "מצב רוח ופעילות", "Mood & Activity")
+        BrowseCategory("טלוויזיה וסרטים", "TV & Movies", "movie soundtrack theme", 0xFFAF2896, "מצב רוח ופעילות", "Mood & Activity")
     )
 
     init {
@@ -624,6 +640,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val bufProf = runCatching { AudioBufferProfile.valueOf(prefs.getString("buffer_profile", AudioBufferProfile.HIGH_STABILITY.name)!!) }.getOrDefault(AudioBufferProfile.HIGH_STABILITY)
         val lyricsLang = runCatching { LyricsLanguage.valueOf(prefs.getString("lyrics_lang", LyricsLanguage.HEBREW.name)!!) }.getOrDefault(LyricsLanguage.HEBREW)
         val aiProvider = runCatching { AiProvider.valueOf(prefs.getString("ai_provider", AiProvider.GEMINI.name)!!) }.getOrDefault(AiProvider.GEMINI)
+        val outputProfile = runCatching { AudioOutputProfileMode.valueOf(prefs.getString("audio_output_profile", AudioOutputProfileMode.AUTO.name)!!) }.getOrDefault(AudioOutputProfileMode.AUTO)
         val diskLimitMb = prefs.getInt("playback_disk_limit_mb", PlaybackDiskManager.DEFAULT_LIMIT_MB)
             .coerceIn(PlaybackDiskManager.MIN_LIMIT_MB, PlaybackDiskManager.MAX_LIMIT_MB)
 
@@ -668,6 +685,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             eqEnabled = prefs.getBoolean("eq_enabled", false),
             eqPresetIndex = prefs.getInt("eq_preset", 0),
             eqBands = eqBands,
+            adaptiveAudioEnabled = prefs.getBoolean("adaptive_audio_enabled", true),
+            audioOutputProfile = outputProfile,
+            adaptiveBassDepth = prefs.getFloat("adaptive_bass_depth", 0.62f),
+            adaptiveClarity = prefs.getFloat("adaptive_clarity", 0.58f),
+            adaptiveSpatialWidth = prefs.getFloat("adaptive_spatial_width", 0.38f),
             canvasEnabled = prefs.getBoolean("canvas", true),
             autoVideoOnWifi = prefs.getBoolean("auto_video", false),
             dataSaver = prefs.getBoolean("data_saver", false),
@@ -699,6 +721,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         var liked = decodeTracks(prefs.getString("liked_tracks", "[]") ?: "[]").map { it.copy(artworkUrl = upgradeArtworkUrlGlobal(it.artworkUrl)) }
         var recent = decodeTracks(prefs.getString("recent_tracks", "[]") ?: "[]").map { it.copy(artworkUrl = upgradeArtworkUrlGlobal(it.artworkUrl)) }
+        val recentPls = decodeRecentPlaylists(prefs.getString("recent_playlists", "[]") ?: "[]")
         val playlists = decodePlaylists(prefs.getString("playlists", "[]") ?: "[]").map { pl ->
             pl.copy(coverUrl = upgradeArtworkUrlGlobal(pl.coverUrl), tracks = pl.tracks.map { it.copy(artworkUrl = upgradeArtworkUrlGlobal(it.artworkUrl)) })
         }
@@ -707,6 +730,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val hidden = prefs.getStringSet("hidden_tracks", emptySet()) ?: emptySet()
         val followedArtists = prefs.getStringSet("followed_artists", emptySet()) ?: emptySet()
         val excluded = prefs.getStringSet("excluded_artists", emptySet()) ?: emptySet()
+        val savedEvents = prefs.getStringSet("saved_live_events", emptySet()) ?: emptySet()
         val searchHist = decodeStringList(prefs.getString("search_history", "[]") ?: "[]")
         val friends = decodeFriends(prefs.getString("friends_v11", prefs.getString("friends_v7", "") ?: "") ?: "")
         val msgs = decodeMessages(prefs.getString("messages", "[]") ?: "[]")
@@ -721,13 +745,172 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update {
             it.copy(
-                settings = settings, likedTracks = liked, recentTracks = recent, playlists = playlists,
-                deletedPlaylists = deleted, folders = folders, hiddenTrackIds = hidden,
-                followedArtists = followedArtists, excludedArtistsFromTaste = excluded,
+                settings = settings, likedTracks = liked, recentTracks = recent, recentPlaylists = recentPls,
+                playlists = playlists, deletedPlaylists = deleted, folders = folders, hiddenTrackIds = hidden,
+                followedArtists = followedArtists, excludedArtistsFromTaste = excluded, savedLiveEventIds = savedEvents,
                 searchHistory = searchHist, friends = friends, messages = msgs,
                 podcastComments = podComments, stats = stats,
                 offlineTrackIds = repo.getOfflineTrackIds()
             )
+        }
+    }
+
+    // ---------- Recent Playlists with Progress Tracking (For Home Top Grid) ----------
+    private fun recordRecentPlaylistProgress(playlist: Playlist, track: Track) {
+        if (_uiState.value.settings.privateSession) return
+        if (playlist.tracks.isEmpty()) return
+
+        val curList = _uiState.value.recentPlaylists
+        val existing = curList.firstOrNull { it.playlistId == playlist.id }
+        val trackIdx = playlist.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val mergedListened = ((existing?.listenedTrackIds.orEmpty()) + track.id).distinct().takeLast(playlist.tracks.size.coerceAtLeast(1))
+
+        val entry = RecentPlaylistEntry(
+            playlistId = playlist.id,
+            name = playlist.name,
+            creator = playlist.creator,
+            coverUrl = playlist.effectiveCoverUri.ifBlank { track.artworkUrl },
+            isRemote = playlist.isRemote,
+            totalTracks = playlist.tracks.size,
+            listenedTrackIds = mergedListened,
+            lastTrackIndex = trackIdx,
+            lastPlayedAt = System.currentTimeMillis()
+        )
+        val updated = (listOf(entry) + curList.filterNot { it.playlistId == playlist.id }).take(10)
+        prefs.edit().putString("recent_playlists", encodeRecentPlaylists(updated)).apply()
+        _uiState.update { it.copy(recentPlaylists = updated) }
+    }
+
+    fun openRecentPlaylistEntry(entry: RecentPlaylistEntry) {
+        val st = _uiState.value
+        when (entry.playlistId) {
+            "virtual_liked" -> { openLikedSongsPlaylist(); return }
+            "virtual_offline" -> { openOfflineDownloadsPlaylist(); return }
+            "virtual_local" -> { openLocalFilesPlaylist(); return }
+        }
+        st.playlists.firstOrNull { it.id == entry.playlistId }?.let { openPlaylist(it); return }
+        val dynamicPool = st.homeMixPlaylists + listOfNotNull(st.daylistPlaylist) + st.infiniteSections.flatMap { it.playlists }
+        dynamicPool.firstOrNull { it.id == entry.playlistId }?.let { openPlaylist(it); return }
+
+        if (entry.isRemote) {
+            openRemotePlaylist(RemotePlaylist(entry.playlistId, entry.name, entry.creator, entry.coverUrl))
+        }
+    }
+
+    // ---------- Dedicated Spotify-Style Category Hub Management ----------
+    fun openCategoryHub(category: BrowseCategory) {
+        val spec = CategoryHubBlueprints.specFor(category)
+        val cacheKey = "${category.titleEn}_-1"
+        val cached = categoryHubCache[cacheKey]
+
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                openedPlaylist = null,
+                openedArtist = null,
+                openedArtistProfile = null,
+                openedCategoryHub = cached ?: CategoryHubState(
+                    category = category,
+                    layout = spec.layout,
+                    subFilters = spec.subFilters,
+                    selectedSubFilterIndex = -1,
+                    isLoading = true
+                )
+            )
+        }
+        if (cached != null) return
+
+        categoryHubJob?.cancel()
+        categoryHubJob = viewModelScope.launch {
+            val loaded = repo.loadCategoryHubContent(category, -1, _uiState.value.settings)
+            categoryHubCache[cacheKey] = loaded
+            _uiState.update { cur ->
+                if (cur.openedCategoryHub?.category?.titleEn == category.titleEn) cur.copy(openedCategoryHub = loaded)
+                else cur
+            }
+        }
+    }
+
+    fun selectCategorySubFilter(subFilterIndex: Int) {
+        val activeHub = _uiState.value.openedCategoryHub ?: return
+        val category = activeHub.category
+        val cacheKey = "${category.titleEn}_$subFilterIndex"
+        val cached = categoryHubCache[cacheKey]
+        if (cached != null) {
+            _uiState.update { it.copy(openedCategoryHub = cached) }
+            return
+        }
+        _uiState.update {
+            it.copy(openedCategoryHub = activeHub.copy(selectedSubFilterIndex = subFilterIndex, isLoading = true))
+        }
+        categoryHubJob?.cancel()
+        categoryHubJob = viewModelScope.launch {
+            val loaded = repo.loadCategoryHubContent(category, subFilterIndex, _uiState.value.settings)
+            categoryHubCache[cacheKey] = loaded
+            _uiState.update { cur ->
+                if (cur.openedCategoryHub?.category?.titleEn == category.titleEn) cur.copy(openedCategoryHub = loaded)
+                else cur
+            }
+        }
+    }
+
+    fun closeCategoryHub() {
+        categoryHubJob?.cancel()
+        _uiState.update { it.copy(openedCategoryHub = null) }
+    }
+
+    fun toggleSavedLiveEvent(eventId: String) {
+        val cur = _uiState.value.savedLiveEventIds
+        val updated = if (eventId in cur) cur - eventId else cur + eventId
+        prefs.edit().putStringSet("saved_live_events", updated).apply()
+        val s = _uiState.value.strings
+        _uiState.update {
+            it.copy(
+                savedLiveEventIds = updated,
+                statusMessage = if (eventId in updated) s.t("האירוע נשמר ברשימה שלך", "Event saved") else s.t("האירוע הוסר מהשמורים", "Event removed from saved")
+            )
+        }
+    }
+
+    fun openSamplesFeedForTag(tagLabel: String, query: String) {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.settings.offlineMode) {
+            _uiState.update { it.copy(statusMessage = s.t("דגימות שירים דורשות חיבור לאינטרנט", "Song samples require internet")) }
+            return
+        }
+        if (sampleReturnSnapshot == null) {
+            st.currentTrack?.let { cur ->
+                sampleReturnSnapshot = SampleReturnSnapshot(
+                    track = cur,
+                    queue = st.queue.ifEmpty { listOf(cur) },
+                    positionMs = st.positionMs,
+                    wasPlaying = st.isPlaying,
+                    wasVideoMode = st.isVideoMode,
+                    wasAiDjActive = st.isAiDjActive,
+                    activeDjStyleLabel = st.activeDjStyleLabel
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                samplesFeed = SamplesFeedState(
+                    title = tagLabel,
+                    subtitle = s.t("גילוי מהיר", "Quick Discovery"),
+                    sourceArtist = tagLabel,
+                    tracks = emptyList(),
+                    isLoading = true,
+                    isMuted = false
+                )
+            )
+        }
+        samplesJob?.cancel()
+        samplesJob = viewModelScope.launch {
+            val found = repo.fetchSamplesForQuery(query, _uiState.value.settings)
+            _uiState.update { cur ->
+                val active = cur.samplesFeed ?: return@update cur
+                cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
+            }
         }
     }
 
@@ -791,6 +974,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val d5 = async { runCatching { repo.searchTracks(q5, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
             val dDay = async { runCatching { repo.searchTracks(dayQuery, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
 
+            // Community collaborative taste engine from YouTube Music (songs real listeners with your taste loved!)
+            val dCommunity = async {
+                if (!isPod && !isBook) {
+                    runCatching {
+                        repo.fetchCommunityTasteRecommendations(
+                            likedTracks = stNow.likedTracks,
+                            recentTracks = stNow.recentTracks,
+                            followedArtists = stNow.followedArtists,
+                            stats = stNow.stats,
+                            excludedArtists = stNow.excludedArtistsFromTaste,
+                            hiddenTrackIds = stNow.hiddenTrackIds,
+                            settings = s,
+                            maxResults = 24
+                        )
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+
             val p1Job = async { if (!isPod && !isBook && seed1 != null) runCatching { repo.fetchArtistPhotoUrl(seed1) }.getOrDefault("") else "" }
             val p2Job = async { if (!isPod && !isBook && seed2 != null) runCatching { repo.fetchArtistPhotoUrl(seed2) }.getOrDefault("") else "" }
             val p3Job = async { if (!isPod && !isBook && seed3 != null) runCatching { repo.fetchArtistPhotoUrl(seed3) }.getOrDefault("") else "" }
@@ -815,11 +1016,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val list4 = filterByTaste(d4.await())
             val list5 = filterByTaste(d5.await())
             val dayT = filterByTaste(dDay.await())
+            val communityTaste = filterByTaste(dCommunity.await())
             val ytPls = dYtPls.await()
 
             val photo1 = p1Job.await()
             val photo2 = p2Job.await()
             val photo3 = p3Job.await()
+
+            val discoverTracks = (communityTaste + list4).distinctBy { it.id }.take(25)
 
             val mixes = when (filter) {
                 HomeFilter.AUDIOBOOKS -> buildList {
@@ -840,13 +1044,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     buildOfflineBackupPlaylist()?.let { add(it) }
                     buildOnRepeatPlaylist(photo1)?.let { add(it) }
                     buildRepeatRewindPlaylist(photo2)?.let { add(it) }
+                    if (discoverTracks.isNotEmpty()) {
+                        add(
+                            Playlist(
+                                id = "home_discover",
+                                name = "Discover Weekly",
+                                creator = if (communityTaste.isNotEmpty()) "Sonify Community AI" else "Sonify",
+                                description = if (isEn) "Songs real listeners with your taste loved on YouTube Music" else "שירים שאנשים בטעם שלך אהבו ב-YouTube Music",
+                                coverUrl = discoverTracks.first().artworkUrl,
+                                artistCoverUrl = photo1,
+                                tracks = discoverTracks,
+                                isRemote = true,
+                                aiSeedPrompt = q4,
+                                aiStyleTag = "DISCOVER"
+                            )
+                        )
+                    }
                     val mix1Title = seed1?.let { "Daily Mix 1 • $it" } ?: if (isEn) "Daily Mix 1 • Israeli" else "Daily Mix 1 • ישראלי"
                     val mix2Title = seed2?.let { "Daily Mix 2 • $it" } ?: if (isEn) "Daily Mix 2 • Global Pop" else "Daily Mix 2 • פופ עולמי"
                     val mix3Title = seed3?.let { "Daily Mix 3 • $it" } ?: if (isEn) "Daily Mix 3 • Hip-Hop" else "Daily Mix 3 • היפ-הופ"
                     if (list1.isNotEmpty()) add(Playlist("home_daily_1", mix1Title, "Sonify", "", list1.first().artworkUrl, artistCoverUrl = photo1, tracks = list1, isRemote = true, aiSeedPrompt = q1, aiStyleTag = "DAILY 1"))
                     if (list2.isNotEmpty()) add(Playlist("home_daily_2", mix2Title, "Sonify", "", list2.first().artworkUrl, artistCoverUrl = photo2, tracks = list2, isRemote = true, aiSeedPrompt = q2, aiStyleTag = "DAILY 2"))
                     if (list3.isNotEmpty()) add(Playlist("home_daily_3", mix3Title, "Sonify", "", list3.first().artworkUrl, artistCoverUrl = photo3, tracks = list3, isRemote = true, aiSeedPrompt = q3, aiStyleTag = "DAILY 3"))
-                    if (list4.isNotEmpty()) add(Playlist("home_discover", "Discover Weekly", "Sonify", "", list4.first().artworkUrl, artistCoverUrl = photo1, tracks = list4, isRemote = true, aiSeedPrompt = q4, aiStyleTag = "DISCOVER"))
                     if (list5.isNotEmpty()) add(Playlist("home_radar", "Release Radar", "Sonify", "", list5.first().artworkUrl, artistCoverUrl = photo2, tracks = list5, isRemote = true, aiSeedPrompt = q5, aiStyleTag = "NEW"))
                 }
             }
@@ -861,6 +1080,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 state.copy(
                     isLoadingHome = false,
+                    communityTasteTracks = communityTaste,
                     homeMixPlaylists = mixes,
                     readyYoutubePlaylists = ytPls,
                     daylistPlaylist = dayPlaylist,
@@ -964,6 +1184,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isLoadingHome = false,
+                communityTasteTracks = emptyList(),
                 homeMixPlaylists = listOfNotNull(buildOfflineBackupPlaylist(), buildOnRepeatPlaylist()),
                 readyYoutubePlaylists = emptyList(),
                 infiniteSections = emptyList(),
@@ -1127,7 +1348,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (message.isNotBlank()) _uiState.update { it.copy(statusMessage = message) }
     }
 
-    fun selectTab(tab: MainTab) = _uiState.update { it.copy(selectedTab = tab, showSettings = false, settingsSection = SettingsSection.ROOT, openedPlaylist = null, openedArtist = null, openedArtistProfile = null) }
+    fun selectTab(tab: MainTab) = _uiState.update {
+        it.copy(
+            selectedTab = tab,
+            showSettings = false,
+            settingsSection = SettingsSection.ROOT,
+            openedPlaylist = null,
+            openedArtist = null,
+            openedArtistProfile = null,
+            openedCategoryHub = null
+        )
+    }
     fun setShowSettings(show: Boolean) = _uiState.update { it.copy(showSettings = show, settingsSection = SettingsSection.ROOT) }
     fun setSettingsSection(section: SettingsSection) = _uiState.update { it.copy(settingsSection = section) }
     fun openAiApiSettings() = _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
@@ -1150,7 +1381,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowRecoverSheet(show: Boolean) = _uiState.update { it.copy(showRecoverSheet = show) }
     fun setShowCodeFor(item: Pair<String, String>?) = _uiState.update { it.copy(showCodeSheetFor = item) }
     fun setEditingCoverPlaylist(id: String?) = _uiState.update { it.copy(editingCoverPlaylistId = id) }
-    fun openPlaylist(playlist: Playlist?) = _uiState.update { it.copy(openedPlaylist = playlist, openedArtist = null, openedArtistProfile = null, showSettings = false) }
+    fun openPlaylist(playlist: Playlist?) = _uiState.update {
+        it.copy(
+            openedPlaylist = playlist,
+            openedArtist = null,
+            openedArtistProfile = null,
+            openedCategoryHub = if (playlist != null) null else it.openedCategoryHub,
+            showSettings = false
+        )
+    }
     fun closeArtistPage() = _uiState.update { it.copy(openedArtist = null, openedArtistProfile = null) }
     fun openTrackOptions(track: Track?) = _uiState.update { it.copy(trackForOptions = track) }
     fun clearStatus() = _uiState.update { it.copy(statusMessage = null) }
@@ -1224,6 +1463,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 showNowPlaying = false,
                 openedPlaylist = null,
+                openedCategoryHub = null,
                 openedArtist = ArtistPageState(cleanName, artworkUrl, emptyList(), isLoading = true),
                 openedArtistProfile = null
             )
@@ -1251,6 +1491,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingPlaylist = true,
                 openedArtist = null,
                 openedArtistProfile = null,
+                openedCategoryHub = null,
                 openedPlaylist = Playlist(
                     id = release.id,
                     name = release.title,
@@ -1480,6 +1721,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .putBoolean("eq_enabled", newSettings.eqEnabled)
             .putInt("eq_preset", newSettings.eqPresetIndex)
             .putString("eq_bands_10", newSettings.eqBands.joinToString(","))
+            .putBoolean("adaptive_audio_enabled", newSettings.adaptiveAudioEnabled)
+            .putString("audio_output_profile", newSettings.audioOutputProfile.name)
+            .putFloat("adaptive_bass_depth", newSettings.adaptiveBassDepth)
+            .putFloat("adaptive_clarity", newSettings.adaptiveClarity)
+            .putFloat("adaptive_spatial_width", newSettings.adaptiveSpatialWidth)
             .putBoolean("canvas", newSettings.canvasEnabled)
             .putBoolean("auto_video", newSettings.autoVideoOnWifi)
             .putBoolean("data_saver", newSettings.dataSaver)
@@ -1507,7 +1753,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .putString("lyrics_lang", newSettings.lyricsTargetLanguage.name)
             .putBoolean("auto_translate_lyrics", newSettings.autoTranslateLyrics)
             .apply()
-        if (sourceChanged) refreshHomeContent()
+        if (sourceChanged) {
+            categoryHubCache.clear()
+            refreshHomeContent()
+        }
     }
 
     // ---------- Storage, Playback Disk, Privacy & Taste ----------
@@ -1531,6 +1780,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repo.clearCache()
         resolvedStreamCache.clear()
         resolvedVideoCache.clear()
+        categoryHubCache.clear()
         val s = _uiState.value.strings
         _uiState.update {
             it.copy(
@@ -1549,9 +1799,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearRecentHistory() {
-        prefs.edit().putString("recent_tracks", "[]").apply()
+        prefs.edit().putString("recent_tracks", "[]").putString("recent_playlists", "[]").apply()
         val s = _uiState.value.strings
-        _uiState.update { it.copy(recentTracks = emptyList(), statusMessage = s.t("היסטוריית הניגון נוקתה", "Listening history cleared")) }
+        _uiState.update { it.copy(recentTracks = emptyList(), recentPlaylists = emptyList(), statusMessage = s.t("היסטוריית הניגון נוקתה", "Listening history cleared")) }
         refreshHomeContent()
     }
 
@@ -1687,6 +1937,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val catMatch = Regex("sonify://category/([^?&#\\s]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (catMatch != null) {
+            val decodedName = Uri.decode(catMatch.groupValues[1])
+            val cat = browseCategories.firstOrNull {
+                it.title.equals(decodedName, true) || it.titleEn.equals(decodedName, true)
+            }
+            setShowCodeFor(null)
+            if (cat != null) {
+                selectTab(MainTab.SEARCH)
+                openCategoryHub(cat)
+                return
+            }
+        }
+
         val chatMatch = Regex("(?:sonify\\.link/chat/|sonify://chat/|sonify:chat:)([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(trimmed)
         if (chatMatch != null) {
             val roomCode = chatMatch.groupValues[1].uppercase()
@@ -1804,7 +2068,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Playback, Instant Local-Disk Pre-Caching, Clean Video & 8-Source Lyrics ----------
+    // ---------- Playback, Instant Local-Disk Pre-Caching, Clean Video & 8-Source + YTM Lyrics ----------
     private suspend fun resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
         if (attempt == 0) {
             val offlineFile = repo.getOfflineFile(track.id)
@@ -1999,7 +2263,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         keepDjActive: Boolean = false,
         fromRemoteJam: Boolean = false,
         isSamplePreview: Boolean = false,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        sourcePlaylist: Playlist? = null
     ) {
         val state = _uiState.value
         val s = state.strings
@@ -2011,6 +2276,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (state.settings.offlineMode && !isOfflineReady) {
             _uiState.update { it.copy(statusMessage = s.t("מצב אופליין פעיל — השיר הזה לא הורד", "Offline Mode ON — track not downloaded")) }
             return
+        }
+
+        if (!isSamplePreview) {
+            if (sourcePlaylist != null) {
+                activePlaylistContext = sourcePlaylist
+                recordRecentPlaylistProgress(sourcePlaylist, track)
+            } else {
+                val activePl = activePlaylistContext
+                if (activePl != null && activePl.tracks.any { it.id == track.id }) {
+                    recordRecentPlaylistProgress(activePl, track)
+                } else {
+                    activePlaylistContext = null
+                }
+            }
         }
 
         retryAttemptForCurrent = 0
@@ -2241,11 +2520,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _uiState.update { it.copy(isFindingVideoClip = true) }
-            val officialId = if (track.isPodcastOrAudiobook) {
+            val matchedOfficialId = if (track.isPodcastOrAudiobook) {
                 track.id
             } else {
-                officialVideoCache[track.id] ?: repo.findOfficialMusicVideoId(track)?.also { officialVideoCache[track.id] = it } ?: track.id
+                officialVideoCache[track.id] ?: repo.findOfficialMusicVideoId(track)?.also { officialVideoCache[track.id] = it }
             }
+            val officialId = matchedOfficialId ?: track.id
+
             val latest = _uiState.value
             if (latest.currentTrack?.id != track.id || latest.settings.offlineMode) {
                 _uiState.update { it.copy(isFindingVideoClip = false) }
@@ -2266,6 +2547,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val switchNotice = when {
+                officialId != track.id -> s.t("הוחלף לקליפ הרשמי של השיר", "Switched to official music video")
+                matchedOfficialId == null && !track.isPodcastOrAudiobook -> s.t("מציג את סרטון המקור (לא נמצא קליפ רשמי נפרד)", "Showing original track video (no separate official clip)")
+                else -> null
+            }
+
             if (nativeVideo != null && nativeVideo.hasVideoClip) {
                 audioEngine.playResolved(nativeVideo, clipTrack, videoMode = true, startPositionMs = pos, autoPlay = true)
                 _uiState.update {
@@ -2275,7 +2562,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         resolvedStreams = nativeVideo,
                         activeVideoClipId = officialId,
                         isFindingVideoClip = false,
-                        statusMessage = if (officialId != track.id) s.t("הוחלף לקליפ הרשמי", "Switched to official music video") else null
+                        statusMessage = switchNotice
                     )
                 }
             } else {
@@ -2285,7 +2572,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         isVideoMode = true,
                         isUsingWebEngine = true,
                         activeVideoClipId = officialId,
-                        isFindingVideoClip = false
+                        isFindingVideoClip = false,
+                        statusMessage = switchNotice
                     )
                 }
             }
@@ -2411,11 +2699,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun injectSmartShuffleTracks() {
-        val current = _uiState.value.currentTrack ?: return
+        val st = _uiState.value
+        val current = st.currentTrack ?: return
         viewModelScope.launch {
-            val similar = repo.searchTracks(current.artist, _uiState.value.settings, maxResults = 12)
+            val fromCommunity = st.communityTasteTracks
                 .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } }
-                .take(5).map { it.copy(isSmartInjected = true) }
+                .shuffled()
+                .take(3)
+            val fromSearch = repo.searchTracks(current.artist, _uiState.value.settings, maxResults = 10)
+                .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || fromCommunity.any { it.id == cand.id } }
+                .take(3)
+            val similar = (fromCommunity + fromSearch).distinctBy { it.id }.take(5).map { it.copy(isSmartInjected = true) }
             if (similar.isNotEmpty()) _uiState.update { it.copy(queue = it.queue + similar) }
         }
     }
@@ -2451,11 +2745,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val seedArtists = playlist.tracks.map { it.artist }.distinct().shuffled().take(3)
             val existingIds = playlist.tracks.map { it.id }.toSet()
-            val candidates = coroutineScope {
+            val communityPicks = st.communityTasteTracks.filterNot { it.id in existingIds || it.id in _uiState.value.hiddenTrackIds }.shuffled().take(3)
+            val searchedPicks = coroutineScope {
                 seedArtists.map { artist ->
                     async { runCatching { repo.searchTracks("$artist similar songs", _uiState.value.settings, maxResults = 8) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }.filterNot { it.id in existingIds || it.id in _uiState.value.hiddenTrackIds }
+
+            val candidates = (communityPicks + searchedPicks)
                 .distinctBy { it.id }
                 .shuffled()
                 .take(7)
@@ -2677,6 +2974,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingPlaylist = true,
                 openedArtist = null,
                 openedArtistProfile = null,
+                openedCategoryHub = null,
                 openedPlaylist = Playlist(remote.id, remote.title, remote.subtitle, coverUrl = remote.artworkUrl, isRemote = true)
             )
         }
@@ -3035,7 +3333,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val newDeleted = (listOf(DeletedPlaylistRecord(target)) + _uiState.value.deletedPlaylists).take(15)
         prefs.edit().putString("deleted_playlists", encodeDeletedPlaylists(newDeleted)).apply()
         savePlaylists(_uiState.value.playlists.filterNot { it.id == playlistId })
-        _uiState.update { it.copy(deletedPlaylists = newDeleted, openedPlaylist = null, statusMessage = it.strings.t("הפלייליסט נמחק (ניתן לשחזור)", "Playlist deleted (recoverable)")) }
+        val prunedRecent = _uiState.value.recentPlaylists.filterNot { it.playlistId == playlistId }
+        prefs.edit().putString("recent_playlists", encodeRecentPlaylists(prunedRecent)).apply()
+        _uiState.update { it.copy(deletedPlaylists = newDeleted, recentPlaylists = prunedRecent, openedPlaylist = null, statusMessage = it.strings.t("הפלייליסט נמחק (ניתן לשחזור)", "Playlist deleted (recoverable)")) }
     }
 
     fun recoverDeletedPlaylist(record: DeletedPlaylistRecord) {
@@ -3099,7 +3399,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             savePlaylists(listOf(pl) + _uiState.value.playlists)
             _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("נבנה פלייליסט עם ${tracks.size} שירים!", "Built ${tracks.size}-track playlist!")) }
-            playTrack(tracks.first(), tracks)
+            playTrack(tracks.first(), tracks, sourcePlaylist = pl)
 
             val curSettings = _uiState.value.settings
             if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
@@ -3190,8 +3490,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     st.recentTracks.map { it.artist }
                 ).filter { it.length >= 2 && !it.equals("YouTube", true) }.distinct()
                 val randomSeed = seedArtists.shuffled().firstOrNull() ?: "להיטים מובילים 2026"
-                val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 25)
-                (fresh + st.trendingSongs.shuffled().take(10) + st.likedTracks.shuffled().take(6) + st.recentTracks.shuffled().take(5))
+                val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 20)
+                (st.communityTasteTracks.shuffled().take(12) + fresh + st.trendingSongs.shuffled().take(8) + st.likedTracks.shuffled().take(6) + st.recentTracks.shuffled().take(5))
                     .filterNot { it.id in st.hiddenTrackIds }
                     .distinctBy { it.id }
                     .shuffled()
@@ -3744,6 +4044,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- JSON Serialization ----------
+    private fun encodeRecentPlaylists(list: List<RecentPlaylistEntry>): String = JSONArray().apply {
+        list.forEach { e ->
+            put(JSONObject().apply {
+                put("id", e.playlistId)
+                put("n", e.name)
+                put("c", e.creator)
+                put("cov", e.coverUrl)
+                put("rem", e.isRemote)
+                put("tot", e.totalTracks)
+                put("idx", e.lastTrackIndex)
+                put("at", e.lastPlayedAt)
+                put("ids", JSONArray().apply { e.listenedTrackIds.forEach { put(it) } })
+            })
+        }
+    }.toString()
+
+    private fun decodeRecentPlaylists(raw: String): List<RecentPlaylistEntry> = runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val name = o.optString("n")
+                if (id.isBlank() || name.isBlank()) continue
+                val idsArr = o.optJSONArray("ids")
+                val listened = if (idsArr != null) List(idsArr.length()) { idsArr.optString(it) }.filter { it.isNotBlank() } else emptyList()
+                add(
+                    RecentPlaylistEntry(
+                        playlistId = id,
+                        name = name,
+                        creator = o.optString("c", ""),
+                        coverUrl = upgradeArtworkUrlGlobal(o.optString("cov", "")),
+                        isRemote = o.optBoolean("rem", false),
+                        totalTracks = o.optInt("tot", 0),
+                        listenedTrackIds = listened,
+                        lastTrackIndex = o.optInt("idx", 0),
+                        lastPlayedAt = o.optLong("at", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+
     private fun encodePodcastComments(map: Map<String, List<PodcastComment>>): String {
         val root = JSONObject()
         map.forEach { (trackId, list) ->
