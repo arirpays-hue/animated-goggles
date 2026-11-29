@@ -6,9 +6,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata as PlatformMediaMetadata
 import android.media.session.MediaSession
@@ -64,6 +62,7 @@ import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -146,6 +145,7 @@ class BackgroundAudioWebView(context: Context) : WebView(context) {
 class WebYouTubeEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val capturedMap = ConcurrentHashMap<String, MutableList<CapturedMediaStream>>()
+    private val loadGeneration = AtomicInteger(0)
 
     private val adBlockedHosts = listOf(
         "doubleclick.net",
@@ -266,6 +266,7 @@ class WebYouTubeEngine(private val context: Context) {
     }
 
     fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String) {
+        val gen = loadGeneration.incrementAndGet()
         activeMode = true
         activeVideoId = videoId
         currentPosMs = startAtMs
@@ -276,6 +277,7 @@ class WebYouTubeEngine(private val context: Context) {
         val volPct = (currentVolume * 100).toInt().coerceIn(0, 100)
 
         mainHandler.post {
+            if (loadGeneration.get() != gen || !activeMode) return@post
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
             wv.onResume()
@@ -283,11 +285,13 @@ class WebYouTubeEngine(private val context: Context) {
             if (iframePlayerReady) {
                 evalJs(
                     "window.userWantsPlay=true;" +
+                        "window.bgProtectUntil=Date.now()+5000;" +
                         "if(ytPlayer&&ytPlayer.loadVideoById){try{" +
                         "ytPlayer.unMute();" +
                         "ytPlayer.setPlaybackRate($currentRate);" +
                         "ytPlayer.setVolume($volPct);" +
                         "ytPlayer.loadVideoById({videoId:'$videoId',startSeconds:$startSec});" +
+                        "setTimeout(function(){if(window.userWantsPlay&&ytPlayer&&ytPlayer.getPlayerState&&ytPlayer.getPlayerState()!==1){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}},650);" +
                         "}catch(e){}}"
                 )
                 return@post
@@ -298,7 +302,6 @@ class WebYouTubeEngine(private val context: Context) {
                 <html><head>
                 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
                 <script>
-                  // Prevent YouTube iframe from pausing playback when Android app leaves foreground
                   try {
                     Object.defineProperty(document, 'hidden', { configurable: true, get: function() { return false; } });
                     Object.defineProperty(document, 'webkitHidden', { configurable: true, get: function() { return false; } });
@@ -331,11 +334,11 @@ class WebYouTubeEngine(private val context: Context) {
                   var jsSeekTargetMs = -1;
                   var jsSeekUntil = 0;
                   window.userWantsPlay = true;
-                  window.bgProtectUntil = 0;
+                  window.bgProtectUntil = Date.now() + 5000;
 
                   function sonifyPlay() {
                     window.userWantsPlay = true;
-                    window.bgProtectUntil = Date.now() + 3000;
+                    window.bgProtectUntil = Date.now() + 4000;
                     if (ytPlayer && ytPlayer.playVideo) {
                       try { ytPlayer.unMute(); ytPlayer.playVideo(); } catch(e){}
                     }
@@ -369,6 +372,8 @@ class WebYouTubeEngine(private val context: Context) {
                         fs: 0,
                         rel: 0,
                         disablekb: 1,
+                        enablejsapi: 1,
+                        origin: 'https://www.youtube.com',
                         iv_load_policy: 3,
                         cc_load_policy: 0,
                         modestbranding: 1,
@@ -388,8 +393,8 @@ class WebYouTubeEngine(private val context: Context) {
                         'onStateChange': function(e) {
                           if (e.data === 0) {
                             try { SonifyBridge.onTrackEnded(); } catch(err){}
-                          } else if (e.data === 2 && window.userWantsPlay && Date.now() < window.bgProtectUntil) {
-                            try { e.target.playVideo(); } catch(err){}
+                          } else if ((e.data === 2 || e.data === 5) && window.userWantsPlay && Date.now() < window.bgProtectUntil) {
+                            try { e.target.unMute(); e.target.playVideo(); } catch(err){}
                           }
                         }
                       }
@@ -400,7 +405,8 @@ class WebYouTubeEngine(private val context: Context) {
                     if (!ytPlayer || !ytPlayer.getCurrentTime) return;
                     try {
                       var st = ytPlayer.getPlayerState();
-                      if (st === 2 && window.userWantsPlay && Date.now() < window.bgProtectUntil) {
+                      if ((st === 2 || st === 5 || st === -1) && window.userWantsPlay && Date.now() < window.bgProtectUntil) {
+                        ytPlayer.unMute();
                         ytPlayer.playVideo();
                       }
                       var rawPos = Math.floor((ytPlayer.getCurrentTime() || 0) * 1000);
@@ -419,7 +425,7 @@ class WebYouTubeEngine(private val context: Context) {
                 </script>
                 </body></html>
             """.trimIndent()
-            wv.loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "UTF-8", null)
+            wv.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
         }
     }
 
@@ -447,12 +453,14 @@ class WebYouTubeEngine(private val context: Context) {
     }
 
     fun stopAndDeactivate() {
+        val gen = loadGeneration.incrementAndGet()
         activeMode = false
         isPlayingNow = false
         isBufferingNow = false
         pendingSeekMs = -1L
         seekLockUntilMs = 0L
         mainHandler.post {
+            if (loadGeneration.get() != gen) return@post
             webView?.keepAudioAliveInBackground = false
             evalJs("window.userWantsPlay=false;if(ytPlayer){try{ytPlayer.mute();ytPlayer.pauseVideo();ytPlayer.stopVideo();}catch(e){}}")
         }
@@ -547,7 +555,6 @@ class AudioEngine(private val context: Context) {
     @Volatile private var sleepEndOfTrack: Boolean = false
     @Volatile private var isMuted: Boolean = false
     @Volatile private var isDuckingForDj: Boolean = false
-    @Volatile private var isDuckingForFocus: Boolean = false
     @Volatile private var sleepFadeMultiplier: Float = 1f
     @Volatile private var crossfadeMultiplier: Float = 1f
     @Volatile private var crossfadeTriggeredForMediaId: String = ""
@@ -556,7 +563,6 @@ class AudioEngine(private val context: Context) {
     @Volatile private var lastMetaBitmap: Bitmap? = null
     @Volatile private var lastKnownDurationMs: Long = 0L
     @Volatile private var lastWebPlaying: Boolean = false
-    @Volatile private var audioFocusLostByOtherApp: Boolean = false
 
     @Volatile private var desiredPlayState: Boolean = false
     @Volatile private var desiredPlayGraceUntilMs: Long = 0L
@@ -567,7 +573,6 @@ class AudioEngine(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var mediaSession: MediaSession? = null
-    private var webFocusRequest: AudioFocusRequest? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -587,34 +592,6 @@ class AudioEngine(private val context: Context) {
     var onMediaPrevious: (() -> Unit)? = null
     var onMediaSeekTo: ((Long) -> Unit)? = null
 
-    private val webAudioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (!webEngine.isActive()) return@OnAudioFocusChangeListener
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                audioFocusLostByOtherApp = true
-                desiredPlayState = false
-                desiredPlayGraceUntilMs = 0L
-                webEngine.pause()
-                releaseLocks()
-                onPlayingStateChanged?.invoke(false)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                webEngine.pause()
-                onPlayingStateChanged?.invoke(false)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                isDuckingForFocus = true
-                applyCompositeVolume()
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                audioFocusLostByOtherApp = false
-                isDuckingForFocus = false
-                applyCompositeVolume()
-                if (desiredPlayState) webEngine.play()
-            }
-        }
-    }
-
     val player: ExoPlayer = buildExoPlayer(readSavedBufferProfile())
 
     init {
@@ -630,7 +607,7 @@ class AudioEngine(private val context: Context) {
                     lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                 }
                 val now = System.currentTimeMillis()
-                val effectivePlaying = if (!playing && desiredPlayState && !audioFocusLostByOtherApp && now < desiredPlayGraceUntilMs) true else playing
+                val effectivePlaying = if (!playing && desiredPlayState && now < desiredPlayGraceUntilMs) true else playing
                 if (playing) desiredPlayGraceUntilMs = 0L
 
                 val changed = (effectivePlaying != lastWebPlaying)
@@ -696,7 +673,6 @@ class AudioEngine(private val context: Context) {
                 val now = System.currentTimeMillis()
                 if (isPlaying) {
                     desiredPlayGraceUntilMs = 0L
-                    audioFocusLostByOtherApp = false
                     acquireLocksIfAllowed()
                     runCatching { mediaSession?.isActive = true }
                 } else if (!player.playWhenReady) {
@@ -729,7 +705,7 @@ class AudioEngine(private val context: Context) {
 
     fun isCurrentlyPlaying(): Boolean {
         val now = System.currentTimeMillis()
-        if (desiredPlayState && !audioFocusLostByOtherApp && now < desiredPlayGraceUntilMs) return true
+        if (desiredPlayState && now < desiredPlayGraceUntilMs) return true
         return if (webEngine.isActive()) {
             webEngine.isPlaying()
         } else {
@@ -737,10 +713,6 @@ class AudioEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Called from MainActivity.onStop() when user leaves the app screen.
-     * Shields both WebView and ExoPlayer from HyperOS/OEM background pause glitches.
-     */
     fun onAppBackgrounded() {
         val playing = isCurrentlyPlaying()
         if (webEngine.isActive()) {
@@ -759,7 +731,7 @@ class AudioEngine(private val context: Context) {
         bgRecoveryJob?.cancel()
         bgRecoveryJob = scope.launch {
             delay(480L)
-            if (!desiredPlayState || audioFocusLostByOtherApp) return@launch
+            if (!desiredPlayState) return@launch
             if (webEngine.isActive()) {
                 webEngine.ensureBackgroundAlive(resumePlaybackIfPlaying = true)
             } else if (player.mediaItemCount > 0 && !player.isPlaying && player.playbackState != Player.STATE_ENDED) {
@@ -783,44 +755,6 @@ class AudioEngine(private val context: Context) {
     fun refreshAdaptiveAudioOutput() {
         attachAudioEffects()
         adaptiveAudio.refreshDetectedDeviceAndApply()
-    }
-
-    private fun requestWebAudioFocus() {
-        audioFocusLostByOtherApp = false
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = webFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        PlatformAudioAttributes.Builder()
-                            .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
-                            .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setWillPauseWhenDucked(false)
-                    .setOnAudioFocusChangeListener(webAudioFocusListener, mainHandler)
-                    .build().also { webFocusRequest = it }
-                audioManager.requestAudioFocus(req)
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
-                    webAudioFocusListener,
-                    AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN
-                )
-            }
-        }
-    }
-
-    private fun abandonWebAudioFocus() {
-        isDuckingForFocus = false
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                webFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(webAudioFocusListener)
-            }
-        }
     }
 
     private fun readSavedBufferProfile(): AudioBufferProfile {
@@ -1009,7 +943,7 @@ class AudioEngine(private val context: Context) {
     private fun applyCompositeVolume() {
         val target = when {
             isMuted -> 0f
-            isDuckingForDj || isDuckingForFocus -> (0.24f * sleepFadeMultiplier).coerceIn(0.05f, 1f)
+            isDuckingForDj -> (0.24f * sleepFadeMultiplier).coerceIn(0.05f, 1f)
             else -> (sleepFadeMultiplier * crossfadeMultiplier).coerceIn(0f, 1f)
         }
         player.volume = target
@@ -1126,7 +1060,6 @@ class AudioEngine(private val context: Context) {
 
     fun releaseSession() {
         bgRecoveryJob?.cancel()
-        abandonWebAudioFocus()
         releaseLocks()
         adaptiveAudio.release()
         webEngine.release()
@@ -1192,12 +1125,10 @@ class AudioEngine(private val context: Context) {
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true
     ) {
-        abandonWebAudioFocus()
         webEngine.stopAndDeactivate()
         lastWebPlaying = false
-        audioFocusLostByOtherApp = false
         desiredPlayState = autoPlay
-        desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 1_800L else 0L
+        desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 2_200L else 0L
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = if (startPositionMs > 0L) startPositionMs else -1L
         exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 2_000L else 0L
@@ -1257,6 +1188,7 @@ class AudioEngine(private val context: Context) {
         }
         player.prepare()
         player.playWhenReady = autoPlay
+        if (autoPlay) player.play()
         attachAudioEffects()
         updateMediaSessionPlayback(autoPlay, isBuffering = true, posMs = startPositionMs, force = true)
         if (autoPlay) acquireLocksIfAllowed()
@@ -1268,9 +1200,10 @@ class AudioEngine(private val context: Context) {
 
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String) {
         runCatching { player.stop(); player.clearMediaItems() }
-        requestWebAudioFocus()
+        // Note: Chromium WebView manages its own native Android AudioFocus; requesting a competing
+        // AudioFocusRequest here causes self-inflicted AUDIOFOCUS_LOSS that pauses WebView at 0:00.
         desiredPlayState = true
-        desiredPlayGraceUntilMs = System.currentTimeMillis() + 2_400L
+        desiredPlayGraceUntilMs = System.currentTimeMillis() + 3_200L
         lastWebPlaying = true
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = -1L
@@ -1293,17 +1226,14 @@ class AudioEngine(private val context: Context) {
 
     fun setPlaying(playing: Boolean, onNeedRetry: () -> Unit = {}) {
         desiredPlayState = playing
-        desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_600L else 0L
-        if (playing) audioFocusLostByOtherApp = false
+        desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_800L else 0L
 
         if (webEngine.isActive()) {
             if (playing) {
-                requestWebAudioFocus()
                 webEngine.play()
                 acquireLocksIfAllowed()
             } else {
                 webEngine.pause()
-                abandonWebAudioFocus()
                 releaseLocks()
             }
             lastWebPlaying = playing
