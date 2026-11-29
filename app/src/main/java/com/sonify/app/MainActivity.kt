@@ -119,7 +119,15 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
     }
 
     BackHandler(
-        enabled = state.samplesFeed != null || state.showDjStudioSheet || state.showNowPlaying || state.showSettings || state.openedArtist != null || state.openedPlaylist != null || state.selectedFolderId != null || state.selectedTab != MainTab.HOME
+        enabled = state.samplesFeed != null ||
+            state.showDjStudioSheet ||
+            state.showNowPlaying ||
+            state.showSettings ||
+            state.openedArtist != null ||
+            state.openedPlaylist != null ||
+            state.openedCategoryHub != null ||
+            state.selectedFolderId != null ||
+            state.selectedTab != MainTab.HOME
     ) {
         when {
             state.samplesFeed != null -> vm.closeSamplesFeed()
@@ -131,6 +139,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
             }
             state.openedArtist != null -> vm.closeArtistPage()
             state.openedPlaylist != null -> vm.openPlaylist(null)
+            state.openedCategoryHub != null -> vm.closeCategoryHub()
             state.selectedFolderId != null -> vm.selectFolder(null)
             state.selectedTab != MainTab.HOME -> vm.selectTab(MainTab.HOME)
         }
@@ -161,6 +170,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                     state.showSettings -> SettingsScreen(state, vm)
                     state.openedArtist != null -> ArtistPageScreen(state.openedArtist, state, vm)
                     state.openedPlaylist != null -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
+                    state.openedCategoryHub != null -> CategoryHubScreen(state.openedCategoryHub, state, vm)
                     else -> when (state.selectedTab) {
                         MainTab.HOME -> HomeScreen(state, vm)
                         MainTab.SEARCH -> SearchScreen(state, vm)
@@ -273,7 +283,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
 @Composable
 private fun SpotifyBottomNavBar(state: UiState, vm: AppViewModel) {
     val str = state.strings
-    val isTopLevel = state.openedPlaylist == null && state.openedArtist == null
+    val isTopLevel = state.openedPlaylist == null && state.openedArtist == null && state.openedCategoryHub == null
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
