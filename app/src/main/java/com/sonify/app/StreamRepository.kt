@@ -1390,7 +1390,7 @@ class StreamRepository(private val context: Context) {
                     val wrap = node.optJSONObject("playlistPanelVideoWrapperRenderer")
                     val primary = wrap?.optJSONObject("primaryRenderer")?.optJSONObject("playlistPanelVideoRenderer")
                     val primaryId = primary?.optString("videoId").orEmpty()
-                    if (primaryId == currentId) {
+                     if (wrap != null && primary != null && primaryId == currentId) {
                         val primaryType = primary.optJSONObject("navigationEndpoint")
                             ?.optJSONObject("watchEndpoint")
                             ?.optJSONObject("watchEndpointMusicSupportedConfigs")
