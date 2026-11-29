@@ -12,7 +12,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
@@ -23,9 +25,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -39,6 +43,14 @@ class OfflineDownloadEngine(private val context: Context) {
         private val ytDlpInitLock = Any()
         @Volatile private var ytDlpInitialized = false
         @Volatile private var ytDlpUpdateRunning = false
+
+        // Caps simultaneous full track downloads to prevent OOM, FD exhaustion & YouTube 429 bans
+        private val globalDownloadGate = Semaphore(2)
+        private val precacheGate = Semaphore(1)
+        private val queuedOrActiveCount = AtomicInteger(0)
+        private val perTrackLocks = ConcurrentHashMap<String, Mutex>()
+
+        private const val MIN_FREE_STORAGE_BYTES = 40L * 1024L * 1024L
 
         private val pipedInstances = listOf(
             "https://pipedapi.kavin.rocks",
@@ -68,13 +80,13 @@ class OfflineDownloadEngine(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    // High-concurrency download pool so 8–12 parallel HLS / Micro-Burst chunks fly at full line speed!
+    // Balanced concurrency pool: fast on single downloads, crash-proof under heavy bulk queues
     private val downloadClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 16
+            maxRequests = 32
+            maxRequestsPerHost = 10
         })
-        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
@@ -126,8 +138,16 @@ class OfflineDownloadEngine(private val context: Context) {
     fun cleanupStaleTempFiles() {
         runCatching {
             val cutoff = System.currentTimeMillis() - 10L * 60_000L
-            offlineDir.listFiles()?.filter { (it.name.endsWith(".tmp") || it.name.endsWith(".wvtmp")) && it.lastModified() < cutoff }?.forEach { it.delete() }
-            streamPrecacheDir.listFiles()?.filter { it.name.endsWith(".tmp") && it.lastModified() < cutoff }?.forEach { it.delete() }
+            offlineDir.listFiles()?.forEach { f ->
+                if ((f.name.endsWith(".tmp") || f.name.endsWith(".wvtmp") || f.name.startsWith("hls_seg_")) && f.lastModified() < cutoff) {
+                    f.deleteRecursively()
+                }
+            }
+            streamPrecacheDir.listFiles()?.forEach { f ->
+                if ((f.name.endsWith(".tmp") || f.name.startsWith("hls_seg_")) && f.lastModified() < cutoff) {
+                    f.deleteRecursively()
+                }
+            }
         }
     }
 
@@ -136,6 +156,19 @@ class OfflineDownloadEngine(private val context: Context) {
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    private fun hasEnoughDiskSpace(): Boolean {
+        return runCatching { offlineDir.usableSpace >= MIN_FREE_STORAGE_BYTES }.getOrDefault(true)
+    }
+
+    private fun adaptiveParallelWorkers(requested: Int): Int {
+        val load = queuedOrActiveCount.get()
+        return when {
+            load >= 4 -> requested.coerceIn(2, 3)
+            load >= 2 -> requested.coerceIn(3, 5)
+            else -> requested.coerceIn(4, 10)
+        }
     }
 
     suspend fun prewarmYtDlp() = withContext(Dispatchers.IO) {
@@ -187,34 +220,39 @@ class OfflineDownloadEngine(private val context: Context) {
 
     /**
      * Fast background audio pre-cacher for upcoming queue tracks so track-to-track transitions are 0ms instant!
+     * Automatically pauses itself whenever a heavy bulk offline download queue is active.
      */
     suspend fun precacheAudioTrack(track: Track, quality: AudioQuality): Boolean = withContext(Dispatchers.IO) {
         if (track.source != StreamSource.YOUTUBE) return@withContext false
+        if (queuedOrActiveCount.get() > 0 || !hasEnoughDiskSpace()) return@withContext false
         if (getOfflineFile(track.id).let { it.exists() && it.length() > 16_384 }) return@withContext true
         val target = getPrecachedAudioFile(track.id)
         if (target.exists() && target.length() > 48_000) {
             target.setLastModified(System.currentTimeMillis())
             return@withContext true
         }
-        // Try Micro-Burst on ANDROID_VR first, then IOS HLS Turbo!
-        val vrAudio = runCatching { fetchPureInnerTubeAudio(track.id, "ANDROID_VR", quality, preferHls = false) }.getOrNull()
-        if (vrAudio != null && !vrAudio.audioUrl.contains(".m3u8", true)) {
-            val clen = Regex("[?&]clen=(\\d+)").find(vrAudio.audioUrl)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            if (clen in 1L..(16L * 1024L * 1024L)) {
-                val ok = downloadMicroBurstToDisk(vrAudio.audioUrl, vrAudio.userAgent, vrAudio.cookie, emptyMap(), target, false, 6, 256 * 1024L) {}
-                if (ok) { trimStreamPrecache(); return@withContext true }
+        precacheGate.withPermit {
+            if (queuedOrActiveCount.get() > 0) return@withPermit false
+            val vrAudio = runCatching { fetchPureInnerTubeAudio(track.id, "ANDROID_VR", quality, preferHls = false) }.getOrNull()
+            if (vrAudio != null && !vrAudio.audioUrl.contains(".m3u8", true)) {
+                val clen = Regex("[?&]clen=(\\d+)").find(vrAudio.audioUrl)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                if (clen in 1L..(16L * 1024L * 1024L)) {
+                    val ok = downloadMicroBurstToDisk(vrAudio.audioUrl, vrAudio.userAgent, vrAudio.cookie, emptyMap(), target, false, 4, 256 * 1024L) {}
+                    if (ok) { trimStreamPrecache(); return@withPermit true }
+                }
             }
+            val iosAudio = runCatching { fetchPureInnerTubeAudio(track.id, "IOS", quality, preferHls = true) }.getOrNull()
+            if (iosAudio != null && iosAudio.audioUrl.contains(".m3u8", true)) {
+                val ok = downloadHlsAudioOnlyParallel(iosAudio.audioUrl, iosAudio.userAgent, iosAudio.cookie, target, 4) {}
+                if (ok) { trimStreamPrecache(); return@withPermit true }
+            }
+            false
         }
-        val iosAudio = runCatching { fetchPureInnerTubeAudio(track.id, "IOS", quality, preferHls = true) }.getOrNull()
-        if (iosAudio != null && iosAudio.audioUrl.contains(".m3u8", true)) {
-            val ok = downloadHlsAudioOnlyParallel(iosAudio.audioUrl, iosAudio.userAgent, iosAudio.cookie, target, 6) {}
-            if (ok) { trimStreamPrecache(); return@withContext true }
-        }
-        false
     }
 
     /**
-     * Main pure-audio offline download entry point with user-selectable DownloadMethod!
+     * Main pure-audio offline download entry point with user-selectable DownloadMethod
+     * + crash-proof concurrency throttling, per-track deduplication & low-memory streaming!
      */
     suspend fun downloadAudioTrack(
         track: Track,
@@ -233,73 +271,121 @@ class OfflineDownloadEngine(private val context: Context) {
         if (track.source == StreamSource.LOCAL) {
             return@withContext true to if (isEn) "Already stored on device" else "הקובץ כבר שמור במכשיר"
         }
-
-        val target = getOfflineFile(track.id)
-        val highWaterPct = AtomicInteger(0)
-        val reportRealProgress: (Int) -> Unit = { pct ->
-            val clamped = pct.coerceIn(1, 100)
-            while (true) {
-                val cur = highWaterPct.get()
-                if (clamped <= cur) break
-                if (highWaterPct.compareAndSet(cur, clamped)) {
-                    onProgress(clamped)
-                    break
-                }
-            }
+        if (!hasEnoughDiskSpace()) {
+            return@withContext false to if (isEn) "Low device storage — free up space to download" else "אין מספיק מקום אחסון פנוי במכשיר להורדה"
         }
 
-        // Instant zero-network copy from rolling precache if already on disk!
-        val cached = getPrecachedAudioFile(track.id)
-        if (cached.exists() && cached.length() > 48_000) {
-            val copied = runCatching {
-                cached.copyTo(target, overwrite = true)
-                reportRealProgress(100)
-                true
-            }.getOrDefault(false)
-            if (copied) {
-                val mb = String.format("%.1f", target.length() / (1024f * 1024f))
-                return@withContext true to if (isEn) "Saved instantly ($mb MB)" else "נשמר מיד לאופליין ($mb MB)!"
-            }
-        }
+        val trackMutex = perTrackLocks.computeIfAbsent(track.id) { Mutex() }
+        queuedOrActiveCount.incrementAndGet()
 
-        val parallel = settings.downloadSpeedMode.parallelChunks
-        val quality = settings.streamSource.clampQuality(settings.downloadQuality)
-
-        val result = withTimeoutOrNull(140_000L) {
-            reportRealProgress(2)
-
-            if (track.source != StreamSource.YOUTUBE) {
-                val res = nonYouTubeResolver?.invoke()
-                if (res != null && downloadUrlToFile(res.audioUrl, res.userAgent, res.cookie, emptyMap(), target, false, reportRealProgress)) {
+        try {
+            trackMutex.withLock {
+                val target = getOfflineFile(track.id)
+                // If another concurrent call already finished downloading this exact track, succeed immediately
+                if (target.exists() && target.length() > 20_480) {
+                    onProgress(100)
                     val mb = String.format("%.1f", target.length() / (1024f * 1024f))
-                    return@withTimeoutOrNull true to if (isEn) "Downloaded ($mb MB)" else "השיר ירד לאופליין ($mb MB)!"
+                    return@withLock true to if (isEn) "Saved ($mb MB)" else "נשמר לאופליין ($mb MB)!"
                 }
-                return@withTimeoutOrNull false to if (isEn) "Download failed from source" else "שגיאה בהורדה מהמקור שנבחר"
-            }
 
-            // Build ordered execution plan prioritizing the user's chosen DownloadMethod!
-            val plan: List<suspend () -> Boolean> = buildDownloadPlan(
-                method = settings.downloadMethod,
-                videoId = track.id,
-                quality = quality,
-                parallel = parallel,
-                capturedStreams = capturedStreams,
-                target = target,
-                onProgress = reportRealProgress
-            )
+                val highWaterPct = AtomicInteger(0)
+                val reportRealProgress: (Int) -> Unit = { pct ->
+                    val clamped = pct.coerceIn(1, 100)
+                    while (true) {
+                        val cur = highWaterPct.get()
+                        if (clamped <= cur) break
+                        if (highWaterPct.compareAndSet(cur, clamped)) {
+                            onProgress(clamped)
+                            break
+                        }
+                    }
+                }
 
-            for (step in plan) {
-                val ok = runCatching { step() }.getOrDefault(false)
-                if (ok && target.exists() && target.length() > 20_480) {
-                    val mb = String.format("%.1f", target.length() / (1024f * 1024f))
-                    return@withTimeoutOrNull true to if (isEn) "Downloaded audio ($mb MB)" else "השיר ירד לאופליין ($mb MB)!"
+                // Instant zero-network copy from rolling precache if already on disk!
+                val cached = getPrecachedAudioFile(track.id)
+                if (cached.exists() && cached.length() > 48_000) {
+                    val copied = runCatching {
+                        cached.copyTo(target, overwrite = true)
+                        reportRealProgress(100)
+                        true
+                    }.getOrDefault(false)
+                    if (copied) {
+                        val mb = String.format("%.1f", target.length() / (1024f * 1024f))
+                        return@withLock true to if (isEn) "Saved instantly ($mb MB)" else "נשמר מיד לאופליין ($mb MB)!"
+                    }
+                }
+
+                reportRealProgress(1)
+
+                // Enter bounded global download gate so mass playlist downloads stay smooth & crash-free
+                globalDownloadGate.withPermit {
+                    if (!hasEnoughDiskSpace()) {
+                        return@withPermit false to if (isEn) "Low device storage — free up space" else "אין מספיק מקום אחסון פנוי במכשיר"
+                    }
+                    if (target.exists() && target.length() > 20_480) {
+                        reportRealProgress(100)
+                        val mb = String.format("%.1f", target.length() / (1024f * 1024f))
+                        return@withPermit true to if (isEn) "Saved ($mb MB)" else "נשמר לאופליין ($mb MB)!"
+                    }
+
+                    val parallel = adaptiveParallelWorkers(settings.downloadSpeedMode.parallelChunks)
+                    val quality = settings.streamSource.clampQuality(settings.downloadQuality)
+
+                    val result = withTimeoutOrNull(140_000L) {
+                        reportRealProgress(2)
+
+                        if (track.source != StreamSource.YOUTUBE) {
+                            val res = nonYouTubeResolver?.invoke()
+                            if (res != null && downloadUrlToFile(res.audioUrl, res.userAgent, res.cookie, emptyMap(), target, false, reportRealProgress)) {
+                                val mb = String.format("%.1f", target.length() / (1024f * 1024f))
+                                return@withTimeoutOrNull true to if (isEn) "Downloaded ($mb MB)" else "השיר ירד לאופליין ($mb MB)!"
+                            }
+                            return@withTimeoutOrNull false to if (isEn) "Download failed from source" else "שגיאה בהורדה מהמקור שנבחר"
+                        }
+
+                        val plan: List<suspend () -> Boolean> = buildDownloadPlan(
+                            method = settings.downloadMethod,
+                            videoId = track.id,
+                            quality = quality,
+                            parallel = parallel,
+                            capturedStreams = capturedStreams,
+                            target = target,
+                            onProgress = reportRealProgress
+                        )
+
+                        for (step in plan) {
+                            val ok = try {
+                                step()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (ok && target.exists() && target.length() > 20_480) {
+                                val mb = String.format("%.1f", target.length() / (1024f * 1024f))
+                                return@withTimeoutOrNull true to if (isEn) "Downloaded audio ($mb MB)" else "השיר ירד לאופליין ($mb MB)!"
+                            }
+                        }
+
+                        false to if (isEn) "Download failed — try switching Download Method in Settings" else "ההורדה נכשלה — נסה להחליף שיטת הורדה בהגדרות"
+                    }
+
+                    result ?: (false to if (isEn) "Download timed out — please retry" else "ההורדה לקחה יותר מדי זמן — נסה שוב")
                 }
             }
-
-            false to if (isEn) "Download failed — try switching Download Method in Settings" else "ההורדה נכשלה — נסה להחליף שיטת הורדה בהגדרות"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            false to if (isEn) "Memory busy — retrying fewer downloads at once" else "עומס זיכרון זמני — נסה שוב"
+        } catch (t: Throwable) {
+            false to if (isEn) "Download error: ${t.message ?: "retry"}" else "שגיאת הורדה — נסה שוב"
+        } finally {
+            queuedOrActiveCount.decrementAndGet().coerceAtLeast(0)
+            if (perTrackLocks.size > 150) {
+                perTrackLocks.entries.removeIf { !it.value.isLocked }
+            }
         }
-
-        result ?: (false to if (isEn) "Download timed out — please retry" else "ההורדה לקחה יותר מדי זמן — נסה שוב")
     }
 
     private fun buildDownloadPlan(
@@ -314,7 +400,7 @@ class OfflineDownloadEngine(private val context: Context) {
         val hlsTurboStep: suspend () -> Boolean = {
             val ios = runCatching { fetchPureInnerTubeAudio(videoId, "IOS", quality, preferHls = true) }.getOrNull()
             if (ios != null && ios.audioUrl.contains(".m3u8", true)) {
-                downloadHlsAudioOnlyParallel(ios.audioUrl, ios.userAgent, ios.cookie, target, parallel.coerceIn(6, 12), onProgress)
+                downloadHlsAudioOnlyParallel(ios.audioUrl, ios.userAgent, ios.cookie, target, parallel.coerceIn(3, 8), onProgress)
             } else false
         }
 
@@ -323,7 +409,7 @@ class OfflineDownloadEngine(private val context: Context) {
                 ?: runCatching { fetchPureInnerTubeAudio(videoId, "TV_SIMPLY", quality, preferHls = false) }.getOrNull()
             if (stream != null && !stream.audioUrl.contains(".m3u8", true)) {
                 val clean = sanitizeYouTubePlaybackUrl(stream.audioUrl)
-                downloadMicroBurstToDisk(clean, stream.userAgent, stream.cookie, emptyMap(), target, false, parallel.coerceIn(6, 12), 256 * 1024L, onProgress)
+                downloadMicroBurstToDisk(clean, stream.userAgent, stream.cookie, emptyMap(), target, false, parallel.coerceIn(3, 8), 256 * 1024L, onProgress)
             } else false
         }
 
@@ -340,7 +426,7 @@ class OfflineDownloadEngine(private val context: Context) {
             var done = false
             for (cap in capturedStreams.filter { it.isAudioOnly }.take(2)) {
                 val clean = sanitizeYouTubePlaybackUrl(cap.url)
-                if (downloadMicroBurstToDisk(clean, cap.userAgent, cap.cookie, cap.headers, target, true, parallel.coerceIn(4, 10), 256 * 1024L, onProgress) ||
+                if (downloadMicroBurstToDisk(clean, cap.userAgent, cap.cookie, cap.headers, target, true, parallel.coerceIn(3, 6), 256 * 1024L, onProgress) ||
                     downloadUrlToFile(clean, cap.userAgent, cap.cookie, cap.headers, target, true, onProgress)
                 ) {
                     done = true; break
@@ -350,7 +436,7 @@ class OfflineDownloadEngine(private val context: Context) {
         }
 
         val ytDlpStep: suspend () -> Boolean = {
-            downloadViaYtDlpAudioOnly(videoId, quality, parallel, target, onProgress)
+            downloadViaYtDlpAudioOnly(videoId, quality, parallel.coerceIn(3, 6), target, onProgress)
         }
 
         val proxyStep: suspend () -> Boolean = {
@@ -581,42 +667,44 @@ class OfflineDownloadEngine(private val context: Context) {
             val tmpPrefix = "${target.nameWithoutExtension}_ytdlp"
             val tmpFile = File(target.parentFile, "$tmpPrefix.tmp")
 
-            for ((fmt, extractorArgs) in attempts) {
-                target.parentFile?.listFiles()?.filter { it.name.startsWith(tmpPrefix) }?.forEach { it.delete() }
-                val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId").apply {
-                    addOption("--no-playlist")
-                    addOption("--no-part")
-                    addOption("--no-mtime")
-                    addOption("--force-overwrites")
-                    addOption("--no-cache-dir")
-                    addOption("--retries", "3")
-                    addOption("--fragment-retries", "3")
-                    addOption("--socket-timeout", "15")
-                    addOption("--concurrent-fragments", parallelCount.coerceIn(4, 10).toString())
-                    addOption("-f", fmt)
-                    if (extractorArgs != null) addOption("--extractor-args", extractorArgs)
-                    addOption("-o", tmpFile.absolutePath)
-                }
-
-                val ok = runCatching {
-                    YoutubeDL.getInstance().execute(request, "sonify_dl_$videoId") { progress: Float, _: Long, _: String ->
-                        if (progress > 0f && progress <= 100f) onProgress(progress.toInt().coerceIn(5, 98))
+            try {
+                for ((fmt, extractorArgs) in attempts) {
+                    target.parentFile?.listFiles()?.filter { it.name.startsWith(tmpPrefix) }?.forEach { it.delete() }
+                    val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId").apply {
+                        addOption("--no-playlist")
+                        addOption("--no-part")
+                        addOption("--no-mtime")
+                        addOption("--force-overwrites")
+                        addOption("--no-cache-dir")
+                        addOption("--retries", "3")
+                        addOption("--fragment-retries", "3")
+                        addOption("--socket-timeout", "15")
+                        addOption("--concurrent-fragments", parallelCount.coerceIn(2, 6).toString())
+                        addOption("-f", fmt)
+                        if (extractorArgs != null) addOption("--extractor-args", extractorArgs)
+                        addOption("-o", tmpFile.absolutePath)
                     }
-                    val produced = if (tmpFile.exists() && tmpFile.length() > 20_480) tmpFile
-                    else target.parentFile?.listFiles()?.firstOrNull { it.name.startsWith(tmpPrefix) && it.length() > 20_480 }
-                    if (produced != null) {
-                        if (target.exists()) target.delete()
-                        produced.renameTo(target)
-                        onProgress(100)
-                        true
-                    } else false
-                }.getOrDefault(false)
 
-                if (ok) return@withLock true
+                    val ok = runCatching {
+                        YoutubeDL.getInstance().execute(request, "sonify_dl_$videoId") { progress: Float, _: Long, _: String ->
+                            if (progress > 0f && progress <= 100f) onProgress(progress.toInt().coerceIn(5, 98))
+                        }
+                        val produced = if (tmpFile.exists() && tmpFile.length() > 20_480) tmpFile
+                        else target.parentFile?.listFiles()?.firstOrNull { it.name.startsWith(tmpPrefix) && it.length() > 20_480 }
+                        if (produced != null) {
+                            if (target.exists()) target.delete()
+                            produced.renameTo(target)
+                            onProgress(100)
+                            true
+                        } else false
+                    }.getOrDefault(false)
+
+                    if (ok) return@withLock true
+                }
+                false
+            } finally {
+                runCatching { target.parentFile?.listFiles()?.filter { it.name.startsWith(tmpPrefix) }?.forEach { it.delete() } }
             }
-
-            target.parentFile?.listFiles()?.filter { it.name.startsWith(tmpPrefix) }?.forEach { it.delete() }
-            false
         }
     }
 
@@ -656,10 +744,17 @@ class OfflineDownloadEngine(private val context: Context) {
         return rb.build()
     }
 
+    /**
+     * Memory-safe parallel HLS audio downloader:
+     * Streams each segment directly to a tiny temp file on disk (never holds large ByteArrays in RAM),
+     * preventing OOM crashes during massive playlist or long-podcast downloads!
+     */
     private suspend fun downloadHlsAudioOnlyParallel(
         manifestUrl: String, userAgent: String, cookie: String?, target: File, parallel: Int, onProgress: (Int) -> Unit
     ): Boolean {
-        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+        val runStamp = System.nanoTime()
+        val tmp = File(target.parentFile, "${target.name}.$runStamp.tmp")
+        val segDir = File(target.parentFile, "hls_seg_$runStamp").apply { mkdirs() }
         return try {
             fun fetchText(u: String): String? {
                 val req = buildMediaRequest(u, userAgent, cookie, emptyMap(), false)
@@ -674,29 +769,54 @@ class OfflineDownloadEngine(private val context: Context) {
             if (segments.isEmpty()) return false
 
             var completed = 0
-            val workers = parallel.coerceIn(4, 12)
+            val workers = parallel.coerceIn(2, 8)
+            val copyBuf = ByteArray(16 * 1024)
+
             FileOutputStream(tmp).use { out ->
-                for (batch in segments.chunked(workers)) {
-                    val fetched = coroutineScope {
-                        batch.map { segUrl ->
+                for ((batchIndex, batch) in segments.chunked(workers).withIndex()) {
+                    val segFiles = coroutineScope {
+                        batch.mapIndexed { localIdx, segUrl ->
                             async(Dispatchers.IO) {
-                                var data: ByteArray? = null
+                                val segFile = File(segDir, "s_${batchIndex}_$localIdx.part")
+                                var ok = false
                                 for (attempt in 0..2) {
-                                    data = runCatching {
+                                    ok = runCatching {
                                         downloadClient.newCall(buildMediaRequest(segUrl, userAgent, cookie, emptyMap(), false)).execute().use { r ->
-                                            if (r.isSuccessful) r.body?.bytes() else null
+                                            if (!r.isSuccessful) return@use false
+                                            val input = r.body?.byteStream() ?: return@use false
+                                            var bytesCount = 0L
+                                            FileOutputStream(segFile).use { sfos ->
+                                                val localBuf = ByteArray(16 * 1024)
+                                                while (true) {
+                                                    val n = input.read(localBuf)
+                                                    if (n <= 0) break
+                                                    sfos.write(localBuf, 0, n)
+                                                    bytesCount += n
+                                                }
+                                            }
+                                            bytesCount > 0L
                                         }
-                                    }.getOrNull()
-                                    if (data != null && data.isNotEmpty()) break
+                                    }.getOrDefault(false)
+                                    if (ok) break
+                                    segFile.delete()
                                     delay(200L * (attempt + 1))
                                 }
-                                data
+                                if (ok) segFile else null
                             }
                         }.awaitAll()
                     }
-                    for (bytes in fetched) {
-                        if (bytes == null || bytes.isEmpty()) { tmp.delete(); return false }
-                        out.write(bytes)
+                    for (sf in segFiles) {
+                        if (sf == null || !sf.exists() || sf.length() <= 0L) {
+                            return false
+                        }
+                        FileInputStream(sf).use { fis ->
+                            while (true) {
+                                val n = fis.read(copyBuf)
+                                if (n <= 0) break
+                                out.write(copyBuf, 0, n)
+                            }
+                        }
+                        sf.delete()
                         completed++
                     }
                     onProgress((completed * 98 / segments.size).coerceIn(5, 98))
@@ -707,13 +827,16 @@ class OfflineDownloadEngine(private val context: Context) {
                 tmp.renameTo(target)
                 onProgress(100)
                 true
-            } else { tmp.delete(); false }
+            } else false
         } catch (e: CancellationException) {
-            tmp.delete()
             throw e
         } catch (_: Throwable) {
-            tmp.delete()
             false
+        } finally {
+            runCatching {
+                segDir.deleteRecursively()
+                if (tmp.exists()) tmp.delete()
+            }
         }
     }
 
@@ -731,7 +854,7 @@ class OfflineDownloadEngine(private val context: Context) {
                 val total = resp.body?.contentLength() ?: -1L
                 resp.body?.byteStream()?.use { input ->
                     FileOutputStream(tmp).use { output ->
-                        val buf = ByteArray(32 * 1024)
+                        val buf = ByteArray(24 * 1024)
                         var copied = 0L
                         while (true) {
                             val n = input.read(buf)
@@ -747,20 +870,20 @@ class OfflineDownloadEngine(private val context: Context) {
                     tmp.renameTo(target)
                     onProgress(100)
                     true
-                } else { tmp.delete(); false }
+                } else false
             }
         } catch (e: CancellationException) {
-            tmp.delete()
             throw e
         } catch (_: Throwable) {
-            tmp.delete()
             false
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
         }
     }
 
     /**
-     * Micro-Burst Chunked Downloader: splits audio into small 256KB blocks across 6–12 parallel connections
-     * so every single request rides YouTube's unthrottled initial burst window!
+     * Micro-Burst Chunked Downloader: splits audio into 256KB blocks across adaptive parallel connections
+     * so every request rides YouTube's unthrottled initial burst window without exhausting memory or FDs!
      */
     private suspend fun downloadMicroBurstToDisk(
         baseUrl: String, userAgent: String, cookie: String?, extraHeaders: Map<String, String>,
@@ -771,7 +894,7 @@ class OfflineDownloadEngine(private val context: Context) {
 
         val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
         return try {
-            val workers = parallel.coerceIn(4, 12)
+            val workers = parallel.coerceIn(2, 8)
             val chunkSize = blockSizeBytes.coerceIn(192 * 1024L, 512 * 1024L)
             val ranges = mutableListOf<Pair<Long, Long>>()
             var cursor = 0L
@@ -812,7 +935,7 @@ class OfflineDownloadEngine(private val context: Context) {
                                     }
                                     return@use -1
                                 }
-                                val buf = ByteArray(32 * 1024)
+                                val buf = ByteArray(24 * 1024)
                                 var pos = start
                                 body.byteStream().use { input ->
                                     while (true) {
@@ -845,7 +968,6 @@ class OfflineDownloadEngine(private val context: Context) {
                         batch.map { (s, e) -> async(Dispatchers.IO) { streamRangeToDisk(s, e) } }.awaitAll().all { it }
                     }
                     if (!allOk || aborted.get()) {
-                        tmp.delete()
                         return false
                     }
                 }
@@ -856,13 +978,13 @@ class OfflineDownloadEngine(private val context: Context) {
                 tmp.renameTo(target)
                 onProgress(100)
                 true
-            } else { tmp.delete(); false }
+            } else false
         } catch (e: CancellationException) {
-            tmp.delete()
             throw e
         } catch (_: Throwable) {
-            tmp.delete()
             false
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
         }
     }
 
