@@ -725,7 +725,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var revealWebVideo by remember(track.id, state.activeVideoClipId, state.isVideoMode) { mutableStateOf(false) }
     LaunchedEffect(state.isVideoMode, state.isUsingWebEngine, state.isPlaying, state.isBusyLoading, state.isFindingVideoClip) {
         if (state.isVideoMode && state.isUsingWebEngine && state.isPlaying && !state.isBusyLoading && !state.isFindingVideoClip) {
-            delay(1100)
+            delay(1450)
             revealWebVideo = true
         } else {
             revealWebVideo = false
@@ -2328,6 +2328,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                         OutlinedButton(
                             onClick = {
                                 vm.setShowDevicesSheet(false)
+                                vm.setShowNowPlaying(false)
                                 vm.setShowSettings(true)
                                 vm.setSettingsSection(SettingsSection.EQUALIZER)
                             },
