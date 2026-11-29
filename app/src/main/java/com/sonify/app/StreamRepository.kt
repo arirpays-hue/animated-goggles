@@ -2056,7 +2056,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution + yt-dlp Direct Stream Engine ----------
+    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution + yt-dlp Direct Audio & HD Video ----------
     suspend fun resolveStreams(track: Track, settings: AppSettings, attemptIndex: Int = 0, forDownload: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
         val offlineFile = getOfflineFile(track.id)
         if (!forDownload && offlineFile.exists() && offlineFile.length() > 4096) {
@@ -2083,6 +2083,111 @@ class StreamRepository(private val context: Context) {
             return@withContext ResolvedStreams(audioUrl = url, isLossless = quality == AudioQuality.LOSSLESS, codecLabel = if (quality == AudioQuality.LOSSLESS) "FLAC Lossless" else "${quality.kbps}kbps")
         }
         resolveYouTubeNonWrapping(track.id, quality, attemptIndex, strictAudioOnly = forDownload)
+    }
+
+    /**
+     * Resolves crisp 1080p / 720p HD video + audio directly for ExoPlayer (InnerTube -> yt-dlp HD fallback)
+     * so clips play with sharp HD resolution, true aspect ratio detection, and full 10-band DSP EQ!
+     */
+    suspend fun resolveHdVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+        // 1. Try fast InnerTube HD clients (up to 1080p)
+        val innerTubeClients = listOf("ANDROID_VR" to false, "IOS" to true)
+        for ((cType, preferHls) in innerTubeClients) {
+            val res = runCatching {
+                fetchInnerTubeClient(videoId, cType, AudioQuality.VERY_HIGH, preferHls = preferHls, strictAudioOnly = false)
+            }.getOrNull()
+            if (res != null && res.hasVideoClip) {
+                return@withContext res
+            }
+        }
+
+        // 2. Fallback to bundled yt-dlp HD extractor (1080p/720p mp4 + m4a audio for ExoPlayer MergingMediaSource)
+        fetchYtDlpHdVideoStream(videoId)
+    }
+
+    private suspend fun fetchYtDlpHdVideoStream(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+        runCatching { downloadEngine.prewarmYtDlp() }
+        val fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080][ext=mp4]/best"
+        val pkgCandidates = listOf(
+            "com.yausername.youtubedl_android",
+            "io.github.junkfood02.youtubedl_android"
+        )
+        for (pkg in pkgCandidates) {
+            val resolved = withTimeoutOrNull(16_000L) {
+                runCatching {
+                    val ytdlClass = Class.forName("$pkg.YoutubeDL")
+                    val reqClass = Class.forName("$pkg.YoutubeDLRequest")
+                    val ytdl = ytdlClass.getMethod("getInstance").invoke(null) ?: return@runCatching null
+                    val req = reqClass.getConstructor(String::class.java)
+                        .newInstance("https://www.youtube.com/watch?v=$videoId")
+                    val addOpt2 = reqClass.getMethod("addOption", String::class.java, String::class.java)
+                    val addOpt1 = reqClass.getMethod("addOption", String::class.java)
+                    addOpt2.invoke(req, "-f", fmt)
+                    addOpt1.invoke(req, "--no-playlist")
+                    addOpt1.invoke(req, "--no-warnings")
+                    addOpt1.invoke(req, "-J")
+
+                    val resp = ytdlClass.getMethod("execute", reqClass).invoke(ytdl, req) ?: return@runCatching null
+                    val rawOut = (resp.javaClass.getMethod("getOut").invoke(resp) as? String)?.trim().orEmpty()
+                    if (!rawOut.startsWith("{")) return@runCatching null
+
+                    val json = JSONObject(rawOut)
+                    val reqFormats = json.optJSONArray("requested_formats")
+                    var videoOnlyUrl: String? = null
+                    var audioUrl: String? = null
+                    var muxedUrl: String? = null
+                    var chosenHeight = json.optInt("height", 0)
+                    var headersObj = json.optJSONObject("http_headers")
+
+                    if (reqFormats != null && reqFormats.length() >= 2) {
+                        for (i in 0 until reqFormats.length()) {
+                            val f = reqFormats.optJSONObject(i) ?: continue
+                            val u = f.optString("url").takeIf { it.startsWith("http") } ?: continue
+                            val vcodec = f.optString("vcodec", "none")
+                            val acodec = f.optString("acodec", "none")
+                            if (vcodec != "none" && acodec == "none") {
+                                videoOnlyUrl = u
+                                val h = f.optInt("height", 0)
+                                if (h > 0) chosenHeight = h
+                                if (headersObj == null) headersObj = f.optJSONObject("http_headers")
+                            } else if (acodec != "none" && vcodec == "none") {
+                                audioUrl = u
+                                if (headersObj == null) headersObj = f.optJSONObject("http_headers")
+                            } else if (vcodec != "none" && acodec != "none") {
+                                muxedUrl = u
+                                val h = f.optInt("height", 0)
+                                if (h > 0) chosenHeight = h
+                            }
+                        }
+                    } else {
+                        val single = json.optString("url").takeIf { it.startsWith("http") }
+                        if (!single.isNullOrBlank()) {
+                            muxedUrl = single
+                            audioUrl = single
+                        }
+                    }
+
+                    val finalAudio = audioUrl ?: muxedUrl ?: return@runCatching null
+                    if (videoOnlyUrl.isNullOrBlank() && muxedUrl.isNullOrBlank()) return@runCatching null
+
+                    val ua = headersObj?.optString("User-Agent")?.takeIf { it.isNotBlank() }
+                        ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    val cookie = headersObj?.optString("Cookie")?.takeIf { it.isNotBlank() }
+                    val label = if (chosenHeight >= 720) "${chosenHeight}p HD" else if (chosenHeight > 0) "${chosenHeight}p Video" else "HD Video"
+
+                    ResolvedStreams(
+                        audioUrl = finalAudio,
+                        videoUrl = muxedUrl,
+                        videoOnlyUrl = videoOnlyUrl,
+                        userAgent = ua,
+                        cookie = cookie,
+                        codecLabel = label
+                    )
+                }.getOrNull()
+            }
+            if (resolved != null && resolved.hasVideoClip) return@withContext resolved
+        }
+        null
     }
 
     private fun verifyMediaStreamDeep(
@@ -2332,7 +2437,7 @@ class StreamRepository(private val context: Context) {
                         audioCandidates.add((f.optInt("bitrate", 128000) / 1000).coerceAtLeast(16) to u)
                     } else if (mime.startsWith("video/mp4")) {
                         val h = f.optInt("height", 360)
-                        if (h in 240..720) videoCandidates.add(h to u)
+                        if (h in 360..1080) videoCandidates.add(h to u)
                     }
                 }
             }
@@ -2351,14 +2456,18 @@ class StreamRepository(private val context: Context) {
                 if (abortFlag?.get() == true) return null
                 verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly)
             } ?: return null
-            val bestVideoOnly = if (strictAudioOnly) null else videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 720 }?.second
+            val bestVideoPair = if (strictAudioOnly) null else videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 1080 }
             val chosenKbps = audioCandidates.firstOrNull { it.second == verifiedAudio }?.first ?: quality.kbps.coerceAtMost(160)
             ResolvedStreams(
                 audioUrl = verifiedAudio,
                 videoUrl = if (strictAudioOnly) null else (muxedVideoUrl ?: hls),
-                videoOnlyUrl = bestVideoOnly,
+                videoOnlyUrl = bestVideoPair?.second,
                 userAgent = ua,
-                codecLabel = if (verifiedAudio == hls) "HLS Audio" else "${chosenKbps}kbps Audio"
+                codecLabel = when {
+                    !strictAudioOnly && bestVideoPair != null && bestVideoPair.first >= 720 -> "${bestVideoPair.first}p HD"
+                    verifiedAudio == hls -> "HLS Audio"
+                    else -> "${chosenKbps}kbps Audio"
+                }
             )
         }
     }
