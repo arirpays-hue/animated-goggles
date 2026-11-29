@@ -116,7 +116,7 @@ class MediaPillService : Service() {
         const val MEDIA_CHANNEL_ID = "sonify_media_playback_channel"
         const val UPDATES_CHANNEL_ID = "sonify_updates_channel"
         const val NOTIFICATION_ID = 11026
-        private const val PAUSE_FOREGROUND_GRACE_MS = 15L * 60L * 1000L
+        private const val PAUSE_FOREGROUND_GRACE_MS = 30L * 60L * 1000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
