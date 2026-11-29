@@ -398,7 +398,7 @@ private fun formatTrackDuration(ms: Long): String {
 }
 
 // =====================================================================
-// 1. INFINITE AI HOME SCREEN (Recent Playlists with Progress Bar + Community Taste + Recent Artists)
+// 1. INFINITE AI HOME SCREEN (Recent Playlists with Progress Bar + Community Taste Songs & Playlists + Recent Artists)
 // =====================================================================
 @Composable
 fun HomeScreen(state: UiState, vm: AppViewModel) {
@@ -736,6 +736,42 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.height(6.dp))
                             Text(trk.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(trk.artist, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Community Taste Playlists from YouTube Music ("פלייליסטים שאנשים בטעם שלך אהבו")
+        if (state.communityTastePlaylists.isNotEmpty() && !state.settings.offlineMode && state.homeFilter != HomeFilter.PODCASTS && state.homeFilter != HomeFilter.AUDIOBOOKS) {
+            item(key = "home_community_playlists") {
+                Spacer(Modifier.height(20.dp))
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(
+                        text = str.t("פלייליסטים שאנשים בטעם שלך אהבו", "Playlists Listeners Like You Loved"),
+                        color = SpotifyWhite,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = str.t("פלייליסטים מ-YouTube Music שנבחרו ע״י AI לפי הטעם שלך", "AI-ranked YouTube Music community playlists for your taste"),
+                        color = SpotifySubtle,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.communityTastePlaylists, key = { "commpl_${it.id}" }) { rp ->
+                        Column(
+                            modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }
+                        ) {
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(148.dp))
+                            Spacer(Modifier.height(6.dp))
+                            Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
