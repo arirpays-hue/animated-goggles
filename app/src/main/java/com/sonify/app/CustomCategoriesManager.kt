@@ -82,7 +82,7 @@ data class CustomCategorySpec(
         titleEn = "CUSTOM_AI::$id",
         query = primaryQuery.ifBlank { titleHe },
         colorHex = colorHex,
-        groupHe = "קטגוריות מותאמות אישית (AI)",
+        group = "קטגוריות מותאמות אישית (AI)",
         groupEn = "My Custom AI Categories",
         searchMode = searchMode
     )
@@ -465,7 +465,7 @@ fun CreateCustomCategorySheet(
                 titleEn = "CUSTOM_AI::preview",
                 query = aiPromptInput,
                 colorHex = selectedColor,
-                groupHe = "מותאם אישית",
+                group = "מותאם אישית",
                 groupEn = "Custom",
                 searchMode = selectedMode
             )
