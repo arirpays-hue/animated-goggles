@@ -14,10 +14,14 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,15 +52,24 @@ data class AiTrackSoundProfile(
     val targetBassDepth: Float,
     val targetClarity: Float,
     val targetSpatialWidth: Float,
-    val poweredByCloudAi: Boolean = false
+    val poweredByCloudAi: Boolean = false,
+    val moodLabelHe: String = "",
+    val moodLabelEn: String = "",
+    val learnedFromArtist: Boolean = false,
+    val isPodcastOrBook: Boolean = false
 ) {
     fun label(isEn: Boolean): String = if (isEn) genreLabelEn else genreLabelHe
+    fun moodLabel(isEn: Boolean): String = if (isEn) moodLabelEn else moodLabelHe
 }
 
 /**
  * AI Music Enhancement & Anti-Distortion Mastering Engine.
- * - Analyzes each track via configured AI API (cached per track) with instant zero-latency acoustic fallback.
- * - Enforces strict digital headroom limiting so boosted frequencies NEVER cause raspy clipping.
+ * Integrates:
+ * - Instant zero-latency local mastering + optional Cloud AI per-track refinement
+ * - Cover Art & Mood Vision profiling
+ * - Per-Artist learned sound preferences
+ * - Auto Voice/Music switching for podcasts & audiobooks
+ * - De-Harshing (4kHz–8kHz), Low-Mid Mud Cut (250Hz), Drive/Noisy Boost, Spectral Focus & Dynamic Loudness Headroom
  */
 object AiAudioEnhancerEngine {
 
@@ -70,15 +83,28 @@ object AiAudioEnhancerEngine {
         track: Track,
         mode: AiSoundEnhanceMode,
         settings: AppSettings,
-        aiClient: AiApiClient
+        aiClient: AiApiClient,
+        dynamicAccentHex: Long = 0xFF1DB954L,
+        labSettings: AiSoundLabSettings = AiSoundLabStore.state.value,
+        learnedPref: LearnedArtistSoundPref? = null
     ): AiTrackSoundProfile = withContext(Dispatchers.IO) {
-        val cacheKey = "${track.id}_${mode.name}"
+        val effectiveMode = if (labSettings.perArtistLearningEnabled && learnedPref != null && !track.isPodcastOrAudiobook) {
+            learnedPref.mode
+        } else mode
+
+        val moodTagKey = if (labSettings.coverMoodVisionEnabled) dynamicAccentHex.toString() else "nomood"
+        val cacheKey = "${track.id}_${effectiveMode.name}_${moodTagKey}_${learnedPref?.artistKey ?: "none"}"
         profileCache[cacheKey]?.let { return@withContext it }
 
-        val localProfile = buildInstantLocalProfile(track, mode)
+        val localProfile = buildInstantLocalProfile(
+            track = track,
+            mode = effectiveMode,
+            dynamicAccentHex = dynamicAccentHex,
+            labSettings = labSettings,
+            learnedPref = learnedPref
+        )
 
-        // For non-auto fixed modes, offline mode, podcasts, or missing API key -> instant zero-latency profile
-        if (mode != AiSoundEnhanceMode.AUTO_GENRE ||
+        if (effectiveMode != AiSoundEnhanceMode.AUTO_GENRE ||
             settings.offlineMode ||
             track.isPodcastOrAudiobook ||
             !aiClient.hasValidConfig(settings)
@@ -87,11 +113,18 @@ object AiAudioEnhancerEngine {
             return@withContext localProfile
         }
 
-        // Optional Cloud AI acoustic profiling for AUTO_GENRE mode
+        val moodResult = if (labSettings.coverMoodVisionEnabled) {
+            CoverMoodAnalyzer.analyze(track, dynamicAccentHex)
+        } else null
+
         val cloudProfile = runCatching {
+            val moodLine = if (moodResult != null) {
+                "Cover artwork & visual mood cue: ${moodResult.promptHintEn}."
+            } else ""
             val prompt = """
                 You are a mastering audio engineer. Recommend a subtle, distortion-free 10-band EQ curve
                 for "${track.title}" by "${track.artist}" (bands: 31,62,125,250,500,1k,2k,4k,8k,16k Hz).
+                $moodLine
                 Keep EVERY band strictly between -3 and +4 (integers) to guarantee zero clipping.
                 Return ONLY JSON:
                 {"genreEn":"Electronic","genreHe":"אלקטרוני","bands":[2,3,1,0,-1,0,1,2,2,1],"bass":0.64,"clarity":0.66,"spatial":0.44}
@@ -111,7 +144,11 @@ object AiAudioEnhancerEngine {
                 targetBassDepth = json.optDouble("bass", localProfile.targetBassDepth.toDouble()).toFloat().coerceIn(0.25f, 0.78f),
                 targetClarity = json.optDouble("clarity", localProfile.targetClarity.toDouble()).toFloat().coerceIn(0.30f, 0.80f),
                 targetSpatialWidth = json.optDouble("spatial", localProfile.targetSpatialWidth.toDouble()).toFloat().coerceIn(0.15f, 0.65f),
-                poweredByCloudAi = true
+                poweredByCloudAi = true,
+                moodLabelHe = moodResult?.moodTagHe.orEmpty(),
+                moodLabelEn = moodResult?.moodTagEn.orEmpty(),
+                learnedFromArtist = learnedPref != null && labSettings.perArtistLearningEnabled,
+                isPodcastOrBook = track.isPodcastOrAudiobook
             )
         }.getOrNull()
 
@@ -120,21 +157,35 @@ object AiAudioEnhancerEngine {
         chosen
     }
 
-    fun buildInstantLocalProfile(track: Track, mode: AiSoundEnhanceMode): AiTrackSoundProfile {
-        if (track.isPodcastOrAudiobook) {
+    fun buildInstantLocalProfile(
+        track: Track,
+        mode: AiSoundEnhanceMode,
+        dynamicAccentHex: Long = 0xFF1DB954L,
+        labSettings: AiSoundLabSettings = AiSoundLabStore.state.value,
+        learnedPref: LearnedArtistSoundPref? = null
+    ): AiTrackSoundProfile {
+        if (track.isPodcastOrAudiobook && labSettings.autoVoiceMusicSwitchEnabled) {
             return AiTrackSoundProfile(
                 trackId = track.id,
-                genreLabelHe = "דיבור צלול (פודקאסט)",
-                genreLabelEn = "Voice Clarity (Podcast)",
+                genreLabelHe = "דיבור צלול (אוטומציה קולית)",
+                genreLabelEn = "Voice Clarity (Auto Voice)",
                 bandOffsetsDb = listOf(-3, -2, -1, 0, 1, 2, 3, 2, 0, -1),
-                targetBassDepth = 0.28f,
-                targetClarity = 0.78f,
-                targetSpatialWidth = 0.12f
+                targetBassDepth = 0.26f,
+                targetClarity = 0.80f,
+                targetSpatialWidth = 0.12f,
+                moodLabelHe = "דיבור ממוקד",
+                moodLabelEn = "Spoken Word",
+                isPodcastOrBook = true
             )
         }
 
-        if (mode != AiSoundEnhanceMode.AUTO_GENRE) {
-            return when (mode) {
+        val effectiveMode = if (labSettings.perArtistLearningEnabled && learnedPref != null && !track.isPodcastOrAudiobook) {
+            learnedPref.mode
+        } else mode
+        val usedLearned = labSettings.perArtistLearningEnabled && learnedPref != null && !track.isPodcastOrAudiobook
+
+        val baseProfile = if (effectiveMode != AiSoundEnhanceMode.AUTO_GENRE) {
+            when (effectiveMode) {
                 AiSoundEnhanceMode.STUDIO_MASTER -> AiTrackSoundProfile(
                     track.id, "מאסטרינג אולפני", "Studio Master",
                     listOf(1, 2, 1, 0, 0, 1, 1, 2, 2, 1), 0.56f, 0.66f, 0.36f
@@ -151,116 +202,230 @@ object AiAudioEnhancerEngine {
                     track.id, "לילה חם ורך", "Warm Night",
                     listOf(2, 2, 1, 1, 0, 0, 0, -1, -1, -2), 0.58f, 0.48f, 0.30f
                 )
-                AiSoundEnhanceMode.AUTO_GENRE -> buildInstantLocalProfile(track, AiSoundEnhanceMode.STUDIO_MASTER)
+                AiSoundEnhanceMode.AUTO_GENRE -> AiTrackSoundProfile(
+                    track.id, "מאסטרינג אולפני", "Studio Master",
+                    listOf(1, 2, 1, 0, 0, 1, 1, 2, 2, 1), 0.56f, 0.66f, 0.36f
+                )
+            }
+        } else {
+            val sig = "${track.title} ${track.artist} ${track.album}".lowercase()
+            when {
+                sig.contains("alan walker") || sig.contains("edm") || sig.contains("phonk") ||
+                    sig.contains("electronic") || sig.contains("dance") || sig.contains("cyberpunk") ||
+                    sig.contains("dubstep") || sig.contains("club") -> AiTrackSoundProfile(
+                    track.id, "אלקטרוני ודאנס", "Electronic & EDM",
+                    listOf(3, 3, 1, -1, -1, 0, 1, 2, 3, 2), 0.70f, 0.68f, 0.48f
+                )
+                sig.contains("eminem") || sig.contains("kendrick") || sig.contains("travis") ||
+                    sig.contains("drake") || sig.contains("rap") || sig.contains("hip hop") ||
+                    sig.contains("טונה") || sig.contains("רביד") -> AiTrackSoundProfile(
+                    track.id, "היפ-הופ ובס מדויק", "Hip-Hop Punch",
+                    listOf(3, 4, 2, 0, -1, 1, 2, 2, 1, 1), 0.72f, 0.66f, 0.34f
+                )
+                sig.contains("imagine dragons") || sig.contains("linkin park") || sig.contains("rock") ||
+                    sig.contains("metal") || sig.contains("queen") || sig.contains("nirvana") ||
+                    sig.contains("היהודים") || sig.contains("משינה") -> AiTrackSoundProfile(
+                    track.id, "רוק דינמי", "Dynamic Rock",
+                    listOf(2, 2, 1, 0, 1, 1, 2, 3, 2, 1), 0.62f, 0.70f, 0.42f
+                )
+                sig.contains("acoustic") || sig.contains("piano") || sig.contains("chill") ||
+                    sig.contains("lofi") || sig.contains("עידן רייכל") || sig.contains("ישי ריבו") ||
+                    sig.contains("billie eilish") || sig.contains("adele") -> AiTrackSoundProfile(
+                    track.id, "אקוסטי ושירה חמה", "Warm Acoustic",
+                    listOf(1, 1, 1, 1, 1, 2, 2, 2, 1, 1), 0.50f, 0.72f, 0.38f
+                )
+                sig.contains("עומר אדם") || sig.contains("עדן חסון") || sig.contains("אושר כהן") ||
+                    sig.contains("אייל גולן") || sig.contains("פאר טסי") || sig.contains("נועה קירל") -> AiTrackSoundProfile(
+                    track.id, "ישראלי ופופ מודרני", "Israeli Modern Pop",
+                    listOf(2, 3, 1, 0, 0, 2, 2, 2, 2, 1), 0.64f, 0.70f, 0.40f
+                )
+                else -> AiTrackSoundProfile(
+                    track.id, "מאסטרינג AI מאוזן", "Balanced AI Master",
+                    listOf(2, 2, 1, 0, 0, 1, 2, 2, 2, 1), 0.60f, 0.66f, 0.38f
+                )
             }
         }
 
-        val sig = "${track.title} ${track.artist} ${track.album}".lowercase()
-        return when {
-            sig.contains("alan walker") || sig.contains("edm") || sig.contains("phonk") ||
-                sig.contains("electronic") || sig.contains("dance") || sig.contains("cyberpunk") ||
-                sig.contains("dubstep") || sig.contains("club") -> AiTrackSoundProfile(
-                track.id, "אלקטרוני ודאנס", "Electronic & EDM",
-                listOf(3, 3, 1, -1, -1, 0, 1, 2, 3, 2), 0.70f, 0.68f, 0.48f
-            )
-            sig.contains("eminem") || sig.contains("kendrick") || sig.contains("travis") ||
-                sig.contains("drake") || sig.contains("rap") || sig.contains("hip hop") ||
-                sig.contains("טונה") || sig.contains("רביד") -> AiTrackSoundProfile(
-                track.id, "היפ-הופ ובס מדויק", "Hip-Hop Punch",
-                listOf(3, 4, 2, 0, -1, 1, 2, 2, 1, 1), 0.72f, 0.66f, 0.34f
-            )
-            sig.contains("imagine dragons") || sig.contains("linkin park") || sig.contains("rock") ||
-                sig.contains("metal") || sig.contains("queen") || sig.contains("nirvana") ||
-                sig.contains("היהודים") || sig.contains("משינה") -> AiTrackSoundProfile(
-                track.id, "רוק דינמי", "Dynamic Rock",
-                listOf(2, 2, 1, 0, 1, 1, 2, 3, 2, 1), 0.62f, 0.70f, 0.42f
-            )
-            sig.contains("acoustic") || sig.contains("piano") || sig.contains("chill") ||
-                sig.contains("lofi") || sig.contains("עידן רייכל") || sig.contains("ישי ריבו") ||
-                sig.contains("billie eilish") || sig.contains("adele") -> AiTrackSoundProfile(
-                track.id, "אקוסטי ושירה חמה", "Warm Acoustic",
-                listOf(1, 1, 1, 1, 1, 2, 2, 2, 1, 1), 0.50f, 0.72f, 0.38f
-            )
-            sig.contains("עומר אדם") || sig.contains("עדן חסון") || sig.contains("אושר כהן") ||
-                sig.contains("אייל גולן") || sig.contains("פאר טסי") || sig.contains("נועה קירל") -> AiTrackSoundProfile(
-                track.id, "ישראלי ופופ מודרני", "Israeli Modern Pop",
-                listOf(2, 3, 1, 0, 0, 2, 2, 2, 2, 1), 0.64f, 0.70f, 0.40f
-            )
-            else -> AiTrackSoundProfile(
-                track.id, "מאסטרינג AI מאוזן", "Balanced AI Master",
-                listOf(2, 2, 1, 0, 0, 1, 2, 2, 2, 1), 0.60f, 0.66f, 0.38f
-            )
-        }
+        val mood = if (labSettings.coverMoodVisionEnabled && !track.isPodcastOrAudiobook) {
+            CoverMoodAnalyzer.analyze(track, dynamicAccentHex)
+        } else null
+
+        val coloredBands = if (mood != null) {
+            List(10) { i ->
+                (baseProfile.bandOffsetsDb[i] + mood.bandNudgesDb.getOrElse(i) { 0 }).coerceIn(-4, 4)
+            }
+        } else baseProfile.bandOffsetsDb
+
+        val coloredSpatial = if (mood != null) {
+            (baseProfile.targetSpatialWidth + mood.spatialDelta).coerceIn(0.12f, 0.64f)
+        } else baseProfile.targetSpatialWidth
+
+        return baseProfile.copy(
+            bandOffsetsDb = coloredBands,
+            targetSpatialWidth = coloredSpatial,
+            moodLabelHe = mood?.moodTagHe.orEmpty(),
+            moodLabelEn = mood?.moodTagEn.orEmpty(),
+            learnedFromArtist = usedLearned,
+            isPodcastOrBook = track.isPodcastOrAudiobook
+        )
     }
 
     /**
-     * Merges the user's base settings with the AI mastering profile while enforcing
-     * strict anti-clipping headroom (caps peak boost and shifts curve down if needed
-     * so Bluetooth & speaker playback NEVER becomes raspy or distorted).
+     * Merges user's base settings, AI track profile, AND all active AI Sound Lab acoustic stages
+     * while enforcing strict anti-clipping headroom so Bluetooth & speakers stay crisp and non-raspy.
      */
     fun buildEffectiveAudioSettings(
         base: AppSettings,
         aiEnabled: Boolean,
         strength: Float,
-        profile: AiTrackSoundProfile?
+        profile: AiTrackSoundProfile?,
+        labSettings: AiSoundLabSettings = AiSoundLabStore.state.value,
+        isPodcastOrBook: Boolean = profile?.isPodcastOrBook == true,
+        learnedPref: LearnedArtistSoundPref? = null
     ): AppSettings {
-        if (!aiEnabled || profile == null) {
-            return enforceAntiClippingSafety(base)
+        val effectiveFocus = if (labSettings.perArtistLearningEnabled && learnedPref != null) {
+            learnedPref.spectralFocus
+        } else labSettings.spectralFocusMode
+        val effectiveDeHarshing = if (labSettings.perArtistLearningEnabled && learnedPref != null) {
+            learnedPref.deHarshing
+        } else labSettings.deHarshingEnabled
+        val effectiveMudCut = if (labSettings.perArtistLearningEnabled && learnedPref != null) {
+            learnedPref.mudCut
+        } else labSettings.lowMidMudCutEnabled
+        val effectiveStrength = if (labSettings.perArtistLearningEnabled && learnedPref != null) {
+            learnedPref.strength
+        } else strength
+
+        val autoVoiceOverride = isPodcastOrBook && labSettings.autoVoiceMusicSwitchEnabled
+        val hasAnyLabStage = effectiveDeHarshing ||
+            effectiveMudCut ||
+            labSettings.driveNoisyBoostEnabled ||
+            effectiveFocus != SpectralFocusMode.BALANCED ||
+            autoVoiceOverride
+
+        if (!aiEnabled && !hasAnyLabStage && !labSettings.dynamicLoudnessMatchEnabled) {
+            return enforceAntiClippingSafety(base, labSettings)
         }
-        val scale = strength.coerceIn(0.2f, 1.0f)
+
+        val scale = effectiveStrength.coerceIn(0.2f, 1.0f)
         val userBands = if (base.eqEnabled && base.eqBands.size == 10) base.eqBands else List(10) { 0 }
-        val rawMerged = List(10) { i ->
-            val aiDelta = (profile.bandOffsetsDb.getOrElse(i) { 0 } * scale).roundToInt()
-            (userBands[i] + aiDelta).coerceIn(-8, 6)
+        val bands = IntArray(10) { i -> userBands[i] }
+
+        var bass = base.adaptiveBassDepth
+        var clarity = base.adaptiveClarity
+        var spatial = base.adaptiveSpatialWidth
+
+        // Stage A: AI Track Profile (or Auto Voice override for podcasts/audiobooks)
+        if (aiEnabled && profile != null) {
+            for (i in 0 until 10) {
+                bands[i] += (profile.bandOffsetsDb.getOrElse(i) { 0 } * scale).roundToInt()
+            }
+            bass = (bass * (1f - scale * 0.55f) + profile.targetBassDepth * (scale * 0.55f))
+            clarity = (clarity * (1f - scale * 0.55f) + profile.targetClarity * (scale * 0.55f))
+            spatial = (spatial * (1f - scale * 0.5f) + profile.targetSpatialWidth * (scale * 0.5f))
+        } else if (autoVoiceOverride) {
+            val voiceCurve = listOf(-2, -2, -1, 0, 1, 2, 3, 2, 0, -1)
+            for (i in 0 until 10) bands[i] += voiceCurve[i]
+            bass = bass.coerceAtMost(0.32f)
+            clarity = clarity.coerceAtLeast(0.74f)
+            spatial = spatial.coerceAtMost(0.18f)
         }
 
-        // Strict headroom guard: if peak gain exceeds +4 dB, shift entire curve down to prevent clipping
-        val peak = rawMerged.maxOrNull() ?: 0
-        val safeBands = if (peak > 4) {
-            val trim = peak - 4
-            rawMerged.map { (it - trim).coerceIn(-9, 4) }
-        } else rawMerged
+        // Stage B: Vocal / Instrumental Spectral Emphasis (skipped for spoken-word auto-voice)
+        if (!autoVoiceOverride) {
+            when (effectiveFocus) {
+                SpectralFocusMode.VOCAL_EMPHASIS -> {
+                    bands[1] -= 1 // 62Hz slightly tighter
+                    bands[4] += 1 // 500Hz body
+                    bands[5] += 2 // 1kHz vocal core
+                    bands[6] += 2 // 2kHz vocal presence
+                    bands[7] += 1 // 4kHz articulation
+                    clarity += 0.10f
+                    spatial -= 0.06f
+                }
+                SpectralFocusMode.INSTRUMENTAL_STAGE -> {
+                    bands[0] += 1 // 31Hz sub depth
+                    bands[1] += 1 // 62Hz punch
+                    bands[5] -= 1 // 1kHz slight vocal recess
+                    bands[6] -= 1 // 2kHz slight vocal recess
+                    bands[8] += 2 // 8kHz instrument air
+                    bands[9] += 2 // 16kHz sparkle
+                    spatial += 0.14f
+                }
+                SpectralFocusMode.BALANCED -> Unit
+            }
+        }
 
-        val mergedBass = (base.adaptiveBassDepth * (1f - scale * 0.55f) + profile.targetBassDepth * (scale * 0.55f))
-            .coerceIn(0.20f, 0.76f)
-        val mergedClarity = (base.adaptiveClarity * (1f - scale * 0.55f) + profile.targetClarity * (scale * 0.55f))
-            .coerceIn(0.25f, 0.78f)
-        val mergedSpatial = (base.adaptiveSpatialWidth * (1f - scale * 0.5f) + profile.targetSpatialWidth * (scale * 0.5f))
-            .coerceIn(0.10f, 0.58f)
+        // Stage C: Low-Mid Mud Cut (125Hz–250Hz cleanup when bass is boosted)
+        if (effectiveMudCut && !autoVoiceOverride && (bands[0] >= 1 || bands[1] >= 1 || bass >= 0.48f)) {
+            bands[3] -= 2 // 250Hz mud removal
+            if (bands[2] > 1) bands[2] -= 1 // 125Hz tightness
+        }
+
+        // Stage D: High-Frequency De-Harshing / Sibilance Control (4kHz–8kHz)
+        if (effectiveDeHarshing) {
+            val cut4k = (labSettings.deHarshingLevel * 2.4f).roundToInt().coerceIn(1, 3)
+            val cut8k = (labSettings.deHarshingLevel * 2.0f).roundToInt().coerceIn(1, 2)
+            bands[7] -= cut4k // 4kHz harshness
+            bands[8] -= cut8k // 8kHz sibilance
+        }
+
+        // Stage E: Drive / Noisy Environment Dynamics Boost
+        if (labSettings.driveNoisyBoostEnabled || base.carModeOptimized) {
+            bands[1] += 1 // 62Hz road-noise compensation
+            bands[4] += 1 // 500Hz fullness
+            bands[5] += 2 // 1kHz presence
+            bands[6] += 2 // 2kHz intelligibility
+            clarity += 0.08f
+        }
+
+        // Stage F: Strict Dynamic Loudness & Anti-Clipping Headroom Limiter
+        val clamped = bands.map { it.coerceIn(-8, 6) }
+        val peakCeiling = if (labSettings.dynamicLoudnessMatchEnabled) 4 else 5
+        val peak = clamped.maxOrNull() ?: 0
+        val safeBands = if (peak > peakCeiling) {
+            val trim = peak - peakCeiling
+            clamped.map { (it - trim).coerceIn(-9, peakCeiling) }
+        } else clamped
 
         return base.copy(
             eqEnabled = true,
             eqBands = safeBands,
             adaptiveAudioEnabled = true,
-            adaptiveBassDepth = mergedBass,
-            adaptiveClarity = mergedClarity,
-            adaptiveSpatialWidth = mergedSpatial,
-            normalizeVolume = true
+            adaptiveBassDepth = bass.coerceIn(0.20f, 0.76f),
+            adaptiveClarity = clarity.coerceIn(0.25f, 0.80f),
+            adaptiveSpatialWidth = spatial.coerceIn(0.10f, 0.62f),
+            normalizeVolume = base.normalizeVolume || labSettings.dynamicLoudnessMatchEnabled || labSettings.driveNoisyBoostEnabled || aiEnabled
         )
     }
 
     /**
      * Even when AI Enhance is OFF, caps extreme manual EQ / bass boosts so streamed audio stays crisp & non-raspy.
      */
-    fun enforceAntiClippingSafety(base: AppSettings): AppSettings {
-        if (!base.eqEnabled && !base.adaptiveAudioEnabled) return base
+    fun enforceAntiClippingSafety(
+        base: AppSettings,
+        labSettings: AiSoundLabSettings = AiSoundLabStore.state.value
+    ): AppSettings {
+        if (!base.eqEnabled && !base.adaptiveAudioEnabled && !labSettings.dynamicLoudnessMatchEnabled) return base
         val bands = if (base.eqBands.size == 10) base.eqBands else List(10) { 0 }
+        val ceiling = if (labSettings.dynamicLoudnessMatchEnabled) 5 else 6
         val peak = bands.maxOrNull() ?: 0
-        val safeBands = if (base.eqEnabled && peak > 6) {
-            val trim = peak - 6
-            bands.map { (it - trim).coerceIn(-12, 6) }
+        val safeBands = if (base.eqEnabled && peak > ceiling) {
+            val trim = peak - ceiling
+            bands.map { (it - trim).coerceIn(-12, ceiling) }
         } else bands
         return base.copy(
             eqBands = safeBands,
             adaptiveBassDepth = base.adaptiveBassDepth.coerceAtMost(0.80f),
-            adaptiveClarity = base.adaptiveClarity.coerceAtMost(0.82f)
+            adaptiveClarity = base.adaptiveClarity.coerceAtMost(0.82f),
+            normalizeVolume = base.normalizeVolume || labSettings.dynamicLoudnessMatchEnabled
         )
     }
 }
 
 /**
  * Drop-in Settings Card with Toggle Switch for AI Music Enhancement.
- * Can be placed in Settings -> Audio Quality / Equalizer / Root.
+ * Can be placed in Settings -> Audio Quality / Equalizer / Playback / Devices.
  */
 @Composable
 fun AiMusicEnhanceSettingsCard(
@@ -268,9 +433,12 @@ fun AiMusicEnhanceSettingsCard(
     vm: AppViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val str = state.strings
     val isEn = str.isEn
     val activeProfile = state.activeAiSoundProfile
+    val lab by AiSoundLabStore.state.collectAsState()
+    LaunchedEffect(Unit) { AiSoundLabStore.ensureLoaded(context) }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -326,8 +494,16 @@ fun AiMusicEnhanceSettingsCard(
             if (state.aiMusicEnhanceEnabled) {
                 Spacer(Modifier.height(12.dp))
 
-                // Active AI profile indicator for the currently playing track
+                // Active AI profile indicator (including Mood Vision & Per-Artist Learned badges)
                 if (activeProfile != null) {
+                    val badges = buildList {
+                        add(activeProfile.label(isEn))
+                        val mood = activeProfile.moodLabel(isEn)
+                        if (mood.isNotBlank() && lab.coverMoodVisionEnabled) add(mood)
+                        if (activeProfile.learnedFromArtist) add(str.t("פרופיל אמן שמור", "Saved Artist"))
+                        add(if (activeProfile.poweredByCloudAi) "Cloud AI" else "DSP")
+                    }.joinToString(" • ")
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -339,14 +515,11 @@ fun AiMusicEnhanceSettingsCard(
                         Icon(Icons.Rounded.GraphicEq, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = str.t(
-                                "פעיל עכשיו: ${activeProfile.label(false)}${if (activeProfile.poweredByCloudAi) " • Cloud AI" else " • DSP"}",
-                                "Active now: ${activeProfile.label(true)}${if (activeProfile.poweredByCloudAi) " • Cloud AI" else " • DSP"}"
-                            ),
+                            text = "${str.t("פעיל עכשיו:", "Active:")} $badges",
                             color = SpotifyGreen,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
