@@ -257,6 +257,10 @@ fun EnhancedPlaylistCoverArt(
         }
     }
 
+    if (ProSavedPlaylistCoverImage(playlistId = playlist.id, modifier = modifier, cornerRadiusDp = if (isCompactTile) 6 else 10)) {
+        return
+    }
+
     if (playlist.hasRenderedCoverFile || isCompactTile) {
         SmartPlaylistArtwork(
             playlist = playlist,
@@ -501,6 +505,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
     val str = state.strings
     val isEn = str.isEn
     val listState = rememberLazyListState()
+    var showAudioAuraSheet by remember { mutableStateOf(false) }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -559,6 +564,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             )
                         }
                     }
+                }
+                IconButton(onClick = { showAudioAuraSheet = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.AutoAwesome, "Audio Aura", tint = SpotifyGreen, modifier = Modifier.size(20.dp))
                 }
                 IconButton(onClick = { vm.setShowHistorySheet(true) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.History, str.listeningHistory, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
@@ -1141,6 +1149,14 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
     }
+
+    if (showAudioAuraSheet) {
+        AudioAuraAndCapsuleSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showAudioAuraSheet = false }
+        )
+    }
 }
 
 // =====================================================================
@@ -1150,7 +1166,11 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
 fun SearchScreen(state: UiState, vm: AppViewModel) {
     val str = state.strings
     val isEn = str.isEn
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val customAiCategories by CustomCategoriesStore.categories.collectAsState()
+    LaunchedEffect(Unit) { CustomCategoriesStore.ensureLoaded(context) }
+    var showCreateCustomCategory by remember { mutableStateOf(false) }
 
     var liveSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var instantTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -1511,12 +1531,12 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
-                // Top 6 Primary Spotify-Style Category Hubs (Balanced 3x2 grid with zero empty slot!)
+                // Top 6 Primary Spotify-Style Category Hubs (Each with its own unique visual design!)
                 val topFeatured = vm.browseCategories.take(6)
                 items(topFeatured.chunked(2), key = { pair -> "topcat_${pair.first().titleEn}" }) { rowPair ->
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowPair.forEach { cat ->
-                            SpotifyMoodBrowseCard(
+                            DesignedCategoryCard(
                                 category = cat,
                                 isEn = isEn,
                                 onClick = { vm.openCategoryHub(cat) },
@@ -1527,12 +1547,85 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
+                // User-Created Custom AI Category Hubs + "+ Add Custom AI Category" Creator Button
+                item(key = "search_custom_ai_header") {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = str.t("הקטגוריות שלי (AI)", "My Custom AI Categories"),
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SpotifyGreen.copy(alpha = 0.18f))
+                                .clickable { showCreateCustomCategory = true }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Add, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("הוסף קטגוריית AI", "New AI Category"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+
+                if (customAiCategories.isNotEmpty()) {
+                    items(customAiCategories.chunked(2), key = { pair -> "custcat_${pair.first().id}" }) { rowPair ->
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowPair.forEach { spec ->
+                                val browseCat = spec.toBrowseCategory()
+                                DesignedCategoryCard(
+                                    category = browseCat,
+                                    isEn = isEn,
+                                    onClick = { vm.openCategoryHub(browseCat) },
+                                    customIconKey = spec.iconKey,
+                                    isCustomAiCategory = true,
+                                    onDeleteCustom = { CustomCategoriesStore.delete(context, spec.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (rowPair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    item(key = "search_custom_ai_cta") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SpotifyDarkSurface)
+                                .clickable { showCreateCustomCategory = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center
+                            ) { Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp)) }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(str.t("צור מסך קטגוריה משלך עם AI", "Design Your Own AI Category Hub"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(str.t("תאר ל-AI בדיוק אילו אמנים, אווירה ומדפים לכלול", "Tell the AI exact artists, mood & shelves to include"), color = SpotifySubtle, fontSize = 11.5.sp)
+                            }
+                            Icon(Icons.Rounded.AddCircleOutline, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+
                 // "רוצים לגלות משהו חדש?" Vertical #Hashtag Samples Shelf
                 item(key = "search_discover_tags") {
                     DiscoverSomethingNewShelf(state = state, vm = vm)
                 }
 
-                // All Remaining Categories opening Dedicated Category Hub Screens (Upcoming Releases, Charts, Comedy, Documentary, Educational, Gaming, Anime, Workout, Genres...)
+                // All Remaining Categories with Unique Per-Category Visual Design
                 val remaining = vm.browseCategories.drop(6)
                 val grouped = remaining.groupBy { it.displayGroup(isEn) }
                 grouped.forEach { (groupTitle, categories) ->
@@ -1542,7 +1635,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     items(categories.chunked(2), key = { pair -> "cat_${pair.first().titleEn}" }) { rowPair ->
                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             rowPair.forEach { cat ->
-                                SpotifyMoodBrowseCard(
+                                DesignedCategoryCard(
                                     category = cat,
                                     isEn = isEn,
                                     onClick = { vm.openCategoryHub(cat) },
@@ -1555,6 +1648,18 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    if (showCreateCustomCategory) {
+        CreateCustomCategorySheet(
+            state = state,
+            vm = vm,
+            onCreatedAndOpen = { createdSpec ->
+                showCreateCustomCategory = false
+                vm.openCategoryHub(createdSpec.toBrowseCategory())
+            },
+            onDismiss = { showCreateCustomCategory = false }
+        )
     }
 }
 
@@ -1878,6 +1983,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showClearLikedConfirm by remember { mutableStateOf(false) }
     var showFolderPickerInSheet by remember { mutableStateOf(false) }
     var editOrderMode by remember(playlist.id) { mutableStateOf(false) }
+    var showProCoverStudio by remember(playlist.id) { mutableStateOf(false) }
     var expandPlDesc by remember(playlist.id) { mutableStateOf(false) }
 
     val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
@@ -1955,7 +2061,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier.size(204.dp)
-                        .then(if (isUserOwned) Modifier.spotifyPressClickable { vm.setEditingCoverPlaylist(playlist.id) } else Modifier)
+                        .then(if (isUserOwned) Modifier.spotifyPressClickable { showProCoverStudio = true } else Modifier)
                 ) {
                     EnhancedPlaylistCoverArt(
                         playlist = playlist,
@@ -2363,7 +2469,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 } else {
                     OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
                     OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; editOrderMode = !editOrderMode }
-                    OptionSheetRow(Icons.Rounded.Palette, str.t("סטודיו עטיפות (ספוטיפיי / חיתוך / AI)", "Cover Art Studio (Spotify / Cutout / AI)"), tint = SpotifyGreen) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
+                    OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("סטודיו עטיפות Pro (12 סגנונות + חיתוך אמן 100%)", "Cover Studio Pro (12 Styles + Precision Cutout)"), tint = SpotifyGreen) { showPlOptions = false; showProCoverStudio = true }
+                    OptionSheetRow(Icons.Rounded.Palette, str.t("עורך עטיפות AI קלאסי", "Classic AI Cover Studio")) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
                     if (state.folders.isNotEmpty()) {
                         OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
                     }
@@ -2397,6 +2504,15 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             text = { OutlinedTextField(value = renameInput, onValueChange = { renameInput = it }, singleLine = true) },
             confirmButton = { TextButton(onClick = { vm.renamePlaylist(playlist.id, renameInput); showRenameDialog = false }) { Text(str.save, color = SpotifyGreen) } },
             dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    if (showProCoverStudio) {
+        PlaylistCoverStudioProSheet(
+            playlist = playlist,
+            state = state,
+            vm = vm,
+            onDismiss = { showProCoverStudio = false }
         )
     }
 }
