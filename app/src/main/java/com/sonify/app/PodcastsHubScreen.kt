@@ -15,7 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,14 +52,6 @@ data class PodcastCategoryTile(
     fun query(isEn: Boolean) = if (isEn) englishQuery else hebrewQuery
 }
 
-data class PodcastCategoryGroup(
-    val groupTitleHe: String,
-    val groupTitleEn: String,
-    val topics: List<PodcastCategoryTile>
-) {
-    fun title(isEn: Boolean) = if (isEn) groupTitleEn else groupTitleHe
-}
-
 object SpotifyPodcastCatalog {
 
     // Exact 9 primary tiles matching Spotify's Podcasts hub (Hebrew-first Israeli podcasts!)
@@ -71,63 +67,6 @@ object SpotifyPodcastCatalog {
         PodcastCategoryTile("pod_books", "ספרים", "Books", 0xFF4A3548, "פודקאסט ספרים ספרות עברית", "books literature podcast")
     )
 
-    // Complete "כל הקטגוריות" (All Categories) directory matching Spotify
-    val allCategoryGroups = listOf(
-        PodcastCategoryGroup(
-            "אמנויות ובידור", "Arts & Entertainment",
-            listOf(
-                PodcastCategoryTile("all_arts", "אמנויות ובידור", "Arts & Entertainment", 0xFF8D67AB, "פודקאסט ישראלי אמנות תרבות ובידור", "arts entertainment podcast"),
-                PodcastCategoryTile("all_anime", "אנימה", "Anime", 0xFFE91429, "פודקאסט ישראלי אנימה מנגה", "anime manga podcast"),
-                PodcastCategoryTile("all_celebs", "סלבריטאים", "Celebrities", 0xFF6E6E6E, "פודקאסט ישראלי ראיונות סלבריטאים", "celebrities podcast"),
-                PodcastCategoryTile("all_comedy", "קומדיה", "Comedy", 0xFFA6229B, "פודקאסט ישראלי קומדיה סטנדאפ", "comedy podcast"),
-                PodcastCategoryTile("all_fiction", "סיפורת", "Fiction", 0xFF503750, "פודקאסט ישראלי סיפורת עלילתי תסכית", "fiction story podcast"),
-                PodcastCategoryTile("all_tv", "סרטים וטלוויזיה", "Movies & TV", 0xFF1C2C5B, "פודקאסט ישראלי סרטים סדרות טלוויזיה", "movies tv podcast"),
-                PodcastCategoryTile("all_music", "מוזיקה", "Music", 0xFFE8115B, "פודקאסט ישראלי מוזיקה מאחורי השירים", "music history podcast"),
-                PodcastCategoryTile("all_pop", "תרבות הפופ", "Pop Culture", 0xFFD9178B, "פודקאסט ישראלי תרבות הפופ", "pop culture podcast"),
-                PodcastCategoryTile("all_stories", "סיפורים", "Stories", 0xFF7D4B32, "פודקאסט ישראלי סיפורים אישיים מרתקים", "storytelling podcast")
-            )
-        ),
-        PodcastCategoryGroup(
-            "חינוך, מדע והיסטוריה", "Education, Science & History",
-            listOf(
-                PodcastCategoryTile("all_edu", "לימודי", "Educational", 0xFF477D95, "פודקאסט ישראלי לימודי השכלה ידע", "educational podcast"),
-                PodcastCategoryTile("all_history", "היסטוריה", "History", 0xFF7D4B32, "פודקאסט ישראלי עושים היסטוריה קטעים בהיסטוריה", "history podcast"),
-                PodcastCategoryTile("all_science", "מדע וטבע", "Science", 0xFF1E5E4B, "פודקאסט ישראלי מדע חלל פיזיקה", "science podcast"),
-                PodcastCategoryTile("all_psych", "פסיכולוגיה", "Psychology", 0xFF5B4B8A, "פודקאסט ישראלי עושים פסיכולוגיה נפש", "psychology podcast"),
-                PodcastCategoryTile("all_phil", "פילוסופיה", "Philosophy", 0xFF3E4C59, "פודקאסט ישראלי פילוסופיה מחשבה", "philosophy podcast"),
-                PodcastCategoryTile("all_tech", "טכנולוגיה ו-AI", "Tech & AI", 0xFF0D73EC, "פודקאסט ישראלי הייטק טכנולוגיה בינה מלאכותית", "technology ai podcast")
-            )
-        ),
-        PodcastCategoryGroup(
-            "דוקומנטרי, חברה וחדשות", "Documentary, Society & News",
-            listOf(
-                PodcastCategoryTile("all_docu", "דוקומנטרי", "Documentary", 0xFF4E314E, "פודקאסט ישראלי דוקומנטרי תחקיר", "documentary podcast"),
-                PodcastCategoryTile("all_crime", "פשע אמיתי", "True Crime", 0xFF6B162C, "פודקאסט ישראלי פשע אמיתי תעלומות", "true crime podcast"),
-                PodcastCategoryTile("all_news", "חדשות ואקטואליה", "News & Politics", 0xFF2D46B9, "פודקאסט ישראלי חדשות אקטואליה יומי", "daily news podcast"),
-                PodcastCategoryTile("all_society", "חברה ותרבות", "Society & Culture", 0xFF8C67AC, "פודקאסט ישראלי חברה תרבות ישראלית", "society culture podcast"),
-                PodcastCategoryTile("all_judaism", "יהדות ומורשת", "Judaism & Heritage", 0xFF1E3264, "פודקאסט ישראלי יהדות פרשת שבוע מורשת", "jewish heritage podcast")
-            )
-        ),
-        PodcastCategoryGroup(
-            "עסקים, כסף וקריירה", "Business, Finance & Career",
-            listOf(
-                PodcastCategoryTile("all_biz", "עסקים ויזמות", "Business", 0xFF006450, "פודקאסט ישראלי עסקים יזמות שיווק", "business entrepreneurship podcast"),
-                PodcastCategoryTile("all_fin", "כלכלה והשקעות", "Finance & Investing", 0xFF1F825A, "פודקאסט ישראלי כלכלה השקעות כסף חיות כיס", "finance investing podcast"),
-                PodcastCategoryTile("all_self", "התפתחות אישית", "Self Improvement", 0xFFBC5900, "פודקאסט ישראלי התפתחות אישית מיינדסט", "self improvement podcast")
-            )
-        ),
-        PodcastCategoryGroup(
-            "סגנון חיים, ספורט ובריאות", "Lifestyle, Sports & Health",
-            listOf(
-                PodcastCategoryTile("all_fit", "כושר ותזונה", "Fitness & Nutrition", 0xFF1F825A, "פודקאסט ישראלי כושר תזונה אימונים", "fitness nutrition podcast"),
-                PodcastCategoryTile("all_health", "בריאות ורפואה", "Health & Medicine", 0xFF007A5E, "פודקאסט ישראלי בריאות רפואה מדע", "health medicine podcast"),
-                PodcastCategoryTile("all_sports", "ספורט וכדורגל", "Sports", 0xFFD84000, "פודקאסט ישראלי ספורט כדורגל כדורסל", "sports podcast"),
-                PodcastCategoryTile("all_gaming", "משחקי וידאו", "Video Games", 0xFF0E74E8, "פודקאסט ישראלי גיימינג משחקים", "gaming podcast"),
-                PodcastCategoryTile("all_books", "ספרים", "Books", 0xFF4A3548, "פודקאסט ישראלי ספרים קריאה", "books podcast"),
-                PodcastCategoryTile("all_family", "הורות ומשפחה", "Parenting & Family", 0xFF8D67AB, "פודקאסט ישראלי הורות משפחה זוגיות", "parenting family podcast")
-            )
-        )
-    )
 }
 
 fun Track.hasHebrewText(): Boolean =
@@ -319,8 +258,21 @@ fun PodcastsHubView(
         return
     }
 
-    // 2. Spotify-Exact "כל הקטגוריות" (All Categories Directory)
+    // 2. Spotify-Exact "כל הקטגוריות" (Complete 92-Category Podcast Directory with Live Search)
     if (showAllCategories) {
+        var catFilterQuery by remember { mutableStateOf("") }
+        val filteredGroups = remember(catFilterQuery) {
+            val q = catFilterQuery.trim()
+            if (q.isBlank()) PodcastAllCategoriesCatalog.groups
+            else PodcastAllCategoriesCatalog.groups.mapNotNull { g ->
+                val groupHit = g.titleHe.contains(q, true) || g.titleEn.contains(q, true)
+                val matched = if (groupHit) g.items else g.items.filter {
+                    it.titleHe.contains(q, true) || it.titleEn.contains(q, true) || it.queryHe.contains(q, true)
+                }
+                if (matched.isEmpty()) null else g.copy(items = matched)
+            }
+        }
+
         Column(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
             Row(
                 modifier = Modifier
@@ -346,7 +298,7 @@ fun PodcastsHubView(
                 IconButton(onClick = {
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")}")
+                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
                     }
                     runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
                 }) {
@@ -363,40 +315,97 @@ fun PodcastsHubView(
                         text = str.t("כל הקטגוריות", "All Categories"),
                         color = SpotifyWhite,
                         fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.padding(bottom = 16.dp)
+                        fontWeight = FontWeight.Black
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = str.t(
+                            "${PodcastAllCategoriesCatalog.totalCount} קטגוריות פודקאסטים ב-${PodcastAllCategoriesCatalog.groups.size} תחומים",
+                            "${PodcastAllCategoriesCatalog.totalCount} podcast categories across ${PodcastAllCategoriesCatalog.groups.size} topics"
+                        ),
+                        color = SpotifySubtle,
+                        fontSize = 12.5.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = catFilterQuery,
+                        onValueChange = { catFilterQuery = it },
+                        placeholder = {
+                            Text(
+                                str.t("חפש קטגוריית פודקאסט (פשע, היסטוריה, כושר, AI, קומדיה...)", "Filter podcast category (crime, history, fitness, AI...)"),
+                                fontSize = 13.sp
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle) },
+                        trailingIcon = {
+                            if (catFilterQuery.isNotBlank()) {
+                                IconButton(onClick = { catFilterQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                     )
                 }
 
-                SpotifyPodcastCatalog.allCategoryGroups.forEach { group ->
-                    item(key = "grp_${group.groupTitleEn}") {
+                filteredGroups.forEach { group ->
+                    item(key = "grp_${group.id}") {
                         Text(
                             text = group.title(isEn),
                             color = SpotifyWhite,
                             fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 10.dp)
+                            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                         )
                     }
-                    items(group.topics, key = { it.id }) { topic ->
+                    items(group.items, key = { it.id }) { entry ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedTopic = topic }
-                                .padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clickable {
+                                    selectedTopic = PodcastCategoryTile(
+                                        id = entry.id,
+                                        titleHe = entry.titleHe,
+                                        titleEn = entry.titleEn,
+                                        colorHex = entry.colorHex,
+                                        hebrewQuery = entry.queryHe,
+                                        englishQuery = entry.queryEn
+                                    )
+                                }
+                                .padding(vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = topic.title(isEn),
+                                text = entry.title(isEn),
                                 color = SpotifyWhite.copy(alpha = 0.90f),
-                                fontSize = 16.5.sp,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f)
                             )
+                            Icon(
+                                imageVector = if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft,
+                                contentDescription = null,
+                                tint = SpotifyMuted,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
-                    item(key = "div_${group.groupTitleEn}") {
+                    item(key = "div_${group.id}") {
                         HorizontalDivider(color = SpotifyCard.copy(alpha = 0.65f), modifier = Modifier.padding(vertical = 4.dp))
+                    }
+                }
+
+                if (filteredGroups.isEmpty()) {
+                    item(key = "all_cat_empty") {
+                        Text(
+                            text = str.t("לא נמצאה קטגוריה תואמת.", "No matching category found."),
+                            color = SpotifySubtle,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.padding(vertical = 24.dp)
+                        )
                     }
                 }
 
