@@ -80,7 +80,7 @@ class BackgroundAudioWebView(context: Context) : WebView(context) {
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         if (keepAudioAliveInBackground && visibility != View.VISIBLE) {
-            super.onVisibilityChanged(changedView, View.VISIBLE)
+            super.onVisibilityChanged(View.VISIBLE)
         } else {
             super.onVisibilityChanged(changedView, visibility)
         }
@@ -863,15 +863,16 @@ class AudioEngine(private val context: Context) {
     }
 
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        val minBuf = profile.minMs.coerceIn(20_000, 60_000)
-        val maxBuf = profile.maxMs.coerceIn(60_000, 180_000)
+        val minBuf = profile.minMs.coerceIn(25_000, 65_000)
+        val maxBuf = profile.maxMs.coerceIn(75_000, 180_000)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 200,
-                /* bufferForPlaybackAfterRebufferMs = */ 650
+                /* bufferForPlaybackMs = */ 1_200,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_600
             )
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val attrs = AudioAttributes.Builder()
@@ -886,7 +887,8 @@ class AudioEngine(private val context: Context) {
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf(dspProcessor))
-                    .setEnableFloatOutput(enableFloatOutput)
+                    // Disable float PCM output to prevent raspy Bluetooth A2DP clipping with custom DSP
+                    .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
@@ -1038,13 +1040,15 @@ class AudioEngine(private val context: Context) {
     }
 
     private fun applyCompositeVolume() {
-        val target = when {
+        // Gentle headroom ceiling prevents raspy clipping when EQ / AI Sound Mastering boosts loud tracks
+        val dspHeadroom = if (currentSettings.eqEnabled || currentSettings.adaptiveAudioEnabled) 0.90f else 1.0f
+        val baseTarget = when {
             isMuted -> 0f
             isDuckingForDj -> (0.24f * sleepFadeMultiplier).coerceIn(0.05f, 1f)
             else -> (sleepFadeMultiplier * crossfadeMultiplier).coerceIn(0f, 1f)
         }
-        player.volume = target
-        webEngine.setVolume(target)
+        player.volume = (baseTarget * dspHeadroom).coerceIn(0f, 1f)
+        webEngine.setVolume(baseTarget)
     }
 
     private fun startFadeInIfNeeded(fadeMs: Long) {
@@ -1427,6 +1431,7 @@ class AudioEngine(private val context: Context) {
         adaptiveAudio.updateSettings(settings)
         webEngine.updateWebDsp(settings, adaptiveAudio.state.value.detectedType)
         attachAudioEffects()
+        applyCompositeVolume()
     }
 
     private fun attachAudioEffects() {
