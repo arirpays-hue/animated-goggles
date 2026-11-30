@@ -1,0 +1,982 @@
+package com.sonify.app
+
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import kotlin.math.abs
+
+/**
+ * Library, Liked Songs, Offline Catalog & Downloads, Playlists CRUD,
+ * Cover Art Studio, Folders, Playlist Smart Shuffle, AI Playlist Studio & AI DJ manager.
+ */
+
+// ---------- Offline Catalog & Metadata Backfill (Fixes Offline Count Mismatch) ----------
+internal fun AppViewModel.collectAllOfflineTracks(state: UiState): List<Track> {
+    val offlineIds = state.offlineTrackIds
+    if (offlineIds.isEmpty()) return emptyList()
+    val knownMap = LinkedHashMap<String, Track>()
+    (state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks } + state.queue + offlineCatalog.values)
+        .forEach { t ->
+            if (t.source != StreamSource.LOCAL && t.id in offlineIds && !knownMap.containsKey(t.id)) {
+                knownMap[t.id] = t
+            }
+        }
+    val missingIds = offlineIds.filterNot { it in knownMap.keys }
+    missingIds.forEach { id ->
+        knownMap[id] = Track(
+            id = id,
+            title = if (state.strings.isEn) "Offline Audio ($id)" else "קובץ אופליין ($id)",
+            artist = "Sonify Offline",
+            artworkUrl = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else "",
+            source = StreamSource.YOUTUBE
+        )
+    }
+    return knownMap.values.toList()
+}
+
+internal fun AppViewModel.registerOfflineTracksMetadata(tracks: List<Track>) {
+    var changed = false
+    tracks.forEach { t ->
+        if (t.source != StreamSource.LOCAL && t.id.isNotBlank()) {
+            offlineCatalog[t.id] = t
+            changed = true
+        }
+    }
+    if (changed) {
+        prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList())).apply()
+    }
+}
+
+internal fun AppViewModel.backfillMissingOfflineMetadata(offlineIds: Set<String>) {
+    viewModelScope.launch(Dispatchers.IO) {
+        val st = _uiState.value
+        val knownIds = (st.likedTracks.map { it.id } + st.recentTracks.map { it.id } +
+            st.playlists.flatMap { it.tracks }.map { it.id } + offlineCatalog.keys).toSet()
+        val missingYtIds = offlineIds.filter { it !in knownIds && it.length == 11 }
+        if (missingYtIds.isEmpty()) return@launch
+
+        val fetched = coroutineScope {
+            missingYtIds.take(25).map { id ->
+                async { runCatching { repo.fetchTrackMetadataById(id) }.getOrNull() }
+            }.awaitAll().filterNotNull()
+        }
+        if (fetched.isNotEmpty()) {
+            registerOfflineTracksMetadata(fetched)
+            _uiState.update { cur ->
+                val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_offline") {
+                    cur.openedPlaylist.copy(tracks = collectAllOfflineTracks(cur))
+                } else cur.openedPlaylist
+                cur.copy(openedPlaylist = refreshedOpen)
+            }
+        }
+    }
+}
+
+// ---------- Complete Liked Songs & Smart Library Virtual Playlists ----------
+fun AppViewModel.toggleLike(track: Track) {
+    val cur = _uiState.value.likedTracks
+    val exists = cur.any { it.id == track.id }
+    val updated = if (exists) cur.filterNot { it.id == track.id } else listOf(track.copy(addedAt = System.currentTimeMillis())) + cur
+    prefs.edit().putString("liked_tracks", AppStatePersistence.encodeTracks(updated)).apply()
+    val s = _uiState.value.strings
+    _uiState.update { st ->
+        val refreshedOpen = if (st.openedPlaylist?.id == "virtual_liked") st.openedPlaylist.copy(tracks = updated) else st.openedPlaylist
+        st.copy(
+            likedTracks = updated,
+            openedPlaylist = refreshedOpen,
+            statusMessage = if (exists) s.t("הוסר מהספרייה", "Removed from Liked Songs") else s.t("נשמר בשירים שאהבת", "Saved to Liked Songs")
+        )
+    }
+    val st = _uiState.value
+    if (st.currentTrack?.id == track.id && st.samplesFeed == null) {
+        val permille = if (st.durationMs > 0) ((st.positionMs * 1000L) / st.durationMs).toInt() else 0
+        pushWidgetAsync(track.title, track.artist, track.artworkUrl, st.isPlaying, !exists, permille)
+        syncTopMediaPill(track, st.isPlaying, force = true)
+    }
+}
+
+fun AppViewModel.openLikedSongsPlaylist() {
+    val st = _uiState.value; val s = st.strings
+    openPlaylist(
+        Playlist(
+            id = "virtual_liked",
+            name = s.likedSongs,
+            creator = "Sonify",
+            description = "${st.likedTracks.size} ${s.songs}",
+            coverUrl = st.likedTracks.firstOrNull()?.artworkUrl ?: "",
+            customCoverBgHex = 0xFF503750,
+            customCoverSticker = "♥",
+            tracks = st.likedTracks,
+            isRemote = true,
+            aiStyleTag = "LIKED"
+        )
+    )
+}
+
+fun AppViewModel.exportLikedSongsToPlaylist(customName: String = "") {
+    val st = _uiState.value
+    val s = st.strings
+    if (st.likedTracks.isEmpty()) {
+        _uiState.update { it.copy(statusMessage = s.t("אין שירים שאהבת לייצוא", "No liked songs to export")) }
+        return
+    }
+    val name = customName.trim().ifBlank { s.t("השירים שאהבתי • אוסף", "My Liked Collection") }
+    val pl = Playlist(
+        name = name,
+        creator = effectiveJamName(),
+        description = s.t("יוצא מתוך השירים שאהבת (${st.likedTracks.size} שירים)", "Exported from Liked Songs (${st.likedTracks.size} tracks)"),
+        coverUrl = st.likedTracks.firstOrNull()?.artworkUrl ?: "",
+        customCoverBgHex = 0xFF503750,
+        tracks = st.likedTracks
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    _uiState.update {
+        it.copy(
+            openedPlaylist = pl,
+            selectedTab = MainTab.LIBRARY,
+            statusMessage = s.t("נוצר פלייליסט \"$name\" עם ${pl.tracks.size} שירים!", "Exported \"$name\" (${pl.tracks.size} tracks)!")
+        )
+    }
+}
+
+fun AppViewModel.sortLikedSongs(mode: String) {
+    val cur = _uiState.value.likedTracks
+    if (cur.size < 2) return
+    val s = _uiState.value.strings
+    val sorted = when (mode) {
+        "title" -> cur.sortedBy { it.title.lowercase() }
+        "artist" -> cur.sortedBy { it.artist.lowercase() }
+        "recent" -> cur.sortedByDescending { it.addedAt }
+        "oldest" -> cur.sortedBy { it.addedAt }
+        "shuffle" -> cur.shuffled()
+        else -> cur
+    }
+    prefs.edit().putString("liked_tracks", AppStatePersistence.encodeTracks(sorted)).apply()
+    _uiState.update { st ->
+        val updatedOpen = if (st.openedPlaylist?.id == "virtual_liked") st.openedPlaylist.copy(tracks = sorted) else st.openedPlaylist
+        st.copy(likedTracks = sorted, openedPlaylist = updatedOpen, statusMessage = s.t("השירים שאהבת מוינו", "Liked songs sorted"))
+    }
+}
+
+fun AppViewModel.removeDuplicatesFromLikedSongs() {
+    val cur = _uiState.value.likedTracks
+    val s = _uiState.value.strings
+    val seenKeys = mutableSetOf<String>()
+    val deduped = cur.filter { t ->
+        val key = "${t.title.lowercase().replace(Regex("[^a-z0-9א-ת]"), "")}_${t.artist.lowercase().take(12)}"
+        seenKeys.add(key)
+    }
+    val removed = cur.size - deduped.size
+    if (removed <= 0) {
+        _uiState.update { it.copy(statusMessage = s.t("לא נמצאו כפילויות בשירים שאהבת", "No duplicates found")) }
+        return
+    }
+    prefs.edit().putString("liked_tracks", AppStatePersistence.encodeTracks(deduped)).apply()
+    _uiState.update { st ->
+        val updatedOpen = if (st.openedPlaylist?.id == "virtual_liked") st.openedPlaylist.copy(tracks = deduped) else st.openedPlaylist
+        st.copy(likedTracks = deduped, openedPlaylist = updatedOpen, statusMessage = s.t("הוסרו $removed כפילויות!", "Removed $removed duplicates!"))
+    }
+}
+
+fun AppViewModel.clearAllLikedSongs() {
+    prefs.edit().putString("liked_tracks", "[]").apply()
+    val s = _uiState.value.strings
+    _uiState.update { st ->
+        val updatedOpen = if (st.openedPlaylist?.id == "virtual_liked") st.openedPlaylist.copy(tracks = emptyList()) else st.openedPlaylist
+        st.copy(likedTracks = emptyList(), openedPlaylist = updatedOpen, statusMessage = s.t("רשימת השירים שאהבת נוקתה", "Liked songs cleared"))
+    }
+}
+
+fun AppViewModel.openOfflineDownloadsPlaylist() {
+    val st = _uiState.value; val s = st.strings
+    val offTracks = collectAllOfflineTracks(st)
+    openPlaylist(
+        Playlist(
+            id = "virtual_offline",
+            name = s.offlineDownloads,
+            creator = "Sonify",
+            description = "${offTracks.size} ${s.songs}",
+            coverUrl = offTracks.firstOrNull()?.artworkUrl ?: "",
+            customCoverBgHex = 0xFF007A5E,
+            customCoverSticker = "⬇",
+            tracks = offTracks,
+            isRemote = true,
+            aiStyleTag = "OFFLINE"
+        )
+    )
+    if (!st.settings.offlineMode && st.offlineTrackIds.isNotEmpty()) {
+        backfillMissingOfflineMetadata(st.offlineTrackIds)
+    }
+}
+
+fun AppViewModel.openLocalFilesPlaylist() {
+    viewModelScope.launch {
+        val found = withContext(Dispatchers.IO) { repo.searchLocalAudio("") }
+        val s = _uiState.value.strings
+        _uiState.update { it.copy(localAudioTracks = found) }
+        openPlaylist(
+            Playlist(
+                id = "virtual_local",
+                name = s.t("קבצי שמע במכשיר", "Device Audio Files"),
+                creator = s.t("אחסון מקומי • ללא אינטרנט", "Local Storage • Offline"),
+                description = "${found.size} ${s.songs}",
+                coverUrl = found.firstOrNull()?.artworkUrl ?: "",
+                customCoverBgHex = 0xFF1E3264,
+                customCoverSticker = "♫",
+                tracks = found,
+                isRemote = true,
+                aiStyleTag = "LOCAL"
+            )
+        )
+    }
+}
+
+// ---------- Dedicated Pure-Audio Offline Downloads ----------
+fun AppViewModel.downloadOffline(track: Track) {
+    if (track.source == StreamSource.LOCAL) return
+    val st = _uiState.value
+    val s = st.strings
+    if (st.offlineTrackIds.contains(track.id)) {
+        repo.deleteOfflineTrack(track.id)
+        offlineCatalog.remove(track.id)
+        prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList())).apply()
+        val newIds = repo.getOfflineTrackIds()
+        _uiState.update { cur ->
+            val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_offline") {
+                cur.openedPlaylist.copy(tracks = collectAllOfflineTracks(cur.copy(offlineTrackIds = newIds)))
+            } else cur.openedPlaylist
+            cur.copy(offlineTrackIds = newIds, openedPlaylist = refreshedOpen, storageRefreshKey = cur.storageRefreshKey + 1, statusMessage = s.t("הוסר מהורדות האופליין", "Removed from downloads"))
+        }
+        return
+    }
+    if (st.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("מצב אופליין פעיל — כבה אותו כדי להוריד", "Turn off Offline Mode to download")) }
+        return
+    }
+    if (!st.settings.downloadUsingCellular && !repo.isOnWifi()) {
+        _uiState.update { it.copy(statusMessage = s.t("הורדה בסלולר חסומה בהגדרות", "Cellular downloads disabled in settings")) }
+        return
+    }
+    registerOfflineTracksMetadata(listOf(track))
+    val captured = audioEngine.getCapturedStreams(track.id)
+    OfflineDownloadCoordinator.enqueueSingle(getApplication(), track, st.settings, captured)
+}
+
+fun AppViewModel.cancelPlaylistDownload() {
+    OfflineDownloadCoordinator.cancelAll(getApplication(), _uiState.value.strings.isEn)
+}
+
+fun AppViewModel.downloadEntirePlaylist(playlist: Playlist) {
+    val st = _uiState.value
+    val s = st.strings
+    if (playlist.id == "virtual_local") return
+
+    if (st.activeBulkDownloadPlaylistId == playlist.id) {
+        cancelPlaylistDownload()
+        return
+    }
+    if (playlist.tracks.isEmpty()) {
+        _uiState.update { it.copy(statusMessage = s.t("אין פריטים בפלייליסט להורדה", "No items in playlist to download")) }
+        return
+    }
+    if (st.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("מצב אופליין פעיל — כבה אותו כדי להוריד", "Turn off Offline Mode to download")) }
+        return
+    }
+    if (!st.settings.downloadUsingCellular && !repo.isOnWifi()) {
+        _uiState.update { it.copy(statusMessage = s.t("הורדה בסלולר חסומה בהגדרות", "Cellular downloads disabled in settings")) }
+        return
+    }
+    registerOfflineTracksMetadata(playlist.tracks)
+    OfflineDownloadCoordinator.enqueuePlaylist(getApplication(), playlist.id, playlist.name, playlist.tracks, st.settings)
+}
+
+// ---------- Playlist Smart Shuffle ----------
+fun AppViewModel.toggleSmartShuffleForPlaylist(playlist: Playlist) {
+    val st = _uiState.value
+    val s = st.strings
+    if (st.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("ערבוב חכם דורש חיבור לאינטרנט", "Smart Shuffle requires internet")) }
+        return
+    }
+    if (playlist.tracks.isEmpty()) {
+        _uiState.update { it.copy(statusMessage = s.t("הפלייליסט ריק — הוסף שירים קודם", "Playlist is empty — add songs first")) }
+        return
+    }
+
+    val isCurrentlyOn = playlist.id in st.smartShuffledPlaylistIds
+    if (isCurrentlyOn) {
+        val cleaned = playlist.copy(tracks = playlist.tracks.filterNot { it.isSmartInjected })
+        updateOpenedAndSavedPlaylist(cleaned)
+        _uiState.update {
+            it.copy(
+                smartShuffledPlaylistIds = it.smartShuffledPlaylistIds - playlist.id,
+                statusMessage = s.t("ערבוב חכם כובה בפלייליסט", "Smart Shuffle turned off")
+            )
+        }
+        return
+    }
+
+    if (st.isLoadingSmartPlaylist) return
+    _uiState.update { it.copy(isLoadingSmartPlaylist = true, statusMessage = s.t("Smart Shuffle • מוסיף שירים תואמי-סגנון...", "Smart Shuffle • Blending matching songs...")) }
+
+    viewModelScope.launch {
+        val seedArtists = playlist.tracks.map { it.artist }.distinct().shuffled().take(3)
+        val existingIds = playlist.tracks.map { it.id }.toSet()
+        val communityPicks = st.communityTasteTracks.filterNot { it.id in existingIds || isTrackHiddenOrSnoozed(it.id) }.shuffled().take(3)
+        val searchedPicks = coroutineScope {
+            seedArtists.map { artist ->
+                async { runCatching { repo.searchTracks("$artist similar songs", _uiState.value.settings, maxResults = 8) }.getOrDefault(emptyList()) }
+            }.awaitAll().flatten()
+        }.filterNot { it.id in existingIds || isTrackHiddenOrSnoozed(it.id) }
+
+        val candidates = (communityPicks + searchedPicks)
+            .distinctBy { it.id }
+            .shuffled()
+            .take(7)
+            .map { it.copy(isSmartInjected = true) }
+
+        if (candidates.isEmpty()) {
+            _uiState.update { it.copy(isLoadingSmartPlaylist = false, statusMessage = s.t("לא נמצאו המלצות נוספות כרגע", "No extra matches found right now")) }
+            return@launch
+        }
+
+        val baseTracks = playlist.tracks.filterNot { it.isSmartInjected }
+        val woven = mutableListOf<Track>()
+        var smartIdx = 0
+        baseTracks.forEachIndexed { idx, t ->
+            woven.add(t)
+            if ((idx + 1) % 3 == 0 && smartIdx < candidates.size) woven.add(candidates[smartIdx++])
+        }
+        while (smartIdx < candidates.size) woven.add(candidates[smartIdx++])
+
+        val updatedPl = playlist.copy(tracks = woven)
+        updateOpenedAndSavedPlaylist(updatedPl)
+        _uiState.update {
+            it.copy(
+                isLoadingSmartPlaylist = false,
+                smartShuffledPlaylistIds = it.smartShuffledPlaylistIds + playlist.id,
+                shuffleEnabled = true,
+                smartShuffleEnabled = true,
+                statusMessage = s.t("Smart Shuffle פעיל • נוספו ${candidates.size} המלצות חכמות", "Smart Shuffle ON • Blended ${candidates.size} picks")
+            )
+        }
+    }
+}
+
+fun AppViewModel.keepSmartTrackInPlaylist(playlistId: String, track: Track) {
+    val st = _uiState.value
+    val target = st.openedPlaylist?.takeIf { it.id == playlistId } ?: st.playlists.firstOrNull { it.id == playlistId } ?: return
+    val updated = target.copy(tracks = target.tracks.map { if (it.id == track.id) it.copy(isSmartInjected = false) else it })
+    updateOpenedAndSavedPlaylist(updated)
+    _uiState.update { it.copy(statusMessage = it.strings.t("\"${track.title}\" נשמר קבוע בפלייליסט", "Saved \"${track.title}\" to playlist")) }
+}
+
+internal fun AppViewModel.updateOpenedAndSavedPlaylist(updated: Playlist) {
+    if (!updated.isRemote && _uiState.value.playlists.any { it.id == updated.id }) {
+        savePlaylists(_uiState.value.playlists.map { if (it.id == updated.id) updated else it })
+    }
+    _uiState.update { st ->
+        if (st.openedPlaylist?.id == updated.id) st.copy(openedPlaylist = updated) else st
+    }
+}
+
+// ---------- Playlists, Upgraded Cover Studio, AI Cover API & Folders ----------
+internal fun AppViewModel.savePlaylists(updated: List<Playlist>) {
+    prefs.edit().putString("playlists", AppStatePersistence.encodePlaylists(updated)).apply()
+    _uiState.update { state ->
+        val refreshedOpen = state.openedPlaylist?.let { open -> updated.firstOrNull { it.id == open.id } ?: open }
+        state.copy(playlists = updated, openedPlaylist = refreshedOpen)
+    }
+    pushWidgetQuickTiles()
+}
+
+fun AppViewModel.buildSharedPlaylistCode(playlist: Playlist): String = SonifyShareLinks.playlistUrl(playlist)
+
+fun AppViewModel.openRemotePlaylist(remote: RemotePlaylist) {
+    _uiState.update {
+        it.copy(
+            isLoadingPlaylist = true,
+            openedArtist = null,
+            openedArtistProfile = null,
+            openedCategoryHub = null,
+            openedLiveEvent = null,
+            openedPlaylist = Playlist(remote.id, remote.title, remote.subtitle, coverUrl = remote.artworkUrl, isRemote = true)
+        )
+    }
+    viewModelScope.launch {
+        val tracks = repo.fetchPlaylistTracks(remote.id, maxTracks = 100, fallbackCoverUrl = remote.artworkUrl)
+        _uiState.update { state ->
+            val cur = state.openedPlaylist
+            if (cur != null && cur.id == remote.id) state.copy(isLoadingPlaylist = false, openedPlaylist = cur.copy(tracks = tracks))
+            else state.copy(isLoadingPlaylist = false)
+        }
+    }
+}
+
+fun AppViewModel.loadMoreTracksForPlaylist(pl: Playlist) {
+    if (pl.id.startsWith("MPRE") || pl.id.startsWith("OLAK") || pl.id == "virtual_local" || _uiState.value.settings.offlineMode) return
+    if (_uiState.value.isExpandingPlaylist) return
+    val s = _uiState.value.strings
+    _uiState.update { it.copy(isExpandingPlaylist = true, statusMessage = s.t("מוסיף פריטים דומים...", "Adding more items...")) }
+    viewModelScope.launch {
+        val seedQuery = pl.aiSeedPrompt.ifBlank { pl.tracks.randomOrNull()?.artist ?: pl.name }
+        val extra = repo.searchTracks(
+            query = "$seedQuery similar hits",
+            settings = _uiState.value.settings,
+            podcastsOnly = pl.isPodcastPlaylist,
+            audiobooksOnly = pl.isAudiobookPlaylist,
+            maxResults = 25
+        )
+            .filterNot { cand -> pl.tracks.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+            .take(15)
+        if (extra.isEmpty()) {
+            _uiState.update { it.copy(isExpandingPlaylist = false, statusMessage = s.t("לא נמצאו פריטים נוספים", "No more items found")) }
+            return@launch
+        }
+        val updatedPl = pl.copy(tracks = pl.tracks + extra)
+        updateOpenedAndSavedPlaylist(updatedPl)
+        _uiState.update { it.copy(isExpandingPlaylist = false, statusMessage = s.t("נוספו ${extra.size} (${updatedPl.countLabel(s)})", "Added ${extra.size} (${updatedPl.countLabel(s)})")) }
+    }
+}
+
+fun AppViewModel.renamePlaylist(playlistId: String, newName: String) {
+    val clean = newName.trim()
+    if (clean.isBlank()) return
+    savePlaylists(_uiState.value.playlists.map { if (it.id == playlistId) it.copy(name = clean) else it })
+    _uiState.update { it.copy(statusMessage = it.strings.t("שם הפלייליסט עודכן", "Playlist renamed")) }
+}
+
+fun AppViewModel.movePlaylistTrack(playlistId: String, from: Int, to: Int) {
+    val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val list = pl.tracks.toMutableList()
+    if (from !in list.indices || to !in list.indices || from == to) return
+    list.add(to, list.removeAt(from))
+    savePlaylists(_uiState.value.playlists.map { if (it.id == playlistId) it.copy(tracks = list) else it })
+}
+
+fun AppViewModel.saveRemotePlaylistToLibrary(pl: Playlist) {
+    val saved = pl.copy(id = UUID.randomUUID().toString(), isRemote = false)
+    savePlaylists(listOf(saved) + _uiState.value.playlists)
+    _uiState.update { it.copy(openedPlaylist = saved, statusMessage = it.strings.t("הפלייליסט נשמר בספרייה!", "Saved to your library!")) }
+}
+
+fun AppViewModel.createPlaylist(
+    name: String,
+    initialTracks: List<Track> = emptyList(),
+    isCollaborative: Boolean = false,
+    description: String = "",
+    isPublic: Boolean = true,
+    coverBgHex: Long? = null,
+    coverMode: String = "AUTO"
+) {
+    val clean = name.trim()
+    val s = _uiState.value.strings
+    if (clean.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("יש להזין שם לפלייליסט", "Enter a playlist name")) }; return }
+    val pl = Playlist(
+        name = clean,
+        creator = effectiveJamName(),
+        description = description.trim(),
+        coverUrl = initialTracks.firstOrNull()?.artworkUrl ?: "",
+        customCoverBgHex = coverBgHex,
+        coverMode = coverMode,
+        tracks = initialTracks,
+        isPublic = isPublic,
+        isCollaborative = isCollaborative,
+        collaborators = if (isCollaborative) listOf(effectiveJamName()) else emptyList()
+    )
+    savePlaylists(listOf(pl) + _uiState.value.playlists)
+    _uiState.update { it.copy(showCreateSheet = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("הפלייליסט \"$clean\" נוצר", "Created \"$clean\"")) }
+    if (coverMode == "ARTIST_ONLY" && initialTracks.isNotEmpty()) {
+        fetchArtistCoverForPlaylist(pl.id, initialTracks.first().artist)
+    } else if (_uiState.value.settings.aiGenerateCoversApi && !_uiState.value.settings.offlineMode && _uiState.value.settings.geminiApiKey.isNotBlank()) {
+        generateAiCoverForPlaylist(pl.id, silent = true)
+    }
+}
+
+fun AppViewModel.updatePlaylistCover(playlistId: String, bgHex: Long, titleText: String, sticker: String) {
+    updatePlaylistCoverAdvanced(playlistId, bgHex, titleText, sticker, "AUTO", "")
+}
+
+fun AppViewModel.updatePlaylistCoverAdvanced(
+    playlistId: String,
+    bgHex: Long,
+    titleText: String,
+    sticker: String,
+    coverMode: String,
+    artistNameQuery: String = ""
+) {
+    val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    savePlaylists(_uiState.value.playlists.map {
+        if (it.id == playlistId) it.copy(
+            customCoverBgHex = bgHex,
+            customCoverText = titleText,
+            customCoverSticker = sticker,
+            coverMode = coverMode,
+            renderedCoverPath = if (coverMode == "AUTO" || coverMode == "COLLAGE" || coverMode == "ARTIST_ONLY") "" else it.renderedCoverPath
+        ) else it
+    })
+    _uiState.update { it.copy(editingCoverPlaylistId = null, coverRefreshKey = it.coverRefreshKey + 1, statusMessage = it.strings.t("עטיפת הפלייליסט עודכנה!", "Cover art updated!")) }
+    if (coverMode == "ARTIST_ONLY") {
+        val targetArtist = artistNameQuery.trim().ifBlank { pl.tracks.firstOrNull()?.artist.orEmpty() }
+        if (targetArtist.isNotBlank()) fetchArtistCoverForPlaylist(playlistId, targetArtist)
+    }
+}
+
+fun AppViewModel.renderSpotifyPlaylistCover(
+    playlistId: String,
+    style: SpotifyCoverStyle,
+    bgHex: Long,
+    titleText: String,
+    sticker: String = "",
+    artistNameQuery: String = ""
+) {
+    val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val s = _uiState.value.strings
+    if (_uiState.value.isGeneratingCover) return
+
+    _uiState.update { it.copy(isGeneratingCover = true, statusMessage = s.t("מעצב עטיפה לפלייליסט...", "Designing playlist cover...")) }
+    viewModelScope.launch {
+        val needsArtist = style == SpotifyCoverStyle.SPOTIFY_CLEAN ||
+            style == SpotifyCoverStyle.CUTOUT_MIX ||
+            style == SpotifyCoverStyle.DUOTONE_POP ||
+            style == SpotifyCoverStyle.EDITORIAL_HALO
+
+        val targetArtist = artistNameQuery.trim().ifBlank { pl.tracks.firstOrNull()?.artist.orEmpty() }
+        var photoUrl = ""
+        if (needsArtist) {
+            photoUrl = when {
+                artistNameQuery.isNotBlank() && !_uiState.value.settings.offlineMode ->
+                    runCatching { repo.fetchArtistPhotoUrl(artistNameQuery.trim()) }.getOrDefault("")
+                pl.artistCoverUrl.isNotBlank() -> pl.artistCoverUrl
+                targetArtist.isNotBlank() && !_uiState.value.settings.offlineMode ->
+                    runCatching { repo.fetchArtistPhotoUrl(targetArtist) }.getOrDefault("")
+                else -> ""
+            }.ifBlank { pl.coverUrl.ifBlank { pl.tracks.firstOrNull()?.artworkUrl.orEmpty() } }
+        }
+
+        val displayTitle = titleText.trim().ifBlank { pl.name }
+        val file = SpotifyCoverEngine.renderAndSaveSpotifyCover(
+            context = getApplication(),
+            playlistId = playlistId,
+            playlistTitle = displayTitle,
+            artistImageUrl = photoUrl,
+            style = style,
+            accentColorHex = bgHex,
+            sticker = sticker
+        )
+
+        if (file != null) {
+            savePlaylists(_uiState.value.playlists.map {
+                if (it.id == playlistId) it.copy(
+                    customCoverBgHex = bgHex,
+                    customCoverText = titleText,
+                    customCoverSticker = sticker,
+                    coverMode = style.id,
+                    coverStyleId = style.id,
+                    artistCoverUrl = photoUrl.ifBlank { it.artistCoverUrl },
+                    renderedCoverPath = file.absolutePath
+                ) else it
+            })
+            _uiState.update {
+                it.copy(
+                    isGeneratingCover = false,
+                    editingCoverPlaylistId = null,
+                    coverRefreshKey = it.coverRefreshKey + 1,
+                    statusMessage = s.t("עטיפת ספוטיפיי מעוצבת נשמרה!", "Spotify-style cover saved!")
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isGeneratingCover = false,
+                    statusMessage = s.t("לא הצלחנו לעצב את העטיפה — נסה סגנון אחר", "Could not render cover — try another style")
+                )
+            }
+        }
+    }
+}
+
+fun AppViewModel.generateAiCoverForPlaylist(playlistId: String, customPromptHint: String = "", silent: Boolean = false) {
+    val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val st = _uiState.value
+    val s = st.strings
+    if (st.settings.offlineMode) {
+        if (!silent) _uiState.update { it.copy(statusMessage = s.t("יצירת עטיפת AI דורשת אינטרנט", "AI Cover generation requires internet")) }
+        return
+    }
+    if (st.isGeneratingCover && !silent) return
+
+    if (!silent) {
+        _uiState.update { it.copy(isGeneratingCover = true, statusMessage = s.t("יוצר עטיפת פלייליסט מה-AI API...", "Generating cover from AI API...")) }
+    }
+    viewModelScope.launch {
+        val mainArtist = pl.tracks.firstOrNull()?.artist.orEmpty()
+        val artistPhoto = pl.artistCoverUrl.ifBlank {
+            if (mainArtist.isNotBlank()) runCatching { repo.fetchArtistPhotoUrl(mainArtist) }.getOrDefault("") else ""
+        }.ifBlank { pl.coverUrl }
+
+        val (file, note) = SpotifyCoverEngine.generateCoverViaAiApi(
+            context = getApplication(),
+            playlistId = playlistId,
+            playlistTitle = pl.customCoverText.ifBlank { pl.name },
+            description = customPromptHint.ifBlank { pl.description.ifBlank { pl.aiSeedPrompt } },
+            artistHint = mainArtist,
+            artistImageUrl = artistPhoto,
+            settings = _uiState.value.settings
+        )
+
+        if (file != null) {
+            savePlaylists(_uiState.value.playlists.map {
+                if (it.id == playlistId) it.copy(
+                    coverMode = SpotifyCoverStyle.AI_API.id,
+                    coverStyleId = SpotifyCoverStyle.AI_API.id,
+                    artistCoverUrl = artistPhoto.ifBlank { it.artistCoverUrl },
+                    renderedCoverPath = file.absolutePath
+                ) else it
+            })
+            _uiState.update {
+                it.copy(
+                    isGeneratingCover = false,
+                    editingCoverPlaylistId = if (silent) it.editingCoverPlaylistId else null,
+                    coverRefreshKey = it.coverRefreshKey + 1,
+                    statusMessage = if (silent) it.statusMessage else (note ?: s.t("עטיפת ה-AI נוצרה ונשמרה!", "AI cover generated & saved!"))
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isGeneratingCover = false,
+                    statusMessage = if (silent) it.statusMessage else (note ?: s.t("יצירת תמונת AI נכשלה", "AI cover generation failed"))
+                )
+            }
+        }
+    }
+}
+
+fun AppViewModel.resetPlaylistCoverToAuto(playlistId: String) {
+    SpotifyCoverEngine.deleteSavedCover(getApplication(), playlistId)
+    savePlaylists(_uiState.value.playlists.map {
+        if (it.id == playlistId) it.copy(
+            customCoverBgHex = null,
+            customCoverText = "",
+            customCoverSticker = "",
+            coverMode = "AUTO",
+            coverStyleId = SpotifyCoverStyle.SPOTIFY_CLEAN.id,
+            renderedCoverPath = ""
+        ) else it
+    })
+    _uiState.update {
+        it.copy(
+            editingCoverPlaylistId = null,
+            coverRefreshKey = it.coverRefreshKey + 1,
+            statusMessage = it.strings.t("העטיפה אופסה לברירת מחדל", "Cover reset to default")
+        )
+    }
+}
+
+fun AppViewModel.fetchArtistCoverForPlaylist(playlistId: String, artistName: String) {
+    if (artistName.isBlank() || _uiState.value.settings.offlineMode) return
+    viewModelScope.launch {
+        val photoUrl = repo.fetchArtistPhotoUrl(artistName)
+        if (photoUrl.isNotBlank()) {
+            savePlaylists(_uiState.value.playlists.map {
+                if (it.id == playlistId) it.copy(artistCoverUrl = photoUrl, coverMode = "ARTIST_ONLY", renderedCoverPath = "") else it
+            })
+        }
+    }
+}
+
+fun AppViewModel.createFolder(name: String) {
+    val clean = name.trim()
+    if (clean.isBlank()) return
+    val updated = listOf(PlaylistFolder(name = clean)) + _uiState.value.folders
+    prefs.edit().putString("folders", AppStatePersistence.encodeFolders(updated)).apply()
+    _uiState.update { it.copy(folders = updated, showCreateSheet = false, statusMessage = it.strings.t("התיקייה \"$clean\" נוצרה", "Folder \"$clean\" created")) }
+}
+
+fun AppViewModel.deleteFolder(folderId: String) {
+    val updatedFolders = _uiState.value.folders.filterNot { it.id == folderId }
+    prefs.edit().putString("folders", AppStatePersistence.encodeFolders(updatedFolders)).apply()
+    savePlaylists(_uiState.value.playlists.map { if (it.folderId == folderId) it.copy(folderId = null) else it })
+    _uiState.update { it.copy(folders = updatedFolders, selectedFolderId = if (it.selectedFolderId == folderId) null else it.selectedFolderId, statusMessage = it.strings.t("התיקייה נמחקה", "Folder deleted")) }
+}
+
+fun AppViewModel.assignPlaylistToFolder(playlistId: String, folderId: String?) {
+    savePlaylists(_uiState.value.playlists.map { if (it.id == playlistId) it.copy(folderId = folderId) else it })
+    _uiState.update { it.copy(statusMessage = it.strings.t("התיקייה עודכנה", "Folder updated")) }
+}
+
+fun AppViewModel.togglePinPlaylist(playlistId: String) {
+    val cur = _uiState.value.playlists
+    val target = cur.firstOrNull { it.id == playlistId } ?: return
+    val s = _uiState.value.strings
+    if (!target.isPinned && cur.count { it.isPinned } >= 4) {
+        _uiState.update { it.copy(statusMessage = s.t("ניתן לנעוץ עד 4 פלייליסטים", "You can pin up to 4 playlists")) }
+        return
+    }
+    savePlaylists(cur.map { if (it.id == playlistId) it.copy(isPinned = !it.isPinned) else it })
+    _uiState.update { it.copy(statusMessage = if (!target.isPinned) s.t("ננעץ לראש הספרייה", "Pinned to top") else s.t("הוסרה הנעיצה", "Unpinned")) }
+}
+
+fun AppViewModel.togglePlaylistFlag(playlistId: String, flag: String) {
+    val s = _uiState.value.strings
+    var msg = ""
+    val updated = _uiState.value.playlists.map { pl ->
+        if (pl.id != playlistId) pl else when (flag) {
+            "public" -> { msg = if (!pl.isPublic) s.t("הפלייליסט הפך לציבורי", "Playlist is now Public") else s.t("הפלייליסט הפך לפרטי", "Playlist is now Private"); pl.copy(isPublic = !pl.isPublic) }
+            "collab" -> { msg = if (!pl.isCollaborative) s.t("מצב שיתופי הופעל", "Collaborative mode ON") else s.t("מצב שיתופי כובה", "Collaborative mode OFF"); pl.copy(isCollaborative = !pl.isCollaborative) }
+            "taste" -> { msg = if (!pl.excludeFromTaste) s.t("הוחרג מפרופיל הטעם", "Excluded from taste profile") else s.t("הוחזר לפרופיל הטעם", "Included in taste profile"); pl.copy(excludeFromTaste = !pl.excludeFromTaste) }
+            "mix" -> { msg = if (!pl.isMixedMode) s.t("מעברי Mix הופעלו", "Mix transitions ON") else s.t("מעברי Mix כובו", "Mix transitions OFF"); pl.copy(isMixedMode = !pl.isMixedMode) }
+            else -> pl
+        }
+    }
+    savePlaylists(updated)
+    if (msg.isNotBlank()) _uiState.update { it.copy(statusMessage = msg) }
+}
+
+fun AppViewModel.syncTrackPlaylists(selectedPlaylistIds: Set<String>, track: Track) {
+    val updated = _uiState.value.playlists.map { pl ->
+        val shouldHave = pl.id in selectedPlaylistIds
+        val hasNow = pl.tracks.any { it.id == track.id }
+        when {
+            shouldHave && !hasNow -> pl.copy(tracks = pl.tracks + track, coverUrl = pl.coverUrl.ifBlank { track.artworkUrl })
+            !shouldHave && hasNow -> pl.copy(tracks = pl.tracks.filterNot { it.id == track.id })
+            else -> pl
+        }
+    }
+    savePlaylists(updated)
+    _uiState.update { it.copy(trackForOptions = null, statusMessage = it.strings.t("הפלייליסטים עודכנו (${selectedPlaylistIds.size})", "Playlists updated (${selectedPlaylistIds.size})")) }
+}
+
+fun AppViewModel.removeTrackFromPlaylist(playlistId: String, trackId: String) {
+    savePlaylists(_uiState.value.playlists.map { pl -> if (pl.id == playlistId) pl.copy(tracks = pl.tracks.filterNot { it.id == trackId }) else pl })
+    _uiState.update { it.copy(statusMessage = it.strings.t("השיר הוסר מהפלייליסט", "Track removed")) }
+}
+
+fun AppViewModel.deletePlaylist(playlistId: String) {
+    val target = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val newDeleted = (listOf(DeletedPlaylistRecord(target)) + _uiState.value.deletedPlaylists).take(15)
+    prefs.edit().putString("deleted_playlists", AppStatePersistence.encodeDeletedPlaylists(newDeleted)).apply()
+    savePlaylists(_uiState.value.playlists.filterNot { it.id == playlistId })
+    val prunedRecent = _uiState.value.recentPlaylists.filterNot { it.playlistId == playlistId }
+    prefs.edit().putString("recent_playlists", AppStatePersistence.encodeRecentPlaylists(prunedRecent)).apply()
+    _uiState.update { it.copy(deletedPlaylists = newDeleted, recentPlaylists = prunedRecent, openedPlaylist = null, statusMessage = it.strings.t("הפלייליסט נמחק (ניתן לשחזור)", "Playlist deleted (recoverable)")) }
+}
+
+fun AppViewModel.recoverDeletedPlaylist(record: DeletedPlaylistRecord) {
+    val newDeleted = _uiState.value.deletedPlaylists.filterNot { it.playlist.id == record.playlist.id }
+    prefs.edit().putString("deleted_playlists", AppStatePersistence.encodeDeletedPlaylists(newDeleted)).apply()
+    savePlaylists(listOf(record.playlist) + _uiState.value.playlists)
+    _uiState.update { it.copy(deletedPlaylists = newDeleted, statusMessage = it.strings.t("\"${record.playlist.name}\" שוחזר!", "Restored \"${record.playlist.name}\"!")) }
+}
+
+fun AppViewModel.importPlaylist(name: String, rawInput: String) {
+    val s = _uiState.value.strings
+    val trimmed = rawInput.trim()
+    if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור (YouTube / Spotify / Sonify) או רשימת שירים", "Paste a link or track list")) }; return }
+    if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true) || trimmed.contains("sonify://", true)) {
+        _uiState.update { it.copy(showImportSheet = false) }
+        openSonifyCodeOrLink(trimmed)
+        return
+    }
+    if (_uiState.value.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("ייבוא פלייליסט דורש חיבור לאינטרנט", "Playlist import requires internet")) }
+        return
+    }
+    _uiState.update { it.copy(showImportSheet = false, isBuildingAiPlaylist = true, statusMessage = s.t("מייבא פלייליסט...", "Importing playlist...")) }
+    viewModelScope.launch {
+        val (detectedName, tracks) = repo.importPlaylistFromTextOrUrl(trimmed, _uiState.value.settings)
+        if (tracks.isEmpty()) {
+            _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא הצלחנו למצוא שירים — בדוק שהקישור ציבורי", "Could not import tracks — make sure link is public")) }
+            return@launch
+        }
+        val finalName = name.trim().ifBlank { detectedName ?: s.t("פלייליסט מיובא", "Imported Playlist") }
+        val pl = Playlist(name = finalName, creator = s.t("ייבוא", "Import"), coverUrl = tracks.first().artworkUrl, tracks = tracks)
+        savePlaylists(listOf(pl) + _uiState.value.playlists)
+        _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("יובאו ${tracks.size} שירים ל-\"$finalName\"!", "Imported ${tracks.size} tracks!")) }
+    }
+}
+
+// ---------- AI Playlist Studio & Strict-Style AI DJ ----------
+fun AppViewModel.createAiPlaylist(config: AiPlaylistConfig) {
+    val s = _uiState.value.strings
+    if (config.prompt.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("תאר איזה פלייליסט תרצה", "Describe your playlist")) }; return }
+    if (_uiState.value.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("יצירת פלייליסט ב-AI דורשת חיבור לאינטרנט", "AI Playlist requires internet")) }
+        return
+    }
+    val countHint = if (config.autoCountByAi) s.t("ה-AI בוחר את כמות השירים האידיאלית...", "AI choosing optimal track count...") else s.t("AI Studio בונה פלייליסט של ${config.targetCount} שירים...", "AI Studio building ${config.targetCount} tracks...")
+    _uiState.update { it.copy(showCreateSheet = false, isBuildingAiPlaylist = true, statusMessage = countHint) }
+    viewModelScope.launch {
+        val (title, tracks) = repo.buildAiPlaylist(config, _uiState.value.settings, _uiState.value.likedTracks)
+        if (tracks.isEmpty()) { _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא נמצאו שירים — נסה תיאור אחר", "No tracks found — try another prompt")) }; return@launch }
+        val mainArtist = tracks.firstOrNull()?.artist.orEmpty()
+        val artPhoto = if (mainArtist.isNotBlank()) runCatching { repo.fetchArtistPhotoUrl(mainArtist) }.getOrDefault("") else ""
+        val pl = Playlist(
+            name = title,
+            creator = "AI Studio",
+            description = "${config.prompt} • ${config.energyPref} • ${config.eraPref}",
+            coverUrl = tracks.first().artworkUrl,
+            artistCoverUrl = artPhoto,
+            tracks = tracks,
+            aiSeedPrompt = config.prompt,
+            aiStyleTag = "MIX"
+        )
+        savePlaylists(listOf(pl) + _uiState.value.playlists)
+        _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("נבנה פלייליסט עם ${tracks.size} שירים!", "Built ${tracks.size}-track playlist!")) }
+        playTrack(tracks.first(), tracks, sourcePlaylist = pl)
+
+        val curSettings = _uiState.value.settings
+        if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
+            generateAiCoverForPlaylist(pl.id, customPromptHint = config.prompt, silent = true)
+        } else if (curSettings.playlistCoverStyle == PlaylistCoverStyleMode.ARTIST_CUTOUT) {
+            val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
+            val accent = palettePool[abs(title.hashCode()) % palettePool.size]
+            renderSpotifyPlaylistCover(
+                playlistId = pl.id,
+                style = if (artPhoto.isNotBlank()) SpotifyCoverStyle.CUTOUT_MIX else SpotifyCoverStyle.DIAGONAL_STRIPES,
+                bgHex = accent,
+                titleText = title,
+                artistNameQuery = mainArtist
+            )
+        }
+    }
+}
+
+fun AppViewModel.startAiDj() {
+    _uiState.update { it.copy(showCreateSheet = false, showDjStudioSheet = true) }
+}
+
+private fun AppViewModel.recordDjOpener(trackId: String) {
+    recentDjOpenerIds.remove(trackId)
+    recentDjOpenerIds.addLast(trackId)
+    while (recentDjOpenerIds.size > 8) recentDjOpenerIds.removeFirst()
+}
+
+private fun ensureFreshDjOpener(tracks: List<Track>, avoidIds: Set<String>): List<Track> {
+    if (tracks.size <= 1) return tracks
+    val freshIdx = tracks.indexOfFirst { it.id !in avoidIds }
+    if (freshIdx <= 0) return tracks
+    val mutable = tracks.toMutableList()
+    val chosen = mutable.removeAt(freshIdx)
+    mutable.add(0, chosen)
+    return mutable
+}
+
+fun AppViewModel.launchAiDj(config: AiDjConfig) {
+    val st = _uiState.value
+    val s = st.strings
+    val updatedSettings = st.settings.copy(
+        djIntroVoice = config.speakAtStart,
+        djBetweenTracksVoice = config.speakBetweenTracks,
+        djVoiceEnabled = config.speakAtStart || config.speakBetweenTracks
+    )
+    updateSettings(updatedSettings)
+
+    val chosenPrompt = config.customPrompt.trim().ifBlank { config.styleName.trim() }
+    val isMyTasteMode = chosenPrompt.isBlank() ||
+        chosenPrompt.equals("הטעם האישי שלי", true) ||
+        chosenPrompt.equals("My Taste", true)
+    val styleLabel = config.styleName.trim().ifBlank { config.customPrompt.trim().take(24) }.ifBlank { s.t("סט אישי", "Personal Mix") }
+    val avoidOpenerIds = (recentDjOpenerIds + listOfNotNull(st.currentTrack?.id)).toSet()
+
+    _uiState.update {
+        it.copy(
+            showDjStudioSheet = false,
+            showCreateSheet = false,
+            isAiDjActive = true,
+            activeDjStyleLabel = styleLabel,
+            statusMessage = "AI DJ • ${s.t("בונה סט: $styleLabel...", "Curating $styleLabel...")}"
+        )
+    }
+
+    viewModelScope.launch {
+        val rawMix = if (st.settings.offlineMode) {
+            (collectAllOfflineTracks(st) + st.localAudioTracks)
+                .distinctBy { it.id }
+                .shuffled()
+        } else if (!isMyTasteMode) {
+            val (_, built) = repo.buildAiPlaylist(
+                config = AiPlaylistConfig(prompt = chosenPrompt, targetCount = 25),
+                settings = updatedSettings,
+                likedContext = emptyList(),
+                strictStyle = true,
+                excludeTrackIds = avoidOpenerIds
+            )
+            built.ifEmpty {
+                repo.searchTracks(chosenPrompt, updatedSettings, maxResults = 25)
+            }.filterNot { isTrackHiddenOrSnoozed(it.id) }.distinctBy { it.id }.shuffled()
+        } else {
+            val seedArtists = (
+                st.followedArtists.toList() +
+                st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(12).map { it.key } +
+                st.likedTracks.map { it.artist } +
+                st.recentTracks.map { it.artist }
+            ).filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }.distinct()
+            val randomSeed = seedArtists.shuffled().firstOrNull() ?: "להיטים מובילים 2026"
+            val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 20)
+            (st.communityTasteTracks.shuffled().take(12) + fresh + st.trendingSongs.shuffled().take(8) + st.likedTracks.shuffled().take(6) + st.recentTracks.shuffled().take(5))
+                .filterNot { isTrackHiddenOrSnoozed(it.id) }
+                .distinctBy { it.id }
+                .shuffled()
+                .take(30)
+        }
+
+        if (rawMix.isEmpty()) {
+            _uiState.update { it.copy(isAiDjActive = false, statusMessage = s.t("לא נמצאו שירים לסגנון שנבחר", "No tracks found for this style")) }
+            return@launch
+        }
+
+        val finalMix = ensureFreshDjOpener(rawMix, avoidOpenerIds)
+        val first = finalMix.first()
+        recordDjOpener(first.id)
+
+        playTrack(first, finalMix, keepDjActive = true)
+        _uiState.update { it.copy(showNowPlaying = true, isAiDjActive = true, activeDjStyleLabel = styleLabel) }
+
+        if (config.speakAtStart) {
+            val intro = if (s.isEn) "Hey! I'm your Sonify DJ with a $styleLabel set. Kicking off with ${first.title} by ${first.artist}."
+            else "היי! כאן הדי ג'יי של סוניפיי עם סט $styleLabel. מתחילים עם ${first.title} של ${first.artist}."
+            audioEngine.speakDjAnnouncement(intro, s.isEn, forceAllow = true)
+        }
+    }
+}
+
+fun AppViewModel.switchAiDjVibe() {
+    val vibes = listOf(
+        Triple("אנרגיה ואימון", "High Energy & Workout", "gym workout high energy hits"),
+        Triple("צ'יל ורוגע", "Chill & Relax", "chill lofi r&b vibes"),
+        Triple("להיטים ישראליים", "Israeli Hits", "להיטים ישראליים חדשים"),
+        Triple("היפ הופ וראפ", "Hip-Hop & Rap", "hip hop rap bangers"),
+        Triple("רוק קלאסי ומודרני", "Rock Essentials", "best rock songs")
+    )
+    val nextIdx = (_uiState.value.djVibeIndex + 1) % vibes.size
+    val (heName, enName, q) = vibes[nextIdx]
+    val s = _uiState.value.strings
+    val label = if (s.isEn) enName else heName
+    val avoidIds = (recentDjOpenerIds + listOfNotNull(_uiState.value.currentTrack?.id)).toSet()
+    _uiState.update { it.copy(djVibeIndex = nextIdx, activeDjStyleLabel = label, statusMessage = "AI DJ • $label") }
+    viewModelScope.launch {
+        val rawTracks = repo.searchTracks(q, _uiState.value.settings, maxResults = 25)
+            .filterNot { isTrackHiddenOrSnoozed(it.id) }
+            .shuffled()
+        if (rawTracks.isNotEmpty()) {
+            val ordered = ensureFreshDjOpener(rawTracks, avoidIds)
+            val first = ordered.first()
+            recordDjOpener(first.id)
+            playTrack(first, ordered, keepDjActive = true)
+            if (_uiState.value.settings.djBetweenTracksVoice) {
+                val line = if (s.isEn) "Switching the vibe to $enName. Up next, ${first.title}."
+                else "מחליף אווירה ל$heName. השיר הבא הוא ${first.title}."
+                audioEngine.speakDjAnnouncement(line, s.isEn, forceAllow = true)
+            }
+        }
+    }
+}
