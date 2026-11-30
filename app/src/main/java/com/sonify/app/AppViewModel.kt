@@ -476,6 +476,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadSavedState() {
+        AiSoundLabStore.ensureLoaded(getApplication())
         val schemaVer = prefs.getInt("schema_version", 1)
         val settings = AppStatePersistence.loadSettings(prefs)
         val aiEnhanceOn = prefs.getBoolean("ai_music_enhance_enabled", false)
@@ -581,12 +582,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun applyEffectiveAudioSettings() {
+        val ctx = getApplication<Application>()
+        val lab = AiSoundLabStore.ensureLoaded(ctx)
         val st = _uiState.value
+        val curTrack = st.currentTrack
+        val learned = curTrack?.let { AiSoundLabStore.findLearnedForArtist(ctx, it.artist) }
         val effective = AiAudioEnhancerEngine.buildEffectiveAudioSettings(
             base = st.settings,
             aiEnabled = st.aiMusicEnhanceEnabled,
             strength = st.aiMusicEnhanceStrength,
-            profile = st.activeAiSoundProfile
+            profile = st.activeAiSoundProfile,
+            labSettings = lab,
+            isPodcastOrBook = curTrack?.isPodcastOrAudiobook == true,
+            learnedPref = learned
         )
         audioEngine.applySettings(effective)
     }
@@ -790,7 +798,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
                 val palette = Palette.from(bmp).generate()
                 val picked = palette.getDarkVibrantColor(palette.getDarkMutedColor(palette.getDominantColor(0xFF1F3B33.toInt())))
-                _uiState.update { it.copy(dynamicAccentColor = (0xFF000000L or (picked.toLong() and 0x00FFFFFFL))) }
+                val newAccentHex = 0xFF000000L or (picked.toLong() and 0x00FFFFFFL)
+                _uiState.update { it.copy(dynamicAccentColor = newAccentHex) }
+
+                val lab = AiSoundLabStore.ensureLoaded(app)
+                val cur = _uiState.value
+                if (lab.coverMoodVisionEnabled && cur.aiMusicEnhanceEnabled && cur.currentTrack?.id == track.id && cur.samplesFeed == null) {
+                    val existing = cur.activeAiSoundProfile
+                    val learned = AiSoundLabStore.findLearnedForArtist(app, track.artist)
+                    val moodUpdated = if (existing != null && existing.poweredByCloudAi) {
+                        val mood = CoverMoodAnalyzer.analyze(track, newAccentHex)
+                        existing.copy(moodLabelHe = mood.moodTagHe, moodLabelEn = mood.moodTagEn)
+                    } else {
+                        AiAudioEnhancerEngine.buildInstantLocalProfile(
+                            track = track,
+                            mode = cur.aiMusicEnhanceMode,
+                            dynamicAccentHex = newAccentHex,
+                            labSettings = lab,
+                            learnedPref = learned
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        if (_uiState.value.currentTrack?.id == track.id && _uiState.value.aiMusicEnhanceEnabled) {
+                            _uiState.update { it.copy(activeAiSoundProfile = moodUpdated) }
+                            applyEffectiveAudioSettings()
+                        }
+                    }
+                }
             }
         }
     }
