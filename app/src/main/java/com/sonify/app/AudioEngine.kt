@@ -135,9 +135,12 @@ class WebYouTubeEngine(private val context: Context) {
     private fun ensureWebView(): BackgroundAudioWebView {
         webView?.let { return it }
         val wv = BackgroundAudioWebView(context.applicationContext).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             setBackgroundColor(android.graphics.Color.BLACK)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            overScrollMode = View.OVER_SCROLL_NEVER
             keepAudioAliveInBackground = true
             settings.apply {
                 javaScriptEnabled = true
@@ -145,8 +148,8 @@ class WebYouTubeEngine(private val context: Context) {
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
-                useWideViewPort = true
-                loadWithOverviewMode = true
+                useWideViewPort = false
+                loadWithOverviewMode = false
                 userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             }
             addJavascriptInterface(JsBridge(), "SonifyBridge")
@@ -208,13 +211,30 @@ class WebYouTubeEngine(private val context: Context) {
 
     /**
      * Re-parents WebView safely across screens (e.g. NowPlaying <-> Samples <-> Settings)
-     * without letting Chromium's detach lifecycle pause active music playback.
+     * with negative edge-bleed margins inside a clipped LTR black FrameLayout so zero white
+     * scrollbar or viewport strip can ever appear along any edge.
      */
     fun attachTo(container: FrameLayout) {
         mainHandler.post {
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
+            wv.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            wv.setBackgroundColor(android.graphics.Color.BLACK)
+            container.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            container.setBackgroundColor(android.graphics.Color.BLACK)
+            container.clipChildren = true
+            container.clipToPadding = true
+
+            val bleedPx = (6f * container.resources.displayMetrics.density).toInt().coerceAtLeast(10)
+            val bleedParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ).apply {
+                setMargins(-bleedPx, -bleedPx, -bleedPx, -bleedPx)
+            }
+
             if (wv.parent === container) {
+                wv.layoutParams = bleedParams
                 wv.onResume()
                 wv.resumeTimers()
                 return@post
@@ -222,7 +242,7 @@ class WebYouTubeEngine(private val context: Context) {
             val shouldKeepPlaying = activeMode && (isPlayingNow || userWantsPlayFlag)
             (wv.parent as? ViewGroup)?.removeView(wv)
             container.removeAllViews()
-            container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            container.addView(wv, bleedParams)
             wv.onResume()
             wv.resumeTimers()
             if (shouldKeepPlaying) {
@@ -297,6 +317,7 @@ class WebYouTubeEngine(private val context: Context) {
             if (loadGeneration.get() != gen || !activeMode) return@post
             val wv = ensureWebView()
             wv.keepAudioAliveInBackground = true
+            wv.setBackgroundColor(android.graphics.Color.BLACK)
             wv.onResume()
             wv.resumeTimers()
             val tParam = if (mobileStartSec >= 2.0) "&t=${mobileStartSec.toInt()}s" else ""
@@ -783,7 +804,7 @@ class AudioEngine(private val context: Context) {
     }
 
     /**
-     * Immediately halts BOTH ExoPlayer and WebYouTubeEngine (zero lingering audio leak when exiting samples).
+     * Immediately halts BOTH ExoPlayer and WebYouTubeEngine (zero lingering audio leak when exiting samples or switching modes).
      */
     fun stopImmediately() {
         desiredPlayState = false
@@ -1240,6 +1261,12 @@ class AudioEngine(private val context: Context) {
         autoPlay: Boolean = true
     ) {
         webEngine.stopAndDeactivate()
+        runCatching {
+            player.playWhenReady = false
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+        }
         lastWebPlaying = false
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startPositionMs.coerceAtLeast(0L)
@@ -1250,7 +1277,9 @@ class AudioEngine(private val context: Context) {
         exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 2_000L else 0L
         updateMediaSessionMetadata(track)
         val isLocalUri = resolved.audioUrl.startsWith("file:") || resolved.audioUrl.startsWith("content:")
-        val cacheKey = PlaybackDiskManager.cacheKeyFor(track.id, resolved.audioUrl)
+        val baseCacheKey = PlaybackDiskManager.cacheKeyFor(track.id, resolved.audioUrl)
+        // Separate clip audio cache key from audio-only track cache key so Video Mode ALWAYS plays the clip's own audio!
+        val effectiveAudioCacheKey = if (videoMode) "${baseCacheKey}_clip_aud" else baseCacheKey
 
         val mediaSourceFactory = if (isLocalUri && !videoMode) {
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context.applicationContext))
@@ -1269,13 +1298,13 @@ class AudioEngine(private val context: Context) {
             .setUri(resolved.audioUrl)
             .setMediaId(track.id)
             .setMediaMetadata(meta)
-        if (!isLocalUri) audioItemBuilder.setCustomCacheKey(cacheKey)
+        if (!isLocalUri) audioItemBuilder.setCustomCacheKey(effectiveAudioCacheKey)
         val audioItem = audioItemBuilder.build()
 
         val finalSource = if (videoMode && !resolved.videoOnlyUrl.isNullOrBlank()) {
             val videoItem = MediaItem.Builder()
                 .setUri(resolved.videoOnlyUrl)
-                .setCustomCacheKey("${cacheKey}_vid")
+                .setCustomCacheKey("${baseCacheKey}_clip_vid")
                 .build()
             MergingMediaSource(
                 mediaSourceFactory.createMediaSource(videoItem),
@@ -1286,6 +1315,7 @@ class AudioEngine(private val context: Context) {
                 .setUri(resolved.videoUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(meta)
+                .setCustomCacheKey("${baseCacheKey}_clip_mux")
                 .build()
             mediaSourceFactory.createMediaSource(muxedItem)
         } else {
@@ -1315,7 +1345,12 @@ class AudioEngine(private val context: Context) {
     }
 
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false) {
-        runCatching { player.stop(); player.clearMediaItems() }
+        runCatching {
+            player.playWhenReady = false
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+        }
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startAtMs.coerceAtLeast(0L)
         desiredPlayState = true
