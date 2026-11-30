@@ -46,8 +46,8 @@ import androidx.media3.ui.PlayerView
 
 /**
  * Spotify-style Vertical Song Samples Discovery Feed with Full-Screen Looping Music Video Clips.
- * Swiping up/down instantly previews each song's 22-second hook with full-screen video adapted to the screen,
- * lets you follow the artist, save the song with +, share a clickable link, or tap the bottom card to play full track.
+ * Zero black screens: keeps crisp artwork visible until video frames truly render,
+ * and supports BOTH native ExoPlayer HD clips AND zero-UI CleanYouTubeWebVideoSurface clips!
  */
 @Composable
 fun SongSamplesScreen(
@@ -60,6 +60,16 @@ fun SongSamplesScreen(
     val context = LocalContext.current
     val tracks = feed.tracks
     var fillScreenVideo by remember { mutableStateOf(true) }
+
+    LaunchedEffect(fillScreenVideo, state.isUsingWebEngine) {
+        vm.audioEngine.webEngine.setVideoObjectFitCover(fillScreenVideo)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            vm.audioEngine.webEngine.setVideoObjectFitCover(false)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -120,15 +130,31 @@ fun SongSamplesScreen(
                 val isLiked = state.likedTracks.any { it.id == sampleTrack.id }
                 val isFollowed = state.followedArtists.contains(sampleTrack.artist)
                 val isCurrentlyPlayingSample = isTrackActive && state.isPlaying
-                val showLiveVideo = isTrackActive &&
+
+                val attachExoVideo = isTrackActive &&
                     state.isVideoMode &&
                     state.isSampleVideoReady &&
                     !state.isUsingWebEngine
 
-                val videoAlpha by animateFloatAsState(
-                    targetValue = if (showLiveVideo && !state.isResolvingStream) 1f else 0f,
+                val attachWebVideo = isTrackActive &&
+                    state.isVideoMode &&
+                    state.isUsingWebEngine &&
+                    !state.settings.dataSaver &&
+                    !state.settings.offlineMode
+
+                // Reveal video smoothly ONLY when actual frames are painted (zero black screen!)
+                val videoFramesLive = (attachExoVideo && state.sampleFirstFrameRendered) ||
+                    (attachWebVideo && state.isPlaying && !state.isBusyLoading)
+
+                val exoAlpha by animateFloatAsState(
+                    targetValue = if (attachExoVideo && state.sampleFirstFrameRendered) 1f else 0f,
                     animationSpec = tween(durationMillis = 320),
-                    label = "sample_vid_alpha"
+                    label = "sample_exo_alpha"
+                )
+                val coverCardAlpha by animateFloatAsState(
+                    targetValue = if (videoFramesLive) 0f else 1f,
+                    animationSpec = tween(durationMillis = 320),
+                    label = "sample_cover_alpha"
                 )
 
                 val tags = remember(sampleTrack.id, feed.tags) {
@@ -136,7 +162,6 @@ fun SongSamplesScreen(
                     else buildSampleHashtags(sampleTrack, isEn)
                 }
 
-                // Compute 22-second looping sample progress fraction
                 val hookStartMs = remember(sampleTrack.id, sampleTrack.durationMs) {
                     val dur = sampleTrack.durationMs
                     when {
@@ -154,26 +179,26 @@ fun SongSamplesScreen(
                         .fillMaxSize()
                         .background(Color.Black)
                 ) {
-                    // Layer 1: Full-Bleed Atmospheric Artwork Backdrop (instant while video clip resolves)
+                    // Layer 1: Full-Bleed Atmospheric Artwork Backdrop (always alive behind video so screen is NEVER blank black)
                     ArtworkImage(
                         url = sampleTrack.artworkUrl,
                         contentDescription = sampleTrack.title,
-                        modifier = Modifier.fillMaxSize().alpha(if (showLiveVideo) 0.25f else 0.42f)
+                        modifier = Modifier.fillMaxSize().alpha(0.45f)
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0f to Color(state.dynamicAccentColor).copy(alpha = 0.55f),
+                                    0f to Color(state.dynamicAccentColor).copy(alpha = 0.58f),
                                     0.45f to Color.Black.copy(alpha = 0.52f),
                                     1f to Color.Black.copy(alpha = 0.92f)
                                 )
                             )
                     )
 
-                    // Layer 2: Live ExoPlayer Short Music Video Clip adapted to vertical screen
-                    if (showLiveVideo) {
+                    // Layer 2A: Native ExoPlayer HD Short Music Video Clip
+                    if (attachExoVideo) {
                         AndroidView(
                             factory = { ctx ->
                                 PlayerView(ctx).apply {
@@ -191,7 +216,22 @@ fun SongSamplesScreen(
                             onRelease = { it.player = null },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .alpha(videoAlpha)
+                                .alpha(exoAlpha)
+                        )
+                    }
+
+                    // Layer 2B: Zero-UI CleanYouTubeWebVideoSurface (Full-Screen Video fallback when ExoPlayer hits 403!)
+                    if (attachWebVideo) {
+                        CleanYouTubeWebVideoSurface(
+                            track = sampleTrack,
+                            isPlaying = state.isPlaying,
+                            isBusy = state.isBusyLoading,
+                            isFullscreen = true,
+                            onAttachWebView = { vm.audioEngine.attachWebView(it) },
+                            onTogglePlayPause = { vm.togglePlayPause() },
+                            fillScreen = fillScreenVideo,
+                            showOverlayIndicators = false,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
 
@@ -201,11 +241,11 @@ fun SongSamplesScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.62f),
+                                    0f to Color.Black.copy(alpha = 0.65f),
                                     0.20f to Color.Transparent,
-                                    0.58f to Color.Transparent,
-                                    0.80f to Color.Black.copy(alpha = 0.72f),
-                                    1f to Color.Black.copy(alpha = 0.94f)
+                                    0.56f to Color.Transparent,
+                                    0.78f to Color.Black.copy(alpha = 0.72f),
+                                    1f to Color.Black.copy(alpha = 0.95f)
                                 )
                             )
                     )
@@ -234,7 +274,7 @@ fun SongSamplesScreen(
                             .padding(top = 64.dp, bottom = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Sample index pill (e.g. 1/18) + Video Clip badge
+                        // Sample index pill (e.g. 1/18) + Live Video badge
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -250,7 +290,7 @@ fun SongSamplesScreen(
                                         SpotifyPlayingBars(isPlaying = true, color = SpotifyGreen, size = 11.dp)
                                         Spacer(Modifier.width(5.dp))
                                     }
-                                    if (showLiveVideo) {
+                                    if (videoFramesLive) {
                                         Icon(Icons.Rounded.Videocam, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(4.dp))
                                     }
@@ -261,15 +301,15 @@ fun SongSamplesScreen(
 
                         Spacer(Modifier.weight(0.6f))
 
-                        // Center Cover Card (shown cleanly when audio-only / while video is warming up)
-                        // OR crisp Play/Loading indicator over full-screen video when paused/buffering
-                        if (!showLiveVideo) {
+                        // Center Cover Card (stays visible smoothly until real video frames fade in -> ZERO black screen!)
+                        if (coverCardAlpha > 0.02f) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(0.74f)
                                     .aspectRatio(1f)
+                                    .alpha(coverCardAlpha)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.Black)
+                                    .background(SpotifyCard)
                                     .clickable {
                                         if (isTrackActive) vm.togglePlayPause()
                                         else vm.playSampleTrack(sampleTrack)
@@ -290,14 +330,12 @@ fun SongSamplesScreen(
                                 }
                             }
                         } else {
-                            // Over full-screen video: show subtle spinner while buffering or Play icon if paused
+                            // Over full-screen live video: show Play button only if user paused
                             Box(
                                 modifier = Modifier.size(72.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (state.isBusyLoading && isTrackActive) {
-                                    CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
-                                } else if (!isCurrentlyPlayingSample && isTrackActive) {
+                                if (!isCurrentlyPlayingSample && isTrackActive && !state.isBusyLoading) {
                                     Box(
                                         modifier = Modifier
                                             .size(64.dp)
@@ -390,7 +428,7 @@ fun SongSamplesScreen(
 
                         Spacer(Modifier.height(8.dp))
 
-                        // Hashtags Row (#צ'יל #heartache ...)
+                        // Hashtags Row
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -488,7 +526,7 @@ fun SongSamplesScreen(
                 textAlign = TextAlign.Center
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (state.isSampleVideoReady && !state.isUsingWebEngine) {
+                if (state.isVideoMode) {
                     IconButton(onClick = { fillScreenVideo = !fillScreenVideo }) {
                         Icon(
                             imageVector = if (fillScreenVideo) Icons.Rounded.FitScreen else Icons.Rounded.Fullscreen,
