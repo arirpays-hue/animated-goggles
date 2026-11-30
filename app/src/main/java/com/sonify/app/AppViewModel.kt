@@ -200,10 +200,16 @@ private data class SampleReturnSnapshot(
     val track: Track,
     val queue: List<Track>,
     val positionMs: Long,
+    val durationMs: Long,
     val wasPlaying: Boolean,
     val wasVideoMode: Boolean,
     val wasAiDjActive: Boolean,
-    val activeDjStyleLabel: String
+    val activeDjStyleLabel: String,
+    val lyrics: List<LyricLine> = emptyList(),
+    val showTranslatedLyrics: Boolean = false,
+    val nowPlayingExtras: NowPlayingExtras? = null,
+    val resolvedStreams: ResolvedStreams? = null,
+    val activeVideoClipId: String? = null
 )
 
 data class UiState(
@@ -234,6 +240,7 @@ data class UiState(
     val savedLiveEventIds: Set<String> = emptySet(),
     val samplesFeed: SamplesFeedState? = null,
     val isSampleVideoReady: Boolean = false,
+    val sampleFirstFrameRendered: Boolean = false,
     val isLoadingPlaylist: Boolean = false,
     val isExpandingPlaylist: Boolean = false,
     val trackForOptions: Track? = null,
@@ -258,9 +265,10 @@ data class UiState(
     val settings: AppSettings = AppSettings(),
     val storageRefreshKey: Int = 0,
 
-    // Content, Recent Playlists with Progress & Community Taste Discovery
+    // Content, Recent Playlists, Persistent Podcast Progress & Community Taste Discovery
     val recentTracks: List<Track> = emptyList(),
     val recentPlaylists: List<RecentPlaylistEntry> = emptyList(),
+    val podcastProgressMap: Map<String, Long> = emptyMap(),
     val communityTasteTracks: List<Track> = emptyList(),
     val communityTastePlaylists: List<RemotePlaylist> = emptyList(),
     val homeMixPlaylists: List<Playlist> = emptyList(),
@@ -363,6 +371,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastPillPlaying = false
     private var lastPillLiked = false
     private var lastStatsTickMs = 0L
+    private var lastPodProgressSaveMs = 0L
     private var lastCompletedDlVersion = -1
     private var searchJob: Job? = null
     private var homeJob: Job? = null
@@ -394,6 +403,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var pendingJumpPosMs: Long = -1L
     @Volatile private var pendingJumpConfirmCount: Int = 0
 
+    private val offlineCatalog = ConcurrentHashMap<String, Track>()
     private val officialVideoCache = ConcurrentHashMap<String, String>()
     private val resolvedStreamCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
     private val resolvedVideoCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
@@ -465,13 +475,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (msg != null) OfflineDownloadCoordinator.clearLastMessage()
 
                 _uiState.update { cur ->
+                    val newOffIds = if (versionChanged) repo.getOfflineTrackIds() else cur.offlineTrackIds
+                    val refreshedOpen = if (versionChanged && cur.openedPlaylist?.id == "virtual_offline") {
+                        cur.openedPlaylist.copy(tracks = collectAllOfflineTracks(cur.copy(offlineTrackIds = newOffIds)))
+                    } else cur.openedPlaylist
                     cur.copy(
                         downloadingIds = dl.downloadingIds,
                         downloadProgress = dl.downloadProgress,
                         activeBulkDownloadPlaylistId = dl.activeBulkPlaylistId,
                         bulkDownloadDone = dl.bulkDone,
                         bulkDownloadTotal = dl.bulkTotal,
-                        offlineTrackIds = if (versionChanged) repo.getOfflineTrackIds() else cur.offlineTrackIds,
+                        offlineTrackIds = newOffIds,
+                        openedPlaylist = refreshedOpen,
                         storageRefreshKey = if (versionChanged) cur.storageRefreshKey + 1 else cur.storageRefreshKey,
                         statusMessage = msg ?: cur.statusMessage
                     )
@@ -483,6 +498,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         WidgetActionBridge.onPlayPause = { togglePlayPause() }
         WidgetActionBridge.onNext = { skipNext() }
         WidgetActionBridge.onLike = { _uiState.value.currentTrack?.let { toggleLike(it) } }
+
+        // Reveals ExoPlayer video layer in Samples ONLY once a real video frame is painted (zero black screen)
+        audioEngine.onFirstVideoFrameRendered = {
+            _uiState.update { it.copy(sampleFirstFrameRendered = true) }
+        }
 
         // Dynamic video aspect ratio from ExoPlayer or WebView so the player frame matches every clip shape
         audioEngine.onVideoSizeChanged = { width, height ->
@@ -506,6 +526,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val trk = st.currentTrack
             _uiState.update { it.copy(isPlaying = playing) }
             if (trk != null && st.samplesFeed == null) {
+                if (!playing && trk.isPodcastOrAudiobook && st.positionMs > 0L) {
+                    savePodcastProgress(trk.id, st.positionMs, forceDisk = true)
+                }
                 syncTopMediaPill(trk, playing, force = true)
                 val isLiked = st.likedTracks.any { it.id == trk.id }
                 val dur = st.durationMs.coerceAtLeast(trk.durationMs)
@@ -554,6 +577,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 buffering = buffering,
                 nowWallMs = now
             )
+
+            // Persist podcast episode progress continuously so Home progress bars never vanish
+            if (track != null && track.isPodcastOrAudiobook && prevState.samplesFeed == null && pos > 0L) {
+                val shouldFlush = (now - lastPodProgressSaveMs) >= 4_000L
+                if (shouldFlush) {
+                    lastPodProgressSaveMs = now
+                    savePodcastProgress(track.id, pos, forceDisk = true)
+                }
+            }
 
             // Spotify-style 22-second looping hook for vertical song samples
             if (prevState.samplesFeed != null && track != null && playing && !buffering && !sampleUserPaused) {
@@ -606,6 +638,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pushWidgetQuickTiles()
     }
 
+    private fun savePodcastProgress(trackId: String, posMs: Long, forceDisk: Boolean = false) {
+        if (trackId.isBlank() || posMs <= 0L) return
+        val cur = _uiState.value.podcastProgressMap
+        val updated = cur.toMutableMap().apply { put(trackId, posMs) }
+        if (updated.size > 60) {
+            val oldestKey = updated.keys.firstOrNull { it != trackId }
+            if (oldestKey != null) updated.remove(oldestKey)
+        }
+        _uiState.update { it.copy(podcastProgressMap = updated) }
+        if (forceDisk) {
+            prefs.edit().putString("podcast_progress_map", encodePodcastProgress(updated)).apply()
+        }
+    }
+
     private fun resetPositionStabilizer(trackId: String, posMs: Long) {
         lastStableTrackId = trackId
         lastStablePosMs = posMs.coerceAtLeast(0L)
@@ -649,14 +695,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return lastStablePosMs
         }
-        // Freeze strictly on the exact progress position when buffering or paused (slow network protection)
         if (!playing || buffering) {
             pendingJumpPosMs = -1L
             pendingJumpConfirmCount = 0
             return lastStablePosMs
         }
 
-        // Allow clean repeat-one loop back to start (near 0:00)
         if (clampedCand <= 1_500L && lastStablePosMs > 10_000L && _uiState.value.repeatMode == RepeatMode.ONE) {
             lastStablePosMs = clampedCand
             pendingJumpPosMs = -1L
@@ -665,19 +709,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val delta = clampedCand - lastStablePosMs
-        // Healthy forward progression or tiny tolerance
         if (delta in 0L..2_800L) {
             lastStablePosMs = clampedCand
             pendingJumpPosMs = -1L
             pendingJumpConfirmCount = 0
             return clampedCand
         }
-        // Ignore minor backward audio clock jitter (<= 450ms) during active playback
         if (delta in -450L..-1L) {
             return lastStablePosMs
         }
 
-        // Unexpected spike (>2.8s forward or >0.45s backward): require 2 consecutive ticks to confirm, never extrapolate!
         if (pendingJumpPosMs >= 0L && abs(clampedCand - pendingJumpPosMs) <= 1_500L) {
             pendingJumpConfirmCount++
             if (pendingJumpConfirmCount >= 2) {
@@ -694,6 +735,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        val st = _uiState.value
+        val cur = st.currentTrack
+        if (cur != null && cur.isPodcastOrAudiobook && st.positionMs > 0L) {
+            savePodcastProgress(cur.id, st.positionMs, forceDisk = true)
+        }
         samplePlayJob?.cancel()
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
@@ -705,8 +751,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppMovedToBackground() {
         val st = _uiState.value
-        audioEngine.onAppBackgrounded()
         val trk = st.currentTrack
+        if (trk != null && trk.isPodcastOrAudiobook && st.positionMs > 0L) {
+            savePodcastProgress(trk.id, st.positionMs, forceDisk = true)
+        }
+        audioEngine.onAppBackgrounded()
         if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
             val playing = audioEngine.isCurrentlyPlaying()
             syncTopMediaPill(trk, playing, force = true)
@@ -868,8 +917,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         var liked = decodeTracks(prefs.getString("liked_tracks", "[]") ?: "[]").map { it.copy(artworkUrl = upgradeArtworkUrlGlobal(it.artworkUrl)) }
         var recent = decodeTracks(prefs.getString("recent_tracks", "[]") ?: "[]").map { it.copy(artworkUrl = upgradeArtworkUrlGlobal(it.artworkUrl)) }
         val recentPls = decodeRecentPlaylists(prefs.getString("recent_playlists", "[]") ?: "[]")
+        val podProgress = decodePodcastProgress(prefs.getString("podcast_progress_map", "{}") ?: "{}")
         val playlists = decodePlaylists(prefs.getString("playlists", "[]") ?: "[]").map { pl ->
             pl.copy(coverUrl = upgradeArtworkUrlGlobal(pl.coverUrl), tracks = pl.tracks.map { it.copy(artworkUrl = upgradeArtworkUrlGlobal(it.artworkUrl)) })
+        }
+        decodeTracks(prefs.getString("offline_tracks_catalog", "[]") ?: "[]").forEach { t ->
+            offlineCatalog[t.id] = t.copy(artworkUrl = upgradeArtworkUrlGlobal(t.artworkUrl))
         }
         val deleted = decodeDeletedPlaylists(prefs.getString("deleted_playlists", "[]") ?: "[]")
         val folders = decodeFolders(prefs.getString("folders", "[]") ?: "[]")
@@ -889,15 +942,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             prefs.edit().putInt("schema_version", 7).putString("recent_tracks", encodeTracks(recent)).putString("liked_tracks", encodeTracks(liked)).putString("playlists", encodePlaylists(playlists)).apply()
         }
 
+        val currentOffIds = repo.getOfflineTrackIds()
         _uiState.update {
             it.copy(
                 settings = settings, likedTracks = liked, recentTracks = recent, recentPlaylists = recentPls,
+                podcastProgressMap = podProgress,
                 playlists = playlists, deletedPlaylists = deleted, folders = folders, hiddenTrackIds = hidden,
                 followedArtists = followedArtists, excludedArtistsFromTaste = excluded, savedLiveEventIds = savedEvents,
                 searchHistory = searchHist, friends = friends, messages = msgs,
                 podcastComments = podComments, stats = stats,
-                offlineTrackIds = repo.getOfflineTrackIds()
+                offlineTrackIds = currentOffIds
             )
+        }
+
+        // Backfill metadata for any offline files on disk whose Track metadata wasn't indexed yet (fixes 50 vs 46 mismatch)
+        if (!settings.offlineMode && currentOffIds.isNotEmpty()) {
+            backfillMissingOfflineMetadata(currentOffIds)
         }
     }
 
@@ -970,7 +1030,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 cur.recentTracks.map { it.artist }
             )
                 .map { repo.lyricsEngine.cleanArtist(it) }
-                .filter { it.length >= 2 && !it.equals("YouTube", true) }
+                .filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }
                 .distinct()
                 .take(10)
 
@@ -1097,10 +1157,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     track = cur,
                     queue = st.queue.ifEmpty { listOf(cur) },
                     positionMs = st.positionMs,
+                    durationMs = st.durationMs.coerceAtLeast(cur.durationMs),
                     wasPlaying = st.isPlaying,
                     wasVideoMode = st.isVideoMode,
                     wasAiDjActive = st.isAiDjActive,
-                    activeDjStyleLabel = st.activeDjStyleLabel
+                    activeDjStyleLabel = st.activeDjStyleLabel,
+                    lyrics = st.lyrics,
+                    showTranslatedLyrics = st.showTranslatedLyrics,
+                    nowPlayingExtras = st.nowPlayingExtras,
+                    resolvedStreams = st.resolvedStreams,
+                    activeVideoClipId = st.activeVideoClipId
                 )
             }
         }
@@ -1108,6 +1174,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isSampleVideoReady = false,
+                sampleFirstFrameRendered = false,
                 samplesFeed = SamplesFeedState(
                     title = tagLabel,
                     subtitle = s.t("גילוי מהיר", "Quick Discovery"),
@@ -1166,7 +1233,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 stNow.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
                 stNow.likedTracks.map { it.artist } +
                 stNow.recentTracks.map { it.artist }
-            ).filter { it.length >= 2 && stNow.excludedArtistsFromTaste.none { ex -> it.contains(ex, true) } }.distinct()
+            ).filter {
+                it.length >= 2 &&
+                    !it.equals("YouTube", true) &&
+                    !it.contains("unknown", true) &&
+                    it != "אמן לא ידוע" &&
+                    stNow.excludedArtistsFromTaste.none { ex -> it.contains(ex, true) }
+            }.distinct()
 
             val seed1 = tasteSeeds.getOrNull(0)
             val seed2 = tasteSeeds.getOrNull(1)
@@ -1381,10 +1454,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 existingTitles = existingTitles,
                 settings = st.settings
             )
+            val validSection = newSection?.takeIf {
+                it.playlists.isNotEmpty() || it.remotePlaylists.isNotEmpty() || it.tracks.isNotEmpty()
+            }
             _uiState.update { cur ->
                 cur.copy(
                     isLoadingMoreHome = false,
-                    infiniteSections = if (newSection != null) cur.infiniteSections + newSection else cur.infiniteSections
+                    infiniteSections = if (validSection != null) cur.infiniteSections + validSection else cur.infiniteSections
                 )
             }
         }
@@ -1400,10 +1476,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildOfflineBackupPlaylist(): Playlist? {
         val state = _uiState.value
-        val offlineIds = state.offlineTrackIds
-        val offlineTracks = (state.recentTracks + state.likedTracks + state.playlists.flatMap { it.tracks } + state.queue)
-            .distinctBy { it.id }
-            .filter { it.id in offlineIds && it.source != StreamSource.LOCAL }
+        val offlineTracks = collectAllOfflineTracks(state)
         if (offlineTracks.isEmpty()) return null
         return Playlist("offline_backup", if (state.strings.isEn) "Offline Backup" else "Offline Backup • גיבוי אוטומטי", "Sonify", "", offlineTracks.first().artworkUrl, customCoverBgHex = 0xFF007A5E, tracks = offlineTracks, isRemote = true, aiStyleTag = "OFFLINE")
     }
@@ -1426,10 +1499,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildOfflineBackupAndSpecialMixes() {
         val st = _uiState.value
-        val offlineIds = st.offlineTrackIds
-        val playableOffline = (st.likedTracks + st.recentTracks + st.playlists.flatMap { it.tracks } + st.localAudioTracks)
-            .distinctBy { it.id }
-            .filter { it.id in offlineIds || it.source == StreamSource.LOCAL }
+        val playableOffline = (collectAllOfflineTracks(st) + st.localAudioTracks).distinctBy { it.id }
         _uiState.update {
             it.copy(
                 isLoadingHome = false,
@@ -1444,7 +1514,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- Vertical Song Samples Feed (Fast Video Clips + Instant Prefetch + Anti-Stall Watchdog) ----------
+    // ---------- Vertical Song Samples Feed (Verified Video Clips + Clean Full-Screen WebView Fallback) ----------
     private fun computeSampleHookStartMs(track: Track): Long {
         val dur = track.durationMs
         return when {
@@ -1524,7 +1594,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val dur = st.durationMs.coerceAtLeast(track.durationMs)
                         val safePos = if (dur > 25_000L && hookStartMs < dur - 15_000L) hookStartMs else 0L
                         if (!st.isUsingWebEngine && track.source == StreamSource.YOUTUBE && !st.settings.offlineMode) {
-                            activateWebFallback(track, startAtMs = safePos, autoPlay = true)
+                            val vidId = st.activeVideoClipId ?: officialVideoCache[track.id] ?: track.id
+                            activateWebFallback(
+                                track = track,
+                                startAtMs = safePos,
+                                autoPlay = true,
+                                videoIdOverride = vidId,
+                                forSampleVideo = !st.settings.dataSaver
+                            )
                         } else {
                             audioEngine.seekTo(safePos)
                             audioEngine.setPlaying(true)
@@ -1553,10 +1630,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     track = cur,
                     queue = st.queue.ifEmpty { listOf(cur) },
                     positionMs = st.positionMs,
+                    durationMs = st.durationMs.coerceAtLeast(cur.durationMs),
                     wasPlaying = st.isPlaying,
                     wasVideoMode = st.isVideoMode,
                     wasAiDjActive = st.isAiDjActive,
-                    activeDjStyleLabel = st.activeDjStyleLabel
+                    activeDjStyleLabel = st.activeDjStyleLabel,
+                    lyrics = st.lyrics,
+                    showTranslatedLyrics = st.showTranslatedLyrics,
+                    nowPlayingExtras = st.nowPlayingExtras,
+                    resolvedStreams = st.resolvedStreams,
+                    activeVideoClipId = st.activeVideoClipId
                 )
             }
         }
@@ -1576,6 +1659,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isSampleVideoReady = false,
+                sampleFirstFrameRendered = false,
                 samplesFeed = SamplesFeedState(
                     title = title,
                     subtitle = subtitle,
@@ -1610,7 +1694,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         activeSampleHookStartMs = hookStartMs
         lastSampleLoopTriggerMs = 0L
 
-        // Pre-resolve next 2 sample video clips right away for zero-wait swiping
         if (feed != null && feed.tracks.isNotEmpty()) {
             val curIdx = feed.tracks.indexOfFirst { it.id == track.id }
             if (curIdx >= 0 && curIdx + 1 < feed.tracks.size) {
@@ -1618,7 +1701,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Check if we already have a prefetched fast video clip for this sample -> instant video start!
         val cachedVid = if (!st.settings.dataSaver && !st.settings.offlineMode && track.source == StreamSource.YOUTUBE) {
             resolvedVideoCache[track.id]
                 ?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L && it.first.hasVideoClip }
@@ -1640,6 +1722,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     isUsingWebEngine = false,
                     isVideoMode = true,
                     isSampleVideoReady = true,
+                    sampleFirstFrameRendered = false,
                     isResolvingStream = false,
                     isPlayerBuffering = true,
                     positionMs = hookStartMs,
@@ -1651,8 +1734,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Otherwise start fast sample video/audio resolution immediately
-        _uiState.update { it.copy(isSampleVideoReady = false) }
+        _uiState.update { it.copy(isSampleVideoReady = false, sampleFirstFrameRendered = false) }
         if (!st.settings.dataSaver && !st.settings.offlineMode && track.source == StreamSource.YOUTUBE) {
             samplePlayJob = viewModelScope.launch {
                 _uiState.update {
@@ -1664,6 +1746,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         isPlayerBuffering = true,
                         isVideoMode = false,
                         isSampleVideoReady = false,
+                        sampleFirstFrameRendered = false,
                         positionMs = hookStartMs,
                         durationMs = track.durationMs
                     )
@@ -1692,12 +1775,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             isUsingWebEngine = false,
                             isVideoMode = true,
                             isSampleVideoReady = true,
+                            sampleFirstFrameRendered = false,
                             isResolvingStream = false
                         )
                     }
                     startSamplePlaybackWatchdog(track, hookStartMs)
                 } else {
-                    playTrack(track, listOf(track), startAtMs = hookStartMs, isSamplePreview = true, autoPlay = true)
+                    // Direct clean full-screen WebView clip fallback (zero 403 black screen!)
+                    resetPositionStabilizer(track.id, hookStartMs)
+                    pendingUiSeekMs = hookStartMs
+                    uiSeekLockUntilMs = System.currentTimeMillis() + 1_800L
+                    activateWebFallback(
+                        track = track,
+                        startAtMs = hookStartMs,
+                        autoPlay = true,
+                        videoIdOverride = vidId,
+                        forSampleVideo = true
+                    )
                     startSamplePlaybackWatchdog(track, hookStartMs)
                 }
             }
@@ -1715,7 +1809,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sampleUserPaused = false
         sampleReturnSnapshot = null
         audioEngine.setMuted(false)
-        _uiState.update { it.copy(samplesFeed = null, isSampleVideoReady = false) }
+        audioEngine.webEngine.setVideoObjectFitCover(false)
+        _uiState.update { it.copy(samplesFeed = null, isSampleVideoReady = false, sampleFirstFrameRendered = false) }
         playTrack(track, list, startAtMs = 0L)
         setShowNowPlaying(true)
     }
@@ -1734,32 +1829,134 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sampleWatchdogJob?.cancel()
         sampleUserPaused = false
         audioEngine.setMuted(false)
+        audioEngine.webEngine.setVideoObjectFitCover(false)
+
+        // Immediately stop sample audio/video on BOTH engines so zero background sound ever leaks!
+        audioEngine.stopImmediately()
+
         val snap = sampleReturnSnapshot
         sampleReturnSnapshot = null
-        _uiState.update { it.copy(samplesFeed = null, isSampleVideoReady = false) }
+        _uiState.update {
+            it.copy(
+                samplesFeed = null,
+                isSampleVideoReady = false,
+                sampleFirstFrameRendered = false,
+                isPlaying = false
+            )
+        }
 
         if (snap != null) {
-            val curId = _uiState.value.currentTrack?.id
-            if (curId != snap.track.id) {
+            if (snap.wasPlaying) {
                 playTrack(
                     track = snap.track,
                     list = snap.queue,
                     openVideoImmediately = snap.wasVideoMode,
                     startAtMs = snap.positionMs,
                     keepDjActive = snap.wasAiDjActive,
-                    isSamplePreview = true,
-                    autoPlay = snap.wasPlaying
+                    isSamplePreview = false,
+                    autoPlay = true,
+                    restoredLyrics = snap.lyrics,
+                    restoredShowTranslated = snap.showTranslatedLyrics,
+                    restoredExtras = snap.nowPlayingExtras
                 )
                 if (snap.wasAiDjActive) {
                     _uiState.update { it.copy(isAiDjActive = true, activeDjStyleLabel = snap.activeDjStyleLabel) }
                 }
             } else {
-                audioEngine.setPlaying(snap.wasPlaying)
+                // Restore paused track cleanly with 100% of its lyrics, translation & extras intact and zero audio leak
+                val idx = snap.queue.indexOfFirst { it.id == snap.track.id }.coerceAtLeast(0)
+                resetPositionStabilizer(snap.track.id, snap.positionMs)
+                audioEngine.updateMediaSessionMetadata(snap.track)
+                audioEngine.forceRefreshMediaSessionState(playingOverride = false)
+                _uiState.update {
+                    it.copy(
+                        queue = snap.queue,
+                        currentIndex = idx,
+                        currentTrack = snap.track,
+                        positionMs = snap.positionMs,
+                        durationMs = snap.durationMs,
+                        isPlaying = false,
+                        isResolvingStream = false,
+                        isPlayerBuffering = false,
+                        isVideoMode = false,
+                        isUsingWebEngine = false,
+                        resolvedStreams = snap.resolvedStreams,
+                        activeVideoClipId = snap.activeVideoClipId,
+                        lyrics = snap.lyrics,
+                        isLoadingLyrics = false,
+                        showTranslatedLyrics = snap.showTranslatedLyrics,
+                        nowPlayingExtras = snap.nowPlayingExtras,
+                        isLoadingNowPlayingExtras = false,
+                        isAiDjActive = snap.wasAiDjActive,
+                        activeDjStyleLabel = snap.activeDjStyleLabel
+                    )
+                }
+                syncTopMediaPill(snap.track, false, force = true)
             }
-        } else {
-            audioEngine.setPlaying(false)
         }
     }
+    // ---------- Offline Catalog & Metadata Backfill (Fixes Offline Count Mismatch) ----------
+    private fun collectAllOfflineTracks(state: UiState): List<Track> {
+        val offlineIds = state.offlineTrackIds
+        if (offlineIds.isEmpty()) return emptyList()
+        val knownMap = LinkedHashMap<String, Track>()
+        (state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks } + state.queue + offlineCatalog.values)
+            .forEach { t ->
+                if (t.source != StreamSource.LOCAL && t.id in offlineIds && !knownMap.containsKey(t.id)) {
+                    knownMap[t.id] = t
+                }
+            }
+        val missingIds = offlineIds.filterNot { it in knownMap.keys }
+        missingIds.forEach { id ->
+            knownMap[id] = Track(
+                id = id,
+                title = if (state.strings.isEn) "Offline Audio ($id)" else "קובץ אופליין ($id)",
+                artist = "Sonify Offline",
+                artworkUrl = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else "",
+                source = StreamSource.YOUTUBE
+            )
+        }
+        return knownMap.values.toList()
+    }
+
+    private fun registerOfflineTracksMetadata(tracks: List<Track>) {
+        var changed = false
+        tracks.forEach { t ->
+            if (t.source != StreamSource.LOCAL && t.id.isNotBlank()) {
+                offlineCatalog[t.id] = t
+                changed = true
+            }
+        }
+        if (changed) {
+            prefs.edit().putString("offline_tracks_catalog", encodeTracks(offlineCatalog.values.toList())).apply()
+        }
+    }
+
+    private fun backfillMissingOfflineMetadata(offlineIds: Set<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val st = _uiState.value
+            val knownIds = (st.likedTracks.map { it.id } + st.recentTracks.map { it.id } +
+                st.playlists.flatMap { it.tracks }.map { it.id } + offlineCatalog.keys).toSet()
+            val missingYtIds = offlineIds.filter { it !in knownIds && it.length == 11 }
+            if (missingYtIds.isEmpty()) return@launch
+
+            val fetched = coroutineScope {
+                missingYtIds.take(25).map { id ->
+                    async { runCatching { repo.fetchTrackMetadataById(id) }.getOrNull() }
+                }.awaitAll().filterNotNull()
+            }
+            if (fetched.isNotEmpty()) {
+                registerOfflineTracksMetadata(fetched)
+                _uiState.update { cur ->
+                    val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_offline") {
+                        cur.openedPlaylist.copy(tracks = collectAllOfflineTracks(cur))
+                    } else cur.openedPlaylist
+                    cur.copy(openedPlaylist = refreshedOpen)
+                }
+            }
+        }
+    }
+
     // ---------- Podcast Specific Controls & Comments ----------
     fun skipByDelta(deltaMs: Long) {
         val st = _uiState.value
@@ -1918,7 +2115,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Spotify-Grade Full Artist Page & Album Opener ----------
     fun openArtistPage(artistName: String, artworkUrl: String = "", browseId: String = "") {
-        val cleanName = artistName.trim().ifBlank { return }
+        val cleanName = artistName.trim()
+        if (cleanName.isBlank() || cleanName.contains("unknown", true) || cleanName == "אמן לא ידוע" || cleanName == "אמן") return
         _uiState.update {
             it.copy(
                 showNowPlaying = false,
@@ -1980,6 +2178,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFollowArtist(artistName: String) {
+        if (artistName.isBlank() || artistName.contains("unknown", true) || artistName == "אמן לא ידוע") return
         val cur = _uiState.value.followedArtists
         val updated = if (artistName in cur) cur - artistName else cur + artistName
         prefs.edit().putStringSet("followed_artists", updated).apply()
@@ -2074,10 +2273,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openOfflineDownloadsPlaylist() {
         val st = _uiState.value; val s = st.strings
-        val offTracks = (st.likedTracks + st.recentTracks + st.playlists.flatMap { it.tracks } + st.queue)
-            .distinctBy { it.id }
-            .filter { it.id in st.offlineTrackIds && it.source != StreamSource.LOCAL }
+        val offTracks = collectAllOfflineTracks(st)
         openPlaylist(Playlist("virtual_offline", s.offlineDownloads, "Sonify", "${offTracks.size} ${s.songs}", offTracks.firstOrNull()?.artworkUrl ?: "", 0xFF007A5E, customCoverSticker = "⬇", tracks = offTracks, isRemote = true, aiStyleTag = "OFFLINE"))
+        if (!st.settings.offlineMode && st.offlineTrackIds.isNotEmpty()) {
+            backfillMissingOfflineMetadata(st.offlineTrackIds)
+        }
     }
 
     fun openLocalFilesPlaylist() {
@@ -2260,14 +2460,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun removeAllDownloads() {
         cancelPlaylistDownload()
         repo.deleteAllOfflineTracks()
+        offlineCatalog.clear()
+        prefs.edit().putString("offline_tracks_catalog", "[]").apply()
         val s = _uiState.value.strings
-        _uiState.update { it.copy(offlineTrackIds = emptySet(), storageRefreshKey = it.storageRefreshKey + 1, statusMessage = s.t("כל ההורדות נמחקו", "All downloads removed")) }
+        _uiState.update { st ->
+            val refreshedOpen = if (st.openedPlaylist?.id == "virtual_offline") st.openedPlaylist.copy(tracks = emptyList()) else st.openedPlaylist
+            st.copy(offlineTrackIds = emptySet(), openedPlaylist = refreshedOpen, storageRefreshKey = st.storageRefreshKey + 1, statusMessage = s.t("כל ההורדות נמחקו", "All downloads removed"))
+        }
     }
 
     fun clearRecentHistory() {
-        prefs.edit().putString("recent_tracks", "[]").putString("recent_playlists", "[]").apply()
+        prefs.edit().putString("recent_tracks", "[]").putString("recent_playlists", "[]").putString("podcast_progress_map", "{}").apply()
         val s = _uiState.value.strings
-        _uiState.update { it.copy(recentTracks = emptyList(), recentPlaylists = emptyList(), statusMessage = s.t("היסטוריית הניגון נוקתה", "Listening history cleared")) }
+        _uiState.update { it.copy(recentTracks = emptyList(), recentPlaylists = emptyList(), podcastProgressMap = emptyMap(), statusMessage = s.t("היסטוריית הניגון נוקתה", "Listening history cleared")) }
         refreshHomeContent()
     }
 
@@ -2344,9 +2549,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         searchJob = viewModelScope.launch {
             val st = _uiState.value
             if (st.settings.offlineMode) {
-                val offlinePool = (st.likedTracks + st.recentTracks + st.playlists.flatMap { it.tracks } + st.localAudioTracks)
+                val offlinePool = (collectAllOfflineTracks(st) + st.localAudioTracks)
                     .distinctBy { it.id }
-                    .filter { it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
                     .filter { it.title.contains(clean, true) || it.artist.contains(clean, true) || it.album.contains(clean, true) }
                 val artists = offlinePool.map { it.artist }.distinct().take(6).map { a ->
                     SearchArtistResult(a, "", offlinePool.firstOrNull { it.artist == a }?.artworkUrl ?: "", st.strings.t("אופליין", "Offline"))
@@ -2567,14 +2771,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return@withContext cached.first
         }
 
-        // 1. Primary: 1080p/720p HD extractor (InnerTube HD + yt-dlp HD fallback) -> full ExoPlayer + 10-band DSP EQ!
+        // Primary: Verified 1080p/720p HD extractor (InnerTube HD + yt-dlp HD fallback) -> full ExoPlayer + 10-band DSP EQ!
         val hd = runCatching { repo.resolveHdVideoStreams(videoId) }.getOrNull()
         if (hd != null && hd.hasVideoClip) {
             resolvedVideoCache[videoId] = hd to System.currentTimeMillis()
             return@withContext hd
         }
 
-        // 2. Direct InnerTube secondary fallback (up to 1080p)
+        // Secondary direct InnerTube fallback (up to 1080p)
         data class ClientSpec(val name: String, val ver: String, val ua: String, val idHdr: String, val extra: JSONObject.() -> Unit)
         val clients = listOf(
             ClientSpec(
@@ -2740,10 +2944,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         fromRemoteJam: Boolean = false,
         isSamplePreview: Boolean = false,
         autoPlay: Boolean = true,
-        sourcePlaylist: Playlist? = null
+        sourcePlaylist: Playlist? = null,
+        restoredLyrics: List<LyricLine>? = null,
+        restoredShowTranslated: Boolean = false,
+        restoredExtras: NowPlayingExtras? = null
     ) {
         val state = _uiState.value
         val s = state.strings
+
+        // Save outgoing podcast progress before switching tracks
+        val prevTrack = state.currentTrack
+        if (prevTrack != null && prevTrack.id != track.id && prevTrack.isPodcastOrAudiobook && state.positionMs > 0L && state.samplesFeed == null) {
+            savePodcastProgress(prevTrack.id, state.positionMs, forceDisk = true)
+        }
+
         val isDiskWarmed = PlaybackDiskManager.isTrackWarmedOnDisk(getApplication(), track.id)
         val isOfflineReady = track.id in state.offlineTrackIds ||
             track.source == StreamSource.LOCAL ||
@@ -2759,6 +2973,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sampleWatchdogJob?.cancel()
             samplePrefetchJob?.cancel()
             sampleUserPaused = false
+            audioEngine.webEngine.setVideoObjectFitCover(false)
             if (sourcePlaylist != null) {
                 activePlaylistContext = sourcePlaylist
                 recordRecentPlaylistProgress(sourcePlaylist, track)
@@ -2772,10 +2987,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        val effectiveStartMs = if (startAtMs == 0L && !isSamplePreview && track.isPodcastOrAudiobook) {
+            val saved = state.podcastProgressMap[track.id] ?: 0L
+            val dur = track.durationMs
+            if (saved > 3_000L && (dur == 0L || saved < dur - 15_000L)) saved else 0L
+        } else startAtMs
+
         retryAttemptForCurrent = 0
-        pendingUiSeekMs = if (startAtMs > 0L) startAtMs else -1L
-        uiSeekLockUntilMs = if (startAtMs > 0L) System.currentTimeMillis() + 1_800L else 0L
-        resetPositionStabilizer(track.id, startAtMs)
+        pendingUiSeekMs = if (effectiveStartMs > 0L) effectiveStartMs else -1L
+        uiSeekLockUntilMs = if (effectiveStartMs > 0L) System.currentTimeMillis() + 1_800L else 0L
+        resetPositionStabilizer(track.id, effectiveStartMs)
 
         val cleanList = list.filterNot { it.id in state.hiddenTrackIds && it.id != track.id }
         val finalQueue = if (cleanList.any { it.id == track.id }) cleanList else listOf(track) + cleanList
@@ -2791,7 +3012,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val tCounts = state.stats.trackPlayCounts.toMutableMap()
             tCounts[track.id] = (tCounts[track.id] ?: 0) + 1
             val aCounts = state.stats.artistPlayCounts.toMutableMap()
-            aCounts[track.artist] = (aCounts[track.artist] ?: 0) + 1
+            if (track.source != StreamSource.LOCAL && !track.artist.contains("unknown", true) && track.artist != "אמן לא ידוע") {
+                aCounts[track.artist] = (aCounts[track.artist] ?: 0) + 1
+            }
             state.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts).also { saveStats(it) }
         } else state.stats
 
@@ -2807,25 +3030,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             (settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || (isSamplePreview && track.id in webFallbackTrackIds))
 
         val updatedJam = if (!isSamplePreview && state.jamState.active) {
-            state.jamState.copy(joinUrl = SonifyShareLinks.jamUrl(state.jamState.code, track, startAtMs))
+            state.jamState.copy(joinUrl = SonifyShareLinks.jamUrl(state.jamState.code, track, effectiveStartMs))
         } else state.jamState
 
         val weakNet = !isOfflineReady && !isDiskWarmed && cachedStream == null && !settings.offlineMode && repo.isWeakNetwork()
-        val cachedExtras = nowPlayingExtrasCache[track.id]
+        val cachedExtras = restoredExtras ?: nowPlayingExtrasCache[track.id]
+
+        val skipLocalLyrics = track.source == StreamSource.LOCAL && (
+            track.artist.isBlank() ||
+                track.artist.contains("unknown", true) ||
+                track.artist == "אמן לא ידוע" ||
+                track.artist == "אמן"
+            )
+        val hasRestoredLyrics = !restoredLyrics.isNullOrEmpty()
+        val shouldFetchLyrics = !isSamplePreview && !skipLocalLyrics && !hasRestoredLyrics
 
         _uiState.update {
             it.copy(
                 queue = finalQueue, currentIndex = idx, currentTrack = track, recentTracks = updatedRecent,
                 stats = updatedStats, resolvedStreams = cachedStream, activeVideoClipId = null,
-                videoAspectRatio = 16f / 9f, isSampleVideoReady = false, isFindingVideoClip = false,
-                nowPlayingExtras = cachedExtras, isLoadingNowPlayingExtras = !isSamplePreview && cachedExtras == null && !settings.offlineMode,
+                videoAspectRatio = 16f / 9f, isSampleVideoReady = false, sampleFirstFrameRendered = false,
+                isFindingVideoClip = false,
+                nowPlayingExtras = cachedExtras,
+                isLoadingNowPlayingExtras = !isSamplePreview && cachedExtras == null && !settings.offlineMode && track.source != StreamSource.LOCAL,
                 isAiDjActive = if (keepDjActive) it.isAiDjActive else false,
                 activeDjStyleLabel = if (keepDjActive) it.activeDjStyleLabel else "",
                 isUsingWebEngine = useWebDirect, isWeakNetworkActive = weakNet,
                 isResolvingStream = !useWebDirect && cachedStream == null && !isOfflineReady && !isDiskWarmed,
                 isPlayerBuffering = useWebDirect,
-                isVideoMode = false, positionMs = startAtMs, durationMs = track.durationMs,
-                lyrics = emptyList(), isLoadingLyrics = !isSamplePreview, showTranslatedLyrics = false,
+                isVideoMode = false, positionMs = effectiveStartMs, durationMs = track.durationMs,
+                lyrics = if (hasRestoredLyrics) restoredLyrics!! else emptyList(),
+                isLoadingLyrics = shouldFetchLyrics,
+                showTranslatedLyrics = if (hasRestoredLyrics) restoredShowTranslated else false,
                 isTranslatingLyrics = false, lyricsTranslateError = null,
                 jamState = updatedJam
             )
@@ -2841,16 +3077,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         extractDynamicColorAndWidgetArt(track)
 
         if (useWebDirect) {
-            audioEngine.playViaWebEngine(track.id, startAtMs, track.title, track.artist)
+            audioEngine.playViaWebEngine(track.id, effectiveStartMs, track.title, track.artist, objectFitCover = isSamplePreview)
             if (!autoPlay) audioEngine.setPlaying(false)
         } else if (cachedStream != null) {
-            audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = startAtMs, autoPlay = autoPlay)
+            audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = effectiveStartMs, autoPlay = autoPlay)
         } else {
-            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = startAtMs, autoPlay = autoPlay)
+            resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = effectiveStartMs, autoPlay = autoPlay)
         }
 
         if (!isSamplePreview && !fromRemoteJam && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
-            publishJamState("TRACK", trackOverride = track, posOverride = startAtMs, playingOverride = autoPlay)
+            publishJamState("TRACK", trackOverride = track, posOverride = effectiveStartMs, playingOverride = autoPlay)
         }
 
         if (!isSamplePreview) {
@@ -2871,35 +3107,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (!isSamplePreview) {
             lyricsJob?.cancel()
-            lyricsJob = viewModelScope.launch {
-                val lyrics = runCatching {
-                    if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
-                    else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
-                }.getOrDefault(emptyList())
-                if (_uiState.value.currentTrack?.id == track.id) {
-                    _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
-                    if (lyrics.isNotEmpty() && !track.isPodcastOrAudiobook && !settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
-                        toggleTranslateLyrics()
+            if (shouldFetchLyrics) {
+                lyricsJob = viewModelScope.launch {
+                    val lyrics = runCatching {
+                        if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
+                        else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
+                    }.getOrDefault(emptyList())
+                    if (_uiState.value.currentTrack?.id == track.id) {
+                        _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+                        if (lyrics.isNotEmpty() && !track.isPodcastOrAudiobook && !settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
+                            toggleTranslateLyrics()
+                        }
                     }
                 }
             }
 
             extrasJob?.cancel()
-            extrasJob = viewModelScope.launch {
-                val extras = cachedExtras ?: runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
-                if (extras != null) nowPlayingExtrasCache[track.id] = extras
-                if (_uiState.value.currentTrack?.id == track.id) {
-                    _uiState.update { it.copy(nowPlayingExtras = extras, isLoadingNowPlayingExtras = false) }
+            if (cachedExtras == null && track.source != StreamSource.LOCAL) {
+                extrasJob = viewModelScope.launch {
+                    val extras = runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
+                    if (extras != null) nowPlayingExtrasCache[track.id] = extras
+                    if (_uiState.value.currentTrack?.id == track.id) {
+                        _uiState.update { it.copy(nowPlayingExtras = extras, isLoadingNowPlayingExtras = false) }
+                    }
                 }
             }
         }
     }
 
-    private fun activateWebFallback(track: Track, startAtMs: Long = 0L, autoPlay: Boolean = true) {
+    private fun activateWebFallback(
+        track: Track,
+        startAtMs: Long = 0L,
+        autoPlay: Boolean = true,
+        videoIdOverride: String? = null,
+        forSampleVideo: Boolean = false
+    ) {
         if (_uiState.value.settings.offlineMode) return
+        val targetVideoId = videoIdOverride?.takeIf { it.length == 11 } ?: track.id
         webFallbackTrackIds.add(track.id)
-        _uiState.update { it.copy(isUsingWebEngine = true, isSampleVideoReady = false, isResolvingStream = false, isPlayerBuffering = autoPlay) }
-        audioEngine.playViaWebEngine(track.id, startAtMs, track.title, track.artist)
+        _uiState.update {
+            it.copy(
+                isUsingWebEngine = true,
+                isVideoMode = if (forSampleVideo) true else it.isVideoMode,
+                activeVideoClipId = if (forSampleVideo) targetVideoId else it.activeVideoClipId,
+                isSampleVideoReady = forSampleVideo,
+                sampleFirstFrameRendered = false,
+                isResolvingStream = false,
+                isPlayerBuffering = autoPlay
+            )
+        }
+        audioEngine.playViaWebEngine(targetVideoId, startAtMs, track.title, track.artist, objectFitCover = forSampleVideo)
         if (!autoPlay) audioEngine.setPlaying(false)
     }
 
@@ -2939,8 +3196,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val track = state.currentTrack ?: return
         resolvedStreamCache.remove(track.id)
+        if (state.isVideoMode) {
+            resolvedVideoCache.remove(track.id)
+            state.activeVideoClipId?.let { resolvedVideoCache.remove(it) }
+        }
         if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode) {
-            val maxRetries = if (state.samplesFeed != null) 1 else 5
+            // In vertical Samples Feed, fall back immediately to clean full-screen WebView video (zero black screen stall!)
+            if (state.samplesFeed != null && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                val vidId = state.activeVideoClipId ?: officialVideoCache[track.id] ?: track.id
+                activateWebFallback(
+                    track = track,
+                    startAtMs = state.positionMs,
+                    autoPlay = true,
+                    videoIdOverride = vidId,
+                    forSampleVideo = !state.settings.dataSaver
+                )
+                return
+            }
+
+            val maxRetries = 5
             if (retryAttemptForCurrent < maxRetries) {
                 retryAttemptForCurrent++
                 val resumePos = state.positionMs
@@ -2953,7 +3227,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } else if (state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
-                activateWebFallback(track, startAtMs = state.positionMs)
+                activateWebFallback(track, startAtMs = state.positionMs, videoIdOverride = state.activeVideoClipId)
             } else {
                 _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
             }
@@ -3001,7 +3275,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val playing = state.isPlaying
             resetPositionStabilizer(track.id, pos)
 
-            // 1. Instant local offline / disk-cached file check
             val offlineFile = repo.getOfflineFile(track.id)
             val precacheFile = repo.getPrecachedAudioFile(track.id)
             val instantLocal: ResolvedStreams? = when {
@@ -3014,7 +3287,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> null
             }
 
-            // 2. Instant cached audio stream (saved before entering video mode or active stream's audio track)
             val cachedAudio = instantLocal
                 ?: resolvedStreamCache[track.id]
                     ?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }
@@ -3037,13 +3309,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            // 3. If already playing the exact same track ID in WebEngine, just hide video frame with 0ms lag
             if (state.isUsingWebEngine && (state.activeVideoClipId == null || state.activeVideoClipId == track.id)) {
                 _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = false) }
                 return
             }
 
-            // 4. If this track previously required WebEngine fallback, return straight to it without waiting
             if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode &&
                 (state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || track.id in webFallbackTrackIds)
             ) {
@@ -3052,7 +3322,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            // 5. Fallback: resolve audio stream normally
             _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = true) }
             resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = pos, autoPlay = playing)
             return
@@ -3113,7 +3382,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } else {
-                audioEngine.playViaWebEngine(officialId, pos, track.title, track.artist)
+                audioEngine.playViaWebEngine(officialId, pos, track.title, track.artist, objectFitCover = false)
                 _uiState.update {
                     it.copy(
                         isVideoMode = true,
@@ -3138,12 +3407,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (state.samplesFeed != null) {
             sampleUserPaused = !willPlay
         }
+        if (!willPlay && current != null && current.isPodcastOrAudiobook && state.positionMs > 0L) {
+            savePodcastProgress(current.id, state.positionMs, forceDisk = true)
+        }
         audioEngine.setPlaying(
             playing = willPlay,
             onNeedRetry = {
                 if (current != null) {
                     if (current.source == StreamSource.YOUTUBE && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
-                        activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true)
+                        activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = state.activeVideoClipId)
                     } else {
                         retryAttemptForCurrent = 0
                         _uiState.update { it.copy(isResolvingStream = true) }
@@ -3168,11 +3440,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun seekTo(ms: Long) {
-        val dur = _uiState.value.durationMs
+        val st = _uiState.value
+        val dur = st.durationMs
         val clamped = if (dur > 2_000L) ms.coerceIn(0L, dur - 600L) else ms.coerceAtLeast(0L)
         pendingUiSeekMs = clamped
         uiSeekLockUntilMs = System.currentTimeMillis() + 2_200L
-        resetPositionStabilizer(_uiState.value.currentTrack?.id.orEmpty(), clamped)
+        resetPositionStabilizer(st.currentTrack?.id.orEmpty(), clamped)
+        if (st.currentTrack?.isPodcastOrAudiobook == true && st.samplesFeed == null) {
+            savePodcastProgress(st.currentTrack.id, clamped, forceDisk = true)
+        }
         _uiState.update { it.copy(positionMs = clamped) }
         audioEngine.seekTo(clamped)
         val state = _uiState.value
@@ -3236,6 +3512,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 playSampleTrack(trk)
             }
             return
+        }
+        val finished = state.currentTrack
+        if (finished != null && finished.isPodcastOrAudiobook) {
+            val updated = state.podcastProgressMap.toMutableMap().apply { remove(finished.id) }
+            prefs.edit().putString("podcast_progress_map", encodePodcastProgress(updated)).apply()
+            _uiState.update { it.copy(podcastProgressMap = updated) }
         }
         if (state.repeatMode == RepeatMode.ONE) {
             seekTo(0L)
@@ -3422,7 +3704,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val s = st.strings
         if (st.offlineTrackIds.contains(track.id)) {
             repo.deleteOfflineTrack(track.id)
-            _uiState.update { it.copy(offlineTrackIds = repo.getOfflineTrackIds(), storageRefreshKey = it.storageRefreshKey + 1, statusMessage = s.t("הוסר מהורדות האופליין", "Removed from downloads")) }
+            offlineCatalog.remove(track.id)
+            prefs.edit().putString("offline_tracks_catalog", encodeTracks(offlineCatalog.values.toList())).apply()
+            val newIds = repo.getOfflineTrackIds()
+            _uiState.update { cur ->
+                val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_offline") {
+                    cur.openedPlaylist.copy(tracks = collectAllOfflineTracks(cur.copy(offlineTrackIds = newIds)))
+                } else cur.openedPlaylist
+                cur.copy(offlineTrackIds = newIds, openedPlaylist = refreshedOpen, storageRefreshKey = cur.storageRefreshKey + 1, statusMessage = s.t("הוסר מהורדות האופליין", "Removed from downloads"))
+            }
             return
         }
         if (st.settings.offlineMode) {
@@ -3433,6 +3723,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(statusMessage = s.t("הורדה בסלולר חסומה בהגדרות", "Cellular downloads disabled in settings")) }
             return
         }
+        registerOfflineTracksMetadata(listOf(track))
         val captured = audioEngine.getCapturedStreams(track.id)
         OfflineDownloadCoordinator.enqueueSingle(getApplication(), track, st.settings, captured)
     }
@@ -3462,6 +3753,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(statusMessage = s.t("הורדה בסלולר חסומה בהגדרות", "Cellular downloads disabled in settings")) }
             return
         }
+        registerOfflineTracksMetadata(playlist.tracks)
         OfflineDownloadCoordinator.enqueuePlaylist(getApplication(), playlist.id, playlist.name, playlist.tracks, st.settings)
     }
 
@@ -4028,9 +4320,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val rawMix = if (st.settings.offlineMode) {
-                (st.likedTracks + st.recentTracks + st.localAudioTracks)
+                (collectAllOfflineTracks(st) + st.localAudioTracks)
                     .distinctBy { it.id }
-                    .filter { it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
                     .shuffled()
             } else if (!isMyTasteMode) {
                 val (_, built) = repo.buildAiPlaylist(
@@ -4049,7 +4340,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(12).map { it.key } +
                     st.likedTracks.map { it.artist } +
                     st.recentTracks.map { it.artist }
-                ).filter { it.length >= 2 && !it.equals("YouTube", true) }.distinct()
+                ).filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }.distinct()
                 val randomSeed = seedArtists.shuffled().firstOrNull() ?: "להיטים מובילים 2026"
                 val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 20)
                 (st.communityTasteTracks.shuffled().take(12) + fresh + st.trendingSongs.shuffled().take(8) + st.likedTracks.shuffled().take(6) + st.recentTracks.shuffled().take(5))
@@ -4123,7 +4414,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             st.likedTracks.map { it.artist } +
             st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
             st.recentTracks.map { it.artist }
-        ).map { it.trim() }.filter { it.length >= 2 && !it.equals("YouTube", true) }.distinct().take(8)
+        ).map { it.trim() }.filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }.distinct().take(8)
         val myTrackIds = (st.likedTracks + st.recentTracks)
             .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
             .map { it.id }
@@ -4606,6 +4897,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- JSON Serialization ----------
+    private fun encodePodcastProgress(map: Map<String, Long>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> if (v > 0L) obj.put(k, v) }
+        return obj.toString()
+    }
+
+    private fun decodePodcastProgress(raw: String): Map<String, Long> = runCatching {
+        val obj = JSONObject(raw)
+        val out = LinkedHashMap<String, Long>()
+        obj.keys().forEach { k ->
+            val v = obj.optLong(k, 0L)
+            if (v > 0L) out[k] = v
+        }
+        out
+    }.getOrDefault(emptyMap())
+
     private fun encodeRecentPlaylists(list: List<RecentPlaylistEntry>): String = JSONArray().apply {
         list.forEach { e ->
             put(JSONObject().apply {
