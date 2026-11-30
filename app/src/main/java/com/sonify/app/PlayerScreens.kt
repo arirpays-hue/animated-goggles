@@ -732,6 +732,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showLyricsCardShare by remember { mutableStateOf(false) }
     var showAllCreditsSheet by remember { mutableStateOf(false) }
     var showPodcastCommentsSheet by remember { mutableStateOf(false) }
+    var showBookmarksSheet by remember { mutableStateOf(false) }
+    var showQueueTunerSheet by remember { mutableStateOf(false) }
 
     // Click-to-expand states for Podcast Bio, Episode Description & Artist Bio
     var expandPodcastBio by remember(track.id) { mutableStateOf(false) }
@@ -1182,6 +1184,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             }, str.t("שתף", "Share")))
                         }) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite.copy(alpha = 0.85f)) }
                     }
+                    IconButton(onClick = { showBookmarksSheet = true }) { Icon(Icons.Rounded.BookmarkAdd, str.t("סימניות רגעים", "Moment Bookmarks"), tint = SpotifyWhite.copy(alpha = 0.85f)) }
                     IconButton(onClick = { showQueueSheet = true }) { Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f)) }
                 }
             }
@@ -2052,13 +2055,22 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         Text(str.t("שמור כפלייליסט", "Save as Playlist"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { vm.clearUpcomingQueue() },
+                        onClick = { showQueueSheet = false; showQueueTunerSheet = true },
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) {
+                        Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(str.t("כוונון חכם", "Tune Queue"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.clearUpcomingQueue() },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(0.9f)
+                    ) {
                         Icon(Icons.Rounded.ClearAll, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(str.t("נקה הבאים", "Clear Upcoming"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(4.dp))
+                        Text(str.t("נקה", "Clear"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -2272,6 +2284,24 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             accentHex = state.dynamicAccentColor,
             str = str,
             onDismiss = { showLyricsCardShare = false }
+        )
+    }
+
+    if (showBookmarksSheet) {
+        TrackBookmarksSheet(
+            track = track,
+            currentPosMs = state.positionMs,
+            str = str,
+            vm = vm,
+            onDismiss = { showBookmarksSheet = false }
+        )
+    }
+
+    if (showQueueTunerSheet) {
+        SmartQueueTunerSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showQueueTunerSheet = false }
         )
     }
 }
