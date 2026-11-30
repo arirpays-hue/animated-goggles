@@ -6,7 +6,9 @@ package com.sonify.app
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -51,6 +53,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -296,7 +299,7 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ArtworkImage(track.artworkUrl, null, Modifier.size(42.dp))
+                ArtworkImage(track.artworkUrl, null, Modifier.size(42.dp), trackId = track.id, targetSizePx = 144)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -665,7 +668,7 @@ private fun ExploreMiniCard(
             .background(SpotifyCard)
             .spotifyPressClickable(pressedScale = 0.96f, onClick = onClick)
     ) {
-        ArtworkImage(artworkUrl, title, Modifier.fillMaxSize())
+        ArtworkImage(artworkUrl, title, Modifier.fillMaxSize(), targetSizePx = 220)
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
@@ -726,6 +729,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showSleepSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showFullLyrics by remember { mutableStateOf(false) }
+    var showLyricsCardShare by remember { mutableStateOf(false) }
     var showAllCreditsSheet by remember { mutableStateOf(false) }
     var showPodcastCommentsSheet by remember { mutableStateOf(false) }
 
@@ -768,10 +772,28 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     modifier = Modifier.aspectRatio(safeFullRatio)
                 )
             } else {
-                AndroidView(
-                    factory = { ctx -> PlayerView(ctx).apply { player = vm.audioEngine.player; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
-                    update = { it.player = vm.audioEngine.player }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize()
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                                setBackgroundColor(AndroidColor.BLACK)
+                                setShutterBackgroundColor(AndroidColor.BLACK)
+                                player = vm.audioEngine.player
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                        },
+                        update = { pv ->
+                            pv.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                            pv.setBackgroundColor(AndroidColor.BLACK)
+                            pv.setShutterBackgroundColor(AndroidColor.BLACK)
+                            pv.player = vm.audioEngine.player
+                        },
+                        onRelease = { it.player = null },
+                        modifier = Modifier.fillMaxSize().clipToBounds()
+                    )
+                }
                 if (state.isFindingVideoClip || (state.isBusyLoading && !state.isPlaying)) {
                     Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
@@ -844,7 +866,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Cover Art / Video Frame (Adapts dynamically to the video's true aspect ratio + Zero YouTube UI)
+            // Cover Art / Video Frame (Full-Bleed Pure Black Canvas + Zero White Side Strips + Zero YouTube UI)
             val targetFrameRatio = when {
                 state.isVideoMode -> state.videoAspectRatio.coerceIn(0.75f, 2.40f)
                 isPodcast -> 16f / 9f
@@ -857,7 +879,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             )
             Box(
                 modifier = Modifier.fillMaxWidth().aspectRatio(animatedFrameRatio)
-                    .clip(RoundedCornerShape(12.dp)).background(Color.Black),
+                    .clip(RoundedCornerShape(12.dp)).clipToBounds().background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
                 if (state.isVideoMode && !state.settings.offlineMode) {
@@ -872,13 +894,32 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        AndroidView(
-                            factory = { ctx -> PlayerView(ctx).apply { player = vm.audioEngine.player; useController = false; resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } },
-                            update = { it.player = vm.audioEngine.player }, onRelease = { it.player = null }, modifier = Modifier.fillMaxSize()
-                        )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        layoutDirection = View.LAYOUT_DIRECTION_LTR
+                                        setBackgroundColor(AndroidColor.BLACK)
+                                        setShutterBackgroundColor(AndroidColor.BLACK)
+                                        player = vm.audioEngine.player
+                                        useController = false
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    }
+                                },
+                                update = { pv ->
+                                    pv.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                                    pv.setBackgroundColor(AndroidColor.BLACK)
+                                    pv.setShutterBackgroundColor(AndroidColor.BLACK)
+                                    pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    pv.player = vm.audioEngine.player
+                                },
+                                onRelease = { it.player = null },
+                                modifier = Modifier.fillMaxSize().clipToBounds()
+                            )
+                        }
                         if (state.isFindingVideoClip || (state.isBusyLoading && !state.isPlaying)) {
                             Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                                ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize())
+                                ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize(), trackId = track.id, targetSizePx = 360)
                                 Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
                                 CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
                             }
@@ -887,7 +928,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 } else {
                     ArtworkImage(
                         track.artworkUrl, track.title,
-                        Modifier.fillMaxSize().graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } }
+                        Modifier.fillMaxSize().graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } },
+                        trackId = track.id,
+                        targetSizePx = 540
                     )
                 }
 
@@ -951,7 +994,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             val likeScale by animateFloatAsState(if (isLiked) 1.12f else 1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy), label = "like_btn")
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (isPodcast) {
-                    ArtworkImage(track.artworkUrl, track.artist, Modifier.size(46.dp))
+                    ArtworkImage(track.artworkUrl, track.artist, Modifier.size(46.dp), trackId = track.id, targetSizePx = 144)
                     Spacer(Modifier.width(12.dp))
                 }
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
@@ -1142,7 +1185,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     IconButton(onClick = { showQueueSheet = true }) { Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f)) }
                 }
             }
-
             if (isPodcast) {
                 Spacer(Modifier.height(16.dp))
 
@@ -1288,7 +1330,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier.fillMaxWidth().clickable { vm.openArtistPage(track.artist, realArtistPhoto) },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArtworkImage(realArtistPhoto, track.artist, Modifier.size(56.dp))
+                            ArtworkImage(realArtistPhoto, track.artist, Modifier.size(56.dp), trackId = track.id, targetSizePx = 160)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(track.artist, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1413,7 +1455,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
-                // 1. Synced Lyrics Card with WCAG Contrast Engine + 1:1 Progress Sync (Skipped for local recordings with no lyrics)
+                // 1. Synced Lyrics Card with WCAG Contrast Engine + Share Quote Card PNG + 1:1 Progress Sync
                 val showLyricsCard = !state.isVideoMode && (!isLocalTrack || state.isLoadingLyrics || lyricDisplayRows.isNotEmpty())
                 if (showLyricsCard) {
                     Spacer(Modifier.height(18.dp))
@@ -1464,6 +1506,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                                 )
                                             }
                                         }
+                                        Box(
+                                            modifier = Modifier.size(30.dp).clip(CircleShape).background(contrastPalette.pillBackground)
+                                                .clickable { showLyricsCardShare = true },
+                                            contentAlignment = Alignment.Center
+                                        ) { Icon(Icons.Rounded.Share, "Share Card", tint = contrastPalette.pillText, modifier = Modifier.size(15.dp)) }
                                         Box(
                                             modifier = Modifier.size(30.dp).clip(CircleShape).background(contrastPalette.pillBackground)
                                                 .clickable { showFullLyrics = true },
@@ -1580,7 +1627,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 modifier = Modifier.fillMaxWidth().height(205.dp)
                                     .spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) }
                             ) {
-                                ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize())
+                                ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize(), targetSizePx = 420)
                                 Box(
                                     modifier = Modifier.fillMaxSize().background(
                                         Brush.verticalGradient(
@@ -1676,7 +1723,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
                     ) {
                         Box(modifier = Modifier.fillMaxWidth().height(200.dp)) {
-                            ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize())
+                            ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize(), targetSizePx = 420)
                             Box(
                                 modifier = Modifier.fillMaxSize().background(
                                     Brush.verticalGradient(
@@ -1804,7 +1851,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         .clickable { vm.playTrack(ep, extras.artistEpisodes) }.padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    ArtworkImage(ep.artworkUrl, ep.title, Modifier.size(54.dp))
+                                    ArtworkImage(ep.artworkUrl, ep.title, Modifier.size(54.dp), trackId = ep.id, targetSizePx = 160)
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(ep.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1970,7 +2017,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
-    // Smooth Drag-Handle Reorderable Queue Sheet
+    // Smooth Drag-Handle Reorderable Queue Sheet + Save Queue as Playlist / Clear Upcoming
     if (showQueueSheet) {
         val density = LocalDensity.current
         val rowHeightPx = remember(density) { with(density) { 60.dp.toPx() } }
@@ -1992,6 +2039,27 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("${str.queue} (${state.queue.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text(str.t("החזק ≡ וגרור לסידור", "Drag ≡ to reorder"), color = SpotifySubtle, fontSize = 11.5.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.saveCurrentQueueAsPlaylist(); showQueueSheet = false },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.PlaylistAdd, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("שמור כפלייליסט", "Save as Playlist"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.clearUpcomingQueue() },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.ClearAll, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("נקה הבאים", "Clear Upcoming"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(userScrollEnabled = draggedKey == null, modifier = Modifier.heightIn(max = 460.dp)) {
@@ -2048,7 +2116,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 else Text("${idx + 1}", color = SpotifySubtle, fontSize = 12.sp)
                             }
                             Spacer(Modifier.width(6.dp))
-                            ArtworkImage(item.artworkUrl, item.title, Modifier.size(40.dp))
+                            ArtworkImage(item.artworkUrl, item.title, Modifier.size(40.dp), trackId = item.id, targetSizePx = 120)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.title, color = if (idx == state.currentIndex) SpotifyGreen else SpotifyWhite, fontWeight = if (idx == state.currentIndex) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
@@ -2109,6 +2177,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         Text(track.artist, color = contrastPalette.pastLine, fontSize = 12.sp, maxLines = 1)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.lyrics.isNotEmpty()) {
+                            IconButton(onClick = { showFullLyrics = false; showLyricsCardShare = true }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Share, "Share Card", tint = contrastPalette.headerText, modifier = Modifier.size(18.dp))
+                            }
+                        }
                         IconButton(onClick = { vm.setLyricsFontScale(state.lyricsFontScale - 0.1f) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.TextDecrease, "Smaller", tint = contrastPalette.headerText) }
                         IconButton(onClick = { vm.setLyricsFontScale(state.lyricsFontScale + 0.1f) }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.TextIncrease, "Larger", tint = contrastPalette.headerText) }
                     }
@@ -2191,6 +2264,16 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             }
         }
     }
+
+    if (showLyricsCardShare && state.lyrics.isNotEmpty()) {
+        LyricsQuoteCardShareSheet(
+            track = track,
+            lyrics = state.lyrics,
+            accentHex = state.dynamicAccentColor,
+            str = str,
+            onDismiss = { showLyricsCardShare = false }
+        )
+    }
 }
 
 @Composable
@@ -2213,6 +2296,9 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                 Text(str.devicesConnect, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
             }
             Spacer(Modifier.height(14.dp))
+
+            AiMusicEnhanceSettingsCard(state = state, vm = vm)
+            Spacer(Modifier.height(12.dp))
 
             // 1. Live Adaptive Device-Aware Sound Mastering Card
             Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
