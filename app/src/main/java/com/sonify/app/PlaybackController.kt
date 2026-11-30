@@ -1,6 +1,7 @@
 package com.sonify.app
 
 import android.app.Application
+
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,8 +19,144 @@ private var activeResolveTrackJob: Job? = null
 private var activeVideoToggleJob: Job? = null
 
 /**
- * Playback, Queue, Video Clip Switching (Clip-Native Audio & API Official Clip Finder),
- * Lyrics Translation, Sleep Timer, AI Per-Track Sound Lab Mastering, Stutter Recovery & 30-Day Snooze controller.
+ * True Fisher-Yates Non-Repeating Shuffle & Strict Playlist Lock Engine:
+ * - Guarantees EVERY song in the queue plays once before ANY song repeats.
+ * - Maintains an exact played-history stack so Previous works accurately in Shuffle mode.
+ * - Locks playback strictly inside a defined playlist whenever Smart Shuffle is OFF.
+ */
+private object ShuffleDeckManager {
+    private var queueSignature: String = ""
+    private val playedIdsInCycle = LinkedHashSet<String>()
+    private val shuffledDeck = ArrayDeque<String>()
+    private val playHistoryBackStack = ArrayDeque<String>()
+    private var lockedPlaylistId: String? = null
+    private var lockedPlaylistTrackIds: Set<String> = emptySet()
+
+    fun setPlaylistLock(playlist: Playlist?) {
+        if (playlist == null) {
+            lockedPlaylistId = null
+            lockedPlaylistTrackIds = emptySet()
+        } else {
+            lockedPlaylistId = playlist.id
+            lockedPlaylistTrackIds = playlist.tracks.map { it.id }.toSet()
+        }
+    }
+
+    fun isStrictlyLockedToPlaylist(): Boolean =
+        lockedPlaylistId != null && lockedPlaylistTrackIds.isNotEmpty()
+
+    fun clearPlaylistLock() {
+        lockedPlaylistId = null
+        lockedPlaylistTrackIds = emptySet()
+    }
+
+    private fun computeSignature(queue: List<Track>): String =
+        queue.joinToString(",") { it.id }
+
+    fun onTrackStarted(trackId: String, queue: List<Track>, recordInHistory: Boolean = true) {
+        val sig = computeSignature(queue)
+        if (sig != queueSignature) {
+            queueSignature = sig
+            playedIdsInCycle.clear()
+            shuffledDeck.clear()
+            playHistoryBackStack.clear()
+        }
+        playedIdsInCycle.add(trackId)
+        shuffledDeck.remove(trackId)
+        if (recordInHistory) {
+            if (playHistoryBackStack.lastOrNull() != trackId) {
+                playHistoryBackStack.addLast(trackId)
+                while (playHistoryBackStack.size > 120) playHistoryBackStack.removeFirst()
+            }
+        }
+    }
+
+    fun resetCycleKeepCurrent(currentTrackId: String?, queue: List<Track>) {
+        queueSignature = computeSignature(queue)
+        playedIdsInCycle.clear()
+        shuffledDeck.clear()
+        if (!currentTrackId.isNullOrBlank()) {
+            playedIdsInCycle.add(currentTrackId)
+        }
+        rebuildDeckFromUnplayed(queue, currentTrackId)
+    }
+
+    private fun rebuildDeckFromUnplayed(queue: List<Track>, excludeId: String?) {
+        shuffledDeck.clear()
+        val unplayed = queue
+            .map { it.id }
+            .distinct()
+            .filter { it !in playedIdsInCycle && it != excludeId }
+            .shuffled()
+        unplayed.forEach { shuffledDeck.addLast(it) }
+    }
+
+    /**
+     * Picks the next unplayed index in Shuffle mode.
+     * Returns -1 when ALL tracks in the queue have been played once and RepeatMode is OFF.
+     */
+    fun nextShuffledIndex(queue: List<Track>, currentIndex: Int, repeatAll: Boolean): Int {
+        if (queue.isEmpty()) return -1
+        val curId = queue.getOrNull(currentIndex)?.id
+        val sig = computeSignature(queue)
+        if (sig != queueSignature) {
+            queueSignature = sig
+            playedIdsInCycle.clear()
+            shuffledDeck.clear()
+            if (curId != null) playedIdsInCycle.add(curId)
+        }
+        if (curId != null) playedIdsInCycle.add(curId)
+
+        // Drop stale IDs that are no longer in the queue or were already played
+        val validIds = queue.map { it.id }.toSet()
+        while (shuffledDeck.isNotEmpty()) {
+            val head = shuffledDeck.first()
+            if (head in validIds && head !in playedIdsInCycle && head != curId) break
+            shuffledDeck.removeFirst()
+        }
+
+        // Refill from any remaining unplayed tracks in this cycle
+        if (shuffledDeck.isEmpty()) {
+            rebuildDeckFromUnplayed(queue, curId)
+        }
+
+        // All songs in the playlist/queue have been heard once!
+        if (shuffledDeck.isEmpty()) {
+            if (!repeatAll) return -1
+            // Start a fresh non-repeating cycle, avoiding immediate back-to-back repeat of last song
+            playedIdsInCycle.clear()
+            val freshOrder = queue.map { it.id }.distinct().shuffled().toMutableList()
+            if (freshOrder.size > 1 && curId != null && freshOrder.first() == curId) {
+                freshOrder.removeAt(0)
+                freshOrder.add(curId)
+            }
+            freshOrder.forEach { shuffledDeck.addLast(it) }
+        }
+
+        val nextId = shuffledDeck.removeFirstOrNull() ?: return -1
+        return queue.indexOfFirst { it.id == nextId }
+    }
+
+    fun previousHistoryIndex(queue: List<Track>, currentTrackId: String?): Int {
+        if (playHistoryBackStack.size < 2) return -1
+        if (playHistoryBackStack.lastOrNull() == currentTrackId) {
+            playHistoryBackStack.removeLast()
+        }
+        while (playHistoryBackStack.isNotEmpty()) {
+            val prevId = playHistoryBackStack.last()
+            val idx = queue.indexOfFirst { it.id == prevId }
+            if (idx >= 0 && prevId != currentTrackId) {
+                return idx
+            }
+            playHistoryBackStack.removeLast()
+        }
+        return -1
+    }
+}
+
+/**
+ * Playback, Queue, Video Clip Switching (Clip-Native Audio), Lyrics Translation,
+ * Sleep Timer, AI Per-Track Sound Mastering, Stutter Recovery & 30-Day Snooze controller.
  */
 internal fun AppViewModel.isTrackHiddenOrSnoozed(trackId: String): Boolean {
     val st = _uiState.value
@@ -443,13 +580,16 @@ fun AppViewModel.playTrack(
         audioEngine.webEngine.setVideoObjectFitCover(false)
         if (sourcePlaylist != null) {
             activePlaylistContext = sourcePlaylist
+            ShuffleDeckManager.setPlaylistLock(sourcePlaylist)
             recordRecentPlaylistProgress(sourcePlaylist, track)
         } else {
             val activePl = activePlaylistContext
             if (activePl != null && activePl.tracks.any { it.id == track.id }) {
+                ShuffleDeckManager.setPlaylistLock(activePl)
                 recordRecentPlaylistProgress(activePl, track)
             } else {
                 activePlaylistContext = null
+                ShuffleDeckManager.clearPlaylistLock()
             }
         }
     }
@@ -465,9 +605,16 @@ fun AppViewModel.playTrack(
     uiSeekLockUntilMs = if (effectiveStartMs > 0L) System.currentTimeMillis() + 1_800L else 0L
     resetPositionStabilizer(track.id, effectiveStartMs)
 
-    val cleanList = list.filterNot { isTrackHiddenOrSnoozed(it.id) && it.id != track.id }
+    // When playing a defined playlist WITHOUT Smart Shuffle, strip any stray smart-injected tracks
+    val baseFiltered = if (!state.smartShuffleEnabled && activePlaylistContext != null) {
+        list.filterNot { it.isSmartInjected && it.id != track.id }
+    } else list
+    val cleanList = baseFiltered.filterNot { isTrackHiddenOrSnoozed(it.id) && it.id != track.id }
     val finalQueue = if (cleanList.any { it.id == track.id }) cleanList else listOf(track) + cleanList
     val idx = finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+    if (!isSamplePreview) {
+        ShuffleDeckManager.onTrackStarted(track.id, finalQueue, recordInHistory = true)
+    }
 
     val updatedRecent = if (!isSamplePreview && !state.settings.privateSession) {
         (listOf(track) + state.recentTracks.filterNot { it.id == track.id }).take(30).also {
@@ -968,24 +1115,58 @@ fun AppViewModel.seekTo(ms: Long) {
 fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
     val state = _uiState.value
     if (state.queue.isEmpty()) return
+
+    val activePl = activePlaylistContext
+    val isLockedToPlaylist = activePl != null && !state.smartShuffleEnabled
+
+    // Ensure no stray smart-injected tracks remain when Smart Shuffle is OFF inside a playlist
+    val effectiveQueue = if (isLockedToPlaylist) {
+        val plTrackIds = activePl!!.tracks.map { it.id }.toSet()
+        val onlyPl = state.queue.filter { !it.isSmartInjected && (plTrackIds.isEmpty() || it.id in plTrackIds) }
+        if (onlyPl.isNotEmpty()) onlyPl else state.queue
+    } else state.queue
+
+    val curIdxInEffective = effectiveQueue.indexOfFirst { it.id == state.currentTrack?.id }
+        .takeIf { it >= 0 } ?: state.currentIndex.coerceIn(0, effectiveQueue.lastIndex)
+
     val nextIdx = when {
-        state.shuffleEnabled && state.queue.size > 1 -> {
-            var r = state.queue.indices.random()
-            if (r == state.currentIndex) r = (state.currentIndex + 1) % state.queue.size
-            r
+        state.shuffleEnabled && effectiveQueue.size > 1 -> {
+            ShuffleDeckManager.nextShuffledIndex(
+                queue = effectiveQueue,
+                currentIndex = curIdxInEffective,
+                repeatAll = state.repeatMode == RepeatMode.ALL
+            )
         }
-        state.currentIndex + 1 < state.queue.size -> state.currentIndex + 1
+        curIdxInEffective + 1 < effectiveQueue.size -> curIdxInEffective + 1
         state.repeatMode == RepeatMode.ALL -> 0
         else -> -1
     }
-    if (nextIdx >= 0) {
-        val nextTrack = state.queue[nextIdx]
-        playTrack(nextTrack, state.queue, keepDjActive = state.isAiDjActive)
+
+    if (nextIdx in effectiveQueue.indices) {
+        val nextTrack = effectiveQueue[nextIdx]
+        playTrack(
+            track = nextTrack,
+            list = effectiveQueue,
+            keepDjActive = state.isAiDjActive,
+            sourcePlaylist = activePl
+        )
         if (announceDjIfEnabled && state.isAiDjActive && state.settings.djBetweenTracksVoice) {
             val isEn = state.strings.isEn
             val line = if (isEn) "Up next, ${nextTrack.title} by ${nextTrack.artist}."
             else "השיר הבא בסט: ${nextTrack.title} של ${nextTrack.artist}."
             audioEngine.speakDjAnnouncement(line, isEn, forceAllow = true)
+        }
+    } else if (isLockedToPlaylist) {
+        // Strictly stay inside the defined playlist — NEVER abandon it for unrelated Autoplay tracks!
+        val s = state.strings
+        setPlayingExplicit(false)
+        _uiState.update {
+            it.copy(
+                statusMessage = s.t(
+                    "הגעת לסוף הפלייליסט "${activePl!!.name}" (הפעל חזרה או Smart Shuffle להמשך)",
+                    "Reached the end of "${activePl!!.name}" (enable Repeat or Smart Shuffle to continue)"
+                )
+            )
         }
     } else if (state.settings.autoplayEnabled && !state.settings.offlineMode) {
         val current = state.currentTrack ?: return
@@ -1003,7 +1184,20 @@ fun AppViewModel.skipPrevious() {
     val state = _uiState.value
     if (state.positionMs > 3000L) { seekTo(0L); return }
     if (state.queue.isEmpty()) return
-    playTrack(state.queue[(state.currentIndex - 1).coerceAtLeast(0)], state.queue, keepDjActive = state.isAiDjActive)
+    val activePl = activePlaylistContext
+    val prevIdx = if (state.shuffleEnabled) {
+        ShuffleDeckManager.previousHistoryIndex(state.queue, state.currentTrack?.id)
+            .takeIf { it >= 0 }
+            ?: (state.currentIndex - 1).coerceAtLeast(0)
+    } else {
+        (state.currentIndex - 1).coerceAtLeast(0)
+    }
+    playTrack(
+        track = state.queue[prevIdx],
+        list = state.queue,
+        keepDjActive = state.isAiDjActive,
+        sourcePlaylist = activePl
+    )
 }
 
 internal fun AppViewModel.handleTrackEnded() {
@@ -1037,12 +1231,34 @@ fun AppViewModel.cycleShuffleMode() {
     val state = _uiState.value
     val s = state.strings
     when {
-        !state.shuffleEnabled -> _uiState.update { it.copy(shuffleEnabled = true, smartShuffleEnabled = false, statusMessage = s.t("ערבוב הופעל", "Shuffle ON")) }
+        !state.shuffleEnabled -> {
+            ShuffleDeckManager.resetCycleKeepCurrent(state.currentTrack?.id, state.queue)
+            _uiState.update {
+                it.copy(
+                    shuffleEnabled = true,
+                    smartShuffleEnabled = false,
+                    statusMessage = s.t("ערבוב הופעל (ללא חזרה על שירים שכבר נשמעו)", "Shuffle ON (no repeats)")
+                )
+            }
+        }
         !state.smartShuffleEnabled && !state.settings.offlineMode -> {
             _uiState.update { it.copy(shuffleEnabled = true, smartShuffleEnabled = true, statusMessage = s.t("Smart Shuffle הופעל", "Smart Shuffle ON")) }
             injectSmartShuffleTracks()
         }
-        else -> _uiState.update { it.copy(shuffleEnabled = false, smartShuffleEnabled = false, statusMessage = s.t("ערבוב כובה", "Shuffle OFF")) }
+        else -> {
+            // Strip any smart-injected tracks from the queue when Smart Shuffle turns OFF so playlist stays 100% pure
+            val cleanedQueue = state.queue.filterNot { it.isSmartInjected && it.id != state.currentTrack?.id }
+            val newIdx = cleanedQueue.indexOfFirst { it.id == state.currentTrack?.id }.coerceAtLeast(0)
+            _uiState.update {
+                it.copy(
+                    shuffleEnabled = false,
+                    smartShuffleEnabled = false,
+                    queue = if (cleanedQueue.isNotEmpty()) cleanedQueue else it.queue,
+                    currentIndex = if (cleanedQueue.isNotEmpty()) newIdx else it.currentIndex,
+                    statusMessage = s.t("ערבוב כובה (חזר לסדר הפלייליסט המקורי)", "Shuffle OFF (original playlist order)")
+                )
+            }
+        }
     }
 }
 
