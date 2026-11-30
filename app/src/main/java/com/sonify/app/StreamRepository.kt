@@ -199,6 +199,61 @@ class StreamRepository(private val context: Context) {
 
     private fun hasHebrewChars(text: String): Boolean = text.any { it in '\u0590'..'\u05FF' }
 
+    private fun normalizeThumbUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val withProto = when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://") -> trimmed.replaceFirst("http://", "https://")
+            else -> trimmed
+        }
+        return upgradeArtworkUrlGlobal(withProto)
+    }
+
+    /**
+     * Deeply extracts the highest-resolution thumbnail URL from any YouTube / YouTube Music renderer
+     * (fixes blank gray boxes on official Top 100 / Charts playlists where thumbnail nesting varies).
+     */
+    private fun extractBestThumbnailUrl(node: Any?): String {
+        var bestUrl = ""
+        var bestWidth = -1
+
+        fun scan(cur: Any?, depth: Int) {
+            if (cur == null || depth > 7) return
+            when (cur) {
+                is JSONObject -> {
+                    val thumbs = cur.optJSONArray("thumbnails")
+                    if (thumbs != null && thumbs.length() > 0) {
+                        for (i in 0 until thumbs.length()) {
+                            val t = thumbs.optJSONObject(i) ?: continue
+                            val u = t.optString("url").trim()
+                            val w = t.optInt("width", i * 100)
+                            if (u.isNotBlank() && (w >= bestWidth || bestUrl.isBlank())) {
+                                bestWidth = w
+                                bestUrl = u
+                            }
+                        }
+                    }
+                    val priorityKeys = listOf(
+                        "thumbnail", "thumbnailRenderer", "musicThumbnailRenderer",
+                        "croppedSquareThumbnailRenderer", "foregroundThumbnail", "thumbnails"
+                    )
+                    for (k in priorityKeys) {
+                        if (cur.has(k)) scan(cur.opt(k), depth + 1)
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until cur.length().coerceAtMost(4)) {
+                        scan(cur.opt(i), depth + 1)
+                    }
+                }
+            }
+        }
+
+        scan(node, 0)
+        return normalizeThumbUrl(bestUrl)
+    }
+
     // ---------- 1. Search Songs, Artists, Podcasts & Audiobooks ----------
     suspend fun searchTracks(
         query: String,
@@ -302,7 +357,7 @@ class StreamRepository(private val context: Context) {
         }
 
         (radioHits + searchHits)
-            .filter { it.id != track.id && !it.isPodcastOrAudiobook }
+            .filter { it.id != track.id && !it.isPodcastOrAudiobook && isLikelySingleSong(it) }
             .distinctBy { it.id }
             .let { list ->
                 if (mode == "SIMILAR_ARTIST") {
@@ -316,7 +371,7 @@ class StreamRepository(private val context: Context) {
     suspend fun fetchSamplesForQuery(query: String, settings: AppSettings): List<Track> = withContext(Dispatchers.IO) {
         if (settings.offlineMode) return@withContext emptyList()
         searchTracks(query, settings, maxResults = 20)
-            .filter { !it.isPodcastOrAudiobook }
+            .filter { !it.isPodcastOrAudiobook && isLikelySingleSong(it, query) }
             .distinctBy { it.id }
             .take(18)
     }
@@ -406,10 +461,14 @@ class StreamRepository(private val context: Context) {
                     }
 
                     if (sSpec.playlistsMode) {
-                        val rawPls = runCatching { searchPlaylists(effectiveQuery).take(14) }.getOrDefault(emptyList())
-                        val pls = if ((sSpec.podcastsOnly || sSpec.audiobooksOnly) && !isEn) {
+                        val rawPls = runCatching { searchPlaylists(effectiveQuery).take(16) }.getOrDefault(emptyList())
+                        val langPls = if ((sSpec.podcastsOnly || sSpec.audiobooksOnly) && !isEn) {
                             rawPls.filter { hasHebrewChars(it.title) || hasHebrewChars(it.subtitle) }
                         } else rawPls
+
+                        // Prefer playlists with real non-empty covers so zero gray squares appear
+                        val withArt = langPls.filter { it.artworkUrl.isNotBlank() }
+                        val pls = if (withArt.size >= 4) withArt else langPls
 
                         val fallbackShows = if (pls.size < 4 && (sSpec.podcastsOnly || sSpec.audiobooksOnly)) {
                             runCatching {
@@ -420,7 +479,7 @@ class StreamRepository(private val context: Context) {
                                     }
                             }.getOrDefault(emptyList())
                         } else emptyList()
-                        val finalPls = (pls + fallbackShows).distinctBy { it.id }
+                        val finalPls = (pls + fallbackShows).distinctBy { it.id }.take(14)
                         Triple(idx, sSpec, finalPls to emptyList<Track>())
                     } else {
                         val trks = runCatching {
@@ -457,9 +516,9 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        val heroArt = loadedShelves.firstOrNull()?.remotePlaylists?.firstOrNull()?.artworkUrl
-            ?: gridShows.firstOrNull()?.artworkUrl
-            ?: topTracks.firstOrNull()?.artworkUrl
+        val heroArt = loadedShelves.firstOrNull()?.remotePlaylists?.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+            ?: gridShows.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+            ?: topTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
             ?: ""
 
         CategoryHubState(
@@ -743,11 +802,7 @@ class StreamRepository(private val context: Context) {
                             ?: v.optJSONObject("shortBylineText")?.optJSONArray("runs")
                         val artist = bylineRuns?.optJSONObject(0)?.optString("text")?.trim().orEmpty().ifBlank { "אמן" }
                         val durText = extractRunsText(v.optJSONObject("lengthText"))
-                        val thumbs = v.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val rawThumb = if (thumbs != null && thumbs.length() > 0) {
-                            thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-                        } else ""
-                        val art = upgradeArtworkUrlGlobal(rawThumb.ifBlank { "https://i.ytimg.com/vi/$vid/maxresdefault.jpg" })
+                        val art = extractBestThumbnailUrl(v).ifBlank { "https://i.ytimg.com/vi/$vid/maxresdefault.jpg" }
                         if (title.isNotBlank()) {
                             out.add(
                                 Track(
@@ -776,7 +831,7 @@ class StreamRepository(private val context: Context) {
     // ---------- 1D. Real Artist Photo + Full Now Playing / Podcast Extras ----------
     suspend fun fetchArtistPhotoUrl(artistName: String): String = withContext(Dispatchers.IO) {
         val clean = lyricsEngine.cleanArtist(artistName).ifBlank { artistName.trim() }
-        if (clean.isBlank() || clean.equals("YouTube", true) || clean.equals("אמן", true)) return@withContext ""
+        if (clean.isBlank() || clean.equals("YouTube", true) || clean.equals("אמן", true) || clean.contains("unknown", true)) return@withContext ""
         val key = clean.lowercase()
         artistPhotoCache[key]?.takeIf { it.isNotBlank() }?.let { return@withContext it }
 
@@ -787,18 +842,8 @@ class StreamRepository(private val context: Context) {
             val header = root?.optJSONObject("header")
             val immersive = header?.optJSONObject("musicImmersiveHeaderRenderer")
                 ?: header?.optJSONObject("musicVisualHeaderRenderer")
-            val thumbs = immersive?.optJSONObject("thumbnail")
-                ?.optJSONObject("musicThumbnailRenderer")
-                ?.optJSONObject("thumbnail")
-                ?.optJSONArray("thumbnails")
-                ?: immersive?.optJSONObject("foregroundThumbnail")
-                    ?.optJSONObject("musicThumbnailRenderer")
-                    ?.optJSONObject("thumbnail")
-                    ?.optJSONArray("thumbnails")
-            if (thumbs != null && thumbs.length() > 0) {
-                val raw = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-                if (raw.isNotBlank()) url = upgradeWideBannerUrl(raw)
-            }
+            val raw = extractBestThumbnailUrl(immersive)
+            if (raw.isNotBlank()) url = upgradeWideBannerUrl(raw)
         }
         if (url.isNotBlank()) artistPhotoCache[key] = url
         url
@@ -838,12 +883,8 @@ class StreamRepository(private val context: Context) {
                                     .ifBlank { extractRunsText(subBtn?.optJSONObject("shortSubscriberCountText")) }
                                     .ifBlank { extractRunsText(subBtn?.optJSONObject("subscriberCountText")) }
                                 if (subTxt.isNotBlank()) subs = subTxt
-                                val thumbs = imm.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                                    ?: imm.optJSONObject("foregroundThumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                                if (thumbs != null && thumbs.length() > 0) {
-                                    val raw = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-                                    if (raw.isNotBlank()) photo = upgradeWideBannerUrl(raw)
-                                }
+                                val raw = extractBestThumbnailUrl(imm)
+                                if (raw.isNotBlank()) photo = upgradeWideBannerUrl(raw)
                             }
                             extractYtMusicSongs(root, topList, 10, fallbackArtist = mainArtist)
                         }
@@ -1041,20 +1082,10 @@ class StreamRepository(private val context: Context) {
                         .ifBlank { extractRunsText(subBtn?.optJSONObject("subscriberCountText")) }
                     if (subTxt.isNotBlank()) subscribersLabel = subTxt
 
-                    val thumbs = immersive.optJSONObject("thumbnail")
-                        ?.optJSONObject("musicThumbnailRenderer")
-                        ?.optJSONObject("thumbnail")
-                        ?.optJSONArray("thumbnails")
-                        ?: immersive.optJSONObject("foregroundThumbnail")
-                            ?.optJSONObject("musicThumbnailRenderer")
-                            ?.optJSONObject("thumbnail")
-                            ?.optJSONArray("thumbnails")
-                    if (thumbs != null && thumbs.length() > 0) {
-                        val raw = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-                        if (raw.isNotBlank()) {
-                            bannerUrl = upgradeWideBannerUrl(raw)
-                            if (avatarUrl.isBlank()) avatarUrl = upgradeArtworkUrlGlobal(raw)
-                        }
+                    val raw = extractBestThumbnailUrl(immersive)
+                    if (raw.isNotBlank()) {
+                        bannerUrl = upgradeWideBannerUrl(raw)
+                        if (avatarUrl.isBlank()) avatarUrl = raw
                     }
                 }
 
@@ -1086,14 +1117,7 @@ class StreamRepository(private val context: Context) {
                                 val bId = twoRow.optJSONObject("navigationEndpoint")
                                     ?.optJSONObject("browseEndpoint")
                                     ?.optString("browseId").orEmpty()
-                                val thumbs = twoRow.optJSONObject("thumbnailRenderer")
-                                    ?.optJSONObject("musicThumbnailRenderer")
-                                    ?.optJSONObject("thumbnail")
-                                    ?.optJSONArray("thumbnails")
-                                val rawArt = if (thumbs != null && thumbs.length() > 0) {
-                                    thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
-                                } else ""
-                                val art = upgradeArtworkUrlGlobal(rawArt)
+                                val art = extractBestThumbnailUrl(twoRow)
                                 if (title.isBlank() || bId.isBlank()) continue
 
                                 val yearMatch = Regex("(19|20)\\d{2}").find(subtitle)?.value?.toIntOrNull() ?: 0
@@ -1168,16 +1192,17 @@ class StreamRepository(private val context: Context) {
 
     private fun upgradeWideBannerUrl(url: String): String {
         if (url.isBlank()) return ""
-        if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
+        val norm = normalizeThumbUrl(url)
+        if (norm.contains("googleusercontent.com") || norm.contains("ggpht.com")) {
             return when {
-                Regex("=w\\d+-h\\d+").containsMatchIn(url) ->
-                    url.replace(Regex("=w\\d+-h\\d+.*"), "=w1440-h900-p-l95-rj")
-                Regex("=s\\d+").containsMatchIn(url) ->
-                    url.replace(Regex("=s\\d+.*"), "=w1440-h900-p-l95-rj")
-                else -> url
+                Regex("=w\\d+-h\\d+").containsMatchIn(norm) ->
+                    norm.replace(Regex("=w\\d+-h\\d+.*"), "=w1440-h900-p-l95-rj")
+                Regex("=s\\d+").containsMatchIn(norm) ->
+                    norm.replace(Regex("=s\\d+.*"), "=w1440-h900-p-l95-rj")
+                else -> norm
             }
         }
-        return upgradeArtworkUrlGlobal(url)
+        return norm
     }
 
     private fun findYtMusicArtistChannel(artistName: String): SimilarArtist? {
@@ -1219,9 +1244,8 @@ class StreamRepository(private val context: Context) {
                     if (bId.startsWith("UC")) {
                         val name = extractRunsText(card?.optJSONObject("title"))
                         val sub = extractRunsText(card?.optJSONObject("subtitle"))
-                        val thumbs = card?.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val raw = if (thumbs != null && thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
-                        if (name.isNotBlank()) out.add(SimilarArtist(name, bId, upgradeArtworkUrlGlobal(raw), sub))
+                        val art = extractBestThumbnailUrl(card)
+                        if (name.isNotBlank()) out.add(SimilarArtist(name, bId, art, sub))
                     }
                 }
                 if (node.has("musicResponsiveListItemRenderer")) {
@@ -1231,9 +1255,8 @@ class StreamRepository(private val context: Context) {
                         val cols = item.optJSONArray("flexColumns")
                         val name = cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
                         val sub = cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
-                        val thumbs = item.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val raw = if (thumbs != null && thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
-                        if (name.isNotBlank()) out.add(SimilarArtist(name, bId, upgradeArtworkUrlGlobal(raw), sub))
+                        val art = extractBestThumbnailUrl(item)
+                        if (name.isNotBlank()) out.add(SimilarArtist(name, bId, art, sub))
                     }
                 } else {
                     val keys = node.keys()
@@ -1295,11 +1318,10 @@ class StreamRepository(private val context: Context) {
                         val cols = item.optJSONArray("flexColumns")
                         val title = cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
                         val sub = cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
-                        val thumbs = item.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val raw = if (thumbs != null && thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
+                        val art = extractBestThumbnailUrl(item)
                         val yr = Regex("(19|20)\\d{2}").find(sub)?.value?.toIntOrNull() ?: 0
                         val isSingle = sub.contains("Single", true) || sub.contains("EP", true) || sub.contains("סינגל")
-                        if (title.isNotBlank()) out.add(ArtistRelease(bId, title, sub, upgradeArtworkUrlGlobal(raw), isSingle, yr))
+                        if (title.isNotBlank()) out.add(ArtistRelease(bId, title, sub, art, isSingle, yr))
                     }
                 } else {
                     val keys = node.keys()
@@ -1335,10 +1357,7 @@ class StreamRepository(private val context: Context) {
                 val rawTitle = vd.optString("title").trim()
                 val rawAuthor = lyricsEngine.cleanArtist(vd.optString("author").trim())
                 val durMs = vd.optString("lengthSeconds").toLongOrNull()?.times(1000L) ?: 0L
-                val thumbs = vd.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                val art = if (thumbs != null && thumbs.length() > 0) {
-                    upgradeArtworkUrlGlobal(thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()).ifBlank { defaultArt }
-                } else defaultArt
+                val art = extractBestThumbnailUrl(vd).ifBlank { defaultArt }
                 if (rawTitle.isBlank()) return@use null
                 val (parsedArtist, parsedTitle) = splitArtistAndTitle(rawTitle, rawAuthor)
                 Track(cleanId, parsedTitle, parsedArtist, artworkUrl = art, durationMs = durMs, source = StreamSource.YOUTUBE, isExplicit = detectExplicit(rawTitle))
@@ -1354,7 +1373,7 @@ class StreamRepository(private val context: Context) {
                 val o = JSONObject(resp.body?.string() ?: return@use null)
                 val rawTitle = o.optString("title").trim()
                 val rawAuthor = lyricsEngine.cleanArtist(o.optString("author_name").trim())
-                val art = upgradeArtworkUrlGlobal(o.optString("thumbnail_url")).ifBlank { defaultArt }
+                val art = normalizeThumbUrl(o.optString("thumbnail_url")).ifBlank { defaultArt }
                 if (rawTitle.isBlank()) return@use null
                 val (parsedArtist, parsedTitle) = splitArtistAndTitle(rawTitle, rawAuthor)
                 Track(cleanId, parsedTitle, parsedArtist, artworkUrl = art, source = StreamSource.YOUTUBE, isExplicit = detectExplicit(rawTitle))
@@ -1378,7 +1397,21 @@ class StreamRepository(private val context: Context) {
         return rawAuthor.ifBlank { "YouTube" } to cleanedTitle
     }
 
-    // ---------- Ultra-Strict Official Music Video Finder (Zero Unrelated Clips!) ----------
+    // ---------- Ultra-Strict Official Music Video Finder (Blocks Artist Alternate Versions & Unrelated Clips!) ----------
+    private val bannedVideoVersionWords = listOf(
+        "cover", "karaoke", "reaction", "tutorial", "piano", "guitar lesson",
+        "sped up", "speed up", "slowed", "reverb", "nightcore", "8d audio", "parody",
+        "fan made", "fan video", "amv", "gacha", "roblox", "minecraft",
+        "remix", "mashup", "live", "concert", "acoustic", "unplugged", "stripped",
+        "session", "sessions", "performance", "tiny desk", "vevo ctrl", "colors show",
+        "visualizer", "visualiser", "lyrics", "lyric video", "audio only", "official audio",
+        "instrumental", "extended", "radio edit", "alternative version", "alternate version",
+        "shorts", "#shorts", "tiktok", "trailer", "teaser", "behind the scenes",
+        "making of", "interview", "podcast", "episode", "ringtone", "bass boosted",
+        "קאבר", "קריוקי", "תגובה", "רמיקס", "לייב", "אקוסטי", "הופעה", "מילים", "מחרוזת",
+        "טריילר", "ראיון", "מאחורי הקלעים", "פלייבק", "אינסטרומנטלי", "מעריצים", "גרסה"
+    )
+
     suspend fun findOfficialMusicVideoId(track: Track): String? = withContext(Dispatchers.IO) {
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return@withContext null
 
@@ -1386,48 +1419,36 @@ class StreamRepository(private val context: Context) {
         val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
         val titleTokens = tokenizeMatchText(cleanTitle)
         val artistTokens = tokenizeMatchText(cleanArtist)
+        val origLower = track.title.lowercase()
 
-        // 1. Official YouTube Music OMV Counterpart (strictly MUSIC_VIDEO_TYPE_OMV only, verified against title/artist)
+        // 1. Official YouTube Music Direct OMV Counterpart (linked directly to THIS exact track record)
         val ytmCounterpart = runCatching { fetchYtMusicOmvCounterpartId(track.id) }.getOrNull()
         if (!ytmCounterpart.isNullOrBlank()) {
             if (ytmCounterpart == track.id) return@withContext ytmCounterpart
             val meta = runCatching { fetchTrackMetadataById(ytmCounterpart) }.getOrNull()
-            if (meta != null && isStrictVideoCandidateMatch(track, meta, titleTokens, artistTokens)) {
-                return@withContext ytmCounterpart
+            if (meta != null) {
+                val candLower = meta.title.lowercase()
+                val hasVersionMismatch = bannedVideoVersionWords.any { w -> candLower.contains(w) && !origLower.contains(w) }
+                if (!hasVersionMismatch && isStrictVideoCandidateMatch(track, meta, titleTokens, artistTokens, maxDiffSec = 45L)) {
+                    return@withContext ytmCounterpart
+                }
             }
         }
 
         if (titleTokens.isEmpty() || artistTokens.isEmpty()) return@withContext null
 
-        val origLower = track.title.lowercase()
         val hasHebrew = hasHebrewChars(cleanTitle) || hasHebrewChars(cleanArtist)
 
         val candidates = coroutineScope {
             val ytmVidJob = async {
-                runCatching { searchYouTubeMusicVideos("$cleanArtist $cleanTitle", limit = 8) }.getOrDefault(emptyList())
+                runCatching { searchYouTubeMusicVideos("$cleanArtist $cleanTitle", limit = 6) }.getOrDefault(emptyList())
             }
-            val webJob1 = async {
+            val webJob = async {
                 val q = if (hasHebrew) "\"$cleanArtist\" \"$cleanTitle\" קליפ רשמי" else "\"$cleanArtist\" \"$cleanTitle\" official music video"
-                runCatching { searchYouTubeWeb(q, false, false, 10) }.getOrDefault(emptyList())
-            }
-            val webJob2 = async {
-                val q = if (hasHebrew) "$cleanArtist $cleanTitle official music video" else "$cleanArtist $cleanTitle official video"
                 runCatching { searchYouTubeWeb(q, false, false, 8) }.getOrDefault(emptyList())
             }
-            (ytmVidJob.await() + webJob1.await() + webJob2.await()).distinctBy { it.id }
+            (ytmVidJob.await() + webJob.await()).distinctBy { it.id }
         }
-
-        val bannedWords = listOf(
-            "cover", "karaoke", "reaction", "tutorial", "piano", "guitar lesson",
-            "sped up", "slowed", "reverb", "nightcore", "8d audio", "parody",
-            "fan made", "fan video", "amv", "gacha", "roblox", "minecraft",
-            "remix", "mashup", "live", "concert", "acoustic", "unplugged",
-            "lyrics", "lyric video", "audio only", "official audio", "instrumental",
-            "shorts", "#shorts", "tiktok", "trailer", "teaser", "behind the scenes",
-            "making of", "interview", "podcast", "episode", "ringtone", "bass boosted",
-            "קאבר", "קריוקי", "תגובה", "רמיקס", "לייב", "הופעה", "מילים", "מחרוזת",
-            "טריילר", "ראיון", "מאחורי הקלעים", "פלייבק", "אינסטרומנטלי", "מעריצים"
-        )
 
         var bestId: String? = null
         var bestScore = Int.MIN_VALUE
@@ -1435,32 +1456,25 @@ class StreamRepository(private val context: Context) {
         for (cand in candidates) {
             if (cand.id == track.id) continue
             if (cand.artist.endsWith("- Topic", true)) continue
-            if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 540_000L)) continue
+            if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 480_000L)) continue
 
-            // Tighter duration tolerance: official music videos rarely differ by more than 75s from the audio
+            // Tight duration tolerance (<= 35s) rejects artist live/extended/alternate editions
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
-                if (diffSec > 75L) continue
+                if (diffSec > 35L) continue
             }
 
             val candTitleLower = cand.title.lowercase()
             val candArtistLower = cand.artist.lowercase()
 
-            val hasBanned = bannedWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
+            // Block ALL alternate versions of the artist (Live, Acoustic, Remix, Lyric, Visualizer, etc.)
+            val hasBanned = bannedVideoVersionWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
             if (hasBanned) continue
 
-            if (!isStrictVideoCandidateMatch(track, cand, titleTokens, artistTokens)) continue
+            if (!isStrictVideoCandidateMatch(track, cand, titleTokens, artistTokens, maxDiffSec = 35L)) continue
 
-            val candTitleTokens = tokenizeMatchText(cand.title)
-            val matchedTitleCount = titleTokens.count { t ->
-                candTitleTokens.contains(t) || candTitleLower.contains(t)
-            }
-            val titleRatio = matchedTitleCount.toFloat() / titleTokens.size.toFloat()
-
-            var score = (titleRatio * 42f).toInt()
             val channelMatchesArtist = artistTokens.any { candArtistLower.contains(it) }
-            if (channelMatchesArtist) score += 32
-            if (candArtistLower.contains("vevo") || candArtistLower.contains("official")) score += 18
+            val isOfficialChannel = channelMatchesArtist || candArtistLower.contains("vevo")
 
             val hasOfficialTag = candTitleLower.contains("official music video") ||
                 candTitleLower.contains("קליפ רשמי") ||
@@ -1469,13 +1483,24 @@ class StreamRepository(private val context: Context) {
                 candTitleLower.contains("music video") ||
                 candTitleLower.contains("קליפ")
 
-            if (hasOfficialTag) score += 36
-            else if (hasVideoTag) score += 20
-            else if (!channelMatchesArtist) continue // Must either be on artist's channel OR explicitly labeled official video
+            // Must be uploaded by the artist/VEVO channel AND have a video/official indicator
+            if (!isOfficialChannel) continue
+            if (!hasOfficialTag && !hasVideoTag) continue
+
+            val candTitleTokens = tokenizeMatchText(cand.title)
+            val matchedTitleCount = titleTokens.count { t ->
+                candTitleTokens.contains(t) || candTitleLower.contains(t)
+            }
+            val titleRatio = matchedTitleCount.toFloat() / titleTokens.size.toFloat()
+
+            var score = (titleRatio * 45f).toInt()
+            if (channelMatchesArtist) score += 32
+            if (candArtistLower.contains("vevo") || candArtistLower.contains("official")) score += 16
+            score += if (hasOfficialTag) 34 else 18
 
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
-                if (diffSec <= 25L) score += 20 else if (diffSec <= 50L) score += 10
+                if (diffSec <= 15L) score += 22 else if (diffSec <= 28L) score += 12
             }
 
             if (score > bestScore) {
@@ -1484,14 +1509,16 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        if (bestScore >= 72) bestId else null
+        // Strict high-confidence threshold: if unsure, return null so the app plays the original track video instead of a wrong clip
+        if (bestScore >= 92) bestId else null
     }
 
     private fun isStrictVideoCandidateMatch(
         original: Track,
         cand: Track,
         titleTokens: List<String>,
-        artistTokens: List<String>
+        artistTokens: List<String>,
+        maxDiffSec: Long = 35L
     ): Boolean {
         if (titleTokens.isEmpty()) return false
         val candTitleLower = cand.title.lowercase()
@@ -1506,7 +1533,7 @@ class StreamRepository(private val context: Context) {
         val titlePass = when (titleTokens.size) {
             1 -> matchedTitleCount == 1
             2 -> matchedTitleCount == 2
-            else -> titleRatio >= 0.78f
+            else -> titleRatio >= 0.85f
         }
         if (!titlePass) return false
 
@@ -1518,7 +1545,7 @@ class StreamRepository(private val context: Context) {
 
         if (original.durationMs > 30_000L && cand.durationMs > 30_000L) {
             val diffSec = abs(original.durationMs - cand.durationMs) / 1000L
-            if (diffSec > 85L) return false
+            if (diffSec > maxDiffSec) return false
         }
         return true
     }
@@ -1582,7 +1609,6 @@ class StreamRepository(private val context: Context) {
                                     ?.optJSONObject("watchEndpointMusicSupportedConfigs")
                                     ?.optJSONObject("watchEndpointMusicConfig")
                                     ?.optString("musicVideoType").orEmpty()
-                                // Strictly accept Official Music Videos only (reject UGC / random fan uploads)
                                 if (cpId.length == 11 && cpId != currentId && cpType == "MUSIC_VIDEO_TYPE_OMV") {
                                     return cpId
                                 }
@@ -1639,19 +1665,30 @@ class StreamRepository(private val context: Context) {
                 .ifEmpty { searchPiped(query, isPodcast, isAudiobook) }
         }
         if (longForm) return raw.distinctBy { it.id }.take(maxResults)
-        return raw.filter { isLikelySingleSong(it) }.distinctBy { it.id }.take(maxResults)
+        val clean = raw.filter { isLikelySingleSong(it, query) }.distinctBy { it.id }
+        return (if (clean.isNotEmpty()) clean else raw.distinctBy { it.id }).take(maxResults)
     }
 
-    private fun isLikelySingleSong(t: Track): Boolean {
+    private fun isLikelySingleSong(t: Track, query: String = ""): Boolean {
         if (t.durationMs > 570_000L || (t.durationMs in 1L..35_000L)) return false
         val lower = t.title.lowercase()
-        val banned = listOf(
+        val qLower = query.lowercase()
+        val bannedCompilations = listOf(
             "1 hour", "2 hour", "3 hour", "hour playlist", "hour mix",
             "full album", "nonstop", "non-stop", "compilation", "megamix",
             "best songs of", "top 50", "top 100", "playlist 202", "music 2024",
             "music 2025", "music 2026", "פלייליסט", "מיקס", "מחרוזת", "שעה של", "שעתיים"
         )
-        return banned.none { lower.contains(it) }
+        if (bannedCompilations.any { lower.contains(it) }) return false
+
+        // Filter out slowed / reverb / sped-up / remix / nightcore edits unless the user explicitly searched for them
+        val editVariants = listOf(
+            "slowed", "reverb", "sped up", "speed up", "nightcore", "8d audio",
+            "bass boosted", "remix", "mashup", "karaoke", "קריוקי", "רמיקס"
+        )
+        if (editVariants.any { v -> lower.contains(v) && !qLower.contains(v) }) return false
+
+        return true
     }
 
     private fun detectExplicit(title: String): Boolean {
@@ -1709,7 +1746,7 @@ class StreamRepository(private val context: Context) {
                                 val o = items.optJSONObject(i) ?: continue
                                 val id = o.optString("url").substringAfter("list=", "")
                                 if (id.isBlank()) continue
-                                add(RemotePlaylist(if (id.startsWith("VL")) id else "VL$id", o.optString("name", "פלייליסט"), o.optString("uploaderName", "YouTube Music"), upgradeArtworkUrlGlobal(o.optString("thumbnail"))))
+                                add(RemotePlaylist(if (id.startsWith("VL")) id else "VL$id", o.optString("name", "פלייליסט"), o.optString("uploaderName", "YouTube Music"), normalizeThumbUrl(o.optString("thumbnail"))))
                             }
                         }
                     }
@@ -1717,7 +1754,10 @@ class StreamRepository(private val context: Context) {
                 if (res.isNotEmpty()) { combined.addAll(res); break }
             }
         }
-        combined.distinctBy { it.id.removePrefix("VL") }.take(30)
+        val deduped = combined.distinctBy { it.id.removePrefix("VL") }
+        val withArt = deduped.filter { it.artworkUrl.isNotBlank() }
+        val ordered = if (withArt.size >= 4) withArt else (withArt + deduped.filter { it.artworkUrl.isBlank() })
+        ordered.take(30)
     }
 
     private fun searchYtMusicPlaylistsByParam(query: String, param: String): List<RemotePlaylist> {
@@ -1777,11 +1817,10 @@ class StreamRepository(private val context: Context) {
                         val title = extractRunsText(p?.optJSONObject("title"))
                         val count = p?.optString("videoCount").orEmpty()
                         val by = extractRunsText(p?.optJSONObject("shortBylineText")).ifBlank { "YouTube" }
-                        val thumbs = p?.optJSONArray("thumbnails")?.optJSONObject(0)?.optJSONArray("thumbnails")
-                        val raw = if (thumbs != null && thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
+                        val art = extractBestThumbnailUrl(p)
                         if (title.isNotBlank()) {
                             val sub = if (count.isNotBlank()) "$by • $count שירים" else by
-                            out.add(RemotePlaylist("VL$id", title, sub, upgradeArtworkUrlGlobal(raw)))
+                            out.add(RemotePlaylist("VL$id", title, sub, art))
                         }
                     }
                 } else {
@@ -1797,7 +1836,7 @@ class StreamRepository(private val context: Context) {
         val all = coroutineScope {
             queries.take(4).map { q -> async { runCatching { searchPlaylists(q).take(5) }.getOrDefault(emptyList()) } }.awaitAll().flatten()
         }
-        all.distinctBy { it.id.removePrefix("VL") }.take(maxTotal)
+        all.filter { it.artworkUrl.isNotBlank() }.distinctBy { it.id.removePrefix("VL") }.take(maxTotal)
     }
 
     suspend fun fetchPlaylistTracks(
@@ -1817,15 +1856,10 @@ class StreamRepository(private val context: Context) {
             val root = fetchYtMusicBrowseJson(browseId) ?: return@runCatching emptyList()
             val headerObj = root.optJSONObject("header")
                 ?.let { h -> h.optJSONObject("musicDetailHeaderRenderer") ?: h.optJSONObject("musicResponsiveHeaderRenderer") }
-            val headerThumb = headerObj
-                ?.optJSONObject("thumbnail")
-                ?.let { t -> t.optJSONObject("croppedSquareThumbnailRenderer") ?: t.optJSONObject("musicThumbnailRenderer") }
-                ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url").orEmpty() else "" }
-                .orEmpty()
+            val headerThumb = extractBestThumbnailUrl(headerObj)
             val headerArtist = extractRunsText(headerObj?.optJSONObject("straplineTextOne"))
                 .ifBlank { extractRunsText(headerObj?.optJSONObject("subtitle")).substringAfter("•", "").substringBefore("•").trim() }
-            val effectiveCover = upgradeArtworkUrlGlobal(fallbackCoverUrl.ifBlank { headerThumb })
+            val effectiveCover = normalizeThumbUrl(fallbackCoverUrl.ifBlank { headerThumb })
             val effectiveArtist = fallbackArtist.ifBlank { headerArtist }
 
             val out = mutableListOf<Track>()
@@ -1847,7 +1881,7 @@ class StreamRepository(private val context: Context) {
                             val title = o.optString("title", "ללא שם")
                             val thumb = o.optString("thumbnail").ifBlank { fallbackCoverUrl }.ifBlank { "https://i.ytimg.com/vi/$id/maxresdefault.jpg" }
                             val uploader = o.optString("uploaderName").ifBlank { fallbackArtist }.ifBlank { "אמן" }
-                            add(Track(id, title, uploader, artworkUrl = upgradeArtworkUrlGlobal(thumb), durationMs = o.optLong("duration", 0L) * 1000L, source = StreamSource.YOUTUBE, isExplicit = detectExplicit(title)))
+                            add(Track(id, title, uploader, artworkUrl = normalizeThumbUrl(thumb), durationMs = o.optLong("duration", 0L) * 1000L, source = StreamSource.YOUTUBE, isExplicit = detectExplicit(title)))
                         }
                     }.filter { isLikelySingleSong(it) }
                 }
@@ -1996,9 +2030,9 @@ class StreamRepository(private val context: Context) {
                         val album = parts.getOrNull(1)?.takeIf {
                             !it.contains("צפיות") && !it.contains("השמעות") && !it.contains("plays", true)
                         } ?: ""
-                        val thumbs = item.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val rawThumb = if (thumbs != null && thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
-                        val art = upgradeArtworkUrlGlobal(rawThumb.ifBlank { fallbackCover }.ifBlank { "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg" })
+                        val art = extractBestThumbnailUrl(item)
+                            .ifBlank { normalizeThumbUrl(fallbackCover) }
+                            .ifBlank { "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg" }
                         val hasExplicitBadge = item.optJSONArray("badges")?.toString()?.contains("MUSIC_EXPLICIT_BADGE", true) == true
                         if (title.isNotBlank()) {
                             out.add(Track(videoId, title, artist, album, art, durationMs, StreamSource.YOUTUBE, isExplicit = hasExplicitBadge || detectExplicit(title)))
@@ -2024,9 +2058,17 @@ class StreamRepository(private val context: Context) {
                         val flexCols = item.optJSONArray("flexColumns")
                         val title = flexCols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
                         val subtitle = flexCols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text")?.let { extractRunsText(it) }.orEmpty()
-                        val thumbs = item.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val rawThumb = if (thumbs != null && thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
-                        if (title.isNotBlank()) out.add(RemotePlaylist(browseId, title, subtitle.ifBlank { "פלייליסט" }, upgradeArtworkUrlGlobal(rawThumb)))
+                        val art = extractBestThumbnailUrl(item)
+                        if (title.isNotBlank()) out.add(RemotePlaylist(browseId, title, subtitle.ifBlank { "פלייליסט" }, art))
+                    }
+                } else if (node.has("musicTwoRowItemRenderer")) {
+                    val item = node.optJSONObject("musicTwoRowItemRenderer") ?: return
+                    val browseId = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("RDCLAK")) {
+                        val title = extractRunsText(item.optJSONObject("title"))
+                        val subtitle = extractRunsText(item.optJSONObject("subtitle"))
+                        val art = extractBestThumbnailUrl(item)
+                        if (title.isNotBlank()) out.add(RemotePlaylist(browseId, title, subtitle.ifBlank { "פלייליסט" }, art))
                     }
                 } else {
                     val keys = node.keys()
@@ -2072,7 +2114,7 @@ class StreamRepository(private val context: Context) {
                             val id = o.optString("url").substringAfter("v=", "").substringBefore("&")
                             if (id.length != 11) continue
                             val title = o.optString("title", "ללא שם")
-                            add(Track(id, title, o.optString("uploaderName", "אמן"), artworkUrl = upgradeArtworkUrlGlobal(o.optString("thumbnail").ifBlank { "https://i.ytimg.com/vi/$id/maxresdefault.jpg" }), durationMs = o.optLong("duration", 0L) * 1000L, source = StreamSource.YOUTUBE, isPodcast = isPodcast, isAudiobook = isAudiobook, isExplicit = detectExplicit(title)))
+                            add(Track(id, title, o.optString("uploaderName", "אמן"), artworkUrl = normalizeThumbUrl(o.optString("thumbnail").ifBlank { "https://i.ytimg.com/vi/$id/maxresdefault.jpg" }), durationMs = o.optLong("duration", 0L) * 1000L, source = StreamSource.YOUTUBE, isPodcast = isPodcast, isAudiobook = isAudiobook, isExplicit = detectExplicit(title)))
                         }
                     }
                 }
@@ -2146,7 +2188,7 @@ class StreamRepository(private val context: Context) {
         }
     }
 
-    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution + yt-dlp Direct Audio & HD Video ----------
+    // ---------- 3. Ultra-Fast 3-Client Parallel Stream Resolution + yt-dlp Direct Audio & Verified HD Video ----------
     suspend fun resolveStreams(track: Track, settings: AppSettings, attemptIndex: Int = 0, forDownload: Boolean = false): ResolvedStreams? = withContext(Dispatchers.IO) {
         val offlineFile = getOfflineFile(track.id)
         if (!forDownload && offlineFile.exists() && offlineFile.length() > 4096) {
@@ -2176,8 +2218,8 @@ class StreamRepository(private val context: Context) {
     }
 
     /**
-     * Ultra-fast parallel video clip resolver dedicated to the Spotify-style Samples Feed.
-     * Races ANDROID_VR and IOS InnerTube clients (4.5s cap, skips slow yt-dlp) for instant clip playback.
+     * Ultra-fast verified video clip resolver dedicated to the Spotify-style Samples Feed.
+     * Verifies video URLs before returning so ExoPlayer NEVER stalls on a 403 black screen!
      */
     suspend fun resolveFastSampleVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
         val winner = CompletableDeferred<ResolvedStreams?>()
@@ -2194,7 +2236,8 @@ class StreamRepository(private val context: Context) {
                         preferHls = preferHls,
                         strictAudioOnly = false,
                         abortFlag = finished,
-                        maxVideoHeight = 720
+                        maxVideoHeight = 720,
+                        verifyVideo = true
                     )
                 }.getOrNull()
                 if (res != null && res.hasVideoClip && finished.compareAndSet(false, true)) {
@@ -2214,22 +2257,19 @@ class StreamRepository(private val context: Context) {
     }
 
     /**
-     * Resolves crisp 1080p / 720p HD video + audio directly for ExoPlayer (InnerTube -> yt-dlp HD fallback)
+     * Resolves crisp verified 1080p / 720p HD video + audio directly for ExoPlayer (InnerTube -> yt-dlp HD fallback)
      * so clips play with sharp HD resolution, true aspect ratio detection, and full 10-band DSP EQ!
      */
     suspend fun resolveHdVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
-        // 1. Try fast InnerTube HD clients (up to 1080p)
         val innerTubeClients = listOf("ANDROID_VR" to false, "IOS" to true)
         for ((cType, preferHls) in innerTubeClients) {
             val res = runCatching {
-                fetchInnerTubeClient(videoId, cType, AudioQuality.VERY_HIGH, preferHls = preferHls, strictAudioOnly = false)
+                fetchInnerTubeClient(videoId, cType, AudioQuality.VERY_HIGH, preferHls = preferHls, strictAudioOnly = false, verifyVideo = true)
             }.getOrNull()
             if (res != null && res.hasVideoClip) {
                 return@withContext res
             }
         }
-
-        // 2. Fallback to bundled yt-dlp HD extractor (1080p/720p mp4 + m4a audio for ExoPlayer MergingMediaSource)
         fetchYtDlpHdVideoStream(videoId)
     }
 
@@ -2418,11 +2458,6 @@ class StreamRepository(private val context: Context) {
         return null
     }
 
-    /**
-     * Direct ExoPlayer audio URL extractor powered by the bundled yt-dlp engine (via safe reflection).
-     * Extracts exact stream URL + matching User-Agent + bitrate so tracks play in ExoPlayer with
-     * Adaptive Device Audio & 10-band EQ even when InnerTube direct clients are throttled or blocked.
-     */
     private suspend fun fetchYtDlpDirectStream(videoId: String, quality: AudioQuality): ResolvedStreams? = withContext(Dispatchers.IO) {
         runCatching { downloadEngine.prewarmYtDlp() }
         val fmt = when (quality) {
@@ -2486,7 +2521,8 @@ class StreamRepository(private val context: Context) {
         preferHls: Boolean,
         strictAudioOnly: Boolean = false,
         abortFlag: AtomicBoolean? = null,
-        maxVideoHeight: Int = 1080
+        maxVideoHeight: Int = 1080,
+        verifyVideo: Boolean = false
     ): ResolvedStreams? {
         if (abortFlag?.get() == true) return null
         val (clientObj, ua, idHeader, verHeader) = when (clientType) {
@@ -2585,11 +2621,40 @@ class StreamRepository(private val context: Context) {
                 if (abortFlag?.get() == true) return null
                 verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly)
             } ?: return null
-            val bestVideoPair = if (strictAudioOnly) null else videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= maxVideoHeight }
+
+            val bestVideoPair: Pair<Int, String>?
+            val finalVideoUrl: String?
+            if (strictAudioOnly) {
+                bestVideoPair = null
+                finalVideoUrl = null
+            } else if (verifyVideo) {
+                // Probe video URLs before handing to ExoPlayer so 403 streams NEVER cause black screens!
+                bestVideoPair = videoCandidates.sortedByDescending { it.first }
+                    .filter { it.first <= maxVideoHeight }
+                    .take(2)
+                    .firstOrNull { (_, vUrl) ->
+                        if (abortFlag?.get() == true) return null
+                        verifyMediaStreamDeep(vUrl, ua, strictAudioOnly = false)
+                    }
+                finalVideoUrl = if (bestVideoPair != null) {
+                    muxedVideoUrl ?: hls
+                } else {
+                    listOfNotNull(hls, muxedVideoUrl)
+                        .distinct()
+                        .firstOrNull { u ->
+                            if (abortFlag?.get() == true) return null
+                            verifyMediaStreamDeep(u, ua, strictAudioOnly = false)
+                        }
+                }
+            } else {
+                bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= maxVideoHeight }
+                finalVideoUrl = muxedVideoUrl ?: hls
+            }
+
             val chosenKbps = audioCandidates.firstOrNull { it.second == verifiedAudio }?.first ?: quality.kbps.coerceAtMost(160)
             ResolvedStreams(
                 audioUrl = verifiedAudio,
-                videoUrl = if (strictAudioOnly) null else (muxedVideoUrl ?: hls),
+                videoUrl = finalVideoUrl,
                 videoOnlyUrl = bestVideoPair?.second,
                 userAgent = ua,
                 codecLabel = when {
@@ -2701,7 +2766,7 @@ class StreamRepository(private val context: Context) {
         val scores = LinkedHashMap<String, Int>()
         fun addScore(rawArtist: String, pts: Int) {
             val clean = lyricsEngine.cleanArtist(rawArtist)
-            if (clean.length < 2 || clean.equals("YouTube", true) || clean.equals("אמן", true)) return
+            if (clean.length < 2 || clean.equals("YouTube", true) || clean.equals("אמן", true) || clean.contains("unknown", true) || clean == "אמן לא ידוע") return
             if (excludedArtists.any { ex -> clean.contains(ex, true) }) return
             scores[clean] = (scores[clean] ?: 0) + pts
         }
@@ -2817,6 +2882,7 @@ class StreamRepository(private val context: Context) {
             playlists.flatMap { it.tracks.take(4) }.distinctBy { it.id }.shuffled().take(12)
         } else emptyList()
 
+        // Never return an empty section header with nothing underneath it!
         if (playlists.isEmpty() && bonusTracks.isEmpty()) return@withContext null
 
         HomeFeedSection(
@@ -3151,7 +3217,7 @@ class StreamRepository(private val context: Context) {
         offlineOnly: Boolean = false
     ): List<LyricLine> = lyricsEngine.fetchPodcastTranscript(track, offlineOnly)
 
-    // ---------- 7. OpenSubsonic & Local Audio ----------
+    // ---------- 7. OpenSubsonic & Clean Local Audio ----------
     suspend fun testSubsonicConnection(settings: AppSettings): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (settings.subsonicUrl.isBlank()) return@withContext false to "יש להזין כתובת שרת"
         runCatching {
@@ -3204,12 +3270,30 @@ class StreamRepository(private val context: Context) {
                 val durCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val albIdCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
                 while (c.moveToNext()) {
+                    val dur = c.getLong(durCol)
+                    // Skip broken / 0:00 system sound files
+                    if (dur < 3_000L) continue
                     val id = c.getLong(idCol)
-                    val title = c.getString(titleCol) ?: "ללא שם"
-                    val artist = c.getString(artistCol) ?: "אמן"
-                    val album = c.getString(albumCol) ?: ""
-                    if (query.isNotBlank() && !title.contains(query, true) && !artist.contains(query, true)) continue
-                    list.add(Track("local_$id", title, artist, album, ContentUris.withAppendedId(android.net.Uri.parse("content://media/external/audio/albumart"), c.getLong(albIdCol)).toString(), c.getLong(durCol), StreamSource.LOCAL, ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()))
+                    val title = c.getString(titleCol)?.trim()?.takeIf { it.isNotBlank() } ?: "קובץ שמע"
+                    val rawArtist = c.getString(artistCol)?.trim().orEmpty()
+                    val cleanArtist = if (rawArtist.isBlank() || rawArtist.equals("<unknown>", true) || rawArtist.equals("unknown", true)) {
+                        "אמן לא ידוע"
+                    } else rawArtist
+                    val rawAlbum = c.getString(albumCol)?.trim().orEmpty()
+                    val cleanAlbum = if (rawAlbum.equals("<unknown>", true) || rawAlbum.equals("unknown", true)) "" else rawAlbum
+                    if (query.isNotBlank() && !title.contains(query, true) && !cleanArtist.contains(query, true)) continue
+                    list.add(
+                        Track(
+                            id = "local_$id",
+                            title = title,
+                            artist = cleanArtist,
+                            album = cleanAlbum,
+                            artworkUrl = ContentUris.withAppendedId(android.net.Uri.parse("content://media/external/audio/albumart"), c.getLong(albIdCol)).toString(),
+                            durationMs = dur,
+                            source = StreamSource.LOCAL,
+                            localUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
+                        )
+                    )
                 }
             }
         }
