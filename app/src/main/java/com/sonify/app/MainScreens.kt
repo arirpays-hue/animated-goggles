@@ -102,21 +102,60 @@ private suspend fun fetchLiveYouTubeSuggestions(query: String): List<String> = w
 private data class HomeQuickTileData(
     val title: String,
     val artworkUrl: String = "",
+    val trackId: String = "",
     val playlistObj: Playlist? = null,
     val progressFraction: Float? = null,
     val progressLabel: String = "",
     val onTap: () -> Unit
 )
 
+/**
+ * Audio-First Resilient Artwork Loader:
+ * - Caps downloaded image dimensions to targetSizePx so thumbnails NEVER compete with audio streaming bandwidth.
+ * - Automatically falls back across 4 URL tiers (preferred -> raw -> hqdefault -> mqdefault) so missing thumbnails never stay blank.
+ */
 @Composable
-fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = Modifier) {
+fun ArtworkImage(
+    url: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    trackId: String = "",
+    targetSizePx: Int = 280
+) {
     val context = LocalContext.current
-    val upgraded = remember(url) { upgradeArtworkUrlGlobal(url) }
-    val fallbackUrl = remember(url) {
-        if (upgraded.contains("/maxresdefault.jpg")) upgraded.replace("/maxresdefault.jpg", "/hqdefault.jpg") else ""
+    val candidates = remember(url, trackId, targetSizePx) {
+        val raw = url.trim().let {
+            when {
+                it.startsWith("//") -> "https:$it"
+                it.startsWith("http://") -> it.replaceFirst("http://", "https://")
+                else -> it
+            }
+        }
+        val ytIdFromUrl = Regex("/vi/([A-Za-z0-9_-]{11})/").find(raw)?.groupValues?.get(1).orEmpty()
+        val resolvedYtId = trackId.takeIf { it.length == 11 } ?: ytIdFromUrl
+
+        buildList {
+            if (raw.isNotBlank()) {
+                val preferred = if (targetSizePx <= 200) {
+                    raw.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+                } else {
+                    upgradeArtworkUrlGlobal(raw)
+                }
+                add(preferred)
+                if (raw != preferred) add(raw)
+                if (preferred.contains("/maxresdefault.jpg")) {
+                    add(preferred.replace("/maxresdefault.jpg", "/hqdefault.jpg"))
+                }
+            }
+            if (resolvedYtId.length == 11) {
+                add("https://i.ytimg.com/vi/$resolvedYtId/hqdefault.jpg")
+                add("https://i.ytimg.com/vi/$resolvedYtId/mqdefault.jpg")
+            }
+        }.distinct().filter { it.isNotBlank() }
     }
-    var useFallback by remember(url) { mutableStateOf(false) }
-    val activeUrl = if (useFallback && fallbackUrl.isNotBlank()) fallbackUrl else upgraded
+
+    var attemptIdx by remember(url, trackId) { mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrNull(attemptIdx).orEmpty()
 
     if (activeUrl.isBlank()) {
         Box(modifier = modifier.clip(RoundedCornerShape(8.dp)).background(SpotifyCard), contentAlignment = Alignment.Center) {
@@ -126,14 +165,18 @@ fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = 
     }
 
     SubcomposeAsyncImage(
-        model = ImageRequest.Builder(context).data(activeUrl).crossfade(true).build(),
+        model = ImageRequest.Builder(context)
+            .data(activeUrl)
+            .size(targetSizePx.coerceIn(96, 720))
+            .crossfade(160)
+            .build(),
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
         modifier = modifier.clip(RoundedCornerShape(8.dp)),
         loading = { Box(Modifier.fillMaxSize().background(SpotifyCard)) },
         error = {
-            if (!useFallback && fallbackUrl.isNotBlank()) {
-                LaunchedEffect(url) { useFallback = true }
+            if (attemptIdx + 1 < candidates.size) {
+                LaunchedEffect(activeUrl) { attemptIdx++ }
                 Box(Modifier.fillMaxSize().background(SpotifyCard))
             } else {
                 Box(Modifier.fillMaxSize().background(SpotifyCard), contentAlignment = Alignment.Center) {
@@ -235,12 +278,12 @@ fun EnhancedPlaylistCoverArt(
             }
             Column(modifier = modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)) {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    ArtworkImage(arts[0], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)))
-                    ArtworkImage(arts[1], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)))
+                    ArtworkImage(arts[0], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)), targetSizePx = 180)
+                    ArtworkImage(arts[1], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)), targetSizePx = 180)
                 }
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    ArtworkImage(arts[2], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)))
-                    ArtworkImage(arts[3], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)))
+                    ArtworkImage(arts[2], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)), targetSizePx = 180)
+                    ArtworkImage(arts[3], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)), targetSizePx = 180)
                 }
             }
         }
@@ -355,7 +398,7 @@ fun TrackRowItem(
         }
 
         Box(modifier = Modifier.size(50.dp)) {
-            ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize())
+            ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize(), trackId = track.id, targetSizePx = 160)
             if (isPlayingCurrent && indexNumber == null) {
                 Box(
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.55f)),
@@ -589,6 +632,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             HomeQuickTileData(
                                 title = pod.title,
                                 artworkUrl = pod.artworkUrl,
+                                trackId = pod.id,
                                 progressFraction = podProgress,
                                 onTap = {
                                     vm.playTrack(
@@ -657,7 +701,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         if (size >= 8) return@forEach
                         if (trk.id in addedTrackIds) return@forEach
                         addedTrackIds.add(trk.id)
-                        add(HomeQuickTileData(title = trk.title, artworkUrl = trk.artworkUrl, onTap = { vm.playTrack(trk, state.recentTracks) }))
+                        add(HomeQuickTileData(title = trk.title, artworkUrl = trk.artworkUrl, trackId = trk.id, onTap = { vm.playTrack(trk, state.recentTracks) }))
                     }
                 }
             }.take(8)
@@ -681,7 +725,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                         settings = state.settings
                                     )
                                 } else {
-                                    ArtworkImage(tile.artworkUrl, tile.title, Modifier.size(58.dp))
+                                    ArtworkImage(tile.artworkUrl, tile.title, Modifier.size(58.dp), trackId = tile.trackId, targetSizePx = 160)
                                 }
                                 Column(
                                     modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 8.dp, vertical = 5.dp),
@@ -816,7 +860,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             }
                         ) {
                             Box(modifier = Modifier.size(136.dp)) {
-                                ArtworkImage(trk.artworkUrl, trk.title, Modifier.fillMaxSize())
+                                ArtworkImage(trk.artworkUrl, trk.title, Modifier.fillMaxSize(), trackId = trk.id, targetSizePx = 240)
                                 if (state.currentTrack?.id == trk.id) {
                                     Box(
                                         modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(28.dp)
@@ -862,7 +906,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         Column(
                             modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }
                         ) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(148.dp))
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(148.dp), targetSizePx = 260)
                             Spacer(Modifier.height(6.dp))
                             Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -907,7 +951,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                 modifier = Modifier.width(88.dp).spotifyPressClickable { vm.openArtistPage(trk.artist, trk.artworkUrl) },
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                ArtworkImage(trk.artworkUrl, trk.artist, Modifier.size(84.dp).clip(CircleShape))
+                                ArtworkImage(trk.artworkUrl, trk.artist, Modifier.size(84.dp).clip(CircleShape), trackId = trk.id, targetSizePx = 180)
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = trk.artist,
@@ -971,7 +1015,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(state.readyYoutubePlaylists, key = { it.id }) { rp ->
                         Column(modifier = Modifier.width(146.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(146.dp))
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(146.dp), targetSizePx = 260)
                             Spacer(Modifier.height(7.dp))
                             Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1043,7 +1087,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(section.remotePlaylists, key = { it.id }) { rp ->
                             Column(modifier = Modifier.width(146.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                                ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(146.dp))
+                                ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(146.dp), targetSizePx = 260)
                                 Spacer(Modifier.height(6.dp))
                                 Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1354,7 +1398,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(58.dp))
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(58.dp), targetSizePx = 160)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(rp.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1390,7 +1434,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(state.searchPlaylists.take(8), key = { "srp_${it.id}" }) { rp ->
                                 Column(modifier = Modifier.width(126.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                                    ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(126.dp))
+                                    ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(126.dp), targetSizePx = 240)
                                     Spacer(Modifier.height(5.dp))
                                     Text(rp.title, color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -1522,7 +1566,7 @@ private fun SearchArtistRow(artist: SearchArtistResult, str: AppStrings, onClick
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ArtworkImage(artist.artworkUrl, artist.name, Modifier.size(52.dp).clip(CircleShape))
+        ArtworkImage(artist.artworkUrl, artist.name, Modifier.size(52.dp).clip(CircleShape), targetSizePx = 160)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1559,7 +1603,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     ) {
         item(key = "artist_hero") {
             Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
-                ArtworkImage(bannerUrl, displayName, Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)))
+                ArtworkImage(bannerUrl, displayName, Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)), targetSizePx = 720)
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
@@ -1653,7 +1697,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArtworkImage(latest.artworkUrl, latest.title, Modifier.size(72.dp))
+                    ArtworkImage(latest.artworkUrl, latest.title, Modifier.size(72.dp), targetSizePx = 180)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Box(Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyGreen).padding(horizontal = 6.dp, vertical = 2.dp)) {
@@ -1708,7 +1752,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(profile!!.albums, key = { "alb_${it.id}" }) { alb ->
                         Column(modifier = Modifier.width(142.dp).spotifyPressClickable { vm.openArtistRelease(alb, displayName) }) {
-                            ArtworkImage(alb.artworkUrl, alb.title, Modifier.size(142.dp))
+                            ArtworkImage(alb.artworkUrl, alb.title, Modifier.size(142.dp), targetSizePx = 260)
                             Spacer(Modifier.height(6.dp))
                             Text(alb.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(alb.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1726,7 +1770,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(profile!!.singles, key = { "sng_${it.id}" }) { sng ->
                         Column(modifier = Modifier.width(136.dp).spotifyPressClickable { vm.openArtistRelease(sng, displayName) }) {
-                            ArtworkImage(sng.artworkUrl, sng.title, Modifier.size(136.dp))
+                            ArtworkImage(sng.artworkUrl, sng.title, Modifier.size(136.dp), targetSizePx = 240)
                             Spacer(Modifier.height(6.dp))
                             Text(sng.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(sng.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1744,7 +1788,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(profile!!.featuredPlaylists, key = { "afp_${it.id}" }) { rp ->
                         Column(modifier = Modifier.width(136.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(136.dp))
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(136.dp), targetSizePx = 240)
                             Spacer(Modifier.height(6.dp))
                             Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1765,7 +1809,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                             modifier = Modifier.width(106.dp).spotifyPressClickable { vm.openArtistPage(sa.name, sa.artworkUrl, sa.browseId) },
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            ArtworkImage(sa.artworkUrl, sa.name, Modifier.size(100.dp).clip(CircleShape))
+                            ArtworkImage(sa.artworkUrl, sa.name, Modifier.size(100.dp).clip(CircleShape), targetSizePx = 200)
                             Spacer(Modifier.height(7.dp))
                             Text(sa.name, color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -2544,7 +2588,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         }.padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ArtworkImage(albumTracks.first().artworkUrl, albumName, Modifier.size(56.dp))
+                        ArtworkImage(albumTracks.first().artworkUrl, albumName, Modifier.size(56.dp), trackId = albumTracks.first().id, targetSizePx = 160)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(albumName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3088,7 +3132,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
     ModalBottomSheet(onDismissRequest = { vm.openTrackOptions(null) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ArtworkImage(track.artworkUrl, track.title, Modifier.size(52.dp))
+                ArtworkImage(track.artworkUrl, track.title, Modifier.size(52.dp), trackId = track.id, targetSizePx = 160)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(track.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
