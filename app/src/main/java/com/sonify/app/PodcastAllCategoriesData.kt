@@ -34,7 +34,7 @@ data class PodcastCategoryEntry(
         titleEn = "POD_CAT::$titleEn",
         query = if (isEn) queryEn else queryHe,
         colorHex = colorHex,
-        groupHe = groupHe,
+        group = groupHe,
         groupEn = groupEn,
         searchMode = SearchMode.PODCASTS
     )
