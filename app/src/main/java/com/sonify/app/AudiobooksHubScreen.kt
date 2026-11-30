@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -82,6 +81,10 @@ enum class AudiobookCategory(
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
+private data class AudiobooksCacheHolder(
+    val byCategory: Map<AudiobookCategory, List<Track>> = emptyMap()
+)
+
 /**
  * Strict Audiobook Filter & Multi-Query Fetcher:
  * Guarantees ONLY real audiobooks / full book readings / literary recordings appear —
@@ -111,19 +114,15 @@ object RealAudiobooksFilter {
         val artist = track.artist.trim()
         val combined = "$title $artist".lowercase()
 
-        // 1. Block ALL music / playlist / song keywords unconditionally
         if (bannedMusicKeywords.any { combined.contains(it) }) return false
 
-        // 2. Block short music-length tracks unless title explicitly states it's a book chapter
         val hasBookMarker = positiveBookKeywords.any { combined.contains(it) }
         if (track.durationMs in 1L..420_000L && !combined.contains("פרק") && !combined.contains("chapter")) {
             return false
         }
 
-        // 3. Must clearly identify as a book/story/chapter/audiobook (or be >= 18 minutes long without music terms)
         if (!hasBookMarker && track.durationMs < 18L * 60_000L) return false
 
-        // 4. When UI is in Hebrew, strictly require Hebrew text in title or narrator/channel
         if (requireHebrew) {
             val hasHeb = title.any { it in '\u0590'..'\u05FF' } || artist.any { it in '\u0590'..'\u05FF' }
             if (!hasHeb) return false
@@ -189,7 +188,7 @@ fun AudiobooksHubScreen(
     val scope = rememberCoroutineScope()
 
     var selectedCat by remember { mutableStateOf(AudiobookCategory.ALL) }
-    var booksByCat by remember { mutableStateOf>>(emptyMap()) }
+    var booksCache by remember { mutableStateOf(AudiobooksCacheHolder()) }
     var isLoading by remember { mutableStateOf(true) }
 
     fun loadCategory(cat: AudiobookCategory, force: Boolean = false) {
@@ -197,14 +196,15 @@ fun AudiobooksHubScreen(
             isLoading = false
             return
         }
-        if (!force && booksByCat[cat]?.isNotEmpty() == true) {
+        val existing = booksCache.byCategory[cat]
+        if (!force && !existing.isNullOrEmpty()) {
             isLoading = false
             return
         }
         isLoading = true
         scope.launch {
             val found = RealAudiobooksFilter.fetchAudiobooksForCategory(cat, vm.repo, state.settings)
-            booksByCat = booksByCat + (cat to found)
+            booksCache = booksCache.copy(byCategory = booksCache.byCategory + (cat to found))
             isLoading = false
         }
     }
@@ -213,14 +213,14 @@ fun AudiobooksHubScreen(
         loadCategory(selectedCat)
     }
 
-    val activeBooks = booksByCat[selectedCat].orEmpty()
+    val activeBooks: List<Track> = booksCache.byCategory[selectedCat].orEmpty()
     val inProgressBooks = remember(state.recentTracks, state.podcastProgressMap) {
         state.recentTracks
             .filter { it.isAudiobook && (state.podcastProgressMap[it.id] ?: 0L) > 5_000L }
             .distinctBy { it.id }
             .take(6)
     }
-    val spotlightBook = activeBooks.firstOrNull()
+    val spotlightBook: Track? = activeBooks.firstOrNull()
     val accent = Color(category.colorHex)
 
     LazyColumn(
