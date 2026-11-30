@@ -1,5 +1,7 @@
 package com.sonify.app
 
+import android.graphics.Color as AndroidColor
+import android.view.View
 import android.webkit.WebResourceResponse
 import android.widget.FrameLayout
 import androidx.compose.animation.core.animateFloatAsState
@@ -36,8 +38,8 @@ import java.io.ByteArrayInputStream
 /**
  * Dedicated 3-Layer YouTube UI & End-Screen Chrome Shield:
  * Layer 1 (Network): Blocks ads, YouTube captions (/api/timedtext), end-screen cards & annotations.
- * Layer 2 (DOM/CSS): Strips 100% of YouTube controls, titles, watermarks, endscreen cards & disables textTracks.
- * Layer 3 (Compose): Clean full-bleed video surface with zero YouTube overlays or pause chrome.
+ * Layer 2 (DOM/CSS): Strips 100% of YouTube controls, scrollbars, white edges & disables textTracks.
+ * Layer 3 (Compose): Clean full-bleed black-backed video surface with zero white borders or overlays.
  */
 object YouTubeChromeShield {
 
@@ -78,7 +80,7 @@ object YouTubeChromeShield {
 
     /**
      * Complete CSS + MutationObserver script injected into m.youtube.com so ONLY the raw <video>
-     * frames render — zero controls, zero titles, zero end-screen cards, zero captions, zero watermarks.
+     * frames render on a pure #000 canvas — zero white scrollbar edges, zero RTL shifts, zero chrome.
      */
     fun buildCleanChromeCssAndObserverJs(objectFitCover: Boolean = false): String {
         val fit = if (objectFitCover) "cover" else "contain"
@@ -87,7 +89,13 @@ object YouTubeChromeShield {
               if (!window.__sonifyObjectFit) window.__sonifyObjectFit = '$fit';
               function buildCss() {
                 var f = window.__sonifyObjectFit || '$fit';
-                return 'html, body { background:#000 !important; overflow:hidden !important; margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; pointer-events:none !important; } ' +
+                return '*, *::before, *::after { box-sizing:border-box !important; } ' +
+                  '::-webkit-scrollbar { display:none !important; width:0 !important; height:0 !important; background:transparent !important; } ' +
+                  'html, body, ytm-app, #player-container-id, .player-container, .html5-video-player, .html5-video-container { ' +
+                  '  background:#000 !important; background-color:#000 !important; direction:ltr !important; ' +
+                  '  overflow:hidden !important; margin:0 !important; padding:0 !important; border:0 !important; ' +
+                  '  width:100% !important; max-width:100% !important; height:100% !important; max-height:100% !important; ' +
+                  '  scrollbar-width:none !important; pointer-events:none !important; } ' +
                   'body > *:not(#player-container-id):not(ytm-app) { display:none !important; } ' +
                   'ytm-mobile-topbar-renderer, header, .watch-below-the-player, ytm-watch-metadata, ytm-item-section-renderer, ' +
                   'ytm-single-column-watch-next-results-renderer, .related-chips-slot-wrapper, ytm-promoted-sparkles-web-renderer, ' +
@@ -106,12 +114,25 @@ object YouTubeChromeShield {
                   '.ytp-autonav-endscreen-upnext-container, .ytp-upnext, .ytm-player-endscreen { ' +
                   '  display:none !important; opacity:0 !important; visibility:hidden !important; width:0 !important; height:0 !important; pointer-events:none !important; } ' +
                   'video, .html5-main-video { ' +
-                  '  position:fixed !important; inset:0 !important; top:0 !important; left:0 !important; ' +
-                  '  width:100vw !important; height:100vh !important; object-fit:' + f + ' !important; ' +
-                  '  background:#000 !important; z-index:2147483647 !important; pointer-events:none !important; visibility:visible !important; opacity:1 !important; }';
+                  '  position:fixed !important; inset:0 !important; top:0 !important; left:0 !important; right:0 !important; bottom:0 !important; ' +
+                  '  width:100% !important; min-width:100% !important; height:100% !important; min-height:100% !important; ' +
+                  '  margin:0 !important; padding:0 !important; border:0 !important; transform:none !important; ' +
+                  '  object-fit:' + f + ' !important; background:#000 !important; z-index:2147483647 !important; ' +
+                  '  pointer-events:none !important; visibility:visible !important; opacity:1 !important; }';
               }
 
               function scrubDom() {
+                if (document.documentElement) {
+                  document.documentElement.style.setProperty('background', '#000', 'important');
+                  document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+                  document.documentElement.setAttribute('dir', 'ltr');
+                }
+                if (document.body) {
+                  document.body.style.setProperty('background', '#000', 'important');
+                  document.body.style.setProperty('overflow', 'hidden', 'important');
+                  document.body.style.setProperty('margin', '0', 'important');
+                }
+
                 var cssText = buildCss();
                 var st = document.getElementById('__sonifyCleanCss');
                 if (!st) {
@@ -126,6 +147,10 @@ object YouTubeChromeShield {
                   var v = vids[i];
                   v.controls = false;
                   v.removeAttribute('controls');
+                  v.style.setProperty('left', '0px', 'important');
+                  v.style.setProperty('top', '0px', 'important');
+                  v.style.setProperty('width', '100%', 'important');
+                  v.style.setProperty('height', '100%', 'important');
                   v.style.setProperty('object-fit', window.__sonifyObjectFit || '$fit', 'important');
                   if (v.textTracks) {
                     for (var t = 0; t < v.textTracks.length; t++) {
@@ -157,8 +182,8 @@ object YouTubeChromeShield {
 }
 
 /**
- * Clean Compose surface for WebView video fallback with zero visible YouTube UI chrome.
- * Supports both Now Playing (16:9 / contain) and Full-Screen Vertical Song Samples (cover).
+ * Clean Compose surface for WebView video fallback with zero visible YouTube UI chrome or white side edges.
+ * Supports both Now Playing (16:9 / clean cover) and Full-Screen Vertical Song Samples (cover).
  */
 @Composable
 fun CleanYouTubeWebVideoSurface(
@@ -195,12 +220,22 @@ fun CleanYouTubeWebVideoSurface(
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
-            factory = { ctx -> FrameLayout(ctx).also(onAttachWebView) },
-            update = { onAttachWebView(it) },
+            factory = { ctx ->
+                FrameLayout(ctx).apply {
+                    setBackgroundColor(AndroidColor.BLACK)
+                    isHorizontalScrollBarEnabled = false
+                    isVerticalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                }.also(onAttachWebView)
+            },
+            update = { frame ->
+                frame.setBackgroundColor(AndroidColor.BLACK)
+                onAttachWebView(frame)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val overscan = if (fillScreen) 1.05f else 1.03f
+                    val overscan = if (fillScreen) 1.06f else 1.04f
                     scaleX = overscan
                     scaleY = overscan
                 }
@@ -215,7 +250,7 @@ fun CleanYouTubeWebVideoSurface(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
-                ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize())
+                ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize(), trackId = track.id, targetSizePx = 360)
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.44f)))
                 if (showOverlayIndicators && isBusy) {
                     CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
@@ -223,7 +258,7 @@ fun CleanYouTubeWebVideoSurface(
             }
         }
 
-        // Clean pause indicator directly over the paused video frame (no ugly jump back to cover!)
+        // Clean pause indicator directly over the paused video frame
         if (showOverlayIndicators && hasRevealedOnce && !isPlaying && !isBusy) {
             Box(
                 modifier = Modifier
