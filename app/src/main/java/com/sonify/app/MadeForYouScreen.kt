@@ -96,7 +96,7 @@ fun SpotifyMixCoverArt(
     ) {
         when (style) {
             SpotifyMixCoverStyle.LOWER_BAR_MIX, SpotifyMixCoverStyle.DECADE_MIX -> {
-                ArtworkImage(artworkUrl, title, Modifier.fillMaxSize())
+                ArtworkImage(artworkUrl, title, Modifier.fillMaxSize(), targetSizePx = 260)
                 // Top vignette for clean icon readability + bottom depth
                 Box(
                     modifier = Modifier.fillMaxSize().background(
@@ -273,7 +273,7 @@ fun SpotifyMixCoverArt(
             }
 
             SpotifyMixCoverStyle.DAILY_MIX -> {
-                ArtworkImage(artworkUrl, title, Modifier.fillMaxSize())
+                ArtworkImage(artworkUrl, title, Modifier.fillMaxSize(), targetSizePx = 260)
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
@@ -383,7 +383,7 @@ fun SpotifyMixCoverArt(
             }
 
             SpotifyMixCoverStyle.RELEASE_RADAR -> {
-                ArtworkImage(artworkUrl, title, Modifier.fillMaxSize())
+                ArtworkImage(artworkUrl, title, Modifier.fillMaxSize(), targetSizePx = 260)
                 Box(
                     modifier = Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
@@ -905,6 +905,11 @@ fun MadeForYouHubView(
             contentPadding = PaddingValues(top = 6.dp, bottom = 180.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            // Spotify-Exact "תפור עליכם" (חוזר חלילה + בשידור חוזר) + "במיוחד בשבילנו" (יצירת Blend)
+            item(key = "mfy_uniquely_yours_and_blend") {
+                MadeForYouUniquelyYoursSection(state = state, vm = vm)
+            }
+
             items(shelves, key = { it.id }) { shelf ->
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
