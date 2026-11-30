@@ -42,7 +42,8 @@ enum class CategoryHubLayout {
     PODCASTS_HUB,
     UPCOMING_RELEASES,
     WHATS_NEW,
-    AUDIOBOOKS_HUB
+    AUDIOBOOKS_HUB,
+    CUSTOM_AI
 }
 
 data class CategorySubFilter(
@@ -116,6 +117,27 @@ object CategoryHubBlueprints {
         val baseAccent = category.colorHex
 
         return when {
+            CustomCategoriesStore.isCustomCategory(category) -> CategoryHubSpec(
+                layout = CategoryHubLayout.CUSTOM_AI,
+                heroAccentHex = baseAccent,
+                subFilters = emptyList(),
+                shelves = emptyList()
+            )
+
+            category.titleEn.startsWith("POD_CAT::") -> CategoryHubSpec(
+                layout = CategoryHubLayout.GRID_SHOWS,
+                heroAccentHex = baseAccent,
+                subFilters = listOf(
+                    CategorySubFilter("מומלצים בישראל", "Top in Israel", category.query),
+                    CategorySubFilter("פרקים חדשים", "Latest Episodes", "${category.query} חדש"),
+                    CategorySubFilter("ראיונות ושיחות", "Interviews & Talks", "${category.query} ראיון")
+                ),
+                shelves = listOf(
+                    CategoryShelfSpec(category.title, category.titleEn.removePrefix("POD_CAT::"), category.query, playlistsMode = true, podcastsOnly = true),
+                    CategoryShelfSpec("פרקים מובילים ב${category.title}", "Top Episodes", "${category.query} פרק", playlistsMode = false, podcastsOnly = true)
+                )
+            )
+
             key.contains("live events") -> CategoryHubSpec(
                 layout = CategoryHubLayout.LIVE_EVENTS,
                 heroAccentHex = 0xFF6A1B9A,
@@ -375,6 +397,11 @@ fun CategoryHubScreen(
         }
         CategoryHubLayout.AUDIOBOOKS_HUB -> {
             AudiobooksHubScreen(category = hub.category, state = state, vm = vm)
+            return
+        }
+        CategoryHubLayout.CUSTOM_AI -> {
+            val cid = CustomCategoriesStore.extractCustomId(hub.category).orEmpty()
+            CustomAiCategoryHubScreen(customId = cid, state = state, vm = vm)
             return
         }
         else -> Unit
