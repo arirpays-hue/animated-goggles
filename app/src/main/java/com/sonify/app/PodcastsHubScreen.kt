@@ -60,15 +60,15 @@ object SpotifyPodcastCatalog {
 
     // Exact 9 primary tiles matching Spotify's Podcasts hub (Hebrew-first Israeli podcasts!)
     val primaryTiles = listOf(
-        PodcastCategoryTile("pod_edu", "לימודי", "Educational", 0xFF477D95, "פודקאסט ישראלי עושים היסטוריה מדע ידע", "educational science podcast"),
-        PodcastCategoryTile("pod_docu", "דוקומנטרי", "Documentary", 0xFF4E314E, "פודקאסט ישראלי דוקומנטרי פשע אמיתי חקירה", "documentary true crime podcast"),
-        PodcastCategoryTile("pod_comedy", "קומדיה", "Comedy", 0xFFA6229B, "פודקאסט ישראלי קומדיה סטנדאפ מצחיק", "comedy podcast"),
-        PodcastCategoryTile("pod_pop", "תרבות פופ", "Pop Culture", 0xFFD9178B, "פודקאסט ישראלי תרבות פופ בידור", "pop culture podcast"),
-        PodcastCategoryTile("pod_fitness", "כושר ותזונה", "Fitness & Nutrition", 0xFF1F825A, "פודקאסט ישראלי כושר תזונה אימון בריאות", "fitness nutrition podcast"),
-        PodcastCategoryTile("pod_celebs", "סלבריטאים", "Celebrities", 0xFF6E6E6E, "פודקאסט ישראלי ראיון סלבריטאים שיחה", "celebrity interview podcast"),
-        PodcastCategoryTile("pod_games", "משחקי וידאו", "Video Games", 0xFF0E74E8, "פודקאסט ישראלי גיימינג משחקי וידאו", "video games gaming podcast"),
-        PodcastCategoryTile("pod_cinema", "קולנוע", "Cinema", 0xFF1C2C5B, "פודקאסט ישראלי קולנוע סרטים טלוויזיה", "movies cinema podcast"),
-        PodcastCategoryTile("pod_books", "ספרים", "Books", 0xFF4A3548, "פודקאסט ישראלי ספרים ספרות סיפורים", "books literature podcast")
+        PodcastCategoryTile("pod_edu", "לימודי", "Educational", 0xFF477D95, "פודקאסט ישראלי עושים היסטוריה מדע", "educational science podcast"),
+        PodcastCategoryTile("pod_docu", "דוקומנטרי", "Documentary", 0xFF4E314E, "פודקאסט ישראלי דוקומנטרי פשע אמיתי", "documentary true crime podcast"),
+        PodcastCategoryTile("pod_comedy", "קומדיה", "Comedy", 0xFFA6229B, "פודקאסט ישראלי קומדיה סטנדאפ", "comedy podcast"),
+        PodcastCategoryTile("pod_pop", "תרבות פופ", "Pop Culture", 0xFFD9178B, "פודקאסט ישראלי תרבות בידור", "pop culture podcast"),
+        PodcastCategoryTile("pod_fitness", "כושר ותזונה", "Fitness & Nutrition", 0xFF1F825A, "פודקאסט כושר תזונה אימונים ישראל", "fitness nutrition podcast"),
+        PodcastCategoryTile("pod_celebs", "סלבריטאים", "Celebrities", 0xFF6E6E6E, "פודקאסט ישראלי ראיון סלבריטאים", "celebrity interview podcast"),
+        PodcastCategoryTile("pod_games", "משחקי וידאו", "Video Games", 0xFF0E74E8, "פודקאסט גיימינג משחקי וידאו עברית", "video games gaming podcast"),
+        PodcastCategoryTile("pod_cinema", "קולנוע", "Cinema", 0xFF1C2C5B, "פודקאסט ישראלי קולנוע סרטים", "movies cinema podcast"),
+        PodcastCategoryTile("pod_books", "ספרים", "Books", 0xFF4A3548, "פודקאסט ספרים ספרות עברית", "books literature podcast")
     )
 
     // Complete "כל הקטגוריות" (All Categories) directory matching Spotify
@@ -147,23 +147,34 @@ fun PodcastsHubView(
 
     var showAllCategories by remember { mutableStateOf(false) }
     var selectedTopic by remember { mutableStateOf<PodcastCategoryTile?>(null) }
-    var topicEpisodes by remember { mutableStateOf<List<Track>>(emptyList()) }
+    val initEpisodes: List<Track> = emptyList()
+    var topicEpisodes by remember { mutableStateOf(initEpisodes) }
     var isLoadingTopic by remember { mutableStateOf(false) }
     val initialTileArtworks: Map<String, String> = emptyMap()
     var tileArtworks by remember { mutableStateOf(initialTileArtworks) }
-    var featuredHebrewPodcasts by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var featuredHebrewPodcasts by remember { mutableStateOf(initEpisodes) }
 
-    // Fetch real Israeli/Hebrew podcast thumbnails for the primary grid cards
+    // Fetch real Israeli/Hebrew podcast thumbnails for ALL 9 primary grid cards (including ספרים, כושר ותזונה, משחקי וידאו!)
     LaunchedEffect(isEn, state.settings.offlineMode) {
         if (state.settings.offlineMode) return@LaunchedEffect
         val results = coroutineScope {
-            val tileJobs = SpotifyPodcastCatalog.primaryTiles.take(8).map { tile ->
+            val tileJobs = SpotifyPodcastCatalog.primaryTiles.map { tile ->
                 async {
                     val found = runCatching {
-                        vm.repo.searchTracks(tile.query(isEn), state.settings, podcastsOnly = true, maxResults = 6)
+                        vm.repo.searchTracks(tile.query(isEn), state.settings, podcastsOnly = true, maxResults = 8)
                     }.getOrDefault(emptyList())
                     val filtered = if (!isEn) found.filter { it.hasHebrewText() } else found
-                    tile.id to (filtered.firstOrNull()?.artworkUrl ?: "")
+                    var art = filtered.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+                        ?: found.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+                        ?: ""
+                    if (art.isBlank()) {
+                        val fallbackQ = if (isEn) "${tile.titleEn} podcast" else "${tile.titleHe} פודקאסט"
+                        val backup = runCatching {
+                            vm.repo.searchTracks(fallbackQ, state.settings, podcastsOnly = true, maxResults = 5)
+                        }.getOrDefault(emptyList())
+                        art = backup.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl ?: ""
+                    }
+                    tile.id to art
                 }
             }
             val topJob = async {
