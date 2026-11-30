@@ -80,7 +80,7 @@ class BackgroundAudioWebView(context: Context) : WebView(context) {
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         if (keepAudioAliveInBackground && visibility != View.VISIBLE) {
-            super.onVisibilityChanged(View.VISIBLE)
+            super.onVisibilityChanged(changedView, View.VISIBLE)
         } else {
             super.onVisibilityChanged(changedView, visibility)
         }
