@@ -1,5 +1,6 @@
 package com.sonify.app
 
+import android.app.Application
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,8 +18,8 @@ private var activeResolveTrackJob: Job? = null
 private var activeVideoToggleJob: Job? = null
 
 /**
- * Playback, Queue, Video Clip Switching (Clip-Native Audio), Lyrics Translation,
- * Sleep Timer, AI Per-Track Sound Mastering, Stutter Recovery & 30-Day Snooze controller.
+ * Playback, Queue, Video Clip Switching (Clip-Native Audio & API Official Clip Finder),
+ * Lyrics Translation, Sleep Timer, AI Per-Track Sound Lab Mastering, Stutter Recovery & 30-Day Snooze controller.
  */
 internal fun AppViewModel.isTrackHiddenOrSnoozed(trackId: String): Boolean {
     val st = _uiState.value
@@ -112,7 +113,11 @@ fun AppViewModel.skipByDelta(deltaMs: Long) {
 
 internal fun AppViewModel.refreshAiAudioProfileForTrack(track: Track) {
     aiEnhanceJob?.cancel()
+    val ctx = getApplication<Application>()
+    val lab = AiSoundLabStore.ensureLoaded(ctx)
+    val learnedPref = AiSoundLabStore.findLearnedForArtist(ctx, track.artist)
     val st = _uiState.value
+
     if (!st.aiMusicEnhanceEnabled) {
         if (st.activeAiSoundProfile != null) {
             _uiState.update { it.copy(activeAiSoundProfile = null) }
@@ -121,7 +126,14 @@ internal fun AppViewModel.refreshAiAudioProfileForTrack(track: Track) {
         return
     }
 
-    val instant = AiAudioEnhancerEngine.buildInstantLocalProfile(track, st.aiMusicEnhanceMode)
+    val accentHex = st.dynamicAccentColor
+    val instant = AiAudioEnhancerEngine.buildInstantLocalProfile(
+        track = track,
+        mode = st.aiMusicEnhanceMode,
+        dynamicAccentHex = accentHex,
+        labSettings = lab,
+        learnedPref = learnedPref
+    )
     _uiState.update { it.copy(activeAiSoundProfile = instant) }
     applyEffectiveAudioSettings()
 
@@ -130,12 +142,59 @@ internal fun AppViewModel.refreshAiAudioProfileForTrack(track: Track) {
             track = track,
             mode = _uiState.value.aiMusicEnhanceMode,
             settings = _uiState.value.settings,
-            aiClient = repo.aiClient
+            aiClient = repo.aiClient,
+            dynamicAccentHex = _uiState.value.dynamicAccentColor,
+            labSettings = lab,
+            learnedPref = learnedPref
         )
         if (_uiState.value.currentTrack?.id == track.id && _uiState.value.aiMusicEnhanceEnabled) {
             _uiState.update { it.copy(activeAiSoundProfile = refined) }
             applyEffectiveAudioSettings()
         }
+    }
+}
+
+fun AppViewModel.onAiSoundLabSettingsChanged() {
+    val cur = _uiState.value.currentTrack
+    if (cur != null) {
+        refreshAiAudioProfileForTrack(cur)
+    } else {
+        applyEffectiveAudioSettings()
+    }
+}
+
+fun AppViewModel.saveCurrentSoundLabProfileForArtist(artistName: String) {
+    val ctx = getApplication<Application>()
+    val st = _uiState.value
+    AiSoundLabStore.saveArtistPreference(
+        context = ctx,
+        artistName = artistName,
+        mode = st.aiMusicEnhanceMode,
+        strength = st.aiMusicEnhanceStrength
+    )
+    st.currentTrack?.let { refreshAiAudioProfileForTrack(it) } ?: applyEffectiveAudioSettings()
+    _uiState.update {
+        it.copy(
+            statusMessage = it.strings.t(
+                "פרופיל הסאונד נשמר אוטומטית עבור $artistName",
+                "Saved sound profile for $artistName"
+            )
+        )
+    }
+}
+
+fun AppViewModel.clearOfficialVideoLookupCache() {
+    val ctx = getApplication<Application>()
+    officialVideoCache.clear()
+    resolvedVideoCache.clear()
+    OfficialVideoResolver.clearCache(ctx)
+    _uiState.update {
+        it.copy(
+            statusMessage = it.strings.t(
+                "מטמון זיהוי הקליפים הרשמיים נוקה",
+                "Official clip lookup cache cleared"
+            )
+        )
     }
 }
 
@@ -777,7 +836,7 @@ fun AppViewModel.toggleVideoClipMode() {
         val matchedOfficialId = if (track.isPodcastOrAudiobook) {
             track.id
         } else {
-            officialVideoCache[track.id] ?: repo.findOfficialMusicVideoId(track)?.also { officialVideoCache[track.id] = it }
+            officialVideoCache[track.id] ?: repo.findOfficialMusicVideoId(track, state.settings)?.also { officialVideoCache[track.id] = it }
         }
         val officialId = matchedOfficialId ?: track.id
 
