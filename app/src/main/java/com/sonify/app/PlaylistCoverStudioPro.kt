@@ -716,11 +716,11 @@ object ProCoverStudioRenderer {
         canvas.drawBitmap(bmp, srcRect, dst, paint)
     }
 
-    private fun drawSonifyBrandDot(canvas: Canvas, sz: Int, style: ProCoverStyle, primaryColor: Int) {
+    private fun drawSonifyBrandDot(canvas: Canvas, sz: Int, coverStyle: ProCoverStyle, primaryColor: Int) {
         val cx = sz * 0.09f
         val cy = sz * 0.09f
         val r = sz * 0.036f
-        val dotColor = if (style == ProCoverStyle.SPOTIFY_RADIO_3_CIRCLES) contrastInkFor(primaryColor) else AndroidColor.WHITE
+        val dotColor = if (coverStyle == ProCoverStyle.SPOTIFY_RADIO_3_CIRCLES) contrastInkFor(primaryColor) else AndroidColor.WHITE
         val waveColor = if (dotColor == AndroidColor.WHITE) AndroidColor.rgb(16, 16, 18) else primaryColor
         canvas.drawCircle(cx, cy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor })
         val wp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
