@@ -1397,7 +1397,7 @@ class StreamRepository(private val context: Context) {
         return rawAuthor.ifBlank { "YouTube" } to cleanedTitle
     }
 
-    // ---------- Ultra-Strict Official Music Video Finder (Blocks Artist Alternate Versions & Unrelated Clips!) ----------
+    // ---------- Official Music Video Finder (Finds Official Clips Even Without "Official Video" Tag, Blocks Alternate Versions!) ----------
     private val bannedVideoVersionWords = listOf(
         "cover", "karaoke", "reaction", "tutorial", "piano", "guitar lesson",
         "sped up", "speed up", "slowed", "reverb", "nightcore", "8d audio", "parody",
@@ -1421,7 +1421,7 @@ class StreamRepository(private val context: Context) {
         val artistTokens = tokenizeMatchText(cleanArtist)
         val origLower = track.title.lowercase()
 
-        // 1. Official YouTube Music Direct OMV Counterpart (linked directly to THIS exact track record)
+        // 1. Official YouTube Music Direct OMV Counterpart
         val ytmCounterpart = runCatching { fetchYtMusicOmvCounterpartId(track.id) }.getOrNull()
         if (!ytmCounterpart.isNullOrBlank()) {
             if (ytmCounterpart == track.id) return@withContext ytmCounterpart
@@ -1429,7 +1429,7 @@ class StreamRepository(private val context: Context) {
             if (meta != null) {
                 val candLower = meta.title.lowercase()
                 val hasVersionMismatch = bannedVideoVersionWords.any { w -> candLower.contains(w) && !origLower.contains(w) }
-                if (!hasVersionMismatch && isStrictVideoCandidateMatch(track, meta, titleTokens, artistTokens, maxDiffSec = 45L)) {
+                if (!hasVersionMismatch && isStrictVideoCandidateMatch(track, meta, titleTokens, artistTokens, maxDiffSec = 95L)) {
                     return@withContext ytmCounterpart
                 }
             }
@@ -1439,16 +1439,22 @@ class StreamRepository(private val context: Context) {
 
         val hasHebrew = hasHebrewChars(cleanTitle) || hasHebrewChars(cleanArtist)
 
-        val candidates = coroutineScope {
+        val (ytmVideos, webVideos) = coroutineScope {
             val ytmVidJob = async {
-                runCatching { searchYouTubeMusicVideos("$cleanArtist $cleanTitle", limit = 6) }.getOrDefault(emptyList())
+                runCatching { searchYouTubeMusicVideos("$cleanArtist $cleanTitle", limit = 8) }.getOrDefault(emptyList())
             }
-            val webJob = async {
-                val q = if (hasHebrew) "\"$cleanArtist\" \"$cleanTitle\" קליפ רשמי" else "\"$cleanArtist\" \"$cleanTitle\" official music video"
+            val webJob1 = async {
+                val q = if (hasHebrew) "$cleanArtist $cleanTitle קליפ רשמי" else "$cleanArtist $cleanTitle official music video"
                 runCatching { searchYouTubeWeb(q, false, false, 8) }.getOrDefault(emptyList())
             }
-            (ytmVidJob.await() + webJob.await()).distinctBy { it.id }
+            val webJob2 = async {
+                runCatching { searchYouTubeWeb("$cleanArtist $cleanTitle", false, false, 6) }.getOrDefault(emptyList())
+            }
+            ytmVidJob.await() to (webJob1.await() + webJob2.await())
         }
+
+        val ytmVideoIds = ytmVideos.map { it.id }.toSet()
+        val candidates = (ytmVideos + webVideos).distinctBy { it.id }
 
         var bestId: String? = null
         var bestScore = Int.MIN_VALUE
@@ -1456,25 +1462,29 @@ class StreamRepository(private val context: Context) {
         for (cand in candidates) {
             if (cand.id == track.id) continue
             if (cand.artist.endsWith("- Topic", true)) continue
-            if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 480_000L)) continue
+            if (cand.durationMs > 0L && (cand.durationMs < 75_000L || cand.durationMs > 540_000L)) continue
 
-            // Tight duration tolerance (<= 35s) rejects artist live/extended/alternate editions
+            // Allow up to 95s difference for cinematic intros/outros in official music videos
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
-                if (diffSec > 35L) continue
+                if (diffSec > 95L) continue
             }
 
             val candTitleLower = cand.title.lowercase()
             val candArtistLower = cand.artist.lowercase()
 
-            // Block ALL alternate versions of the artist (Live, Acoustic, Remix, Lyric, Visualizer, etc.)
+            // Strictly block alternate artist versions (Live, Acoustic, Remix, Slowed, Lyric Video, etc.)
             val hasBanned = bannedVideoVersionWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
             if (hasBanned) continue
 
-            if (!isStrictVideoCandidateMatch(track, cand, titleTokens, artistTokens, maxDiffSec = 35L)) continue
+            if (!isStrictVideoCandidateMatch(track, cand, titleTokens, artistTokens, maxDiffSec = 95L)) continue
 
             val channelMatchesArtist = artistTokens.any { candArtistLower.contains(it) }
-            val isOfficialChannel = channelMatchesArtist || candArtistLower.contains("vevo")
+            val isOfficialChannel = channelMatchesArtist ||
+                candArtistLower.contains("vevo") ||
+                candArtistLower.contains("official") ||
+                candArtistLower.contains("records") ||
+                candArtistLower.contains("music")
 
             val hasOfficialTag = candTitleLower.contains("official music video") ||
                 candTitleLower.contains("קליפ רשמי") ||
@@ -1483,9 +1493,10 @@ class StreamRepository(private val context: Context) {
                 candTitleLower.contains("music video") ||
                 candTitleLower.contains("קליפ")
 
-            // Must be uploaded by the artist/VEVO channel AND have a video/official indicator
-            if (!isOfficialChannel) continue
-            if (!hasOfficialTag && !hasVideoTag) continue
+            val fromYtmVideos = cand.id in ytmVideoIds
+
+            // Require either artist/VEVO/label channel OR explicit official video tag / YTM Videos tab match
+            if (!isOfficialChannel && !hasOfficialTag && !fromYtmVideos) continue
 
             val candTitleTokens = tokenizeMatchText(cand.title)
             val matchedTitleCount = titleTokens.count { t ->
@@ -1493,14 +1504,22 @@ class StreamRepository(private val context: Context) {
             }
             val titleRatio = matchedTitleCount.toFloat() / titleTokens.size.toFloat()
 
-            var score = (titleRatio * 45f).toInt()
-            if (channelMatchesArtist) score += 32
-            if (candArtistLower.contains("vevo") || candArtistLower.contains("official")) score += 16
-            score += if (hasOfficialTag) 34 else 18
+            var score = (titleRatio * 44f).toInt()
+            if (channelMatchesArtist) score += 36
+            else if (candArtistLower.contains("vevo")) score += 26
+            else if (isOfficialChannel) score += 14
+
+            if (fromYtmVideos) score += 22
+            if (hasOfficialTag) score += 26
+            else if (hasVideoTag) score += 16
 
             if (track.durationMs > 0L && cand.durationMs > 0L) {
                 val diffSec = abs(track.durationMs - cand.durationMs) / 1000L
-                if (diffSec <= 15L) score += 22 else if (diffSec <= 28L) score += 12
+                when {
+                    diffSec <= 25L -> score += 20
+                    diffSec <= 55L -> score += 12
+                    else -> score += 4
+                }
             }
 
             if (score > bestScore) {
@@ -1509,8 +1528,7 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        // Strict high-confidence threshold: if unsure, return null so the app plays the original track video instead of a wrong clip
-        if (bestScore >= 92) bestId else null
+        if (bestScore >= 78) bestId else null
     }
 
     private fun isStrictVideoCandidateMatch(
@@ -1518,7 +1536,7 @@ class StreamRepository(private val context: Context) {
         cand: Track,
         titleTokens: List<String>,
         artistTokens: List<String>,
-        maxDiffSec: Long = 35L
+        maxDiffSec: Long = 95L
     ): Boolean {
         if (titleTokens.isEmpty()) return false
         val candTitleLower = cand.title.lowercase()
@@ -1533,7 +1551,7 @@ class StreamRepository(private val context: Context) {
         val titlePass = when (titleTokens.size) {
             1 -> matchedTitleCount == 1
             2 -> matchedTitleCount == 2
-            else -> titleRatio >= 0.85f
+            else -> titleRatio >= 0.80f
         }
         if (!titlePass) return false
 
