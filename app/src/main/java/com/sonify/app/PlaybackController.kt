@@ -1163,8 +1163,8 @@ fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
         _uiState.update {
             it.copy(
                 statusMessage = s.t(
-                    "הגעת לסוף הפלייליסט "${activePl!!.name}" (הפעל חזרה או Smart Shuffle להמשך)",
-                    "Reached the end of "${activePl!!.name}" (enable Repeat or Smart Shuffle to continue)"
+                    "הגעת לסוף הפלייליסט \"${activePl!!.name}\" (הפעל חזרה או Smart Shuffle להמשך)",
+                    "Reached the end of \"${activePl!!.name}\" (enable Repeat or Smart Shuffle to continue)"
                 )
             )
         }
