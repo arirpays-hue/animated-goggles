@@ -287,7 +287,16 @@ class StreamRepository(private val context: Context) {
             rawList
         }
 
-        if (!settings.allowExplicit) langFiltered.filterNot { it.isExplicit } else langFiltered
+        val bookFiltered = if (audiobooksOnly && settings.streamSource == StreamSource.YOUTUBE) {
+            val strictBooks = langFiltered
+                .filter { RealAudiobooksFilter.isGenuineAudiobook(it, requireHebrew = isHebrewUi) }
+                .map { it.copy(isAudiobook = true) }
+            if (strictBooks.isNotEmpty()) strictBooks else langFiltered.map { it.copy(isAudiobook = true) }
+        } else {
+            langFiltered
+        }
+
+        if (!settings.allowExplicit) bookFiltered.filterNot { it.isExplicit } else bookFiltered
     }
 
     suspend fun searchArtists(query: String, maxResults: Int = 8): List<SearchArtistResult> = withContext(Dispatchers.IO) {
@@ -1412,8 +1421,27 @@ class StreamRepository(private val context: Context) {
         "טריילר", "ראיון", "מאחורי הקלעים", "פלייבק", "אינסטרומנטלי", "מעריצים", "גרסה"
     )
 
-    suspend fun findOfficialMusicVideoId(track: Track): String? = withContext(Dispatchers.IO) {
+    suspend fun findOfficialMusicVideoId(
+        track: Track,
+        settings: AppSettings = AppSettings()
+    ): String? = withContext(Dispatchers.IO) {
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return@withContext null
+
+        // Primary: Multi-API Official Music Video Resolver (AI API + Apple iTunes Music Video API + YTM OMV + Persistent Cache)
+        val apiResolved = runCatching {
+            OfficialVideoResolver.resolveOfficialMusicVideoId(
+                context = context,
+                track = track,
+                settings = settings,
+                aiClient = aiClient,
+                lyricsEngine = lyricsEngine,
+                fetchOmvCounterpart = { id -> fetchYtMusicOmvCounterpartId(id) },
+                fetchMetadataById = { id -> fetchTrackMetadataById(id) },
+                searchYtmVideos = { q, lim -> searchYouTubeMusicVideos(q, lim) },
+                searchYtWeb = { q, lim -> searchYouTubeWeb(q, false, false, lim) }
+            )
+        }.getOrNull()
+        if (!apiResolved.isNullOrBlank()) return@withContext apiResolved
 
         val cleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
         val cleanArtist = lyricsEngine.cleanArtist(track.artist).ifBlank { track.artist.trim() }
@@ -2274,26 +2302,49 @@ class StreamRepository(private val context: Context) {
         fast
     }
 
+    fun recommendedMaxVideoHeight(settings: AppSettings = AppSettings()): Int {
+        return when {
+            settings.dataSaver -> 360
+            isWeakNetwork() -> 360
+            !isOnWifi() -> 480
+            else -> 1080
+        }
+    }
+
     /**
-     * Resolves crisp verified 1080p / 720p HD video + audio directly for ExoPlayer (InnerTube -> yt-dlp HD fallback)
-     * so clips play with sharp HD resolution, true aspect ratio detection, and full 10-band DSP EQ!
+     * Resolves verified video + clip audio matched to the current network speed (1080p on Wi-Fi, 480p on Cellular, 360p on Weak signal)
+     * so clips play smoothly without stalling while keeping full 10-band DSP EQ!
      */
     suspend fun resolveHdVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val maxH = recommendedMaxVideoHeight()
+        val audioQ = when {
+            maxH <= 360 -> AudioQuality.NORMAL
+            maxH <= 480 -> AudioQuality.HIGH
+            else -> AudioQuality.VERY_HIGH
+        }
         val innerTubeClients = listOf("ANDROID_VR" to false, "IOS" to true)
         for ((cType, preferHls) in innerTubeClients) {
             val res = runCatching {
-                fetchInnerTubeClient(videoId, cType, AudioQuality.VERY_HIGH, preferHls = preferHls, strictAudioOnly = false, verifyVideo = true)
+                fetchInnerTubeClient(
+                    videoId = videoId,
+                    clientType = cType,
+                    quality = audioQ,
+                    preferHls = preferHls,
+                    strictAudioOnly = false,
+                    maxVideoHeight = maxH,
+                    verifyVideo = true
+                )
             }.getOrNull()
             if (res != null && res.hasVideoClip) {
                 return@withContext res
             }
         }
-        fetchYtDlpHdVideoStream(videoId)
+        fetchYtDlpHdVideoStream(videoId, maxHeight = maxH)
     }
 
-    private suspend fun fetchYtDlpHdVideoStream(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+    private suspend fun fetchYtDlpHdVideoStream(videoId: String, maxHeight: Int = 1080): ResolvedStreams? = withContext(Dispatchers.IO) {
         runCatching { downloadEngine.prewarmYtDlp() }
-        val fmt = "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080][ext=mp4]/best"
+        val fmt = "bestvideo[height<=$maxHeight][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$maxHeight]+bestaudio/best[height<=$maxHeight][ext=mp4]/best"
         val pkgCandidates = listOf(
             "com.yausername.youtubedl_android",
             "io.github.junkfood02.youtubedl_android"
@@ -2625,14 +2676,15 @@ class StreamRepository(private val context: Context) {
                 }
             }
 
+            val preferCleanAudio = AiSoundLabStore.ensureLoaded(context).cleanestAudioStreamPriority
             val preferredAudio = pickAudioByQuality(audioCandidates, quality)
-            val altAudios = audioCandidates.sortedBy { it.first }.map { it.second }.filterNot { it == preferredAudio }.take(2)
-            val candidateList = if (strictAudioOnly) {
-                if (preferHls) (listOfNotNull(hls, preferredAudio) + altAudios).distinct()
-                else (listOfNotNull(preferredAudio) + altAudios).distinct()
-            } else {
-                if (preferHls) (listOfNotNull(hls, preferredAudio) + altAudios.take(1) + listOfNotNull(muxedVideoUrl)).distinct()
-                else (listOfNotNull(preferredAudio) + altAudios.take(1) + listOfNotNull(hls, muxedVideoUrl)).distinct()
+            val altAudios = audioCandidates.sortedByDescending { it.first }.map { it.second }.filterNot { it == preferredAudio }.take(2)
+            val candidateList = when {
+                strictAudioOnly -> if (preferHls && !preferCleanAudio) (listOfNotNull(hls, preferredAudio) + altAudios).distinct()
+                else (listOfNotNull(preferredAudio) + altAudios + listOfNotNull(hls)).distinct()
+                preferCleanAudio -> (listOfNotNull(preferredAudio) + altAudios.take(1) + listOfNotNull(hls, muxedVideoUrl)).distinct()
+                preferHls -> (listOfNotNull(hls, preferredAudio) + altAudios.take(1) + listOfNotNull(muxedVideoUrl)).distinct()
+                else -> (listOfNotNull(preferredAudio) + altAudios.take(1) + listOfNotNull(hls, muxedVideoUrl)).distinct()
             }
 
             val verifiedAudio = candidateList.firstOrNull {
