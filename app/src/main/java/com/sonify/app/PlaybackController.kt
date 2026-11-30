@@ -1,0 +1,1056 @@
+package com.sonify.app
+
+import android.app.Application
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * Playback, Queue, Video Clip Switching, Lyrics Translation, Sleep Timer,
+ * AI Per-Track Sound Mastering, Stutter Recovery & 30-Day Snooze controller.
+ */
+internal fun AppViewModel.isTrackHiddenOrSnoozed(trackId: String): Boolean {
+    val st = _uiState.value
+    return trackId in st.hiddenTrackIds || SnoozeTrackHelper.isSnoozed(trackId, st.snoozedTracks)
+}
+
+fun AppViewModel.toggleSnoozeTrack(track: Track) {
+    val now = System.currentTimeMillis()
+    val pruned = SnoozeTrackHelper.pruneExpired(_uiState.value.snoozedTracks, now).toMutableMap()
+    val wasSnoozed = SnoozeTrackHelper.isSnoozed(track.id, pruned, now)
+    if (wasSnoozed) {
+        pruned.remove(track.id)
+    } else {
+        pruned[track.id] = now + SnoozeTrackHelper.SNOOZE_DURATION_MS
+    }
+    prefs.edit().putString("snoozed_tracks", SnoozeTrackHelper.encode(pruned)).apply()
+    val s = _uiState.value.strings
+    val isCurrentlyPlayingThis = _uiState.value.currentTrack?.id == track.id && !wasSnoozed
+    _uiState.update {
+        it.copy(
+            snoozedTracks = pruned,
+            trackForOptions = null,
+            statusMessage = if (wasSnoozed) s.t("השיר הוחזר מהשהיית 30 יום", "Track unsnoozed")
+            else s.t("השיר הושהה ל-30 יום (ידולג אוטומטית)", "Snoozed for 30 days")
+        )
+    }
+    if (isCurrentlyPlayingThis && _uiState.value.queue.size > 1) {
+        skipNext()
+    }
+}
+
+fun AppViewModel.clearAllSnoozedTracks() {
+    prefs.edit().putString("snoozed_tracks", "{}").apply()
+    _uiState.update {
+        it.copy(
+            snoozedTracks = emptyMap(),
+            statusMessage = it.strings.t("כל השירים המושהים ל-30 יום שוחזרו", "All snoozed tracks restored")
+        )
+    }
+}
+
+fun AppViewModel.saveCurrentQueueAsPlaylist(customName: String = "") {
+    val st = _uiState.value
+    val s = st.strings
+    val tracks = st.queue.distinctBy { it.id }
+    if (tracks.isEmpty()) {
+        _uiState.update { it.copy(statusMessage = s.t("אין שירים בתור לשמירה", "Queue is empty")) }
+        return
+    }
+    val name = customName.trim().ifBlank {
+        val anchor = st.currentTrack?.title?.take(18)?.takeIf { it.isNotBlank() }
+        if (anchor != null) s.t("התור שלי • $anchor", "Queue Mix • $anchor")
+        else s.t("פלייליסט מתור ההשמעה", "Saved Queue Playlist")
+    }
+    val pl = Playlist(
+        name = name,
+        creator = effectiveJamName(),
+        description = s.t("נשמר מתוך תור ההשמעה (${tracks.size} שירים)", "Saved from playback queue (${tracks.size} tracks)"),
+        coverUrl = tracks.first().artworkUrl,
+        tracks = tracks
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    _uiState.update {
+        it.copy(
+            showStatsSheet = false,
+            openedPlaylist = pl,
+            selectedTab = MainTab.LIBRARY,
+            statusMessage = s.t("תור ההשמעה נשמר כפלייליסט \"$name\"!", "Queue saved as \"$name\"!")
+        )
+    }
+}
+
+fun AppViewModel.clearUpcomingQueue() {
+    val st = _uiState.value
+    val cur = st.currentTrack ?: return
+    _uiState.update {
+        it.copy(
+            queue = listOf(cur),
+            currentIndex = 0,
+            statusMessage = it.strings.t("השירים הבאים בתור נוקו", "Upcoming queue cleared")
+        )
+    }
+}
+
+fun AppViewModel.skipByDelta(deltaMs: Long) {
+    val st = _uiState.value
+    val maxDur = st.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+    val target = (st.positionMs + deltaMs).coerceIn(0L, maxDur)
+    seekTo(target)
+}
+
+internal fun AppViewModel.refreshAiAudioProfileForTrack(track: Track) {
+    aiEnhanceJob?.cancel()
+    val st = _uiState.value
+    if (!st.aiMusicEnhanceEnabled) {
+        if (st.activeAiSoundProfile != null) {
+            _uiState.update { it.copy(activeAiSoundProfile = null) }
+        }
+        applyEffectiveAudioSettings()
+        return
+    }
+
+    // 1. Instant zero-latency acoustic mastering profile
+    val instant = AiAudioEnhancerEngine.buildInstantLocalProfile(track, st.aiMusicEnhanceMode)
+    _uiState.update { it.copy(activeAiSoundProfile = instant) }
+    applyEffectiveAudioSettings()
+
+    // 2. Background Cloud AI acoustic refinement when AUTO_GENRE + API key are active
+    aiEnhanceJob = viewModelScope.launch {
+        val refined = AiAudioEnhancerEngine.resolveProfileForTrack(
+            track = track,
+            mode = _uiState.value.aiMusicEnhanceMode,
+            settings = _uiState.value.settings,
+            aiClient = repo.aiClient
+        )
+        if (_uiState.value.currentTrack?.id == track.id && _uiState.value.aiMusicEnhanceEnabled) {
+            _uiState.update { it.copy(activeAiSoundProfile = refined) }
+            applyEffectiveAudioSettings()
+        }
+    }
+}
+
+internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: AppSettings, attempt: Int = 0): ResolvedStreams? {
+    if (attempt == 0) {
+        val offlineFile = repo.getOfflineFile(track.id)
+        if (offlineFile.exists() && offlineFile.length() > 4096) {
+            return ResolvedStreams(offlineFile.toURI().toString(), isLossless = track.source != StreamSource.YOUTUBE, isOffline = true, codecLabel = "OFFLINE")
+        }
+        val precacheFile = repo.getPrecachedAudioFile(track.id)
+        if (precacheFile.exists() && precacheFile.length() > 48_000) {
+            precacheFile.setLastModified(System.currentTimeMillis())
+            return ResolvedStreams(precacheFile.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
+        }
+    }
+    if (attempt == 0 && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+        val cached = resolvedStreamCache[track.id]
+        if (cached != null && (System.currentTimeMillis() - cached.second) < 35L * 60_000L) {
+            return cached.first
+        }
+    }
+    val fresh = repo.resolveStreams(track, settings, attemptIndex = attempt)
+    if (fresh != null && !fresh.isOffline && track.source == StreamSource.YOUTUBE) {
+        resolvedStreamCache[track.id] = fresh to System.currentTimeMillis()
+        webFallbackTrackIds.remove(track.id)
+    }
+    return fresh
+}
+
+internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
+    val cached = resolvedVideoCache[videoId]
+    if (cached != null && (System.currentTimeMillis() - cached.second) < 25L * 60_000L && cached.first.hasVideoClip) {
+        return@withContext cached.first
+    }
+
+    val hd = runCatching { repo.resolveHdVideoStreams(videoId) }.getOrNull()
+    if (hd != null && hd.hasVideoClip) {
+        resolvedVideoCache[videoId] = hd to System.currentTimeMillis()
+        return@withContext hd
+    }
+
+    data class ClientSpec(val name: String, val ver: String, val ua: String, val idHdr: String, val extra: JSONObject.() -> Unit)
+    val clients = listOf(
+        ClientSpec(
+            "ANDROID_VR", "1.65.10",
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            "28"
+        ) {
+            put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
+            put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "he"); put("gl", "IL")
+        },
+        ClientSpec(
+            "IOS", "20.14.2",
+            "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
+            "5"
+        ) {
+            put("deviceMake", "Apple"); put("deviceModel", "iPhone16,2")
+            put("osName", "iPhone"); put("osVersion", "18.4.0.22E240"); put("hl", "he"); put("gl", "IL")
+        }
+    )
+
+    for (spec in clients) {
+        val res = runCatching {
+            val clientObj = JSONObject().apply {
+                put("clientName", spec.name); put("clientVersion", spec.ver); spec.extra(this)
+            }
+            val body = JSONObject().apply {
+                put("videoId", videoId); put("contentCheckOk", true); put("racyCheckOk", true)
+                put("context", JSONObject().apply { put("client", clientObj) })
+            }
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .header("User-Agent", spec.ua)
+                .header("X-YouTube-Client-Name", spec.idHdr)
+                .header("X-YouTube-Client-Version", spec.ver)
+                .build()
+
+            videoStreamHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val root = JSONObject(resp.body?.string() ?: return@use null)
+                if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") return@use null
+                val sd = root.optJSONObject("streamingData") ?: return@use null
+                val hls = sd.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
+
+                var muxedVideo: String? = null
+                sd.optJSONArray("formats")?.let { formats ->
+                    for (i in 0 until formats.length()) {
+                        val u = formats.optJSONObject(i)?.optString("url").orEmpty()
+                        if (u.startsWith("http")) muxedVideo = u
+                    }
+                }
+
+                var bestAudio: String? = null
+                var bestAudioKbps = 0
+                val videoCandidates = mutableListOf<Pair<Int, String>>()
+                sd.optJSONArray("adaptiveFormats")?.let { adaptive ->
+                    for (i in 0 until adaptive.length()) {
+                        val f = adaptive.optJSONObject(i) ?: continue
+                        val mime = f.optString("mimeType").lowercase()
+                        val u = f.optString("url")
+                        if (!u.startsWith("http")) continue
+                        if (mime.startsWith("audio/")) {
+                            val kbps = f.optInt("bitrate", 128000) / 1000
+                            if (kbps >= bestAudioKbps) { bestAudioKbps = kbps; bestAudio = u }
+                        } else if (mime.startsWith("video/mp4")) {
+                            val h = f.optInt("height", 360)
+                            if (h in 360..1080) videoCandidates.add(h to u)
+                        }
+                    }
+                }
+
+                val bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= 1080 }
+                val bestVideoOnly = bestVideoPair?.second
+                val chosenAudio = bestAudio ?: hls ?: muxedVideo ?: return@use null
+                val chosenMuxed = muxedVideo ?: hls
+                if (bestVideoOnly.isNullOrBlank() && chosenMuxed.isNullOrBlank()) return@use null
+
+                ResolvedStreams(
+                    audioUrl = chosenAudio,
+                    videoUrl = chosenMuxed,
+                    videoOnlyUrl = bestVideoOnly,
+                    userAgent = spec.ua,
+                    codecLabel = if (bestVideoPair != null && bestVideoPair.first >= 720) "${bestVideoPair.first}p HD" else "HD Video"
+                )
+            }
+        }.getOrNull()
+        if (res != null && res.hasVideoClip) {
+            resolvedVideoCache[videoId] = res to System.currentTimeMillis()
+            return@withContext res
+        }
+    }
+    null
+}
+
+internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentIndex: Int) {
+    prefetchJob?.cancel()
+    val settings = _uiState.value.settings
+    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT) return
+
+    val next1 = queue.getOrNull(currentIndex + 1)
+    val next2 = queue.getOrNull(currentIndex + 2)
+    if (next1 == null && next2 == null) return
+
+    prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+        var waited = 0
+        while (waited < 16 && isActive) {
+            val ready = withContext(Dispatchers.Main) { audioEngine.isComfortablyBuffered() }
+            if (ready) break
+            delay(450L)
+            waited++
+        }
+        if (!isActive) return@launch
+
+        if (next1 != null && next1.source == StreamSource.YOUTUBE) {
+            val cachedFull = if (settings.gaplessPlayback && !settings.dataSaver) {
+                runCatching { repo.precacheTrackAudio(next1, settings) }.getOrDefault(false)
+            } else false
+            if (!cachedFull) {
+                val res1 = resolveFastWithCache(next1, settings, attempt = 0)
+                if (res1 != null && !res1.isOffline) {
+                    audioEngine.prewarmNextTrackDiskCache(next1, res1)
+                }
+            }
+        }
+
+        if (next2 != null && next2.source == StreamSource.YOUTUBE && repo.isOnWifi() && settings.gaplessPlayback && !settings.dataSaver) {
+            delay(1200L)
+            if (!isActive) return@launch
+            val cached2 = runCatching { repo.precacheTrackAudio(next2, settings) }.getOrDefault(false)
+            if (!cached2) {
+                val res2 = resolveFastWithCache(next2, settings, attempt = 0)
+                if (res2 != null && !res2.isOffline) {
+                    audioEngine.prewarmNextTrackDiskCache(next2, res2)
+                }
+            }
+        }
+    }
+}
+
+fun AppViewModel.startSongOrArtistRadio(track: Track) {
+    val s = _uiState.value.strings
+    if (_uiState.value.settings.offlineMode) {
+        _uiState.update { it.copy(trackForOptions = null, statusMessage = s.t("רדיו שיר דורש חיבור לאינטרנט", "Song radio requires internet")) }
+        return
+    }
+    _uiState.update { it.copy(trackForOptions = null, statusMessage = s.t("מכין רדיו מבוסס על ${track.title}...", "Building radio for ${track.title}...")) }
+    viewModelScope.launch {
+        val related = repo.searchTracks("${track.artist} ${track.title}", _uiState.value.settings, maxResults = 25)
+            .filterNot { it.id == track.id || isTrackHiddenOrSnoozed(it.id) }
+            .take(24)
+        val radioList = listOf(track) + related
+        playTrack(track, radioList)
+        _uiState.update { it.copy(showNowPlaying = true, statusMessage = "${s.startRadio} • ${track.artist} (${radioList.size})") }
+    }
+}
+
+fun AppViewModel.playTrack(
+    track: Track,
+    list: List<Track> = listOf(track),
+    openVideoImmediately: Boolean = false,
+    startAtMs: Long = 0L,
+    keepDjActive: Boolean = false,
+    fromRemoteJam: Boolean = false,
+    isSamplePreview: Boolean = false,
+    autoPlay: Boolean = true,
+    sourcePlaylist: Playlist? = null,
+    restoredLyrics: List<LyricLine>? = null,
+    restoredShowTranslated: Boolean = false,
+    restoredExtras: NowPlayingExtras? = null
+) {
+    val state = _uiState.value
+    val s = state.strings
+
+    val prevTrack = state.currentTrack
+    if (prevTrack != null && prevTrack.id != track.id && prevTrack.isPodcastOrAudiobook && state.positionMs > 0L && state.samplesFeed == null) {
+        savePodcastProgress(prevTrack.id, state.positionMs, forceDisk = true)
+    }
+
+    val isDiskWarmed = PlaybackDiskManager.isTrackWarmedOnDisk(getApplication(), track.id)
+    val isOfflineReady = track.id in state.offlineTrackIds ||
+        track.source == StreamSource.LOCAL ||
+        repo.getPrecachedAudioFile(track.id).let { it.exists() && it.length() > 48_000 }
+
+    if (state.settings.offlineMode && !isOfflineReady) {
+        _uiState.update { it.copy(statusMessage = s.t("מצב אופליין פעיל — השיר הזה לא הורד", "Offline Mode ON — track not downloaded")) }
+        return
+    }
+
+    if (!isSamplePreview) {
+        samplePlayJob?.cancel()
+        sampleWatchdogJob?.cancel()
+        samplePrefetchJob?.cancel()
+        sampleUserPaused = false
+        audioEngine.webEngine.setVideoObjectFitCover(false)
+        if (sourcePlaylist != null) {
+            activePlaylistContext = sourcePlaylist
+            recordRecentPlaylistProgress(sourcePlaylist, track)
+        } else {
+            val activePl = activePlaylistContext
+            if (activePl != null && activePl.tracks.any { it.id == track.id }) {
+                recordRecentPlaylistProgress(activePl, track)
+            } else {
+                activePlaylistContext = null
+            }
+        }
+    }
+
+    val effectiveStartMs = if (startAtMs == 0L && !isSamplePreview && track.isPodcastOrAudiobook) {
+        val saved = state.podcastProgressMap[track.id] ?: 0L
+        val dur = track.durationMs
+        if (saved > 3_000L && (dur == 0L || saved < dur - 15_000L)) saved else 0L
+    } else startAtMs
+
+    retryAttemptForCurrent = 0
+    pendingUiSeekMs = if (effectiveStartMs > 0L) effectiveStartMs else -1L
+    uiSeekLockUntilMs = if (effectiveStartMs > 0L) System.currentTimeMillis() + 1_800L else 0L
+    resetPositionStabilizer(track.id, effectiveStartMs)
+
+    val cleanList = list.filterNot { isTrackHiddenOrSnoozed(it.id) && it.id != track.id }
+    val finalQueue = if (cleanList.any { it.id == track.id }) cleanList else listOf(track) + cleanList
+    val idx = finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+
+    val updatedRecent = if (!isSamplePreview && !state.settings.privateSession) {
+        (listOf(track) + state.recentTracks.filterNot { it.id == track.id }).take(30).also {
+            prefs.edit().putString("recent_tracks", AppStatePersistence.encodeTracks(it)).apply()
+        }
+    } else state.recentTracks
+
+    val updatedStats = if (!isSamplePreview && !state.settings.privateSession) {
+        val tCounts = state.stats.trackPlayCounts.toMutableMap()
+        tCounts[track.id] = (tCounts[track.id] ?: 0) + 1
+        val aCounts = state.stats.artistPlayCounts.toMutableMap()
+        if (track.source != StreamSource.LOCAL && !track.artist.contains("unknown", true) && track.artist != "אמן לא ידוע") {
+            aCounts[track.artist] = (aCounts[track.artist] ?: 0) + 1
+        }
+        state.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts).also { AppStatePersistence.saveStats(prefs, it) }
+    } else state.stats
+
+    val settings = state.settings
+    val cachedStream = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+        resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }?.first
+    } else null
+    val useWebDirect = track.source == StreamSource.YOUTUBE &&
+        cachedStream == null &&
+        !isOfflineReady &&
+        !isDiskWarmed &&
+        !settings.offlineMode &&
+        (settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || (isSamplePreview && track.id in webFallbackTrackIds))
+
+    val updatedJam = if (!isSamplePreview && state.jamState.active) {
+        state.jamState.copy(joinUrl = SonifyShareLinks.jamUrl(state.jamState.code, track, effectiveStartMs))
+    } else state.jamState
+
+    val weakNet = !isOfflineReady && !isDiskWarmed && cachedStream == null && !settings.offlineMode && repo.isWeakNetwork()
+    val cachedExtras = restoredExtras ?: nowPlayingExtrasCache[track.id]
+
+    val skipLocalLyrics = track.source == StreamSource.LOCAL && (
+        track.artist.isBlank() ||
+            track.artist.contains("unknown", true) ||
+            track.artist == "אמן לא ידוע" ||
+            track.artist == "אמן"
+        )
+    val hasRestoredLyrics = !restoredLyrics.isNullOrEmpty()
+    val shouldFetchLyrics = !isSamplePreview && !skipLocalLyrics && !hasRestoredLyrics
+
+    _uiState.update {
+        it.copy(
+            queue = finalQueue, currentIndex = idx, currentTrack = track, recentTracks = updatedRecent,
+            stats = updatedStats, resolvedStreams = cachedStream, activeVideoClipId = null,
+            videoAspectRatio = 16f / 9f, isSampleVideoReady = false, sampleFirstFrameRendered = false,
+            isFindingVideoClip = false,
+            nowPlayingExtras = cachedExtras,
+            isLoadingNowPlayingExtras = !isSamplePreview && cachedExtras == null && !settings.offlineMode && track.source != StreamSource.LOCAL,
+            isAiDjActive = if (keepDjActive) it.isAiDjActive else false,
+            activeDjStyleLabel = if (keepDjActive) it.activeDjStyleLabel else "",
+            isUsingWebEngine = useWebDirect, isWeakNetworkActive = weakNet,
+            isResolvingStream = !useWebDirect && cachedStream == null && !isOfflineReady && !isDiskWarmed,
+            isPlayerBuffering = useWebDirect,
+            isVideoMode = false, positionMs = effectiveStartMs, durationMs = track.durationMs,
+            lyrics = if (hasRestoredLyrics) restoredLyrics!! else emptyList(),
+            isLoadingLyrics = shouldFetchLyrics,
+            showTranslatedLyrics = if (hasRestoredLyrics) restoredShowTranslated else false,
+            isTranslatingLyrics = false, lyricsTranslateError = null,
+            jamState = updatedJam
+        )
+    }
+
+    if (!isSamplePreview) {
+        val isLiked = state.likedTracks.any { it.id == track.id }
+        audioEngine.updateMediaSessionMetadata(track)
+        syncTopMediaPill(track, autoPlay, force = true)
+        pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+        pushWidgetQuickTiles()
+        refreshAiAudioProfileForTrack(track)
+    }
+    extractDynamicColorAndWidgetArt(track)
+
+    if (useWebDirect) {
+        audioEngine.playViaWebEngine(track.id, effectiveStartMs, track.title, track.artist, objectFitCover = isSamplePreview)
+        if (!autoPlay) audioEngine.setPlaying(false)
+    } else if (cachedStream != null) {
+        audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = effectiveStartMs, autoPlay = autoPlay)
+    } else {
+        resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = effectiveStartMs, autoPlay = autoPlay)
+    }
+
+    if (!isSamplePreview && !fromRemoteJam && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
+        publishJamState("TRACK", trackOverride = track, posOverride = effectiveStartMs, playingOverride = autoPlay)
+    }
+
+    if (!isSamplePreview) {
+        prefetchNextTracksInQueue(finalQueue, idx)
+    }
+
+    val shouldAutoVideo = !isSamplePreview && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
+        openVideoImmediately || (
+            settings.autoVideoOnWifi &&
+                repo.isOnWifi() &&
+                !settings.dataSaver &&
+                !(track.isPodcastOrAudiobook && settings.audioOnlyPodcasts)
+            )
+        )
+    if (shouldAutoVideo) {
+        viewModelScope.launch { toggleVideoClipMode() }
+    }
+
+    if (!isSamplePreview) {
+        lyricsJob?.cancel()
+        if (shouldFetchLyrics) {
+            lyricsJob = viewModelScope.launch {
+                val lyrics = runCatching {
+                    if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
+                    else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
+                }.getOrDefault(emptyList())
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+                    if (lyrics.isNotEmpty() && !track.isPodcastOrAudiobook && !settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
+                        toggleTranslateLyrics()
+                    }
+                }
+            }
+        }
+
+        extrasJob?.cancel()
+        if (cachedExtras == null && track.source != StreamSource.LOCAL) {
+            extrasJob = viewModelScope.launch {
+                val extras = runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
+                if (extras != null) nowPlayingExtrasCache[track.id] = extras
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    _uiState.update { it.copy(nowPlayingExtras = extras, isLoadingNowPlayingExtras = false) }
+                }
+            }
+        }
+    }
+}
+
+internal fun AppViewModel.activateWebFallback(
+    track: Track,
+    startAtMs: Long = 0L,
+    autoPlay: Boolean = true,
+    videoIdOverride: String? = null,
+    forSampleVideo: Boolean = false
+) {
+    if (_uiState.value.settings.offlineMode) return
+    val targetVideoId = videoIdOverride?.takeIf { it.length == 11 } ?: track.id
+    webFallbackTrackIds.add(track.id)
+    _uiState.update {
+        it.copy(
+            isUsingWebEngine = true,
+            isVideoMode = if (forSampleVideo) true else it.isVideoMode,
+            activeVideoClipId = if (forSampleVideo) targetVideoId else it.activeVideoClipId,
+            isSampleVideoReady = forSampleVideo,
+            sampleFirstFrameRendered = false,
+            isResolvingStream = false,
+            isPlayerBuffering = autoPlay
+        )
+    }
+    audioEngine.playViaWebEngine(targetVideoId, startAtMs, track.title, track.artist, objectFitCover = forSampleVideo)
+    if (!autoPlay) audioEngine.setPlaying(false)
+}
+
+internal fun AppViewModel.resolveAndStartTrack(
+    track: Track,
+    attempt: Int,
+    forceVideo: Boolean = false,
+    startAtMs: Long = 0L,
+    autoPlay: Boolean = true
+) {
+    viewModelScope.launch {
+        val settings = _uiState.value.settings
+        val resolved = resolveFastWithCache(track, settings, attempt = attempt)
+        if (_uiState.value.currentTrack?.id != track.id) return@launch
+        if (resolved == null) {
+            if (track.source == StreamSource.YOUTUBE && settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY && !settings.offlineMode) {
+                activateWebFallback(track, startAtMs, autoPlay)
+            } else {
+                _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = it.strings.t("לא נמצא זרם זמין", "No stream available")) }
+            }
+            return@launch
+        }
+        val allowVideo = forceVideo && !settings.offlineMode && resolved.hasVideoClip
+        audioEngine.playResolved(resolved, track, videoMode = allowVideo, startPositionMs = startAtMs, autoPlay = autoPlay)
+        _uiState.update {
+            it.copy(
+                isUsingWebEngine = false,
+                resolvedStreams = resolved,
+                isResolvingStream = false,
+                isVideoMode = allowVideo
+            )
+        }
+    }
+}
+
+/**
+ * Automatically switches off a choppy/throttled CDN stream when repeated buffering stalls occur.
+ */
+internal fun AppViewModel.handleStreamStutterRecovery() {
+    val state = _uiState.value
+    val track = state.currentTrack ?: return
+    if (track.source != StreamSource.YOUTUBE || state.settings.offlineMode || state.isResolvingStream) return
+
+    resolvedStreamCache.remove(track.id)
+    val resumePos = state.positionMs
+    retryAttemptForCurrent = (retryAttemptForCurrent + 1).coerceAtMost(4)
+    _uiState.update { it.copy(isWeakNetworkActive = true) }
+    resolveAndStartTrack(
+        track = track,
+        attempt = retryAttemptForCurrent,
+        forceVideo = state.isVideoMode,
+        startAtMs = resumePos,
+        autoPlay = true
+    )
+}
+
+internal fun AppViewModel.handlePlaybackError(code: String) {
+    val state = _uiState.value
+    val track = state.currentTrack ?: return
+    resolvedStreamCache.remove(track.id)
+    if (state.isVideoMode) {
+        resolvedVideoCache.remove(track.id)
+        state.activeVideoClipId?.let { resolvedVideoCache.remove(it) }
+    }
+    if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode) {
+        if (state.samplesFeed != null && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+            val vidId = state.activeVideoClipId ?: officialVideoCache[track.id] ?: track.id
+            activateWebFallback(
+                track = track,
+                startAtMs = state.positionMs,
+                autoPlay = true,
+                videoIdOverride = vidId,
+                forSampleVideo = !state.settings.dataSaver
+            )
+            return
+        }
+
+        val maxRetries = 5
+        if (retryAttemptForCurrent < maxRetries) {
+            retryAttemptForCurrent++
+            val resumePos = state.positionMs
+            val backoffMs = if (code.contains("NETWORK", true) || code.contains("TIMEOUT", true)) 900L else 200L
+            _uiState.update { it.copy(isResolvingStream = true, isWeakNetworkActive = repo.isWeakNetwork()) }
+            viewModelScope.launch {
+                delay(backoffMs)
+                if (_uiState.value.currentTrack?.id == track.id) {
+                    resolveAndStartTrack(track, attempt = retryAttemptForCurrent, forceVideo = state.isVideoMode, startAtMs = resumePos)
+                }
+            }
+        } else if (state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+            activateWebFallback(track, startAtMs = state.positionMs, videoIdOverride = state.activeVideoClipId)
+        } else {
+            _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+        }
+    } else {
+        _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+    }
+}
+
+fun AppViewModel.toggleVideoClipMode() {
+    val state = _uiState.value
+    val track = state.currentTrack ?: return
+    val s = state.strings
+
+    if (state.isVideoMode) {
+        val pos = state.positionMs
+        val playing = state.isPlaying
+        resetPositionStabilizer(track.id, pos)
+
+        val offlineFile = repo.getOfflineFile(track.id)
+        val precacheFile = repo.getPrecachedAudioFile(track.id)
+        val instantLocal: ResolvedStreams? = when {
+            offlineFile.exists() && offlineFile.length() > 4096 ->
+                ResolvedStreams(offlineFile.toURI().toString(), isLossless = track.source != StreamSource.YOUTUBE, isOffline = true, codecLabel = "OFFLINE")
+            precacheFile.exists() && precacheFile.length() > 48_000 ->
+                ResolvedStreams(precacheFile.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
+            track.source == StreamSource.LOCAL && !track.localUri.isNullOrBlank() ->
+                ResolvedStreams(track.localUri, codecLabel = "LOCAL")
+            else -> null
+        }
+
+        val cachedAudio = instantLocal
+            ?: resolvedStreamCache[track.id]
+                ?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }
+                ?.first
+            ?: state.resolvedStreams?.takeIf {
+                it.audioUrl.isNotBlank() && (state.activeVideoClipId == null || state.activeVideoClipId == track.id)
+            }
+
+        if (cachedAudio != null) {
+            audioEngine.playResolved(cachedAudio, track, videoMode = false, startPositionMs = pos, autoPlay = playing)
+            _uiState.update {
+                it.copy(
+                    isVideoMode = false,
+                    isFindingVideoClip = false,
+                    isUsingWebEngine = false,
+                    resolvedStreams = cachedAudio,
+                    isResolvingStream = false
+                )
+            }
+            return
+        }
+
+        if (state.isUsingWebEngine && (state.activeVideoClipId == null || state.activeVideoClipId == track.id)) {
+            _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = false) }
+            return
+        }
+
+        if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode &&
+            (state.settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || track.id in webFallbackTrackIds)
+        ) {
+            _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = false) }
+            activateWebFallback(track, startAtMs = pos, autoPlay = playing)
+            return
+        }
+
+        _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false, isResolvingStream = true) }
+        resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = pos, autoPlay = playing)
+        return
+    }
+
+    if (state.settings.offlineMode || track.source != StreamSource.YOUTUBE) {
+        _uiState.update { it.copy(statusMessage = s.t("קליפ וידאו אינו זמין במצב אופליין", "Music video is unavailable in Offline Mode")) }
+        return
+    }
+
+    viewModelScope.launch {
+        _uiState.update { it.copy(isFindingVideoClip = true) }
+        val matchedOfficialId = if (track.isPodcastOrAudiobook) {
+            track.id
+        } else {
+            officialVideoCache[track.id] ?: repo.findOfficialMusicVideoId(track)?.also { officialVideoCache[track.id] = it }
+        }
+        val officialId = matchedOfficialId ?: track.id
+
+        val latest = _uiState.value
+        if (latest.currentTrack?.id != track.id || latest.settings.offlineMode) {
+            _uiState.update { it.copy(isFindingVideoClip = false) }
+            return@launch
+        }
+
+        val pos = latest.positionMs
+        val clipTrack = track.copy(id = officialId)
+
+        val nativeVideo = if (officialId == track.id && latest.resolvedStreams?.hasVideoClip == true) {
+            latest.resolvedStreams
+        } else if (latest.settings.ytEngineMode != YouTubeEngineMode.WEB_DIRECT) {
+            resolveOnlineVideoStreams(officialId)
+        } else null
+
+        if (_uiState.value.currentTrack?.id != track.id || _uiState.value.settings.offlineMode) {
+            _uiState.update { it.copy(isFindingVideoClip = false) }
+            return@launch
+        }
+
+        val switchNotice = when {
+            officialId != track.id -> s.t("הוחלף לקליפ הרשמי של השיר", "Switched to official music video")
+            matchedOfficialId == null && !track.isPodcastOrAudiobook -> s.t("מציג את סרטון המקור (לא נמצא קליפ רשמי נפרד)", "Showing original track video (no separate official clip)")
+            else -> null
+        }
+
+        resetPositionStabilizer(track.id, pos)
+        if (nativeVideo != null && nativeVideo.hasVideoClip) {
+            audioEngine.playResolved(nativeVideo, clipTrack, videoMode = true, startPositionMs = pos, autoPlay = true)
+            _uiState.update {
+                it.copy(
+                    isVideoMode = true,
+                    isUsingWebEngine = false,
+                    resolvedStreams = nativeVideo,
+                    activeVideoClipId = officialId,
+                    videoAspectRatio = 16f / 9f,
+                    isFindingVideoClip = false,
+                    statusMessage = switchNotice
+                )
+            }
+        } else {
+            audioEngine.playViaWebEngine(officialId, pos, track.title, track.artist, objectFitCover = false)
+            _uiState.update {
+                it.copy(
+                    isVideoMode = true,
+                    isUsingWebEngine = true,
+                    activeVideoClipId = officialId,
+                    videoAspectRatio = 16f / 9f,
+                    isFindingVideoClip = false,
+                    statusMessage = switchNotice
+                )
+            }
+        }
+    }
+}
+
+fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
+    val state = _uiState.value
+    val current = state.currentTrack
+    if (state.samplesFeed != null) {
+        sampleUserPaused = !willPlay
+    }
+    if (!willPlay && current != null && current.isPodcastOrAudiobook && state.positionMs > 0L) {
+        savePodcastProgress(current.id, state.positionMs, forceDisk = true)
+    }
+    audioEngine.setPlaying(
+        playing = willPlay,
+        onNeedRetry = {
+            if (current != null) {
+                if (current.source == StreamSource.YOUTUBE && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                    activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = state.activeVideoClipId)
+                } else {
+                    retryAttemptForCurrent = 0
+                    _uiState.update { it.copy(isResolvingStream = true) }
+                    resolveAndStartTrack(current, attempt = 0, forceVideo = state.isVideoMode, startAtMs = state.positionMs, autoPlay = true)
+                }
+            }
+        }
+    )
+    _uiState.update { it.copy(isPlaying = willPlay) }
+    audioEngine.forceRefreshMediaSessionState(playingOverride = willPlay)
+    if (current != null && state.samplesFeed == null) {
+        syncTopMediaPill(current, willPlay, force = true)
+    }
+    if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
+        publishJamState(if (willPlay) "PLAY" else "PAUSE", playingOverride = willPlay)
+    }
+}
+
+fun AppViewModel.togglePlayPause() {
+    val actualPlaying = audioEngine.isCurrentlyPlaying()
+    setPlayingExplicit(!actualPlaying)
+}
+
+fun AppViewModel.seekTo(ms: Long) {
+    val st = _uiState.value
+    val dur = st.durationMs
+    val clamped = if (dur > 2_000L) ms.coerceIn(0L, dur - 600L) else ms.coerceAtLeast(0L)
+    pendingUiSeekMs = clamped
+    uiSeekLockUntilMs = System.currentTimeMillis() + 2_200L
+    resetPositionStabilizer(st.currentTrack?.id.orEmpty(), clamped)
+    if (st.currentTrack?.isPodcastOrAudiobook == true && st.samplesFeed == null) {
+        savePodcastProgress(st.currentTrack.id, clamped, forceDisk = true)
+    }
+    _uiState.update { it.copy(positionMs = clamped) }
+    audioEngine.seekTo(clamped)
+    val state = _uiState.value
+    if (!isApplyingRemoteJam && state.samplesFeed == null && state.jamState.active && (state.jamState.isHost || state.jamState.guestsCanControlQueue)) {
+        publishJamState("SEEK", posOverride = clamped)
+    }
+}
+
+fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
+    val state = _uiState.value
+    if (state.queue.isEmpty()) return
+    val nextIdx = when {
+        state.shuffleEnabled && state.queue.size > 1 -> {
+            var r = state.queue.indices.random()
+            if (r == state.currentIndex) r = (state.currentIndex + 1) % state.queue.size
+            r
+        }
+        state.currentIndex + 1 < state.queue.size -> state.currentIndex + 1
+        state.repeatMode == RepeatMode.ALL -> 0
+        else -> -1
+    }
+    if (nextIdx >= 0) {
+        val nextTrack = state.queue[nextIdx]
+        playTrack(nextTrack, state.queue, keepDjActive = state.isAiDjActive)
+        if (announceDjIfEnabled && state.isAiDjActive && state.settings.djBetweenTracksVoice) {
+            val isEn = state.strings.isEn
+            val line = if (isEn) "Up next, ${nextTrack.title} by ${nextTrack.artist}."
+            else "השיר הבא בסט: ${nextTrack.title} של ${nextTrack.artist}."
+            audioEngine.speakDjAnnouncement(line, isEn, forceAllow = true)
+        }
+    } else if (state.settings.autoplayEnabled && !state.settings.offlineMode) {
+        val current = state.currentTrack ?: return
+        _uiState.update { it.copy(statusMessage = it.strings.t("Autoplay • טוען שיר דומה...", "Autoplay • Loading similar track...")) }
+        viewModelScope.launch {
+            val related = repo.searchTracks(current.artist, _uiState.value.settings, maxResults = 15)
+                .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+                .take(8)
+            if (related.isNotEmpty()) playTrack(related.first(), _uiState.value.queue + related, keepDjActive = state.isAiDjActive)
+        }
+    }
+}
+
+fun AppViewModel.skipPrevious() {
+    val state = _uiState.value
+    if (state.positionMs > 3000L) { seekTo(0L); return }
+    if (state.queue.isEmpty()) return
+    playTrack(state.queue[(state.currentIndex - 1).coerceAtLeast(0)], state.queue, keepDjActive = state.isAiDjActive)
+}
+
+internal fun AppViewModel.handleTrackEnded() {
+    val state = _uiState.value
+    if (state.samplesFeed != null) {
+        val trk = state.currentTrack ?: return
+        val hookMs = activeSampleHookStartMs.takeIf { it > 0L } ?: computeSampleHookStartMs(trk)
+        val dur = state.durationMs.coerceAtLeast(trk.durationMs)
+        val safeLoopMs = if (dur > 20_000L && hookMs < dur - 12_000L) hookMs else 0L
+        lastSampleLoopTriggerMs = System.currentTimeMillis()
+        resetPositionStabilizer(trk.id, safeLoopMs)
+        audioEngine.seekTo(safeLoopMs)
+        audioEngine.setPlaying(true) { playSampleTrack(trk) }
+        return
+    }
+    val finished = state.currentTrack
+    if (finished != null && finished.isPodcastOrAudiobook) {
+        val updated = state.podcastProgressMap.toMutableMap().apply { remove(finished.id) }
+        prefs.edit().putString("podcast_progress_map", AppStatePersistence.encodePodcastProgress(updated)).apply()
+        _uiState.update { it.copy(podcastProgressMap = updated) }
+    }
+    if (state.repeatMode == RepeatMode.ONE) {
+        seekTo(0L)
+        if (state.isUsingWebEngine) audioEngine.webEngine.play() else audioEngine.player.play()
+    } else {
+        skipNext(announceDjIfEnabled = true)
+    }
+}
+
+fun AppViewModel.cycleShuffleMode() {
+    val state = _uiState.value
+    val s = state.strings
+    when {
+        !state.shuffleEnabled -> _uiState.update { it.copy(shuffleEnabled = true, smartShuffleEnabled = false, statusMessage = s.t("ערבוב הופעל", "Shuffle ON")) }
+        !state.smartShuffleEnabled && !state.settings.offlineMode -> {
+            _uiState.update { it.copy(shuffleEnabled = true, smartShuffleEnabled = true, statusMessage = s.t("Smart Shuffle הופעל", "Smart Shuffle ON")) }
+            injectSmartShuffleTracks()
+        }
+        else -> _uiState.update { it.copy(shuffleEnabled = false, smartShuffleEnabled = false, statusMessage = s.t("ערבוב כובה", "Shuffle OFF")) }
+    }
+}
+
+private fun AppViewModel.injectSmartShuffleTracks() {
+    val st = _uiState.value
+    val current = st.currentTrack ?: return
+    viewModelScope.launch {
+        val fromCommunity = st.communityTasteTracks
+            .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+            .shuffled()
+            .take(3)
+        val fromSearch = repo.searchTracks(current.artist, _uiState.value.settings, maxResults = 10)
+            .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || fromCommunity.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+            .take(3)
+        val similar = (fromCommunity + fromSearch).distinctBy { it.id }.take(5).map { it.copy(isSmartInjected = true) }
+        if (similar.isNotEmpty()) _uiState.update { it.copy(queue = it.queue + similar) }
+    }
+}
+
+fun AppViewModel.cycleRepeatMode() {
+    _uiState.update {
+        val s = it.strings
+        val next = when (it.repeatMode) { RepeatMode.OFF -> RepeatMode.ALL; RepeatMode.ALL -> RepeatMode.ONE; RepeatMode.ONE -> RepeatMode.OFF }
+        val msg = when (next) {
+            RepeatMode.OFF -> s.t("חזרה כובתה", "Repeat OFF")
+            RepeatMode.ALL -> s.t("חזור על הכל", "Repeat All")
+            RepeatMode.ONE -> s.t("חזור על שיר אחד", "Repeat One")
+        }
+        it.copy(repeatMode = next, statusMessage = msg)
+    }
+}
+
+fun AppViewModel.moveQueueItem(from: Int, to: Int) {
+    val list = _uiState.value.queue.toMutableList()
+    if (from !in list.indices || to !in list.indices || from == to) return
+    list.add(to, list.removeAt(from))
+    _uiState.update { it.copy(queue = list, currentIndex = list.indexOfFirst { t -> t.id == it.currentTrack?.id }) }
+}
+
+fun AppViewModel.removeFromQueue(index: Int) {
+    val list = _uiState.value.queue.toMutableList()
+    if (index !in list.indices || index == _uiState.value.currentIndex) return
+    list.removeAt(index)
+    val newIdx = if (index < _uiState.value.currentIndex) _uiState.value.currentIndex - 1 else _uiState.value.currentIndex
+    _uiState.update { it.copy(queue = list, currentIndex = newIdx) }
+}
+
+fun AppViewModel.addToQueue(track: Track) {
+    _uiState.update { it.copy(queue = it.queue + track, statusMessage = it.strings.t("נוסף לתור ההשמעה", "Added to queue")) }
+}
+
+// ---------- Multi-Provider AI Lyrics Translation & Manual Retry ----------
+fun AppViewModel.toggleTranslateLyrics(forceTargetLang: LyricsLanguage? = null) {
+    val st = _uiState.value
+    val s = st.strings
+    val track = st.currentTrack ?: return
+    if (st.lyrics.isEmpty()) return
+
+    val targetLang = forceTargetLang ?: st.settings.lyricsTargetLanguage
+    if (forceTargetLang != null && forceTargetLang != st.settings.lyricsTargetLanguage) {
+        updateSettings(st.settings.copy(lyricsTargetLanguage = forceTargetLang))
+    }
+
+    if (st.showTranslatedLyrics && forceTargetLang == null) {
+        _uiState.update { it.copy(showTranslatedLyrics = false, lyricsTranslateError = null) }
+        return
+    }
+
+    val cacheKey = "${track.id}_${targetLang.name}"
+    translatedLyricsCache[cacheKey]?.let { cached ->
+        _uiState.update { it.copy(lyrics = cached, showTranslatedLyrics = true, isTranslatingLyrics = false, lyricsTranslateError = null) }
+        return
+    }
+
+    if (st.settings.offlineMode) {
+        val msg = s.t("תרגום מילים דורש חיבור לאינטרנט", "Lyrics translation requires internet")
+        _uiState.update { it.copy(lyricsTranslateError = msg, statusMessage = msg) }
+        return
+    }
+
+    if (!repo.aiClient.hasValidConfig(st.settings)) {
+        val msg = s.t("חסר מפתח API — הזן אותו בהגדרות ← בינה מלאכותית", "Missing API Key — add it in Settings -> AI")
+        _uiState.update { it.copy(lyricsTranslateError = msg, statusMessage = msg) }
+        return
+    }
+
+    if (st.isTranslatingLyrics) return
+    _uiState.update { it.copy(isTranslatingLyrics = true, lyricsTranslateError = null) }
+
+    viewModelScope.launch {
+        val (translated, err) = repo.translateLyrics(st.lyrics, targetLang, st.settings)
+        if (_uiState.value.currentTrack?.id != track.id) return@launch
+        if (translated != null) {
+            translatedLyricsCache[cacheKey] = translated
+            _uiState.update { it.copy(lyrics = translated, showTranslatedLyrics = true, isTranslatingLyrics = false, lyricsTranslateError = null) }
+        } else {
+            val finalErr = err ?: s.t("תרגום המילים נכשל — נסה שוב", "Lyrics translation failed — try again")
+            _uiState.update { it.copy(isTranslatingLyrics = false, lyricsTranslateError = finalErr, statusMessage = finalErr) }
+        }
+    }
+}
+
+fun AppViewModel.retryLyrics(customQuery: String? = null) {
+    val track = _uiState.value.currentTrack ?: return
+    _uiState.update { it.copy(isLoadingLyrics = true, showTranslatedLyrics = false, lyricsTranslateError = null) }
+    lyricsJob?.cancel()
+    lyricsJob = viewModelScope.launch {
+        val lyrics = if (track.isPodcastOrAudiobook && customQuery.isNullOrBlank()) {
+            repo.fetchPodcastTranscript(track, offlineOnly = _uiState.value.settings.offlineMode)
+        } else {
+            repo.fetchSyncedLyrics(track, customQuery, offlineOnly = _uiState.value.settings.offlineMode)
+        }
+        if (_uiState.value.currentTrack?.id == track.id) {
+            _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+        }
+    }
+}
+
+// ---------- Sleep Timer ----------
+fun AppViewModel.setSleepTimer(minutes: Int) {
+    audioEngine.startSleepTimer(minutes) { left -> _uiState.update { it.copy(sleepMinutesLeft = left, sleepEndOfTrack = false) } }
+    val s = _uiState.value.strings
+    _uiState.update {
+        it.copy(
+            sleepEndOfTrack = false,
+            statusMessage = if (minutes > 0) s.t("טיימר שינה ל-$minutes דקות", "Sleep timer: $minutes min")
+            else s.t("טיימר השינה בוטל", "Sleep timer off")
+        )
+    }
+}
+
+fun AppViewModel.setSleepEndOfTrack() {
+    audioEngine.setSleepEndOfTrack(true)
+    _uiState.update { it.copy(sleepMinutesLeft = null, sleepEndOfTrack = true, statusMessage = it.strings.t("ייעצר בסיום השיר הנוכחי", "Stops at end of track")) }
+}
