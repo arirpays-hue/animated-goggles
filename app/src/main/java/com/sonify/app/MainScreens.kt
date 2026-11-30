@@ -2160,7 +2160,9 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         } else {
             val canDragReorder = editOrderMode && isUserOwned && searchInPl.isBlank()
             itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { _, (rowKey, track) ->
-                val isUnavailable = !isTrackPlayableNow(track, state) || track.id in state.hiddenTrackIds
+                val isUnavailable = !isTrackPlayableNow(track, state) ||
+                    track.id in state.hiddenTrackIds ||
+                    SnoozeTrackHelper.isSnoozed(track.id, state.snoozedTracks)
                 if (!isUnavailable || state.settings.showUnplayableSongs) {
                     val isBeingDragged = canDragReorder && draggedTrackId == rowKey
                     val handleMod = if (canDragReorder) {
@@ -3066,7 +3068,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
 }
 
 // =====================================================================
-// 8. TRACK OPTIONS BOTTOM SHEET
+// 8. TRACK OPTIONS BOTTOM SHEET (Includes Spotify Premium 30-Day Snooze)
 // =====================================================================
 @Composable
 fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
@@ -3157,6 +3159,14 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     if (!isUnknownArtist && !isLocal) {
                         OptionSheetRow(Icons.Rounded.Block, str.t("החרג את ${track.artist} מהמלצות", "Exclude ${track.artist} from taste")) { vm.toggleExcludeArtistFromTaste(track.artist); vm.openTrackOptions(null) }
                     }
+                    val isSnoozed = SnoozeTrackHelper.isSnoozed(track.id, state.snoozedTracks)
+                    val snoozeDays = SnoozeTrackHelper.remainingDays(track.id, state.snoozedTracks)
+                    OptionSheetRow(
+                        Icons.Rounded.Snooze,
+                        if (isSnoozed) str.t("בטל השהיית 30 יום (נותרו $snoozeDays ימים)", "Unsnooze ($snoozeDays days left)")
+                        else str.t("השהה שיר ל-30 יום (Snooze)", "Snooze for 30 days"),
+                        tint = if (isSnoozed) SpotifyGreen else SpotifyWhite
+                    ) { vm.toggleSnoozeTrack(track) }
                     OptionSheetRow(Icons.Rounded.VisibilityOff, if (isHidden) str.t("הצג שיר מחדש", "Unhide Song") else str.t("הסתר שיר זה", "Hide Song"), tint = Color(0xFFFF8A80)) { vm.toggleHideTrack(track) }
                 }
             }
