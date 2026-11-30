@@ -40,7 +40,9 @@ enum class CategoryHubLayout {
     LIVE_EVENTS,
     MADE_FOR_YOU,
     PODCASTS_HUB,
-    UPCOMING_RELEASES
+    UPCOMING_RELEASES,
+    WHATS_NEW,
+    AUDIOBOOKS_HUB
 }
 
 data class CategorySubFilter(
@@ -144,6 +146,20 @@ object CategoryHubBlueprints {
                 shelves = emptyList()
             )
 
+            key.contains("what's new") || key.contains("new releases") -> CategoryHubSpec(
+                layout = CategoryHubLayout.WHATS_NEW,
+                heroAccentHex = baseAccent,
+                subFilters = emptyList(),
+                shelves = emptyList()
+            )
+
+            key.contains("audiobooks") -> CategoryHubSpec(
+                layout = CategoryHubLayout.AUDIOBOOKS_HUB,
+                heroAccentHex = baseAccent,
+                subFilters = emptyList(),
+                shelves = emptyList()
+            )
+
             key.contains("gaming") -> CategoryHubSpec(
                 layout = CategoryHubLayout.GAMING_HERO,
                 heroAccentHex = 0xFFC6FF00,
@@ -221,36 +237,6 @@ object CategoryHubBlueprints {
                 )
             )
 
-            key.contains("audiobooks") -> CategoryHubSpec(
-                layout = CategoryHubLayout.GRID_SHOWS,
-                heroAccentHex = baseAccent,
-                subFilters = listOf(
-                    CategorySubFilter("התפתחות אישית", "Self-Growth", "ספר שמע מלא בעברית התפתחות אישית"),
-                    CategorySubFilter("מדע בדיוני ופנטזיה", "Sci-Fi & Fantasy", "ספר שמע מלא בעברית פנטזיה מדע בדיוני"),
-                    CategorySubFilter("קלאסיקות וסיפורת", "Classics", "ספר שמע מלא בעברית סיפורת רומן"),
-                    CategorySubFilter("ספרי ילדים ונוער", "Kids & YA", "ספר שמע בעברית לילדים סיפור")
-                ),
-                shelves = listOf(
-                    CategoryShelfSpec("ספרי אודיו בעברית", "Audiobooks", "ספר שמע מלא בעברית", playlistsMode = true, audiobooksOnly = true),
-                    CategoryShelfSpec("ספרים מוקלטים להאזנה", "Full Books", "ספר מוקלט מלא בעברית", playlistsMode = false, audiobooksOnly = true)
-                )
-            )
-
-            key.contains("what's new") || key.contains("new releases") -> CategoryHubSpec(
-                layout = CategoryHubLayout.STANDARD,
-                heroAccentHex = baseAccent,
-                subFilters = listOf(
-                    CategorySubFilter("חדש בישראל", "New in Israel", "שירים ישראליים חדשים 2026"),
-                    CategorySubFilter("פופ עולמי חדש", "New Global Pop", "new music friday 2026 playlist"),
-                    CategorySubFilter("היפ-הופ חדש", "New Hip-Hop", "new hip hop releases 2026")
-                ),
-                shelves = listOf(
-                    CategoryShelfSpec("שחרורים חמים השבוע", "Hot Releases This Week", "new music friday 2026 playlist", playlistsMode = true),
-                    CategoryShelfSpec("חדש במוזיקה הישראלית", "New Israeli Music", "מוזיקה ישראלית חדשה 2026 פלייליסט", playlistsMode = true),
-                    CategoryShelfSpec("סינגלים חדשים להשמעה", "Fresh Singles", "new music releases 2026", playlistsMode = false)
-                )
-            )
-
             key.contains("charts") -> CategoryHubSpec(
                 layout = CategoryHubLayout.STANDARD,
                 heroAccentHex = baseAccent,
@@ -325,7 +311,7 @@ fun DiscoverSomethingNewShelf(
                         }
                 ) {
                     if (art.isNotBlank()) {
-                        ArtworkImage(art, tag.tagLabel, Modifier.fillMaxSize())
+                        ArtworkImage(art, tag.tagLabel, Modifier.fillMaxSize(), targetSizePx = 220)
                     }
                     Box(
                         modifier = Modifier.fillMaxSize().background(
@@ -352,7 +338,7 @@ fun DiscoverSomethingNewShelf(
 }
 
 // =====================================================================
-// FULL DEDICATED CATEGORY HUB SCREEN (Routes to Dedicated Spotify Hubs)
+// FULL DEDICATED CATEGORY HUB SCREEN (Routes to All Dedicated Spotify Hubs)
 // =====================================================================
 @Composable
 fun CategoryHubScreen(
@@ -380,7 +366,15 @@ fun CategoryHubScreen(
             return
         }
         CategoryHubLayout.UPCOMING_RELEASES -> {
-            UpcomingReleasesHubView(state = state, vm = vm)
+            DetailedUpcomingReleasesScreen(category = hub.category, state = state, vm = vm)
+            return
+        }
+        CategoryHubLayout.WHATS_NEW -> {
+            WhatsNewCategoryScreen(category = hub.category, state = state, vm = vm)
+            return
+        }
+        CategoryHubLayout.AUDIOBOOKS_HUB -> {
+            AudiobooksHubScreen(category = hub.category, state = state, vm = vm)
             return
         }
         else -> Unit
@@ -487,7 +481,7 @@ fun CategoryHubScreen(
             }
         }
 
-        // 3. 3-Column Spotify Comedy/Podcasts/Audiobooks Grid Layout
+        // 3. 3-Column Spotify Comedy/Podcasts Grid Layout
         if (hub.layout == CategoryHubLayout.GRID_SHOWS && hub.gridShows.isNotEmpty()) {
             item(key = "grid_title") {
                 Spacer(Modifier.height(10.dp))
@@ -508,7 +502,7 @@ fun CategoryHubScreen(
                         Column(
                             modifier = Modifier.weight(1f).spotifyPressClickable { vm.openRemotePlaylist(rp) }
                         ) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.fillMaxWidth().aspectRatio(1f))
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.fillMaxWidth().aspectRatio(1f), targetSizePx = 220)
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = rp.title,
@@ -553,7 +547,7 @@ fun CategoryHubScreen(
                         Column(
                             modifier = Modifier.width(152.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }
                         ) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(152.dp))
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(152.dp), targetSizePx = 260)
                             Spacer(Modifier.height(7.dp))
                             Text(
                                 text = rp.title,
@@ -711,7 +705,7 @@ private fun PhotoBannerHeroHeader(
             .background(Brush.linearGradient(listOf(accentColor, Color(0xFF181214))))
     ) {
         if (bannerUrl.isNotBlank()) {
-            ArtworkImage(bannerUrl, title, Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)))
+            ArtworkImage(bannerUrl, title, Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)), targetSizePx = 540)
         }
         Box(
             modifier = Modifier.fillMaxSize().background(
