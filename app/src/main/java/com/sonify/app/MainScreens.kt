@@ -146,6 +146,7 @@ fun ArtworkImage(url: String, contentDescription: String?, modifier: Modifier = 
 
 /**
  * Unified Playlist Cover Art supporting all Settings cover modes:
+ * - Clean Spotify-exact vector icon covers for built-in virtual playlists (Liked, Offline, Local)
  * - CLASSIC (old style via AiPlaylistCoverArt)
  * - SPOTIFY_CLEAN (crisp full photo + Spotify accent bar)
  * - ARTIST_CUTOUT (artist cutout + graphic studio background)
@@ -161,6 +162,58 @@ fun EnhancedPlaylistCoverArt(
     coverRefreshKey: Int = 0,
     settings: AppSettings? = null
 ) {
+    val cornerRadius = if (isCompactTile) 6.dp else 10.dp
+    when (playlist.id) {
+        "virtual_liked" -> {
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5)))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = playlist.name,
+                    tint = Color.White,
+                    modifier = Modifier.fillMaxSize(0.45f)
+                )
+            }
+            return
+        }
+        "virtual_offline", "offline_backup" -> {
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(Brush.linearGradient(listOf(Color(0xFF007A5E), Color(0xFF004D40)))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DownloadDone,
+                    contentDescription = playlist.name,
+                    tint = Color.White,
+                    modifier = Modifier.fillMaxSize(0.45f)
+                )
+            }
+            return
+        }
+        "virtual_local" -> {
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(Brush.linearGradient(listOf(Color(0xFF1E3264), Color(0xFF0F1B3D)))),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = playlist.name,
+                    tint = Color.White,
+                    modifier = Modifier.fillMaxSize(0.45f)
+                )
+            }
+            return
+        }
+    }
+
     if (playlist.hasRenderedCoverFile || isCompactTile) {
         SmartPlaylistArtwork(
             playlist = playlist,
@@ -398,7 +451,7 @@ private fun formatTrackDuration(ms: Long): String {
 }
 
 // =====================================================================
-// 1. INFINITE AI HOME SCREEN (Progress Bar ONLY on Podcasts + Community Taste + Recent Artists)
+// 1. INFINITE AI HOME SCREEN (Persistent Podcast Progress Bar + Community Taste + Recent Artists)
 // =====================================================================
 @Composable
 fun HomeScreen(state: UiState, vm: AppViewModel) {
@@ -416,6 +469,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
     LaunchedEffect(shouldLoadMore, state.isLoadingHome, state.infiniteSections.size) {
         if (shouldLoadMore && state.settings.infiniteAiHome && !state.settings.offlineMode) {
             vm.loadMoreHomeContent()
+        }
+    }
+
+    val nonEmptyInfiniteSections = remember(state.infiniteSections) {
+        state.infiniteSections.filter {
+            it.playlists.isNotEmpty() || it.remotePlaylists.isNotEmpty() || it.tracks.isNotEmpty()
         }
     }
 
@@ -498,7 +557,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        // Top 2-Column Quick Access Grid: Liked Songs + Recent Podcasts (Progress Bar ONLY on Podcasts!) + Recent Playlists & Mixes
+        // Top 2-Column Quick Access Grid: Liked Songs + Recent Podcasts (Persistent Green Progress Bar ONLY on Podcasts!) + Recent Playlists & Mixes
         item(key = "quick_grid") {
             val quickTiles = buildList {
                 add(
@@ -513,7 +572,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 val addedPlaylistIds = mutableSetOf("virtual_liked")
                 val addedTrackIds = mutableSetOf<String>()
 
-                // Recently played Podcast episodes appear with Spotify-style green progress bar
+                // Recently played Podcast episodes appear with persistent Spotify-style green progress bar
                 state.recentTracks
                     .filter { it.isPodcast }
                     .take(2)
@@ -522,15 +581,22 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         addedTrackIds.add(pod.id)
                         val isCurrentPod = state.currentTrack?.id == pod.id
                         val effDur = if (isCurrentPod) state.durationMs.coerceAtLeast(pod.durationMs) else pod.durationMs
-                        val podProgress = if (isCurrentPod && effDur > 0L && state.positionMs > 0L) {
-                            (state.positionMs.toFloat() / effDur.toFloat()).coerceIn(0.04f, 1f)
+                        val savedPosMs = if (isCurrentPod) state.positionMs else (state.podcastProgressMap[pod.id] ?: 0L)
+                        val podProgress = if (effDur > 0L && savedPosMs > 0L) {
+                            (savedPosMs.toFloat() / effDur.toFloat()).coerceIn(0.04f, 1f)
                         } else null
                         add(
                             HomeQuickTileData(
                                 title = pod.title,
                                 artworkUrl = pod.artworkUrl,
                                 progressFraction = podProgress,
-                                onTap = { vm.playTrack(pod, state.recentTracks.filter { it.isPodcast }) }
+                                onTap = {
+                                    vm.playTrack(
+                                        pod,
+                                        state.recentTracks.filter { it.isPodcast },
+                                        startAtMs = savedPosMs
+                                    )
+                                }
                             )
                         )
                     }
@@ -810,7 +876,15 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             item(key = "recent_artists_shelf") {
                 val recentArtists = remember(state.recentTracks) {
                     state.recentTracks
-                        .filter { !it.isPodcastOrAudiobook && it.artist.isNotBlank() && !it.artist.equals("YouTube", true) }
+                        .filter {
+                            !it.isPodcastOrAudiobook &&
+                                it.source != StreamSource.LOCAL &&
+                                it.artist.isNotBlank() &&
+                                !it.artist.equals("YouTube", true) &&
+                                !it.artist.contains("unknown", true) &&
+                                it.artist != "אמן לא ידוע" &&
+                                it.artist != "אמן"
+                        }
                         .distinctBy { it.artist.lowercase().trim() }
                         .take(10)
                 }
@@ -936,7 +1010,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        items(state.infiniteSections, key = { it.id }) { section ->
+        items(nonEmptyInfiniteSections, key = { it.id }) { section ->
             Column(modifier = Modifier.fillMaxWidth().padding(top = 22.dp)) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(section.title, color = SpotifyWhite, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -1026,7 +1100,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
 }
 
 // =====================================================================
-// 2. SEARCH SCREEN (Live Type-Ahead + Dedicated Spotify Category Hubs + #Hashtag Discovery)
+// 2. SEARCH SCREEN (Live Type-Ahead + Symmetrical 6-Card Top Grid + #Hashtag Discovery)
 // =====================================================================
 @Composable
 fun SearchScreen(state: UiState, vm: AppViewModel) {
@@ -1393,8 +1467,8 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
-                // Top 5 Primary Spotify-Style Category Hubs (Music, Podcasts, Live Events, Audiobooks, Made For You)
-                val topFeatured = vm.browseCategories.take(5)
+                // Top 6 Primary Spotify-Style Category Hubs (Balanced 3x2 grid with zero empty slot!)
+                val topFeatured = vm.browseCategories.take(6)
                 items(topFeatured.chunked(2), key = { pair -> "topcat_${pair.first().titleEn}" }) { rowPair ->
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowPair.forEach { cat ->
@@ -1414,8 +1488,8 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     DiscoverSomethingNewShelf(state = state, vm = vm)
                 }
 
-                // All Remaining Categories opening Dedicated Category Hub Screens (Comedy, Documentary, Educational, Gaming, Anime, Workout, Genres...)
-                val remaining = vm.browseCategories.drop(5)
+                // All Remaining Categories opening Dedicated Category Hub Screens (Upcoming Releases, Charts, Comedy, Documentary, Educational, Gaming, Anime, Workout, Genres...)
+                val remaining = vm.browseCategories.drop(6)
                 val grouped = remaining.groupBy { it.displayGroup(isEn) }
                 grouped.forEach { (groupTitle, categories) ->
                     item(key = "grp_$groupTitle") {
@@ -3001,6 +3075,10 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
     val isLiked = state.likedTracks.any { it.id == track.id }
     val isHidden = track.id in state.hiddenTrackIds
     val isLocal = track.source == StreamSource.LOCAL
+    val isUnknownArtist = track.artist.isBlank() ||
+        track.artist.contains("unknown", true) ||
+        track.artist == "אמן לא ידוע" ||
+        track.artist == "אמן"
     val openedOwnedPl = state.openedPlaylist?.takeIf { !it.isRemote && !it.id.startsWith("virtual_") && it.tracks.any { t -> t.id == track.id } }
 
     var subMode by remember { mutableIntStateOf(0) }
@@ -3056,8 +3134,10 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         }
                     }
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("הוסף לתור ההשמעה", "Add to Queue")) { vm.addToQueue(track); vm.openTrackOptions(null) }
-                    OptionSheetRow(Icons.Rounded.Person, str.t("עבור לדף האמן", "Go to Artist")) { vm.openTrackOptions(null); vm.openArtistPage(track.artist, track.artworkUrl) }
-                    if (!state.settings.offlineMode) {
+                    if (!isUnknownArtist) {
+                        OptionSheetRow(Icons.Rounded.Person, str.t("עבור לדף האמן", "Go to Artist")) { vm.openTrackOptions(null); vm.openArtistPage(track.artist, track.artworkUrl) }
+                    }
+                    if (!state.settings.offlineMode && !isLocal) {
                         OptionSheetRow(Icons.Rounded.Radio, str.startRadio) { vm.startSongOrArtistRadio(track) }
                     }
                     if (!isLocal) {
@@ -3072,9 +3152,11 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                             }, str.t("שתף שיר", "Share Track")))
                         }
                         OptionSheetRow(Icons.Rounded.QrCode2, str.t("קוד QR לשיר", "Track QR Code")) { vm.openTrackOptions(null); vm.setShowCodeFor(track.title to SonifyShareLinks.trackUrl(track, 0L)) }
+                        OptionSheetRow(Icons.Rounded.Send, str.t("שלח לחבר בצ'אט", "Send to Friend")) { subMode = 2 }
                     }
-                    OptionSheetRow(Icons.Rounded.Send, str.t("שלח לחבר בצ'אט", "Send to Friend")) { subMode = 2 }
-                    OptionSheetRow(Icons.Rounded.Block, str.t("החרג את ${track.artist} מהמלצות", "Exclude ${track.artist} from taste")) { vm.toggleExcludeArtistFromTaste(track.artist); vm.openTrackOptions(null) }
+                    if (!isUnknownArtist && !isLocal) {
+                        OptionSheetRow(Icons.Rounded.Block, str.t("החרג את ${track.artist} מהמלצות", "Exclude ${track.artist} from taste")) { vm.toggleExcludeArtistFromTaste(track.artist); vm.openTrackOptions(null) }
+                    }
                     OptionSheetRow(Icons.Rounded.VisibilityOff, if (isHidden) str.t("הצג שיר מחדש", "Unhide Song") else str.t("הסתר שיר זה", "Hide Song"), tint = Color(0xFFFF8A80)) { vm.toggleHideTrack(track) }
                 }
             }
