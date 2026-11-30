@@ -53,6 +53,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val searchableIndex = remember {
         listOf(
             SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome),
+            SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune),
+            SettingsSearchEntry("איתור חכם של קליפים רשמיים דרך API", "API-Powered Official Music Video Finder", "קליפ רשמי וידאו api itunes ai official clip music video", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
             SettingsSearchEntry("ספק AI, מפתח API, מודלים ועטיפות AI", "AI Provider, API Key, Models & AI Covers", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj עטיפות תמונות imagen dalle", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מקור שמע (YouTube / שרת / קבצים)", "Stream Source (YouTube / Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת איכות wifi סלולר", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality),
             SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
@@ -396,6 +398,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("קריינות AI בפתיחת DJ", "AI DJ Start Intro Voice"), "", s.djIntroVoice) { vm.updateSettings(s.copy(djIntroVoice = it, djVoiceEnabled = it || s.djBetweenTracksVoice)) }
                         SettingsSwitchRow(str.t("קריינות AI בין שירים", "AI DJ Voice Between Tracks"), "", s.djBetweenTracksVoice) { vm.updateSettings(s.copy(djBetweenTracksVoice = it, djVoiceEnabled = it || s.djIntroVoice)) }
                     }
+
+                    OfficialClipApiSettingsCard(state = state, vm = vm)
 
                     SettingsSectionCard(str.t("התראות", "Notifications")) {
                         SettingsSwitchRow(str.t("שחרורים חדשים מאמנים נעקבים", "New Releases"), str.t("מתריע כשמופיע שיר חדש מאמן שאתה עוקב אחריו", "Notifies when followed artists drop new tracks"), s.notifyNewReleases) { vm.updateSettings(s.copy(notifyNewReleases = it)) }
@@ -745,6 +749,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("פתח קליפ אוטומטית ב-Wi-Fi", "Auto-Video on Wi-Fi"), "", s.autoVideoOnWifi) { vm.updateSettings(s.copy(autoVideoOnWifi = it)) }
                         SettingsSwitchRow(str.t("אודיו בלבד בפודקאסטים", "Audio-only Podcasts"), "", s.audioOnlyPodcasts) { vm.updateSettings(s.copy(audioOnlyPodcasts = it)) }
                     }
+
+                    OfficialClipApiSettingsCard(state = state, vm = vm)
                 }
 
                 SettingsSection.EQUALIZER -> {
@@ -760,6 +766,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     val freqs = listOf("31Hz", "62Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
 
                     AiMusicEnhanceSettingsCard(state = state, vm = vm)
+
+                    AiSoundLabAdvancedSettingsCard(state = state, vm = vm)
 
                     SettingsSectionCard(str.t("פרופיל מכשיר פעיל", "Active Device Mastering")) {
                         Row(
