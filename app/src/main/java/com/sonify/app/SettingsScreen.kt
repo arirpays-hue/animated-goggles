@@ -52,6 +52,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     val searchableIndex = remember {
         listOf(
+            SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("ספק AI, מפתח API, מודלים ועטיפות AI", "AI Provider, API Key, Models & AI Covers", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj עטיפות תמונות imagen dalle", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מקור שמע (YouTube / שרת / קבצים)", "Stream Source (YouTube / Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת איכות wifi סלולר", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality),
             SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
@@ -59,7 +60,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("אקולייזר 10 ערוצים והתאמת אוזניות (EQ)", "10-Band Equalizer & Device Mastering (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל אוזניות bluetooth רמקול", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
             SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט וקישורי שיתוף", "Live Jam, Display Name, Chat & Share Links", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay שיתוף קישורים פתיחה אוטומטית", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
             SettingsSearchEntry("שפה, ממשק, פס עליון וסגנון עטיפות (ישן/חדש)", "Language, UI, Top Pill & Cover Style (Classic/New)", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה סגנון ישן קלאסי חיתוך", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
-            SettingsSearchEntry("פרטיות, תוכן בוטה ופרופיל טעם", "Privacy, Explicit & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
+            SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
         )
     }
 
@@ -83,7 +84,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill")
                     SettingsSection.STREAM_QUALITY -> str.t("מקור שמע ואיכות", "Audio Source & Quality")
                     SettingsSection.PLAYBACK_AUDIO -> str.t("סאונד מותאם למכשיר וניגון", "Adaptive Sound & Playback")
-                    SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים ומאסטרינג", "10-Band Equalizer & Mastering")
+                    SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים ושיפור AI", "10-Band EQ & AI Sound Master")
                     SettingsSection.PRIVACY_TASTE -> str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile")
                     SettingsSection.STORAGE_OFFLINE -> str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads")
                     SettingsSection.AI_NOTIFICATIONS -> str.t("בינה מלאכותית, API ועטיפות", "AI API, Covers & Notifications")
@@ -102,7 +103,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     OutlinedTextField(
                         value = settingsSearch,
                         onValueChange = { settingsSearch = it },
-                        placeholder = { Text(str.t("חפש בהגדרות (אוזניות, סגנון ישן, פס עליון, API...)", "Search settings (headphones, classic covers, top pill, API...)"), fontSize = 13.sp) },
+                        placeholder = { Text(str.t("חפש בהגדרות (שיפור AI, אוזניות, סגנון ישן, פס עליון, API...)", "Search settings (AI enhance, headphones, classic covers, top pill, API...)"), fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle) },
                         trailingIcon = {
                             if (settingsSearch.isNotBlank()) {
@@ -139,15 +140,23 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
+                        val eqSummary = buildList {
+                            if (state.aiMusicEnhanceEnabled) add(str.t("שיפור AI פעיל", "AI Enhance ON"))
+                            add(if (s.eqEnabled) str.t("אקולייזר פעיל", "EQ ON") else str.t("אקולייזר כבוי", "EQ OFF"))
+                        }.joinToString(" • ")
+                        val privacySummary = buildList {
+                            add("${state.hiddenTrackIds.size} ${str.t("מוסתרים", "hidden")}")
+                            if (state.snoozedTracks.isNotEmpty()) add("${state.snoozedTracks.size} ${str.t("מושהים ל-30 יום", "snoozed")}")
+                        }.joinToString(" • ")
 
                         SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API ועטיפות AI", "AI API, Models & AI Covers"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { vm.setSettingsSection(SettingsSection.AI_NOTIFICATIONS) }
                         SettingsNavTile(Icons.Rounded.HighQuality, str.t("מקור שמע ואיכות הזרמה", "Stream Source & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { vm.setSettingsSection(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { vm.setSettingsSection(SettingsSection.STORAGE_OFFLINE) }
-                        SettingsNavTile(Icons.Rounded.Headphones, str.t("התאמת סאונד למכשיר, ניגון ומהירות", "Adaptive Device Sound & Playback"), adaptiveAudioState.badge(isEn), isEn) { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }
-                        SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים", "10-Band Equalizer"), if (s.eqEnabled) str.t("פעיל", "ON") else str.t("כבוי", "OFF"), isEn) { vm.setSettingsSection(SettingsSection.EQUALIZER) }
+                        SettingsNavTile(Icons.Rounded.Headphones, str.t("התאמת סאונד למכשיר, שיפור AI וניגון", "Adaptive Device Sound, AI Enhance & Playback"), adaptiveAudioState.badge(isEn), isEn) { vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO) }
+                        SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים ושיפור מוזיקה ב-AI", "10-Band EQ & AI Sound Master"), eqSummary, isEn) { vm.setSettingsSection(SettingsSection.EQUALIZER) }
                         SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Share Links"), s.jamUserDisplayName.ifBlank { str.t("שם תצוגה, צ'אט ופתיחת קישורים", "Display name, chat & deep links") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
                         SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill"), "${s.playlistCoverStyle.label(isEn)} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
-                        SettingsNavTile(Icons.Rounded.Lock, str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile"), "${state.hiddenTrackIds.size} ${str.t("מוסתרים", "hidden")}", isEn) { vm.setSettingsSection(SettingsSection.PRIVACY_TASTE) }
+                        SettingsNavTile(Icons.Rounded.Lock, str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile"), privacySummary, isEn) { vm.setSettingsSection(SettingsSection.PRIVACY_TASTE) }
 
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(
@@ -160,7 +169,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("אפס הגדרות לברירת מחדל", "Reset Settings to Defaults"), color = SpotifySubtle, fontSize = 13.sp)
                         }
-                        Text("Sonify v12.0 • Adaptive Device Audio, Category Hubs & Community Taste AI", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text("Sonify v12.1 • AI Sound Master, Adaptive Audio & Spotify Premium Extras", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
 
@@ -611,6 +620,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.PLAYBACK_AUDIO -> {
+                    AiMusicEnhanceSettingsCard(state = state, vm = vm)
+
                     SettingsSectionCard(str.t("התאמת סאונד חכמה למכשיר המחובר (מונע צליל שטוח)", "Adaptive Device Sound Mastering (Fixes Flat Audio)")) {
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -747,6 +758,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         "Late Night" to listOf(3, 2, 0, -1, 0, 1, 1, 0, -2, -3)
                     )
                     val freqs = listOf("31Hz", "62Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
+
+                    AiMusicEnhanceSettingsCard(state = state, vm = vm)
+
                     SettingsSectionCard(str.t("פרופיל מכשיר פעיל", "Active Device Mastering")) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -876,6 +890,19 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                             OutlinedButton(onClick = { vm.clearAllHiddenTracks() }, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) {
                                 Text("${str.t("שחזר מוסתרים", "Unhide All")} (${state.hiddenTrackIds.size})", color = SpotifyWhite, fontSize = 12.sp)
+                            }
+                        }
+                        if (state.snoozedTracks.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { vm.clearAllSnoozedTracks() },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, SpotifyGreen),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Snooze, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("${str.t("שחזר שירים מושהים ל-30 יום", "Unsnooze All Tracks")} (${state.snoozedTracks.size})", color = SpotifyWhite, fontSize = 12.sp)
                             }
                         }
                     }
