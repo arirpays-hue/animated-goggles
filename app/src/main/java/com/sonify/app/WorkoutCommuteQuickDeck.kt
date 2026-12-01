@@ -349,7 +349,7 @@ fun WorkoutCommuteQuickDeckDialog(
             dismissOnClickOutside = false
         )
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
@@ -362,207 +362,214 @@ fun WorkoutCommuteQuickDeckDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                // 1. Top Quick-Deck Header: Close, Mode Switcher (Workout / Commute) & Pocket Lock Button
-                Column {
+            val isLandscapeDeck = maxWidth > maxHeight && maxWidth >= 520.dp
+            val isCompactHeight = maxHeight < 710.dp
+            val isVeryCompactHeight = maxHeight < 615.dp
+            val isNarrowWidth = maxWidth < 375.dp
+
+            val hPad = if (isNarrowWidth) 12.dp else 18.dp
+            val vPad = if (isVeryCompactHeight) 6.dp else if (isCompactHeight) 10.dp else 12.dp
+            val sectionGap = if (isVeryCompactHeight) 8.dp else if (isCompactHeight) 11.dp else 14.dp
+
+            val artSize = if (isVeryCompactHeight) 48.dp else if (isCompactHeight) 56.dp else 64.dp
+            val mainBtnH = if (isLandscapeDeck) 76.dp else if (isVeryCompactHeight) 66.dp else if (isCompactHeight) 76.dp else 88.dp
+            val playBtnH = if (isLandscapeDeck) 84.dp else if (isVeryCompactHeight) 74.dp else if (isCompactHeight) 86.dp else 98.dp
+            val skipBtnH = if (isLandscapeDeck) 56.dp else if (isVeryCompactHeight) 54.dp else if (isCompactHeight) 62.dp else 70.dp
+            val bottomBtnH = if (isVeryCompactHeight) 46.dp else 52.dp
+
+            val topBarContent: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Responsive Mode Toggle Pill (never overflows or hides icons on narrow RTL screens)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.09f))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.09f))
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            QuickDeckMode.entries.forEach { m ->
-                                val sel = activeMode == m
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) accentColor else Color.Transparent)
-                                        .clickable {
-                                            activeMode = m
-                                            WorkoutCommuteStore.update(context) { it.copy(defaultMode = m) }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        m.icon,
-                                        null,
-                                        tint = if (sel) Color.Black else SpotifyWhite,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = if (m == QuickDeckMode.WORKOUT) str.t("אימון", "Workout") else str.t("נהיגה", "Drive"),
-                                        color = if (sel) Color.Black else SpotifyWhite,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.5.sp
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            // ±15s / ±30s quick toggle pill
-                            Box(
+                        QuickDeckMode.entries.forEach { m ->
+                            val sel = activeMode == m
+                            Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(SpotifyCard)
+                                    .background(if (sel) accentColor else Color.Transparent)
                                     .clickable {
-                                        val nextSkip = if (skipSec == 15) 30 else 15
-                                        WorkoutCommuteStore.update(context) { it.copy(skipSeconds = nextSkip) }
-                                        vm.notifyStatus(str.t("דילוג מהיר הוגדר ל-±${nextSkip} שניות", "Quick skip set to ±${nextSkip}s"))
+                                        activeMode = m
+                                        WorkoutCommuteStore.update(context) { it.copy(defaultMode = m) }
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 8.dp)
+                                    .padding(horizontal = if (isNarrowWidth) 9.dp else 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("±${skipSec}s", color = accentColor, fontWeight = FontWeight.Black, fontSize = 12.5.sp)
-                            }
-
-                            // Pocket Lock button
-                            IconButton(
-                                onClick = { isPocketLocked = true },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.22f))
-                            ) {
-                                Icon(Icons.Rounded.Lock, str.t("נעילת כיס", "Pocket Lock"), tint = accentColor, modifier = Modifier.size(20.dp))
-                            }
-
-                            // Close Quick-Deck
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.10f))
-                            ) {
-                                Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
+                                Icon(
+                                    m.icon,
+                                    null,
+                                    tint = if (sel) Color.Black else SpotifyWhite,
+                                    modifier = Modifier.size(if (isNarrowWidth) 14.dp else 16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (m == QuickDeckMode.WORKOUT) str.t("אימון", "Workout") else str.t("נהיגה", "Drive"),
+                                    color = if (sel) Color.Black else SpotifyWhite,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = if (isNarrowWidth) 11.5.sp else 12.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.width(6.dp))
 
-                    // 2. Large High-Contrast Now Playing Banner
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface.copy(alpha = 0.92f)),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (track != null) {
-                                    ArtworkImage(
-                                        url = track.artworkUrl,
-                                        contentDescription = track.title,
-                                        modifier = Modifier.size(68.dp),
-                                        trackId = track.id,
-                                        targetSizePx = 180
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier.size(68.dp).clip(RoundedCornerShape(10.dp)).background(SpotifyCard),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(activeMode.icon, null, tint = accentColor, modifier = Modifier.size(32.dp))
-                                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SpotifyCard)
+                                .clickable {
+                                    val nextSkip = if (skipSec == 15) 30 else 15
+                                    WorkoutCommuteStore.update(context) { it.copy(skipSeconds = nextSkip) }
+                                    vm.notifyStatus(str.t("דילוג מהיר הוגדר ל-±${nextSkip} שניות", "Quick skip set to ±${nextSkip}s"))
                                 }
-                                Spacer(Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track?.title ?: str.t("אין שיר מתנגן כרגע", "No track playing"),
-                                        color = SpotifyWhite,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 19.sp,
-                                        maxLines = 1,
-                                        modifier = Modifier.basicMarquee()
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = track?.artist ?: str.t("הפעל פלייליסט מועדף למטה", "Tap your favorite playlist below"),
-                                        color = SpotifySubtle,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (track != null) {
-                                    IconButton(
-                                        onClick = { vm.toggleLike(track) },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                            contentDescription = "Like",
-                                            tint = if (isLiked) accentColor else SpotifyWhite,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                    }
+                                .padding(horizontal = if (isNarrowWidth) 8.dp else 11.dp, vertical = 7.dp)
+                        ) {
+                            Text("±${skipSec}s", color = accentColor, fontWeight = FontWeight.Black, fontSize = if (isNarrowWidth) 11.5.sp else 12.5.sp, maxLines = 1)
+                        }
+
+                        IconButton(
+                            onClick = { isPocketLocked = true },
+                            modifier = Modifier
+                                .size(if (isNarrowWidth) 34.dp else 38.dp)
+                                .clip(CircleShape)
+                                .background(accentColor.copy(alpha = 0.22f))
+                        ) {
+                            Icon(Icons.Rounded.Lock, str.t("נעילת כיס", "Pocket Lock"), tint = accentColor, modifier = Modifier.size(18.dp))
+                        }
+
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(if (isNarrowWidth) 34.dp else 38.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.10f))
+                        ) {
+                            Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+            }
+
+            val nowPlayingCardContent: @Composable () -> Unit = {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface.copy(alpha = 0.92f)),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(if (isVeryCompactHeight) 10.dp else 13.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (track != null) {
+                                ArtworkImage(
+                                    url = track.artworkUrl,
+                                    contentDescription = track.title,
+                                    modifier = Modifier.size(artSize),
+                                    trackId = track.id,
+                                    targetSizePx = 180
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.size(artSize).clip(RoundedCornerShape(10.dp)).background(SpotifyCard),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(activeMode.icon, null, tint = accentColor, modifier = Modifier.size(28.dp))
                                 }
                             }
-
-                            Spacer(Modifier.height(12.dp))
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
-                                    color = accentColor,
-                                    trackColor = Color.White.copy(alpha = 0.16f)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track?.title ?: str.t("אין שיר מתנגן כרגע", "No track playing"),
+                                    color = SpotifyWhite,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = if (isVeryCompactHeight) 16.sp else 18.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.basicMarquee()
                                 )
-                                Spacer(Modifier.height(5.dp))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(fmtQuickDeckTime(state.positionMs), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    Text(fmtQuickDeckTime(duration), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = track?.artist ?: str.t("הפעל פלייליסט מועדף למטה", "Tap your favorite playlist below"),
+                                    color = SpotifySubtle,
+                                    fontSize = if (isVeryCompactHeight) 12.5.sp else 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (track != null) {
+                                IconButton(
+                                    onClick = { vm.toggleLike(track) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = "Like",
+                                        tint = if (isLiked) accentColor else SpotifyWhite,
+                                        modifier = Modifier.size(26.dp)
+                                    )
                                 }
+                            }
+                        }
+
+                        Spacer(Modifier.height(if (isVeryCompactHeight) 8.dp else 10.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                                color = accentColor,
+                                trackColor = Color.White.copy(alpha = 0.16f)
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(fmtQuickDeckTime(state.positionMs), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text(fmtQuickDeckTime(duration), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
+            }
 
-                Spacer(Modifier.height(18.dp))
-
-                // 3. Giant Oversized Transport Controls (Road & Gym Friendly)
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val transportControlsContent: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(if (isVeryCompactHeight) 8.dp else 10.dp)) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        // Primary Row: Giant Previous | Giant Play/Pause | Giant Next
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(92.dp)
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .height(mainBtnH)
+                                    .clip(RoundedCornerShape(22.dp))
                                     .background(SpotifyCard)
                                     .spotifyPressClickable(pressedScale = 0.92f) { vm.skipPrevious() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(46.dp))
+                                Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(if (isVeryCompactHeight) 36.dp else 44.dp))
                             }
 
                             Box(
                                 modifier = Modifier
                                     .weight(1.25f)
-                                    .height(104.dp)
-                                    .clip(RoundedCornerShape(28.dp))
+                                    .height(playBtnH)
+                                    .clip(RoundedCornerShape(26.dp))
                                     .background(accentColor)
                                     .spotifyPressClickable(pressedScale = 0.92f) {
                                         if (track != null) vm.togglePlayPause()
@@ -571,13 +578,13 @@ fun WorkoutCommuteQuickDeckDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (state.isBusyLoading) {
-                                    CircularProgressIndicator(color = Color.Black, strokeWidth = 3.5.dp, modifier = Modifier.size(34.dp))
+                                    CircularProgressIndicator(color = Color.Black, strokeWidth = 3.5.dp, modifier = Modifier.size(32.dp))
                                 } else {
                                     Icon(
                                         imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = "Play/Pause",
                                         tint = Color.Black,
-                                        modifier = Modifier.size(56.dp)
+                                        modifier = Modifier.size(if (isVeryCompactHeight) 44.dp else 52.dp)
                                     )
                                 }
                             }
@@ -585,43 +592,42 @@ fun WorkoutCommuteQuickDeckDialog(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(92.dp)
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .height(mainBtnH)
+                                    .clip(RoundedCornerShape(22.dp))
                                     .background(SpotifyCard)
                                     .spotifyPressClickable(pressedScale = 0.92f) { vm.skipNext() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(46.dp))
+                                Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(if (isVeryCompactHeight) 36.dp else 44.dp))
                             }
                         }
 
-                        // Secondary Row: Giant -15s/-30s | Shuffle | Giant +15s/+30s
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .weight(1.2f)
-                                    .height(74.dp)
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .height(skipBtnH)
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(SpotifyDarkSurface)
                                     .spotifyPressClickable(pressedScale = 0.93f) { vm.skipByDelta(-skipMs) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.FastRewind, null, tint = SpotifyWhite, modifier = Modifier.size(26.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("-${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                                    Icon(Icons.Rounded.FastRewind, null, tint = SpotifyWhite, modifier = Modifier.size(if (isVeryCompactHeight) 20.dp else 24.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("-${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = if (isVeryCompactHeight) 15.sp else 17.sp)
                                 }
                             }
 
                             Box(
                                 modifier = Modifier
                                     .weight(0.85f)
-                                    .height(74.dp)
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .height(skipBtnH)
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(if (state.shuffleEnabled) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
                                     .spotifyPressClickable(pressedScale = 0.93f) { vm.cycleShuffleMode() },
                                 contentAlignment = Alignment.Center
@@ -630,36 +636,35 @@ fun WorkoutCommuteQuickDeckDialog(
                                     imageVector = if (state.smartShuffleEnabled) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
                                     contentDescription = str.shuffle,
                                     tint = if (state.shuffleEnabled) accentColor else SpotifyWhite,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(if (isVeryCompactHeight) 24.dp else 28.dp)
                                 )
                             }
 
                             Box(
                                 modifier = Modifier
                                     .weight(1.2f)
-                                    .height(74.dp)
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .height(skipBtnH)
+                                    .clip(RoundedCornerShape(18.dp))
                                     .background(SpotifyDarkSurface)
                                     .spotifyPressClickable(pressedScale = 0.93f) { vm.skipByDelta(skipMs) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("+${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = 18.sp)
-                                    Spacer(Modifier.width(5.dp))
-                                    Icon(Icons.Rounded.FastForward, null, tint = SpotifyWhite, modifier = Modifier.size(26.dp))
+                                    Text("+${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = if (isVeryCompactHeight) 15.sp else 17.sp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Rounded.FastForward, null, tint = SpotifyWhite, modifier = Modifier.size(if (isVeryCompactHeight) 20.dp else 24.dp))
                                 }
                             }
                         }
                     }
 
-                    // Optional Large Volume Bar (Glove / Car friendly)
                     if (deckPrefs.showVolumeControls) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(SpotifyDarkSurface)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = if (isVeryCompactHeight) 2.dp else 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
@@ -668,9 +673,9 @@ fun WorkoutCommuteQuickDeckDialog(
                                     volumeFrac = nv
                                     vm.setVolumeFromDevicesSheet(nv)
                                 },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(if (isVeryCompactHeight) 36.dp else 40.dp)
                             ) {
-                                Icon(Icons.Rounded.VolumeDown, "Vol-", tint = SpotifyWhite, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.VolumeDown, "Vol-", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                             }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Slider(
@@ -693,37 +698,35 @@ fun WorkoutCommuteQuickDeckDialog(
                                     volumeFrac = nv
                                     vm.setVolumeFromDevicesSheet(nv)
                                 },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(if (isVeryCompactHeight) 36.dp else 40.dp)
                             ) {
-                                Icon(Icons.Rounded.VolumeUp, "Vol+", tint = SpotifyWhite, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.VolumeUp, "Vol+", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
                 }
+            }
 
-                Spacer(Modifier.height(16.dp))
-
-                // 4. Bottom Action Shortcuts: Favorite Workout/Commute Playlist + Automix Studio + Pocket Lock Pill
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Favorite Playlist One-Tap Card
+            val bottomShortcutsContent: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(if (isVeryCompactHeight) 7.dp else 9.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(SpotifyCard)
                             .spotifyPressClickable(pressedScale = 0.97f) {
                                 launchFavoriteQuickDeckPlaylist(activeMode, deckPrefs, state, vm)
                             }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 12.dp, vertical = if (isVeryCompactHeight) 8.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
-                            modifier = Modifier.size(44.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.22f)),
+                            modifier = Modifier.size(if (isVeryCompactHeight) 36.dp else 40.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.22f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.PlaylistPlay, null, tint = accentColor, modifier = Modifier.size(26.dp))
+                            Icon(Icons.Rounded.PlaylistPlay, null, tint = accentColor, modifier = Modifier.size(22.dp))
                         }
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (activeMode == QuickDeckMode.WORKOUT) {
@@ -732,13 +735,15 @@ fun WorkoutCommuteQuickDeckDialog(
                                     str.t("פלייליסט נהיגה/נסיעה מועדף", "Favorite Commute Playlist")
                                 },
                                 color = accentColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = favTitle,
                                 color = SpotifyWhite,
-                                fontSize = 15.sp,
+                                fontSize = if (isVeryCompactHeight) 13.5.sp else 14.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -746,37 +751,38 @@ fun WorkoutCommuteQuickDeckDialog(
                         }
                         IconButton(
                             onClick = { showPlaylistPickerFor = activeMode },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            Icon(Icons.Rounded.Edit, str.t("החלף פלייליסט", "Change Playlist"), tint = SpotifySubtle, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Edit, str.t("החלף פלייליסט", "Change Playlist"), tint = SpotifySubtle, modifier = Modifier.size(18.dp))
                         }
                     }
 
-                    // Bottom Row: Automix Shortcut + Big Pocket Lock Button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = { showAutomixSheet = true },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(15.dp),
                             border = BorderStroke(1.2.dp, if (automixActive) accentColor else SpotifyCard),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = if (automixActive) accentColor.copy(alpha = 0.14f) else SpotifyDarkSurface
                             ),
-                            modifier = Modifier.weight(1f).height(54.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).height(bottomBtnH)
                         ) {
-                            Icon(Icons.Rounded.Tune, null, tint = if (automixActive) accentColor else SpotifyWhite, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Tune, null, tint = if (automixActive) accentColor else SpotifyWhite, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Column {
-                                Text("Automix", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text("Automix", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = if (state.settings.crossfadeSeconds > 0) "Crossfade ${state.settings.crossfadeSeconds}s"
                                     else if (state.settings.automixEnabled) str.t("פעיל", "ON")
-                                    else str.t("מעברים ועוצמה", "Transitions"),
+                                    else str.t("מעברים", "Transitions"),
                                     color = if (automixActive) accentColor else SpotifySubtle,
                                     fontSize = 10.sp,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -784,17 +790,64 @@ fun WorkoutCommuteQuickDeckDialog(
                         Button(
                             onClick = { isPocketLocked = true },
                             colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard, contentColor = SpotifyWhite),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f).height(54.dp)
+                            shape = RoundedCornerShape(15.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).height(bottomBtnH)
                         ) {
-                            Icon(Icons.Rounded.Lock, null, tint = accentColor, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Lock, null, tint = accentColor, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Column {
-                                Text(str.t("נעילת כיס", "Pocket Lock"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
-                                Text(str.t("מונע לחיצות שגויות", "Blocks mis-taps"), color = SpotifySubtle, fontSize = 10.sp, maxLines = 1)
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text(str.t("נעילת כיס", "Pocket Lock"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(str.t("מונע לחיצות", "Blocks taps"), color = SpotifySubtle, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
+                }
+            }
+
+            if (isLandscapeDeck) {
+                // Landscape / Car Dashboard 2-Column Layout (zero overflow!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    topBarContent()
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            nowPlayingCardContent()
+                            bottomShortcutsContent()
+                        }
+                        Box(
+                            modifier = Modifier.weight(1.05f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            transportControlsContent()
+                        }
+                    }
+                }
+            } else {
+                // Portrait Adaptive Layout (scales cleanly to fit any phone height with safe scroll fallback!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = hPad, vertical = vPad)
+                        .padding(bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(sectionGap)
+                ) {
+                    topBarContent()
+                    nowPlayingCardContent()
+                    transportControlsContent()
+                    bottomShortcutsContent()
                 }
             }
 
