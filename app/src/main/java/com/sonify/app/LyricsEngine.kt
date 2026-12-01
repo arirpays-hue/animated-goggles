@@ -118,9 +118,30 @@ class LyricsEngine(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    private val fastMetaHttp = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .callTimeout(1800, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val androidMusicUa = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip"
-    private val songCacheSuffix = "_v6"
+    private val songCacheSuffix = "_v7"
+
+    private data class LyricsCandidate(
+        val lines: List<LyricLine>,
+        val candidateDurationMs: Long = 0L,
+        val isVideoIdExact: Boolean = false,
+        val isSynced: Boolean = false,
+        val sourcePriority: Int = 0
+    )
+
+    private data class OffTopicTiming(
+        val introOffsetMs: Long = 0L,
+        val totalOffTopicMs: Long = 0L
+    )
 
     private val lyricsCacheDir: File
         get() = File(context.filesDir, "lyrics_cache").apply { if (!exists()) mkdirs() }
@@ -202,13 +223,25 @@ class LyricsEngine(private val context: Context) {
      * Strict song identity verification so lyrics from a DIFFERENT song by the same artist
      * or a different-length version (e.g. extended intro / live) are NEVER accepted.
      */
+    private fun effectiveDurationDeltaMs(
+        expectedDurationMs: Long,
+        candDurationMs: Long,
+        musicOnlyDurationMs: Long = 0L
+    ): Long {
+        if (candDurationMs <= 20_000L) return 9_999_999L
+        val rawDelta = if (expectedDurationMs > 20_000L) abs(expectedDurationMs - candDurationMs) else 9_999_999L
+        val musicDelta = if (musicOnlyDurationMs > 20_000L) abs(musicOnlyDurationMs - candDurationMs) else 9_999_999L
+        return minOf(rawDelta, musicDelta)
+    }
+
     private fun isLyricsCandidateMatch(
         expectedTitle: String,
         expectedArtist: String,
         expectedDurationMs: Long,
         candTitle: String,
         candArtist: String,
-        candDurationMs: Long = 0L
+        candDurationMs: Long = 0L,
+        musicOnlyDurationMs: Long = 0L
     ): Boolean {
         val expTitleClean = cleanTitle(expectedTitle)
         val candTitleClean = cleanTitle(candTitle)
@@ -218,8 +251,8 @@ class LyricsEngine(private val context: Context) {
 
         // Reject different-length versions when both durations are known (>8s diff causes drift!)
         if (expectedDurationMs > 30_000L && candDurationMs > 30_000L) {
-            val diffSec = abs(expectedDurationMs - candDurationMs) / 1000L
-            if (diffSec > 8L) return false
+            val bestDiffSec = effectiveDurationDeltaMs(expectedDurationMs, candDurationMs, musicOnlyDurationMs) / 1000L
+            if (bestDiffSec > 8L) return false
         }
 
         val expJoined = expTokens.joinToString(" ")
@@ -322,6 +355,8 @@ class LyricsEngine(private val context: Context) {
         val encArtist = URLEncoder.encode(rawCleanArtist, "UTF-8")
         val encTitle = URLEncoder.encode(rawCleanTitle, "UTF-8")
         val encTitleNoP = URLEncoder.encode(titleNoParens, "UTF-8")
+        val cleanAlbum = if (isManual) "" else track.album.trim().takeIf { it.length in 2..60 && !it.equals("unknown", true) }.orEmpty()
+        val encAlbum = if (cleanAlbum.isNotBlank()) URLEncoder.encode(cleanAlbum, "UTF-8") else ""
 
         val searchQueries = listOfNotNull(
             "$rawCleanArtist $rawCleanTitle".trim().takeIf { it.isNotBlank() },
@@ -330,61 +365,99 @@ class LyricsEngine(private val context: Context) {
             rawCleanTitle.takeIf { it.length >= 2 }
         ).distinct()
 
-        // WAVE 1: Race ALL non-YouTube synced sources in parallel (LRCLIB Exact, LRCLIB Search, SimpMusic, NetEase)!
-        val (lrcExact, lrcStructured, simpRes, netEaseRes) = coroutineScope {
-            val j1 = async {
-                if (rawCleanArtist.isBlank()) emptyList()
-                else fetchLrclibExact(encArtist, listOf(encTitle, encTitleNoP).distinct(), expectedDurMs)
+        // Fast non-blocking check for YouTube non-music intro/outro segments (SponsorBlock, <=1.6s timeout)
+        // so studio LRCs from LRCLIB/NetEase align cleanly even when a YouTube upload has a 2-12s intro!
+        val offTopicTiming = if (track.source == StreamSource.YOUTUBE && track.id.length == 11 && !isManual) {
+            runCatching { fetchSponsorBlockOffTopicTiming(track.id) }.getOrDefault(OffTopicTiming())
+        } else OffTopicTiming()
+        val musicOnlyDurMs = if (expectedDurMs > 30_000L && offTopicTiming.totalOffTopicMs in 1_200L..(expectedDurMs - 30_000L)) {
+            expectedDurMs - offTopicTiming.totalOffTopicMs
+        } else 0L
+
+        // WAVE 1: Race ALL non-YouTube synced sources in parallel (SimpMusic, LRCLIB Exact, LRCLIB Search, NetEase)!
+        val (simpCand, lrcExactCand, lrcSearchCand, netEaseCand) = coroutineScope {
+            val jSimp = async {
+                if (track.source == StreamSource.YOUTUBE && !isManual) {
+                    runCatching { fetchSimpMusicCandidate(track.id, expectedDurMs) }.getOrNull()
+                } else null
             }
-            val j2 = async {
-                fetchLrclibSearch(
+            val jExact = async {
+                if (rawCleanArtist.isBlank()) null
+                else fetchLrclibExactCandidate(encArtist, listOf(encTitle, encTitleNoP).distinct(), encAlbum, expectedDurMs, musicOnlyDurMs)
+            }
+            val jSearch = async {
+                fetchLrclibSearchCandidate(
                     artist = rawCleanArtist,
                     title = rawCleanTitle,
                     titleNoP = titleNoParens,
                     expectedDurationMs = expectedDurMs,
+                    musicOnlyDurationMs = musicOnlyDurMs,
                     queries = searchQueries,
                     strictVerify = !isManual
                 )
             }
-            val j3 = async {
-                if (track.source == StreamSource.YOUTUBE && !isManual) {
-                    runCatching { fetchSimpMusicLyrics(track.id, expectedDurMs) }.getOrDefault(emptyList())
-                } else emptyList()
-            }
-            val j4 = async {
+            val jNetEase = async {
                 val q = searchQueries.firstOrNull().orEmpty()
                 if (q.isNotBlank()) {
                     runCatching {
-                        fetchNetEaseSyncedLyrics(
+                        fetchNetEaseCandidate(
                             query = q,
                             expectedTitle = titleNoParens.ifBlank { rawCleanTitle },
                             expectedArtist = rawCleanArtist,
                             expectedDurationMs = expectedDurMs,
+                            musicOnlyDurationMs = musicOnlyDurMs,
                             strictVerify = !isManual
                         )
-                    }.getOrDefault(emptyList())
-                } else emptyList()
+                    }.getOrNull()
+                } else null
             }
-            Quad(j1.await(), j2.await(), j3.await(), j4.await())
+            Quad(jSimp.await(), jExact.await(), jSearch.await(), jNetEase.await())
         }
 
-        fun looksLikeCleanNativeSynced(lines: List<LyricLine>): Boolean {
-            if (lines.size < 3 || !hasRealTimestamps(lines)) return false
-            val slashRatio = lines.count { it.text.contains(" / ") || it.text.contains(" | ") }.toFloat() / lines.size.toFloat()
-            return slashRatio < 0.25f
+        val allWave1 = listOfNotNull(simpCand, lrcExactCand, lrcSearchCand, netEaseCand)
+            .filter { it.lines.isNotEmpty() }
+
+        fun scoreSyncedCandidate(c: LyricsCandidate): Int {
+            var score = c.sourcePriority
+            val delta = effectiveDurationDeltaMs(expectedDurMs, c.candidateDurationMs, musicOnlyDurMs)
+            // Exact YouTube videoId match (SimpMusic) is synced directly to THIS audio upload!
+            if (c.isVideoIdExact) {
+                score += if (delta <= 3_000L || delta >= 9_000_000L) 75 else 30
+            }
+            score += when {
+                delta <= 1_200L -> 65
+                delta <= 2_500L -> 46
+                delta <= 4_000L -> 24
+                delta <= 6_000L -> 5
+                delta < 9_000_000L -> -20
+                else -> 0
+            }
+            // Prefer clean native script over bilingual "translit / translation" lines
+            val slashRatio = c.lines.count { it.text.contains(" / ") || it.text.contains(" | ") }.toFloat() / c.lines.size.toFloat()
+            if (slashRatio < 0.25f) score += 18 else score -= 12
+            // Reward full-song lyric timeline coverage
+            if (c.lines.size >= 12) score += 8
+            if (expectedDurMs > 45_000L) {
+                val lastMs = c.lines.last().timeMs
+                if (lastMs in (expectedDurMs / 3L)..(expectedDurMs + 4_000L)) score += 10
+                else if (lastMs < expectedDurMs / 4L) score -= 25
+            }
+            return score
         }
 
-        // Priority 1: Clean, real-synced non-YouTube lyrics (LRCLIB Exact -> LRCLIB Search -> SimpMusic -> NetEase)
-        val syncedPool = listOf(lrcExact, lrcStructured, simpRes, netEaseRes)
-            .filter { it.size >= 3 && hasRealTimestamps(it) }
-        val wave1Synced = syncedPool.firstOrNull { looksLikeCleanNativeSynced(it) } ?: syncedPool.firstOrNull()
-        if (wave1Synced != null) {
-            saveCache(track.id, wave1Synced, songCacheSuffix)
-            return@withContext wave1Synced
+        val bestSyncedCand = allWave1
+            .filter { it.isSynced && it.lines.size >= 3 && hasRealTimestamps(it.lines) }
+            .maxByOrNull { scoreSyncedCandidate(it) }
+
+        if (bestSyncedCand != null) {
+            val calibrated = calibrateIntroOffsetIfNeeded(bestSyncedCand, expectedDurMs, offTopicTiming)
+            saveCache(track.id, calibrated, songCacheSuffix)
+            return@withContext calibrated
         }
 
         // WAVE 2: Non-YouTube plain lyrics (LRCLIB/SimpMusic plain, Lyrist, Lyrics.ovh) — still before touching YouTube!
-        val wave1Plain = listOf(lrcExact, lrcStructured, simpRes, netEaseRes).firstOrNull { it.isNotEmpty() }
+        val wave1Plain = listOfNotNull(lrcExactCand, lrcSearchCand, simpCand, netEaseCand)
+            .firstOrNull { it.lines.isNotEmpty() }?.lines
         if (wave1Plain != null) {
             saveCache(track.id, wave1Plain, songCacheSuffix)
             return@withContext wave1Plain
@@ -684,36 +757,124 @@ class LyricsEngine(private val context: Context) {
             .distinctBy { "${it.timeMs / 150L}_${it.text.lowercase()}" }
     }
 
-    private fun fetchLrclibExact(encArtist: String, encTitles: List<String>, expectedDurationMs: Long): List<LyricLine> {
-        val durSec = (expectedDurationMs / 1000L).takeIf { it in 30L..1200L }
-        for (tEnc in encTitles) {
-            val res = runCatching {
-                val durParam = if (durSec != null) "&duration=$durSec" else ""
-                val url = "https://lrclib.net/api/get?artist_name=$encArtist&track_name=$tEnc$durParam"
-                val req = Request.Builder().url(url).header("User-Agent", browserUa).header("Accept", "application/json").build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val obj = JSONObject(resp.body?.string() ?: return@use emptyList())
-                    val cDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
-                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && abs(expectedDurationMs - cDurMs) > 7_000L) {
-                        return@use emptyList()
-                    }
-                    parseLrclibObject(obj, expectedDurationMs)
+    private fun fetchSponsorBlockOffTopicTiming(videoId: String): OffTopicTiming {
+        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22music_offtopic%22%2C%22intro%22%5D"
+        val req = Request.Builder().url(url).header("User-Agent", browserUa).header("Accept", "application/json").build()
+        return fastMetaHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return OffTopicTiming()
+            val arr = JSONArray(resp.body?.string() ?: return OffTopicTiming())
+            var introEndMs = 0L
+            var totalOffMs = 0L
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val seg = o.optJSONArray("segment") ?: continue
+                if (seg.length() < 2) continue
+                val startSec = seg.optDouble(0, -1.0)
+                val endSec = seg.optDouble(1, -1.0)
+                if (startSec < 0.0 || endSec <= startSec) continue
+                val segLenMs = ((endSec - startSec) * 1000.0).toLong()
+                totalOffMs += segLenMs
+                if (startSec <= 2.0 && endSec in 1.2..45.0) {
+                    introEndMs = maxOf(introEndMs, (endSec * 1000.0).toLong())
                 }
-            }.getOrDefault(emptyList())
-            if (res.isNotEmpty()) return res
+            }
+            OffTopicTiming(introOffsetMs = introEndMs, totalOffTopicMs = totalOffMs.coerceAtMost(90_000L))
         }
-        return emptyList()
     }
 
-    private fun fetchLrclibSearch(
+    /**
+     * When a studio LRC (LRCLIB / NetEase) is paired with a YouTube upload that has a verified
+     * leading non-music intro (`introOffsetMs >= 1.2s`), shift all timestamps by `+introOffsetMs`
+     * so every line hits on beat without touching videoId-exact SimpMusic lyrics!
+     */
+    private fun calibrateIntroOffsetIfNeeded(
+        candidate: LyricsCandidate,
+        expectedDurMs: Long,
+        offTopic: OffTopicTiming
+    ): List<LyricLine> {
+        if (candidate.isVideoIdExact || offTopic.introOffsetMs < 1_200L) return candidate.lines
+        val cDur = candidate.candidateDurationMs
+        if (expectedDurMs > 30_000L && cDur > 30_000L) {
+            val ytLongerBy = expectedDurMs - cDur
+            // Only apply intro shift if the YouTube audio is actually longer than the studio master!
+            if (ytLongerBy < 800L) return candidate.lines
+            val shiftMs = offTopic.introOffsetMs.coerceAtMost((ytLongerBy + 1_500L).coerceAtMost(45_000L))
+            return candidate.lines.map { it.copy(timeMs = it.timeMs + shiftMs) }
+        }
+        return candidate.lines
+    }
+
+    private fun fetchLrclibExactCandidate(
+        encArtist: String,
+        encTitles: List<String>,
+        encAlbum: String,
+        expectedDurationMs: Long,
+        musicOnlyDurationMs: Long
+    ): LyricsCandidate? {
+        val durCandidatesSec = listOfNotNull(
+            (expectedDurationMs / 1000L).takeIf { it in 30L..1200L },
+            (musicOnlyDurationMs / 1000L).takeIf { it in 30L..1200L }
+        ).distinct()
+
+        val urls = buildList {
+            for (tEnc in encTitles) {
+                for (dSec in durCandidatesSec) {
+                    if (encAlbum.isNotBlank()) {
+                        add("https://lrclib.net/api/get?artist_name=$encArtist&track_name=$tEnc&album_name=$encAlbum&duration=$dSec")
+                    }
+                    add("https://lrclib.net/api/get?artist_name=$encArtist&track_name=$tEnc&duration=$dSec")
+                }
+                if (durCandidatesSec.isEmpty()) {
+                    if (encAlbum.isNotBlank()) {
+                        add("https://lrclib.net/api/get?artist_name=$encArtist&track_name=$tEnc&album_name=$encAlbum")
+                    }
+                    add("https://lrclib.net/api/get?artist_name=$encArtist&track_name=$tEnc")
+                }
+            }
+        }.distinct().take(4)
+
+        var best: LyricsCandidate? = null
+        var bestDelta = Long.MAX_VALUE
+        for (url in urls) {
+            val cand = runCatching {
+                val req = Request.Builder().url(url).header("User-Agent", browserUa).header("Accept", "application/json").build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val obj = JSONObject(resp.body?.string() ?: return@use null)
+                    val cDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
+                    val delta = effectiveDurationDeltaMs(expectedDurationMs, cDurMs, musicOnlyDurationMs)
+                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && delta > 7_000L) {
+                        return@use null
+                    }
+                    val hasSynced = obj.safeStr("syncedLyrics").isNotBlank()
+                    val parsed = parseLrclibObject(obj, expectedDurationMs)
+                    if (parsed.isEmpty()) null
+                    else LyricsCandidate(parsed, cDurMs, isVideoIdExact = false, isSynced = hasSynced && hasRealTimestamps(parsed), sourcePriority = 12)
+                }
+            }.getOrNull() ?: continue
+
+            val delta = effectiveDurationDeltaMs(expectedDurationMs, cand.candidateDurationMs, musicOnlyDurationMs)
+            if (cand.isSynced && (best == null || !best.isSynced || delta < bestDelta)) {
+                best = cand
+                bestDelta = delta
+                if (delta <= 1_200L) return best
+            } else if (best == null) {
+                best = cand
+                bestDelta = delta
+            }
+        }
+        return best
+    }
+
+    private fun fetchLrclibSearchCandidate(
         artist: String,
         title: String,
         titleNoP: String,
         expectedDurationMs: Long,
+        musicOnlyDurationMs: Long,
         queries: List<String>,
         strictVerify: Boolean
-    ): List<LyricLine> {
+    ): LyricsCandidate? {
         val urls = buildList {
             if (artist.isNotBlank() && titleNoP.isNotBlank()) {
                 val eA = URLEncoder.encode(artist, "UTF-8")
@@ -726,67 +887,75 @@ class LyricsEngine(private val context: Context) {
         }.distinct()
 
         val expectedTitle = titleNoP.ifBlank { title }
+        var bestSynced: LyricsCandidate? = null
+        var bestSyncedDelta = Long.MAX_VALUE
+        var bestSyncedClean = false
+        var bestPlain: LyricsCandidate? = null
 
         for (url in urls) {
-            val found = runCatching {
+            runCatching {
                 val req = Request.Builder().url(url).header("User-Agent", browserUa).header("Accept", "application/json").build()
                 http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val arr = JSONArray(resp.body?.string() ?: return@use emptyList())
+                    if (!resp.isSuccessful) return@use
+                    val arr = JSONArray(resp.body?.string() ?: return@use)
                     val matchingObjs = buildList {
-                        for (i in 0 until arr.length().coerceAtMost(15)) {
+                        for (i in 0 until arr.length().coerceAtMost(20)) {
                             val obj = arr.optJSONObject(i) ?: continue
                             val cTitle = obj.safeStr("trackName").ifBlank { obj.safeStr("name") }
                             val cArtist = obj.safeStr("artistName")
                             val cDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
-                            if (strictVerify && !isLyricsCandidateMatch(expectedTitle, artist, expectedDurationMs, cTitle, cArtist, cDurMs)) {
+                            if (strictVerify && !isLyricsCandidateMatch(expectedTitle, artist, expectedDurationMs, cTitle, cArtist, cDurMs, musicOnlyDurationMs)) {
                                 continue
                             }
-                            val durDelta = if (expectedDurationMs > 30_000L && cDurMs > 30_000L) abs(expectedDurationMs - cDurMs) else 9_999_999L
-                            add(obj to durDelta)
+                            val durDelta = effectiveDurationDeltaMs(expectedDurationMs, cDurMs, musicOnlyDurationMs)
+                            add(Triple(obj, cDurMs, durDelta))
                         }
-                    }.sortedBy { it.second }.map { it.first }
+                    }.sortedBy { it.third }
 
-                    // Prefer synced LRCLIB candidates WITHOUT bilingual slash transliterations first!
-                    var slashFallbackSynced: List<LyricLine>? = null
-                    for (obj in matchingObjs) {
+                    for ((obj, cDurMs, durDelta) in matchingObjs) {
                         val rawSynced = obj.safeStr("syncedLyrics")
                         if (rawSynced.isNotBlank()) {
                             val parsed = parseLrclibObject(obj, expectedDurationMs)
-                            if (parsed.size >= 3) {
-                                val slashCount = parsed.count { it.text.contains(" / ") || it.text.contains(" | ") }
-                                if (slashCount * 4 < parsed.size) {
-                                    return@use parsed
-                                } else if (slashFallbackSynced == null) {
-                                    slashFallbackSynced = parsed
+                            if (parsed.size >= 3 && hasRealTimestamps(parsed)) {
+                                val isClean = parsed.count { it.text.contains(" / ") || it.text.contains(" | ") } * 4 < parsed.size
+                                val better = bestSynced == null ||
+                                    (isClean && !bestSyncedClean && durDelta <= bestSyncedDelta + 1_500L) ||
+                                    (isClean == bestSyncedClean && durDelta < bestSyncedDelta) ||
+                                    (durDelta + 2_000L < bestSyncedDelta)
+                                if (better) {
+                                    bestSynced = LyricsCandidate(parsed, cDurMs, isVideoIdExact = false, isSynced = true, sourcePriority = 10)
+                                    bestSyncedDelta = durDelta
+                                    bestSyncedClean = isClean
                                 }
+                            }
+                        } else if (bestPlain == null) {
+                            val parsed = parseLrclibObject(obj, expectedDurationMs)
+                            if (parsed.isNotEmpty()) {
+                                bestPlain = LyricsCandidate(parsed, cDurMs, isVideoIdExact = false, isSynced = false, sourcePriority = 5)
                             }
                         }
                     }
-                    if (slashFallbackSynced != null) return@use slashFallbackSynced
-                    for (obj in matchingObjs) {
-                        val parsed = parseLrclibObject(obj, expectedDurationMs)
-                        if (parsed.isNotEmpty()) return@use parsed
-                    }
-                    emptyList()
                 }
-            }.getOrDefault(emptyList())
-            if (found.isNotEmpty()) return found
+            }
+            // Stop early ONLY when we already found a clean synced match within <= 1.5 seconds of real audio length!
+            if (bestSynced != null && bestSyncedClean && bestSyncedDelta <= 1_500L) {
+                return bestSynced
+            }
         }
-        return emptyList()
+        return bestSynced ?: bestPlain
     }
 
-    private fun fetchSimpMusicLyrics(videoId: String, expectedDurationMs: Long): List<LyricLine> {
+    private fun fetchSimpMusicCandidate(videoId: String, expectedDurationMs: Long): LyricsCandidate? {
         val req = Request.Builder()
             .url("https://api-lyrics.simpmusic.org/v1/$videoId")
             .header("User-Agent", browserUa)
             .header("Accept", "application/json")
             .build()
         return http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            val body = resp.body?.string() ?: return emptyList()
+            if (!resp.isSuccessful) return null
+            val body = resp.body?.string() ?: return null
             val root = JSONObject(body)
-            val dataArr = root.optJSONArray("data") ?: return emptyList()
+            val dataArr = root.optJSONArray("data") ?: return null
 
             val items = buildList {
                 for (i in 0 until dataArr.length()) {
@@ -794,26 +963,32 @@ class LyricsEngine(private val context: Context) {
                     val durSec = item.optLong("durationSeconds", item.optLong("duration", 0L))
                     val cDurMs = if (durSec > 10_000L) durSec else durSec * 1000L
                     val delta = if (expectedDurationMs > 30_000L && cDurMs > 30_000L) abs(expectedDurationMs - cDurMs) else 9_999_999L
-                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && delta > 12_000L) continue
-                    add(item to delta)
+                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && delta > 10_000L) continue
+                    val votes = item.optInt("vote", 0)
+                    add(Triple(item, cDurMs, delta to -votes))
                 }
-            }.sortedBy { it.second }.map { it.first }
+            }.sortedWith(compareBy<Triple<JSONObject, Long, Pair<Long, Int>>> { it.third.first }.thenBy { it.third.second })
 
-            for (item in items) {
+            for ((item, cDurMs, _) in items) {
                 val synced = item.safeStr("syncedLyrics")
                 if (synced.isNotBlank()) {
                     val parsed = parseLrc(synced, expectedDurationMs)
-                    if (parsed.isNotEmpty()) return parsed
+                    if (parsed.size >= 3 && hasRealTimestamps(parsed)) {
+                        return LyricsCandidate(parsed, cDurMs, isVideoIdExact = true, isSynced = true, sourcePriority = 15)
+                    }
                 }
             }
-            for (item in items) {
+            for ((item, cDurMs, _) in items) {
                 val plain = item.safeStr("plainLyrics")
                 if (plain.isNotBlank()) {
-                    return plain.lines().map { it.trim() }.filter { it.isNotBlank() }
+                    val lines = plain.lines().map { it.trim() }.filter { it.isNotBlank() }
                         .mapIndexed { idx, l -> LyricLine(idx * 3400L, l) }
+                    if (lines.isNotEmpty()) {
+                        return LyricsCandidate(lines, cDurMs, isVideoIdExact = true, isSynced = false, sourcePriority = 4)
+                    }
                 }
             }
-            emptyList()
+            null
         }
     }
 
@@ -948,43 +1123,45 @@ class LyricsEngine(private val context: Context) {
         }
     }
 
-    private fun fetchNetEaseSyncedLyrics(
+    private fun fetchNetEaseCandidate(
         query: String,
         expectedTitle: String,
         expectedArtist: String,
         expectedDurationMs: Long,
+        musicOnlyDurationMs: Long,
         strictVerify: Boolean
-    ): List<LyricLine> {
+    ): LyricsCandidate? {
         val encQ = URLEncoder.encode(query, "UTF-8")
         val sReq = Request.Builder()
             .url("https://music.163.com/api/search/get/web?s=$encQ&type=1&limit=8")
             .header("User-Agent", browserUa)
             .header("Referer", "https://music.163.com/")
             .build()
-        val matchedIds = http.newCall(sReq).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            val songs = JSONObject(resp.body?.string() ?: return emptyList())
+        val matchedItems = http.newCall(sReq).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val songs = JSONObject(resp.body?.string() ?: return null)
                 .optJSONObject("result")
-                ?.optJSONArray("songs") ?: return emptyList()
+                ?.optJSONArray("songs") ?: return null
             buildList {
                 for (i in 0 until songs.length()) {
                     val sObj = songs.optJSONObject(i) ?: continue
                     val cTitle = sObj.safeStr("name")
                     val cArtist = sObj.optJSONArray("artists")?.optJSONObject(0)?.safeStr("name").orEmpty()
                     val cDurMs = sObj.optLong("duration", 0L)
-                    if (!strictVerify || isLyricsCandidateMatch(expectedTitle, expectedArtist, expectedDurationMs, cTitle, cArtist, cDurMs)) {
+                    if (!strictVerify || isLyricsCandidateMatch(expectedTitle, expectedArtist, expectedDurationMs, cTitle, cArtist, cDurMs, musicOnlyDurationMs)) {
                         val id = sObj.optLong("id", 0L)
                         if (id > 0L) {
-                            val delta = if (expectedDurationMs > 30_000L && cDurMs > 30_000L) abs(expectedDurationMs - cDurMs) else 9_999_999L
-                            add(id to delta)
+                            val delta = effectiveDurationDeltaMs(expectedDurationMs, cDurMs, musicOnlyDurationMs)
+                            add(Triple(id, cDurMs, delta))
                         }
                     }
                 }
-            }.sortedBy { it.second }.map { it.first }.take(2)
+            }.sortedBy { it.third }.take(2)
         }
-        if (matchedIds.isEmpty()) return emptyList()
+        if (matchedItems.isEmpty()) return null
 
-        for (songId in matchedIds) {
+        val creditMetaRegex = Regex("^(作词|作曲|编曲|制作人|混音|母带|监制|词|曲|by)\s*[:：]", RegexOption.IGNORE_CASE)
+        for ((songId, cDurMs, _) in matchedItems) {
             val lyrReq = Request.Builder()
                 .url("https://music.163.com/api/song/lyric?id=$songId&lv=1&kv=1&tv=-1")
                 .header("User-Agent", browserUa)
@@ -992,19 +1169,22 @@ class LyricsEngine(private val context: Context) {
                 .build()
             val found = runCatching {
                 http.newCall(lyrReq).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val lrc = JSONObject(resp.body?.string() ?: return@use emptyList())
+                    if (!resp.isSuccessful) return@use null
+                    val lrc = JSONObject(resp.body?.string() ?: return@use null)
                         .optJSONObject("lrc")
                         ?.safeStr("lyric")
                         .orEmpty()
-                    if (lrc.isBlank()) return@use emptyList()
+                    if (lrc.isBlank()) return@use null
                     val parsed = parseLrc(lrc, expectedDurationMs)
-                    if (parsed.size >= 4) parsed else emptyList()
+                        .filterNot { it.timeMs < 6_000L && creditMetaRegex.containsMatchIn(it.text) }
+                    if (parsed.size >= 4 && hasRealTimestamps(parsed)) {
+                        LyricsCandidate(parsed, cDurMs, isVideoIdExact = false, isSynced = true, sourcePriority = 8)
+                    } else null
                 }
-            }.getOrDefault(emptyList())
-            if (found.isNotEmpty()) return found
+            }.getOrNull()
+            if (found != null) return found
         }
-        return emptyList()
+        return null
     }
 
     private fun fetchYouTubeCaptionsMultiClient(
@@ -1223,7 +1403,7 @@ class LyricsEngine(private val context: Context) {
      */
     private fun parseLrc(lrc: String, expectedDurationMs: Long = 0L): List<LyricLine> {
         val offsetRegex = Regex("\\[offset\\s*:\\s*([+-]?\\d+)\\s*]", RegexOption.IGNORE_CASE)
-        val offsetMs = offsetRegex.find(lrc)?.groupValues?.get(1)?.toLongOrNull()?.coerceIn(-10_000L, 10_000L) ?: 0L
+        val offsetMs = offsetRegex.find(lrc)?.groupValues?.get(1)?.toLongOrNull()?.coerceIn(-5_000L, 5_000L) ?: 0L
 
         val tsTagRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?]")
         val enhancedWordTag = Regex("<\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?>")
