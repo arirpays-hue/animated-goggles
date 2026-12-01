@@ -42,6 +42,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -666,6 +667,9 @@ class AudioEngine(private val context: Context) {
     }
     @Volatile private var cachedRemoteFactoryKey: String = ""
     @Volatile private var cachedRemoteMediaSourceFactory: DefaultMediaSourceFactory? = null
+    @Volatile private var cachedDirectVideoFactoryKey: String = ""
+    @Volatile private var cachedDirectVideoMediaSourceFactory: DefaultMediaSourceFactory? = null
+    @Volatile private var lastWasVideoMode: Boolean = false
     @Volatile private var lastDiskLimitMb: Int = -1
     @Volatile private var lastAttachedAudioSessionId: Int = -1
 
@@ -908,18 +912,18 @@ class AudioEngine(private val context: Context) {
     }
 
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        // Fast-start buffer: starts audio playback in ~450ms (1.1s after rebuffer) and caps
-        // read-ahead at 30-75s so ExoPlayer doesn't saturate bandwidth against offline downloads!
-        val minBuf = profile.minMs.coerceIn(12_000, 32_000)
-        val maxBuf = profile.maxMs.coerceIn(30_000, 75_000)
+        // Balanced audio + video-clip buffer: prevents 4G+/Wi-Fi clip audio stuttering while
+        // still starting playback quickly and avoiding excessive read-ahead bandwidth saturation.
+        val minBuf = profile.minMs.coerceIn(20_000, 45_000)
+        val maxBuf = profile.maxMs.coerceIn(50_000, 110_000)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 450,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_100
+                /* bufferForPlaybackMs = */ 1_100,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
-            .setBackBuffer(10_000, true)
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val attrs = AudioAttributes.Builder()
@@ -939,7 +943,7 @@ class AudioEngine(private val context: Context) {
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
-        }
+        }.setEnableDecoderFallback(true)
         return ExoPlayer.Builder(context.applicationContext, renderersFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(attrs, true)
@@ -1323,6 +1327,28 @@ class AudioEngine(private val context: Context) {
         return created
     }
 
+    /**
+     * Direct RAM-streaming HTTP DataSource factory for Video Clips so multi-megabyte MP4 video frames
+     * and clip audio NEVER contend on PlaybackDiskManager's SimpleCache disk locks!
+     */
+    private fun getOrCreateDirectVideoMediaSourceFactory(userAgent: String, cookie: String?): DefaultMediaSourceFactory {
+        val key = "$userAgent|${cookie.orEmpty()}"
+        val existing = cachedDirectVideoMediaSourceFactory
+        if (existing != null && cachedDirectVideoFactoryKey == key) return existing
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
+        if (!cookie.isNullOrBlank()) {
+            httpFactory.setDefaultRequestProperties(mapOf("Cookie" to cookie))
+        }
+        val created = DefaultMediaSourceFactory(httpFactory)
+        cachedDirectVideoFactoryKey = key
+        cachedDirectVideoMediaSourceFactory = created
+        return created
+    }
+
     fun playResolved(
         resolved: ResolvedStreams,
         track: Track,
@@ -1336,6 +1362,16 @@ class AudioEngine(private val context: Context) {
         if (webEngine.isActive()) {
             webEngine.stopAndDeactivate()
         }
+        // Cleanly reset decoder & A/V sync clock when transitioning between Audio-Only <-> Video Clip mode
+        // (Audio -> Audio stays zero-teardown for instant track switching!)
+        if (videoMode != lastWasVideoMode) {
+            runCatching {
+                player.playWhenReady = false
+                player.stop()
+                player.clearMediaItems()
+            }
+        }
+        lastWasVideoMode = videoMode
         lastWebPlaying = false
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startPositionMs.coerceAtLeast(0L)
@@ -1347,14 +1383,6 @@ class AudioEngine(private val context: Context) {
         updateMediaSessionMetadata(track)
         val isLocalUri = resolved.audioUrl.startsWith("file:") || resolved.audioUrl.startsWith("content:")
         val baseCacheKey = PlaybackDiskManager.cacheKeyFor(track.id, resolved.audioUrl)
-        // Separate clip audio cache key from audio-only track cache key so Video Mode ALWAYS plays the clip's own audio!
-        val effectiveAudioCacheKey = if (videoMode) "${baseCacheKey}_clip_aud" else baseCacheKey
-
-        val mediaSourceFactory = if (isLocalUri && !videoMode) {
-            localMediaSourceFactory
-        } else {
-            getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
-        }
 
         val meta = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -1362,32 +1390,52 @@ class AudioEngine(private val context: Context) {
             .setAlbumTitle(track.album)
             .build()
 
-        val audioItemBuilder = MediaItem.Builder()
-            .setUri(resolved.audioUrl)
-            .setMediaId(track.id)
-            .setMediaMetadata(meta)
-        if (!isLocalUri) audioItemBuilder.setCustomCacheKey(effectiveAudioCacheKey)
-        val audioItem = audioItemBuilder.build()
-
-        val finalSource = if (videoMode && !resolved.videoOnlyUrl.isNullOrBlank()) {
-            val videoItem = MediaItem.Builder()
-                .setUri(resolved.videoOnlyUrl)
-                .setCustomCacheKey("${baseCacheKey}_clip_vid")
-                .build()
-            MergingMediaSource(
-                mediaSourceFactory.createMediaSource(videoItem),
-                mediaSourceFactory.createMediaSource(audioItem)
-            )
-        } else if (videoMode && !resolved.videoUrl.isNullOrBlank()) {
-            val muxedItem = MediaItem.Builder()
-                .setUri(resolved.videoUrl)
+        val finalSource = if (videoMode) {
+            // Direct HTTP streaming (zero SimpleCache disk contention!) + adjustPeriodTimeOffsets=true
+            // keeps YouTube adaptive video + clip audio tightly synchronized without audio choppiness!
+            val directFactory = getOrCreateDirectVideoMediaSourceFactory(resolved.userAgent, resolved.cookie)
+            if (!resolved.videoOnlyUrl.isNullOrBlank()) {
+                val videoItem = MediaItem.Builder()
+                    .setUri(resolved.videoOnlyUrl)
+                    .build()
+                val clipAudioItem = MediaItem.Builder()
+                    .setUri(resolved.audioUrl)
+                    .setMediaId(track.id)
+                    .setMediaMetadata(meta)
+                    .build()
+                MergingMediaSource(
+                    /* adjustPeriodTimeOffsets = */ true,
+                    /* clipDurations = */ true,
+                    directFactory.createMediaSource(videoItem),
+                    directFactory.createMediaSource(clipAudioItem)
+                )
+            } else if (!resolved.videoUrl.isNullOrBlank()) {
+                val muxedItem = MediaItem.Builder()
+                    .setUri(resolved.videoUrl)
+                    .setMediaId(track.id)
+                    .setMediaMetadata(meta)
+                    .build()
+                directFactory.createMediaSource(muxedItem)
+            } else {
+                val clipAudioItem = MediaItem.Builder()
+                    .setUri(resolved.audioUrl)
+                    .setMediaId(track.id)
+                    .setMediaMetadata(meta)
+                    .build()
+                directFactory.createMediaSource(clipAudioItem)
+            }
+        } else {
+            val mediaSourceFactory = if (isLocalUri) {
+                localMediaSourceFactory
+            } else {
+                getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
+            }
+            val audioItemBuilder = MediaItem.Builder()
+                .setUri(resolved.audioUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(meta)
-                .setCustomCacheKey("${baseCacheKey}_clip_mux")
-                .build()
-            mediaSourceFactory.createMediaSource(muxedItem)
-        } else {
-            mediaSourceFactory.createMediaSource(audioItem)
+            if (!isLocalUri) audioItemBuilder.setCustomCacheKey(baseCacheKey)
+            mediaSourceFactory.createMediaSource(audioItemBuilder.build())
         }
 
         // Replace MediaSource atomically without tearing down AudioTrack/decoder (saves 100-350ms per switch!)
