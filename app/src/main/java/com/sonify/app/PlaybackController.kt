@@ -875,13 +875,15 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
     }
     if (track.source == StreamSource.YOUTUBE && !state.settings.offlineMode) {
         if (state.samplesFeed != null && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
-            val vidId = state.activeVideoClipId ?: officialVideoCache[track.id] ?: track.id
+            SampleSpeedBoostEngine.evict(track.id)
+            val useSampleVid = SampleSpeedStore.ensureLoaded(getApplication()) == SampleLoadMode.FAST_AUDIO_AND_WIFI_VIDEO &&
+                !state.settings.dataSaver && repo.isOnWifi()
             activateWebFallback(
                 track = track,
                 startAtMs = state.positionMs,
                 autoPlay = true,
-                videoIdOverride = vidId,
-                forSampleVideo = !state.settings.dataSaver
+                videoIdOverride = track.id,
+                forSampleVideo = useSampleVid
             )
             return
         }
