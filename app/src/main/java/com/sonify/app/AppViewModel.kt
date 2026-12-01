@@ -3,6 +3,7 @@ package com.sonify.app
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -425,6 +426,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            AbLoopManager.clearIfTrackChanged(track?.id)
+            if (prevState.samplesFeed == null && track != null && playing && !buffering) {
+                AbLoopManager.checkShouldLoopBack(track.id, pos, now)?.let { loopStartA ->
+                    resetPositionStabilizer(track.id, loopStartA)
+                    audioEngine.seekTo(loopStartA)
+                }
+            }
+
             if (prevState.samplesFeed != null && track != null && playing && !buffering && !sampleUserPaused) {
                 val loopEndMs = activeSampleHookStartMs + 22_000L
                 if (pos >= loopEndMs && (now - lastSampleLoopTriggerMs) > 2_000L) {
@@ -698,6 +707,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
         aiEnhanceJob?.cancel()
+        AmbientSoundscapeEngine.stop()
+        AbLoopManager.clear()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
         audioEngine.releaseSession()
@@ -775,18 +786,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun extractDynamicColorAndWidgetArt(track: Track) {
-        if (track.artworkUrl.isBlank()) return
+        val app = getApplication<Application>()
+        val localArtFile = OfflineArtworkStore.getLocalArtworkFile(app, track.id)
+        if (localArtFile == null && track.artworkUrl.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val app = getApplication<Application>()
-                val request = ImageRequest.Builder(app)
-                    .data(upgradeArtworkUrlGlobal(track.artworkUrl))
-                    .memoryCachePolicy(CachePolicy.DISABLED)
-                    .diskCachePolicy(CachePolicy.DISABLED)
-                    .allowHardware(false)
-                    .size(320)
-                    .build()
-                val bmp = ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@launch
+                val localBmp = localArtFile?.let { f ->
+                    runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                }
+                val bmp = localBmp ?: run {
+                    if (track.artworkUrl.isBlank()) return@launch
+                    val request = ImageRequest.Builder(app)
+                        .data(upgradeArtworkUrlGlobal(track.artworkUrl))
+                        .memoryCachePolicy(CachePolicy.DISABLED)
+                        .diskCachePolicy(CachePolicy.DISABLED)
+                        .allowHardware(false)
+                        .size(320)
+                        .build()
+                    ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                } ?: return@launch
                 if (_uiState.value.samplesFeed == null && _uiState.value.currentTrack?.id == track.id) {
                     audioEngine.updateMediaSessionArtwork(track, bmp)
                     syncTopMediaPill(track, audioEngine.isCurrentlyPlaying(), bmp, force = true)
@@ -873,6 +891,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowRecoverSheet(show: Boolean) = _uiState.update { it.copy(showRecoverSheet = show) }
     fun setShowCodeFor(item: Pair<String, String>?) = _uiState.update { it.copy(showCodeSheetFor = item) }
     fun setEditingCoverPlaylist(id: String?) = _uiState.update { it.copy(editingCoverPlaylistId = id) }
+
+    fun replacePlaylistTracks(playlistId: String, updatedTracks: List<Track>, statusMsg: String) {
+        val currentList = _uiState.value.playlists
+        val updatedPlaylists = currentList.map { pl ->
+            if (pl.id == playlistId) pl.copy(tracks = updatedTracks) else pl
+        }
+        prefs.edit().putString("playlists", AppStatePersistence.encodePlaylists(updatedPlaylists)).apply()
+        _uiState.update { st ->
+            val refreshedOpen = if (st.openedPlaylist?.id == playlistId) {
+                st.openedPlaylist.copy(tracks = updatedTracks)
+            } else st.openedPlaylist
+            st.copy(
+                playlists = updatedPlaylists,
+                openedPlaylist = refreshedOpen,
+                statusMessage = statusMsg
+            )
+        }
+    }
 
     fun openPlaylist(playlist: Playlist?) = _uiState.update {
         it.copy(
