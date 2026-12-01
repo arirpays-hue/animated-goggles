@@ -55,6 +55,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune),
             SettingsSearchEntry("איתור חכם של קליפים רשמיים דרך API", "API-Powered Official Music Video Finder", "קליפ רשמי וידאו api itunes ai official clip music video", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
+            SettingsSearchEntry("מצב צמצום קריאות API (מונע שגיאות 429)", "API Quota Saver Mode (Prevents 429)", "צמצום קריאות api 429 מכסה quota saver חיסכון חריגה", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Shield),
+            SettingsSearchEntry("האצת טעינה בדגימות שירים", "Fast Song Samples Preloader", "דגימות שיר טעינה מהירה samples speed prewarm", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Bolt),
             SettingsSearchEntry("ספק AI, מפתח API, מודלים ועטיפות AI", "AI Provider, API Key, Models & AI Covers", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj עטיפות תמונות imagen dalle", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מקור שמע (YouTube / שרת / קבצים)", "Stream Source (YouTube / Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת איכות wifi סלולר", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality),
             SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
@@ -92,8 +94,27 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     SettingsSection.AI_NOTIFICATIONS -> str.t("בינה מלאכותית, API ועטיפות", "AI API, Covers & Notifications")
                     SettingsSection.JAM_SOCIAL -> str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Links")
                 },
-                color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold
+                color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) {
+                TextButton(
+                    onClick = { vm.setSettingsSection(SettingsSection.EQUALIZER) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(str.t("שיפור שיר", "AI Sound"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                }
+            }
+            if (state.settingsSection != SettingsSection.ROOT) {
+                TextButton(
+                    onClick = { vm.setSettingsSection(SettingsSection.ROOT) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(str.t("סיום", "Done"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+            }
         }
 
         Column(
@@ -176,6 +197,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.AI_NOTIFICATIONS -> {
+                    AiQuotaSaverSettingsCard(state = state, vm = vm)
+
                     val clipboard = LocalClipboardManager.current
                     var showKey by remember { mutableStateOf(false) }
                     var customModelInput by remember(s.aiProvider, s.aiModelId) { mutableStateOf(vm.repo.aiClient.activeModelFor(s)) }
@@ -624,6 +647,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.PLAYBACK_AUDIO -> {
+                    var showDeepHeadphoneTuning by remember { mutableStateOf(false) }
+                    val sampleLoadMode by SampleSpeedStore.mode.collectAsState()
+                    LaunchedEffect(Unit) { SampleSpeedStore.ensureLoaded(context) }
+
                     AiMusicEnhanceSettingsCard(state = state, vm = vm)
 
                     SettingsSectionCard(str.t("התאמת סאונד חכמה למכשיר המחובר (מונע צליל שטוח)", "Adaptive Device Sound Mastering (Fixes Flat Audio)")) {
@@ -654,6 +681,31 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         ) { vm.updateSettings(s.copy(adaptiveAudioEnabled = it)) }
 
                         if (s.adaptiveAudioEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            if (!showDeepHeadphoneTuning) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { showDeepHeadphoneTuning = true },
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, SpotifyGreen),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(str.t("הגדרות מעמיקות לאוזניות", "Deep Headphone Tuning"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.setSettingsSection(SettingsSection.EQUALIZER) },
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, SpotifyCard),
+                                        modifier = Modifier.weight(0.85f)
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(str.t("שיפור שיר ו-EQ", "AI Sound & EQ"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else {
                             Spacer(Modifier.height(6.dp))
                             Text(str.t("פרופיל יצוא שמע:", "Audio Output Profile:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
@@ -703,6 +755,70 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
                             )
+
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    showDeepHeadphoneTuning = false
+                                    vm.notifyStatus(str.t("הגדרות האוזניות נשמרו", "Headphone tuning saved"))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(str.t("סיום הגדרות אוזניות (שמור וסגור)", "Finish Headphone Settings"), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showDeepHeadphoneTuning = false
+                                        vm.setSettingsSection(SettingsSection.EQUALIZER)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.6f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(str.t("חזור לשיפור השיר", "Back to AI Sound"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        showDeepHeadphoneTuning = false
+                                        vm.setSettingsSection(SettingsSection.ROOT)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, SpotifyCard),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(str.t("חזרה להגדרות", "All Settings"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            }
+                        }
+                    }
+
+                    SettingsSectionCard(str.t("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Loading")) {
+                        SampleLoadMode.entries.forEach { m ->
+                            val sel = sampleLoadMode == m
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                    .clickable {
+                                        SampleSpeedStore.setMode(context, m)
+                                        vm.notifyStatus(m.label(isEn))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = sel, onClick = { SampleSpeedStore.setMode(context, m) }, colors = RadioButtonDefaults.colors(selectedColor = SpotifyGreen))
+                                Column(Modifier.weight(1f)) {
+                                    Text(m.label(isEn), color = if (sel) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(m.desc(isEn), color = SpotifySubtle, fontSize = 11.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(5.dp))
                         }
                     }
 
