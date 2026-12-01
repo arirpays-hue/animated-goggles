@@ -110,8 +110,10 @@ import java.lang.ref.WeakReference
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
@@ -755,9 +757,47 @@ private fun isInstrumentalMarkerText(text: String): Boolean {
         t == "[music]" || t == "(music)" || t == "[מוזיקה]" || t == "מנגינה"
 }
 
-private fun buildLyricDisplayRows(lyrics: List<LyricLine>, isPodcast: Boolean): List<LyricDisplayRow> {
+private fun buildLyricDisplayRows(
+    lyrics: List<LyricLine>,
+    isPodcast: Boolean,
+    trackDurationMs: Long = 0L
+): List<LyricDisplayRow> {
     if (lyrics.isEmpty()) return emptyList()
-    val sorted = lyrics.sortedBy { it.timeMs }
+    val rawSorted = lyrics.sortedBy { it.timeMs }
+    // If lyrics arrived with synthetic spacing (3.2/3.4/3.5s) or overflow the live decoded duration,
+    // align them directly onto the real progress bar as soon as the song is playing!
+    val sorted = if (!isPodcast && trackDurationMs >= 15_000L && rawSorted.size >= 3) {
+        val d1 = rawSorted[1].timeMs - rawSorted[0].timeMs
+        val d2 = rawSorted[2].timeMs - rawSorted[1].timeMs
+        val d3 = if (rawSorted.size > 3) rawSorted[3].timeMs - rawSorted[2].timeMs else -1L
+        val isUniformSynthetic = (d1 == d2 && (d1 == 3200L || d1 == 3400L || d1 == 3500L)) && (d3 < 0L || d3 == d1)
+        val lastMs = rawSorted.last().timeMs
+        when {
+            isUniformSynthetic -> {
+                val introPad = (trackDurationMs * 0.045).toLong().coerceIn(1_800L, 12_000L)
+                val outroEnd = (trackDurationMs * 0.94).toLong().coerceAtLeast(introPad + 6_000L)
+                val span = (outroEnd - introPad).coerceAtLeast(4_000L)
+                val weights = rawSorted.map { l ->
+                    l.text.length.coerceIn(6, 72).toDouble() +
+                        l.text.split(Regex("\\s+")).count { it.isNotBlank() }.coerceIn(1, 18) * 2.5
+                }
+                val totalW = weights.sum().coerceAtLeast(1.0)
+                var acc = 0.0
+                rawSorted.mapIndexed { idx, l ->
+                    val frac = (acc / totalW).coerceIn(0.0, 1.0)
+                    acc += weights[idx]
+                    l.copy(timeMs = (introPad + (span * frac).toLong()).coerceIn(0L, outroEnd))
+                }
+            }
+            lastMs > trackDurationMs + 2_500L -> {
+                val targetEnd = (trackDurationMs * 0.95).toLong().coerceAtLeast(10_000L)
+                val scale = targetEnd.toDouble() / lastMs.toDouble()
+                rawSorted.map { l -> l.copy(timeMs = (l.timeMs * scale).toLong().coerceIn(0L, targetEnd)) }
+            }
+            else -> rawSorted
+        }
+    } else rawSorted
+
     if (isPodcast) {
         return sorted.mapIndexed { idx, l -> LyricDisplayRow.TextLine(l.timeMs, l, idx) }
     }
@@ -779,18 +819,39 @@ private fun buildLyricDisplayRows(lyrics: List<LyricLine>, isPodcast: Boolean): 
     return out
 }
 
-private suspend fun smoothGlideToLyric(listState: LazyListState, targetIndex: Int, topOffsetPx: Int) {
-    val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
-    if (visible != null) {
-        val delta = (visible.offset - topOffsetPx).toFloat()
+/**
+ * Reliable live-sync lyric scroller:
+ * - Always waits until the LazyColumn has actually measured `totalItemsCount > targetIndex`
+ *   (fixes lyrics staying stuck on line 0 when loaded/found while the song is ALREADY playing,
+ *   or when returning from Video Mode / MiniPlayer, or opening Full-Screen Lyrics mid-song!).
+ * - Snaps instantaneously (`scrollToItem`) on initial catch-up or big jumps (>3 rows),
+ *   and smoothly glides (`animateScrollBy`, 200ms) during normal line-by-line progression.
+ */
+private suspend fun syncLyricsListToCurrentLine(
+    listState: LazyListState,
+    targetIndex: Int,
+    topOffsetPx: Int,
+    forceInstantSnap: Boolean
+) {
+    val safeTarget = targetIndex.coerceAtLeast(0)
+    if (listState.layoutInfo.totalItemsCount <= safeTarget) {
+        val ready = withTimeoutOrNull(1_500L) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > safeTarget }
+        }
+        if (ready == null) return
+    }
+    val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeTarget }
+    val farAway = visible == null || kotlin.math.abs(listState.firstVisibleItemIndex - safeTarget) > 3
+    if (forceInstantSnap || farAway) {
+        listState.scrollToItem(index = safeTarget, scrollOffset = -topOffsetPx)
+    } else {
+        val delta = (visible!!.offset - topOffsetPx).toFloat()
         if (kotlin.math.abs(delta) > 4f) {
             listState.animateScrollBy(
                 value = delta,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
             )
         }
-    } else {
-        listState.animateScrollToItem(index = targetIndex.coerceAtLeast(0), scrollOffset = -topOffsetPx)
     }
 }
 
@@ -1168,7 +1229,13 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     }
     val canSwitchVideo = track.source == StreamSource.YOUTUBE && !state.settings.offlineMode
 
-    val lyricDisplayRows = remember(state.lyrics, isPodcast) { buildLyricDisplayRows(state.lyrics, isPodcast) }
+    val effectiveLyricDurMs = state.durationMs.takeIf { it > 15_000L } ?: track.durationMs
+    val lyricDisplayRows = remember(state.lyrics, isPodcast, effectiveLyricDurMs) {
+        buildLyricDisplayRows(state.lyrics, isPodcast, effectiveLyricDurMs)
+    }
+    val lyricsRevisionKey = remember(track.id, lyricDisplayRows) {
+        "${track.id}_${lyricDisplayRows.size}_${lyricDisplayRows.firstOrNull()?.timeMs ?: -1L}_${lyricDisplayRows.lastOrNull()?.timeMs ?: -1L}"
+    }
     val realArtistPhoto = extras?.artistPhotoUrl?.takeIf { it.isNotBlank() } ?: track.artworkUrl
     val creditsList = extras?.credits?.takeIf { it.isNotEmpty() }
         ?: listOf(TrackCreditEntry(track.artist, str.t("האמן/ית הראשי/ת", "Main Artist"), isMainArtist = true))
@@ -1668,10 +1735,21 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 val density = LocalDensity.current
                 val podOffsetPx = remember(density) { with(density) { 42.dp.roundToPx() } }
 
-                LaunchedEffect(track.id) { runCatching { inlinePodState.scrollToItem(0) } }
-                LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
-                    if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
-                        runCatching { smoothGlideToLyric(inlinePodState, activeRowIdx, podOffsetPx) }
+                var hasSnappedPod by remember(lyricsRevisionKey, state.isLoadingLyrics) { mutableStateOf(false) }
+                LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted) {
+                    if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+                        val needSnap = !hasSnappedPod
+                        if (playbackStarted || needSnap) {
+                            runCatching {
+                                syncLyricsListToCurrentLine(
+                                    listState = inlinePodState,
+                                    targetIndex = if (playbackStarted) activeRowIdx else 0,
+                                    topOffsetPx = podOffsetPx,
+                                    forceInstantSnap = needSnap
+                                )
+                                hasSnappedPod = true
+                            }
+                        }
                     }
                 }
 
@@ -1889,10 +1967,21 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     val density = LocalDensity.current
                     val inlineTopOffsetPx = remember(density) { with(density) { 46.dp.roundToPx() } }
 
-                    LaunchedEffect(track.id) { runCatching { inlineLyricsState.scrollToItem(0) } }
-                    LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
-                        if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
-                            runCatching { smoothGlideToLyric(inlineLyricsState, activeRowIdx, inlineTopOffsetPx) }
+                    var hasSnappedInline by remember(lyricsRevisionKey, state.isLoadingLyrics) { mutableStateOf(false) }
+                    LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted) {
+                        if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+                            val needSnap = !hasSnappedInline
+                            if (playbackStarted || needSnap) {
+                                runCatching {
+                                    syncLyricsListToCurrentLine(
+                                        listState = inlineLyricsState,
+                                        targetIndex = if (playbackStarted) activeRowIdx else 0,
+                                        topOffsetPx = inlineTopOffsetPx,
+                                        forceInstantSnap = needSnap
+                                    )
+                                    hasSnappedInline = true
+                                }
+                            }
                         }
                     }
 
@@ -3257,16 +3346,20 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         val lyricsListState = rememberLazyListState()
         val density = LocalDensity.current
         val fullTopOffsetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
-        var hasJumpedInitialFull by remember(track.id) { mutableStateOf(false) }
+        var hasJumpedInitialFull by remember(lyricsRevisionKey, state.isLoadingLyrics) { mutableStateOf(false) }
 
-        LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
-            if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
-                runCatching {
-                    if (!hasJumpedInitialFull) {
+        LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted) {
+            if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+                val needSnap = !hasJumpedInitialFull
+                if (playbackStarted || needSnap) {
+                    runCatching {
+                        syncLyricsListToCurrentLine(
+                            listState = lyricsListState,
+                            targetIndex = if (playbackStarted) activeRowIdx else 0,
+                            topOffsetPx = fullTopOffsetPx,
+                            forceInstantSnap = needSnap
+                        )
                         hasJumpedInitialFull = true
-                        lyricsListState.scrollToItem(index = activeRowIdx, scrollOffset = -fullTopOffsetPx)
-                    } else {
-                        smoothGlideToLyric(lyricsListState, activeRowIdx, fullTopOffsetPx)
                     }
                 }
             }
