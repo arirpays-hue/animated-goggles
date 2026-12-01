@@ -10,7 +10,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -372,12 +374,83 @@ fun TrackRowItem(
     onKeepSmartClick: (() -> Unit)? = null,
     onClick: () -> Unit,
     onDownloadClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
+    isLiked: Boolean = false,
+    onLikeClick: (() -> Unit)? = null,
+    onSwipeQueue: (() -> Unit)? = null,
+    onSwipeSnooze: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val uxPrefs by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(context) }
+
     val isLocal = track.source == StreamSource.LOCAL
+    val swipeEnabled = !isEditOrderMode &&
+        (uxPrefs.swipeRightAction != TrackSwipeAction.NONE || uxPrefs.swipeLeftAction != TrackSwipeAction.NONE) &&
+        (onLikeClick != null || onSwipeQueue != null || onSwipeSnooze != null)
+
+    var rawSwipePx by remember(track.id) { mutableFloatStateOf(0f) }
+    val animatedSwipePx by animateFloatAsState(targetValue = rawSwipePx, label = "track_row_swipe")
+    val density = LocalDensity.current
+    val swipeTriggerPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val swipeMaxPx = remember(density) { with(density) { 84.dp.toPx() } }
+
+    fun executeSwipeAction(action: TrackSwipeAction) {
+        when (action) {
+            TrackSwipeAction.NONE -> Unit
+            TrackSwipeAction.ADD_TO_QUEUE -> onSwipeQueue?.invoke()
+            TrackSwipeAction.TOGGLE_LIKE -> onLikeClick?.invoke()
+            TrackSwipeAction.DOWNLOAD_OFFLINE -> if (!isLocal) onDownloadClick()
+            TrackSwipeAction.SNOOZE_30D -> onSwipeSnooze?.invoke()
+        }
+    }
+
+    val swipeMod = if (swipeEnabled) {
+        Modifier.pointerInput(track.id, uxPrefs.swipeRightAction, uxPrefs.swipeLeftAction) {
+            detectHorizontalDragGestures(
+                onHorizontalDrag = { _, dragAmount ->
+                    rawSwipePx = (rawSwipePx + dragAmount).coerceIn(-swipeMaxPx, swipeMaxPx)
+                },
+                onDragEnd = {
+                    val committed = rawSwipePx
+                    rawSwipePx = 0f
+                    if (committed >= swipeTriggerPx) executeSwipeAction(uxPrefs.swipeRightAction)
+                    else if (committed <= -swipeTriggerPx) executeSwipeAction(uxPrefs.swipeLeftAction)
+                },
+                onDragCancel = { rawSwipePx = 0f }
+            )
+        }
+    } else Modifier
+
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))) {
+        if (swipeEnabled && kotlin.math.abs(animatedSwipePx) > 8f) {
+            val activeAction = if (animatedSwipePx > 0f) uxPrefs.swipeRightAction else uxPrefs.swipeLeftAction
+            if (activeAction != TrackSwipeAction.NONE) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFF4A2525)
+                            else Color(0xFF173828)
+                        )
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = if (animatedSwipePx > 0f) Alignment.CenterStart else Alignment.CenterEnd
+                ) {
+                    Icon(
+                        imageVector = activeAction.icon,
+                        contentDescription = null,
+                        tint = if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFFFF8A80) else SpotifyGreen,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { translationX = animatedSwipePx }
+            .then(swipeMod)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isBeingDragged) SpotifyCard else containerColor)
             .alpha(if (isUnavailable) 0.42f else 1f)
@@ -482,6 +555,17 @@ fun TrackRowItem(
                 }
             }
 
+            if (uxPrefs.showDirectLikeOnRows && onLikeClick != null) {
+                IconButton(onClick = onLikeClick, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = SonifySmartPrefsStore.likeIconVector(isLiked, uxPrefs.likeIconStyle),
+                        contentDescription = "Like",
+                        tint = if (isLiked) SpotifyGreen else SpotifySubtle,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
             if (showDownloadButton && !isLocal) {
                 SpotifyDownloadRingButton(
                     isOffline = isOffline,
@@ -498,6 +582,7 @@ fun TrackRowItem(
             }
         }
     }
+    }
 }
 
 private fun formatTrackDuration(ms: Long): String {
@@ -512,8 +597,16 @@ private fun formatTrackDuration(ms: Long): String {
 fun HomeScreen(state: UiState, vm: AppViewModel) {
     val str = state.strings
     val isEn = str.isEn
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     var showAudioAuraSheet by remember { mutableStateOf(false) }
+
+    val smartAutoMixes = remember(state.recentTracks, state.likedTracks, state.stats.trackPlayCounts, isEn) {
+        listOfNotNull(
+            SmartAutoPlaylistsEngine.buildOnRepeatPlaylist(state, isEn),
+            SmartAutoPlaylistsEngine.buildRepeatRewindPlaylist(context, state, isEn)
+        )
+    }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -992,13 +1085,17 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        if (state.homeMixPlaylists.isNotEmpty()) {
+        val combinedMadeForYou = remember(smartAutoMixes, state.homeMixPlaylists, state.homeFilter) {
+            val autoPart = if (state.homeFilter == HomeFilter.PODCASTS || state.homeFilter == HomeFilter.AUDIOBOOKS) emptyList() else smartAutoMixes
+            (autoPart + state.homeMixPlaylists).distinctBy { it.id }
+        }
+        if (combinedMadeForYou.isNotEmpty()) {
             item(key = "made_for_you") {
                 Spacer(Modifier.height(20.dp))
                 Text(str.madeForYou, color = SpotifyWhite, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 16.dp))
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(state.homeMixPlaylists, key = { it.id }) { pl ->
+                    items(combinedMadeForYou, key = { it.id }) { pl ->
                         Column(modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openPlaylist(pl) }) {
                             EnhancedPlaylistCoverArt(
                                 playlist = pl,
@@ -1064,7 +1161,11 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         isAudioPlaying = state.isPlaying,
                         onClick = { vm.playTrack(track, state.trendingSongs) },
                         onDownloadClick = { vm.downloadOffline(track) },
-                        onMoreClick = { vm.openTrackOptions(track) }
+                        onMoreClick = { vm.openTrackOptions(track) },
+                        isLiked = state.likedTracks.any { it.id == track.id },
+                        onLikeClick = { vm.toggleLike(track) },
+                        onSwipeQueue = { vm.addToQueue(track) },
+                        onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
                     )
                 }
             }
@@ -1125,7 +1226,11 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                 isAudioPlaying = state.isPlaying,
                                 onClick = { vm.playTrack(trk, section.tracks) },
                                 onDownloadClick = { vm.downloadOffline(trk) },
-                                onMoreClick = { vm.openTrackOptions(trk) }
+                                onMoreClick = { vm.openTrackOptions(trk) },
+                                isLiked = state.likedTracks.any { it.id == trk.id },
+                                onLikeClick = { vm.toggleLike(trk) },
+                                onSwipeQueue = { vm.addToQueue(trk) },
+                                onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
                             )
                         }
                     }
@@ -1398,7 +1503,11 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             isAudioPlaying = state.isPlaying,
                             onClick = { focusManager.clearFocus(); vm.playTrack(track, instantTracks) },
                             onDownloadClick = { vm.downloadOffline(track) },
-                            onMoreClick = { vm.openTrackOptions(track) }
+                            onMoreClick = { vm.openTrackOptions(track) },
+                            isLiked = state.likedTracks.any { it.id == track.id },
+                            onLikeClick = { vm.toggleLike(track) },
+                            onSwipeQueue = { vm.addToQueue(track) },
+                            onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
                         )
                     }
                 }
@@ -1495,7 +1604,11 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                                 isAudioPlaying = state.isPlaying,
                                 onClick = { vm.playTrack(track, state.searchResults) },
                                 onDownloadClick = { vm.downloadOffline(track) },
-                                onMoreClick = { vm.openTrackOptions(track) }
+                                onMoreClick = { vm.openTrackOptions(track) },
+                                isLiked = state.likedTracks.any { it.id == track.id },
+                                onLikeClick = { vm.toggleLike(track) },
+                                onSwipeQueue = { vm.addToQueue(track) },
+                                onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
                             )
                         }
                     }
@@ -1844,7 +1957,11 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                         indexNumber = idx + 1,
                         onClick = { vm.playTrack(track, tracks) },
                         onDownloadClick = { vm.downloadOffline(track) },
-                        onMoreClick = { vm.openTrackOptions(track) }
+                        onMoreClick = { vm.openTrackOptions(track) },
+                        isLiked = state.likedTracks.any { it.id == track.id },
+                        onLikeClick = { vm.toggleLike(track) },
+                        onSwipeQueue = { vm.addToQueue(track) },
+                        onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
                     )
                 }
             }
@@ -2376,7 +2493,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             onKeepSmartClick = if (track.isSmartInjected) { { vm.keepSmartTrackInPlaylist(playlist.id, track) } } else null,
                             onClick = { if (draggedTrackId == null) vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist) },
                             onDownloadClick = { vm.downloadOffline(track) },
-                            onMoreClick = { vm.openTrackOptions(track) }
+                            onMoreClick = { vm.openTrackOptions(track) },
+                            isLiked = state.likedTracks.any { it.id == track.id },
+                            onLikeClick = { vm.toggleLike(track) },
+                            onSwipeQueue = { vm.addToQueue(track) },
+                            onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
                         )
                     }
                 }
@@ -2779,7 +2900,11 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                             isAudioPlaying = state.isPlaying,
                             onClick = { vm.playTrack(trk, libraryPodcasts) },
                             onDownloadClick = { vm.downloadOffline(trk) },
-                            onMoreClick = { vm.openTrackOptions(trk) }
+                            onMoreClick = { vm.openTrackOptions(trk) },
+                            isLiked = state.likedTracks.any { it.id == trk.id },
+                            onLikeClick = { vm.toggleLike(trk) },
+                            onSwipeQueue = { vm.addToQueue(trk) },
+                            onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
                         )
                     }
                 }
