@@ -238,12 +238,17 @@ object CustomCategoryAiArchitect {
         iconKey: String,
         settings: AppSettings,
         aiClient: AiApiClient,
-        existingId: String? = null
+        existingId: String? = null,
+        context: Context? = null
     ): CustomCategorySpec = withContext(Dispatchers.IO) {
         val cleanName = name.trim().ifBlank { "הקטגוריה שלי" }
         val cleanDesc = aiDescription.trim().ifBlank { cleanName }
 
-        val aiBuilt = if (!settings.offlineMode && aiClient.hasValidConfig(settings)) {
+        val allowAi = !settings.offlineMode &&
+            aiClient.hasValidConfig(settings) &&
+            (context == null || AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.USER_EXPLICIT_WITH_FALLBACK, AiQuotaFeature.EXPLICIT_CUSTOM_CATEGORY))
+
+        val aiBuilt = if (allowAi) {
             runCatching {
                 val modeText = when (searchMode) {
                     SearchMode.PODCASTS -> "Podcasts & spoken episodes"
@@ -275,7 +280,16 @@ object CustomCategoryAiArchitect {
                     }
                 """.trimIndent()
 
-                val (raw, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 700)
+                val cacheKey = "ai_cat_${cleanName.lowercase()}_${cleanDesc.lowercase()}_${searchMode.name}"
+                val cachedRaw = context?.let { AiQuotaSaverStore.readDiskCache(it, cacheKey, maxAgeHours = 336L) }
+                val raw = if (!cachedRaw.isNullOrBlank()) {
+                    cachedRaw
+                } else {
+                    val (resp, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 700)
+                    if (context != null) AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
+                    if (!resp.isNullOrBlank() && context != null) AiQuotaSaverStore.writeDiskCache(context, cacheKey, resp)
+                    resp
+                }
                 if (raw.isNullOrBlank()) return@runCatching null
                 val body = raw.substringAfter("{").substringBeforeLast("}")
                 val j = JSONObject("{$body}")
@@ -593,7 +607,8 @@ fun CreateCustomCategorySheet(
                             iconKey = selectedIconKey,
                             settings = state.settings,
                             aiClient = vm.repo.aiClient,
-                            existingId = editingSpec?.id
+                            existingId = editingSpec?.id,
+                            context = context
                         )
                         CustomCategoriesStore.upsert(context, spec)
                         isBuilding = false
