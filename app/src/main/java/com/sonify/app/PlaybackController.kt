@@ -856,19 +856,30 @@ fun AppViewModel.playTrack(
         lyricsJob?.cancel()
         if (shouldFetchLyrics) {
             lyricsJob = viewModelScope.launch {
-                if (needsAudioHeadStart) {
-                    // Let audio stream win the network first (starts as soon as playback begins, max 1.6s wait)
-                    var ticks = 0
-                    while (ticks < 8 && isActive) {
-                        if (!_uiState.value.isResolvingStream && audioEngine.isCurrentlyPlaying()) break
-                        delay(200L)
-                        ticks++
-                    }
+                // Wait briefly for ExoPlayer to report the REAL decoded audio stream duration so
+                // synced lyrics match the exact playing audio master instead of stale/0ms search metadata!
+                val maxDurTicks = when {
+                    track.durationMs <= 0L -> 10
+                    needsAudioHeadStart -> 8
+                    else -> 4
+                }
+                var ticks = 0
+                while (ticks < maxDurTicks && isActive) {
+                    if (_uiState.value.currentTrack?.id != track.id) return@launch
+                    val liveDur = _uiState.value.durationMs
+                    val playingReady = !_uiState.value.isResolvingStream && audioEngine.isCurrentlyPlaying()
+                    if (liveDur > 15_000L && (!needsAudioHeadStart || playingReady)) break
+                    delay(180L)
+                    ticks++
                 }
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
+                val actualDurMs = _uiState.value.durationMs.takeIf { it > 15_000L } ?: track.durationMs
+                val lyricTrack = if (actualDurMs > 15_000L && actualDurMs != track.durationMs) {
+                    track.copy(durationMs = actualDurMs)
+                } else track
                 val lyrics = runCatching {
-                    if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
-                    else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode, settings = settings)
+                    if (lyricTrack.isPodcastOrAudiobook) repo.fetchPodcastTranscript(lyricTrack, offlineOnly = settings.offlineMode)
+                    else repo.fetchSyncedLyrics(lyricTrack, offlineOnly = settings.offlineMode, settings = settings)
                 }.getOrDefault(emptyList())
                 if (_uiState.value.currentTrack?.id == track.id) {
                     _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
@@ -1556,10 +1567,12 @@ fun AppViewModel.retryLyrics(customQuery: String? = null) {
     _uiState.update { it.copy(isLoadingLyrics = true, showTranslatedLyrics = false, lyricsTranslateError = null) }
     lyricsJob?.cancel()
     lyricsJob = viewModelScope.launch {
-        val lyrics = if (track.isPodcastOrAudiobook && customQuery.isNullOrBlank()) {
-            repo.fetchPodcastTranscript(track, offlineOnly = _uiState.value.settings.offlineMode)
+        val liveDur = _uiState.value.durationMs.takeIf { it > 15_000L } ?: track.durationMs
+        val lyricTrack = if (liveDur > 15_000L && liveDur != track.durationMs) track.copy(durationMs = liveDur) else track
+        val lyrics = if (lyricTrack.isPodcastOrAudiobook && customQuery.isNullOrBlank()) {
+            repo.fetchPodcastTranscript(lyricTrack, offlineOnly = _uiState.value.settings.offlineMode)
         } else {
-            repo.fetchSyncedLyrics(track, customQuery, offlineOnly = _uiState.value.settings.offlineMode, settings = _uiState.value.settings)
+            repo.fetchSyncedLyrics(lyricTrack, customQuery, offlineOnly = _uiState.value.settings.offlineMode, settings = _uiState.value.settings)
         }
         if (_uiState.value.currentTrack?.id == track.id) {
             _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
