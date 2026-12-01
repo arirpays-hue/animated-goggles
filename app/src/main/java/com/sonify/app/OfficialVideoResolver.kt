@@ -23,12 +23,12 @@ data class OfficialClipApiHint(
 )
 
 /**
- * Multi-API Official Music Video Resolver:
- * 1) Direct YouTube Music OMV Counterpart check
- * 2) AI API lookup for exact official YouTube clip title & uploader channel (respects AiSoundLabStore toggle)
- * 3) Free Apple iTunes Music Video Catalog API lookup for official clip title & exact video duration
- * 4) Parallel YouTube Music Videos + YouTube Web searches using the verified API titles/queries
- * 5) Persistent on-device cache so previously resolved clips switch instantaneously
+ * Multi-API Official Music Video Resolver (Quota-Saver Aware):
+ * 1) Persistent on-device cache (instant 0ms, 0 API calls)
+ * 2) Direct YouTube Music OMV Counterpart check (free, 0 AI calls)
+ * 3) Free Apple iTunes Music Video Catalog API lookup (zero API key, exact clip title & duration!)
+ * 4) Optional AI API lookup (strictly gated by AiQuotaSaverStore so it never triggers 429 in background)
+ * 5) Parallel YouTube Music Videos + YouTube Web searches with high-precision scoring
  */
 object OfficialVideoResolver {
 
@@ -101,7 +101,7 @@ object OfficialVideoResolver {
     ): String? = withContext(Dispatchers.IO) {
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return@withContext null
 
-        // 0. Instant cache hit
+        // 0. Instant cache hit (0 network calls, 0 API calls)
         readDiskCache(context, track.id)?.let { return@withContext it }
 
         val labSettings = AiSoundLabStore.ensureLoaded(context)
@@ -135,11 +135,15 @@ object OfficialVideoResolver {
 
         if (titleTokens.isEmpty() || artistTokens.isEmpty()) return@withContext null
 
-        // 2. Parallel API Metadata Lookup (AI API + Apple iTunes Music Video Catalog API)
+        // 2. Parallel API Metadata Lookup (Free Apple iTunes Music Video API + Quota-Gated AI API)
+        val allowAiLookup = labSettings.aiOfficialClipApiEnabled &&
+            aiClient.hasValidConfig(settings) &&
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.BACKGROUND_OPTIONAL, AiQuotaFeature.OFFICIAL_CLIP_LOOKUP)
+
         val (aiHint, itunesHint) = coroutineScope {
             val aiJob = async {
-                if (labSettings.aiOfficialClipApiEnabled && aiClient.hasValidConfig(settings)) {
-                    runCatching { queryAiForOfficialClip(coreTitle, coreArtist, track.title, settings, aiClient) }.getOrNull()
+                if (allowAiLookup) {
+                    runCatching { queryAiForOfficialClip(context, coreTitle, coreArtist, track.title, settings, aiClient) }.getOrNull()
                 } else null
             }
             val itunesJob = async {
@@ -200,7 +204,6 @@ object OfficialVideoResolver {
             val candTitleLower = cand.title.lowercase()
             val candArtistLower = cand.artist.lowercase()
 
-            // Strictly block non-official edits, covers, lyrics videos, live performances, remixes, etc.
             val hasBanned = bannedVideoVersionWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
             if (hasBanned) continue
 
@@ -235,7 +238,6 @@ object OfficialVideoResolver {
 
             var score = (titleRatio * 42f).toInt()
 
-            // Strong boost when candidate matches the official title / channel pulled from AI or iTunes API!
             if (apiTitleTokens.isNotEmpty()) {
                 val apiHits = apiTitleTokens.count { t -> candTitleTokens.contains(t) || candTitleLower.contains(t) }
                 val apiRatio = apiHits.toFloat() / apiTitleTokens.size.toFloat()
@@ -252,7 +254,6 @@ object OfficialVideoResolver {
             if (hasOfficialMusicVideoTag) score += 28
             else if (hasVideoTag) score += 16
 
-            // Exact duration check against Apple Music Video API duration (if available) or track audio duration
             if (expectedApiDurationMs > 0L && cand.durationMs > 0L) {
                 val diffApiSec = abs(expectedApiDurationMs - cand.durationMs) / 1000L
                 when {
@@ -282,25 +283,35 @@ object OfficialVideoResolver {
     }
 
     private suspend fun queryAiForOfficialClip(
+        context: Context,
         coreTitle: String,
         coreArtist: String,
         fullOriginalTitle: String,
         settings: AppSettings,
         aiClient: AiApiClient
     ): OfficialClipApiHint? {
-        val prompt = """
-            Identify the exact official YouTube music video for this song:
-            Song title: "$fullOriginalTitle" (core title: "$coreTitle")
-            Artist: "$coreArtist"
-            
-            Rules:
-            - Return ONLY the real official music video (NOT lyric video, NOT live performance, NOT remix, NOT fan upload).
-            - Include the exact YouTube video title and exact YouTube uploader channel name (for example, soundtrack songs may be uploaded on a studio/game channel like "League of Legends" or "Riot Games Music" or artist VEVO).
-            - Return ONLY valid JSON:
-            {"officialTitle": "exact YouTube clip title", "officialChannel": "exact YouTube channel name", "searchQuery": "best short YouTube search query to find this official clip", "hasOfficialVideo": true}
-        """.trimIndent()
+        val cacheKey = "ai_clip_${coreArtist.lowercase()}_${coreTitle.lowercase()}"
+        val cached = AiQuotaSaverStore.readDiskCache(context, cacheKey, maxAgeHours = 720L)
+        val raw = if (!cached.isNullOrBlank()) {
+            cached
+        } else {
+            val prompt = """
+                Identify the exact official YouTube music video for this song:
+                Song title: "$fullOriginalTitle" (core title: "$coreTitle")
+                Artist: "$coreArtist"
+                
+                Rules:
+                - Return ONLY the real official music video (NOT lyric video, NOT live performance, NOT remix, NOT fan upload).
+                - Include the exact YouTube video title and exact YouTube uploader channel name.
+                - Return ONLY valid JSON:
+                {"officialTitle": "exact YouTube clip title", "officialChannel": "exact YouTube channel name", "searchQuery": "best short YouTube search query to find this official clip", "hasOfficialVideo": true}
+            """.trimIndent()
 
-        val (raw, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 220)
+            val (resp, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 220)
+            AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
+            if (!resp.isNullOrBlank()) AiQuotaSaverStore.writeDiskCache(context, cacheKey, resp)
+            resp
+        }
         if (raw.isNullOrBlank()) return null
 
         val jsonBody = raw.substringAfter("{", "").substringBeforeLast("}", "")
@@ -396,10 +407,6 @@ object OfficialVideoResolver {
         return true
     }
 
-    /**
-     * Strips soundtrack / edition / featured suffixes such as:
-     * "Enemy (with JID) (from the series Arcane League of Legends) (Opening Title Version)" -> "Enemy"
-     */
     private fun stripTrackVersionSuffixes(raw: String): String {
         var s = raw.trim()
         s = s.replace(Regex("\\s*[(\\[](?:from the|opening title|title version|radio edit|single version|album version|deluxe|remaster|with |feat\\.?|ft\\.?|prod\\.?|official|audio|music video|video|explicit|clean|bonus|מתוך |עם |גרסת )[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "")
