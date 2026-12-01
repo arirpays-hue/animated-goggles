@@ -175,18 +175,18 @@ class StreamRepository(private val context: Context) {
                     context = context,
                     videoId = track.id,
                     preferredKbps = q.kbps.coerceIn(48, 320),
-                    needVideo = false
+                    needVideo = false,
+                    isBackground = true
                 )
             }.getOrNull()
-            if (resolved != null && !resolved.audioUrl.contains(".m3u8", true) &&
-                verifyMediaStreamDeep(resolved.audioUrl, resolved.sourceClient.userAgent, strictAudioOnly = true)
-            ) {
+            if (resolved != null && !resolved.audioUrl.contains(".m3u8", true)) {
                 val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
                     context = context,
                     streamUrl = resolved.audioUrl,
                     targetFile = targetFile,
                     expectedSizeBytes = resolved.contentLengthBytes,
-                    userAgent = resolved.sourceClient.userAgent
+                    userAgent = resolved.sourceClient.userAgent,
+                    isBackground = true
                 )
                 if (ok && targetFile.exists() && targetFile.length() > 48_000L) {
                     return true
@@ -223,9 +223,7 @@ class StreamRepository(private val context: Context) {
                 )
             }.getOrNull()
 
-            if (turboResolved != null && !turboResolved.audioUrl.contains(".m3u8", true) &&
-                verifyMediaStreamDeep(turboResolved.audioUrl, turboResolved.sourceClient.userAgent, strictAudioOnly = true)
-            ) {
+            if (turboResolved != null && !turboResolved.audioUrl.contains(".m3u8", true)) {
                 val targetFile = getOfflineFile(track.id)
                 var lastSpeedMbps = 0f
                 val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
@@ -2603,9 +2601,8 @@ class StreamRepository(private val context: Context) {
                 )
             }.getOrNull()
 
-            if (turboStream != null &&
-                verifyMediaStreamDeep(turboStream.audioUrl, turboStream.sourceClient.userAgent, strictAudioOnly = strictAudioOnly)
-            ) {
+            // InnerTubeTurboStreamEngine already verified real 16KB unthrottled transfer inside the race — return immediately!
+            if (turboStream != null) {
                 return ResolvedStreams(
                     audioUrl = turboStream.audioUrl,
                     videoUrl = if (strictAudioOnly) null else turboStream.videoUrl,
