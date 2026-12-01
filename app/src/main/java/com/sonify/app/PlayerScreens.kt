@@ -734,6 +734,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showPodcastCommentsSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showQueueTunerSheet by remember { mutableStateOf(false) }
+    var showAbLoopSheet by remember { mutableStateOf(false) }
+    var showAmbientSheet by remember { mutableStateOf(false) }
+    val abLoopState by AbLoopManager.state.collectAsState()
+    val ambientState by AmbientSoundscapeEngine.state.collectAsState()
+    val isAbLoopActive = abLoopState.trackId == track.id && abLoopState.isReady
+    val isAmbientActive = ambientState.activeType != AmbientSoundscapeType.OFF
 
     // Click-to-expand states for Podcast Bio, Episode Description & Artist Bio
     var expandPodcastBio by remember(track.id) { mutableStateOf(false) }
@@ -1183,6 +1189,20 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, shareText)
                             }, str.t("שתף", "Share")))
                         }) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite.copy(alpha = 0.85f)) }
+                    }
+                    IconButton(onClick = { showAbLoopSheet = true }) {
+                        Icon(
+                            Icons.Rounded.RepeatOn,
+                            str.t("לופ A-B", "A-B Loop"),
+                            tint = if (isAbLoopActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f)
+                        )
+                    }
+                    IconButton(onClick = { showAmbientSheet = true }) {
+                        Icon(
+                            Icons.Rounded.Spa,
+                            str.t("צלילי רקע", "Soundscapes"),
+                            tint = if (isAmbientActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f)
+                        )
                     }
                     IconButton(onClick = { showBookmarksSheet = true }) { Icon(Icons.Rounded.BookmarkAdd, str.t("סימניות רגעים", "Moment Bookmarks"), tint = SpotifyWhite.copy(alpha = 0.85f)) }
                     IconButton(onClick = { showQueueSheet = true }) { Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f)) }
@@ -2304,6 +2324,25 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             onDismiss = { showQueueTunerSheet = false }
         )
     }
+
+    if (showAbLoopSheet) {
+        AbLoopStudioSheet(
+            track = track,
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            playbackSpeed = state.settings.playbackSpeed,
+            str = str,
+            vm = vm,
+            onDismiss = { showAbLoopSheet = false }
+        )
+    }
+
+    if (showAmbientSheet) {
+        AmbientSoundscapesSheet(
+            str = str,
+            onDismiss = { showAmbientSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -2314,10 +2353,32 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val adaptiveState by vm.audioEngine.adaptiveAudioState.collectAsState()
+    val deviceUiProfile = rememberDeviceUiProfile()
+    val deviceAudioSpec = remember(adaptiveState.detectedType, adaptiveState.deviceName, isEn) {
+        DeviceAudioTuningStore.buildUiSpec(adaptiveState, isEn)
+    }
     val devices = remember(isEn, adaptiveState.deviceName) { vm.audioEngine.getOutputDevices(isEn) }
     var volumeFrac by remember { mutableFloatStateOf(vm.audioEngine.getSystemVolumeFraction()) }
     var joinCodeInput by remember { mutableStateOf("") }
-    var showDeepHeadphoneSliders by remember { mutableStateOf(false) }
+    var showDeepDeviceSliders by remember { mutableStateOf(false) }
+
+    LaunchedEffect(adaptiveState.detectedType) {
+        DeviceAudioTuningStore.loadForDevice(context, adaptiveState.detectedType)?.let { saved ->
+            if (
+                kotlin.math.abs(s.adaptiveBassDepth - saved.bassDepth) > 0.01f ||
+                kotlin.math.abs(s.adaptiveClarity - saved.clarity) > 0.01f ||
+                kotlin.math.abs(s.adaptiveSpatialWidth - saved.spatialWidth) > 0.01f
+            ) {
+                vm.updateSettings(
+                    s.copy(
+                        adaptiveBassDepth = saved.bassDepth.coerceIn(0f, deviceAudioSpec.maxSafeBass),
+                        adaptiveClarity = saved.clarity.coerceIn(0f, 1f),
+                        adaptiveSpatialWidth = saved.spatialWidth.coerceIn(0f, deviceAudioSpec.maxSafeSpatial)
+                    )
+                )
+            }
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = { vm.setShowDevicesSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
@@ -2332,7 +2393,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
             Spacer(Modifier.height(12.dp))
 
             // 1. Live Adaptive Device-Aware Sound Mastering Card
-            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(deviceUiProfile.cardCornerDp)) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2345,13 +2406,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = when (adaptiveState.detectedType) {
-                                        DetectedAudioOutputType.BLUETOOTH_HEADPHONES -> Icons.Rounded.BluetoothAudio
-                                        DetectedAudioOutputType.WIRED_HEADPHONES -> Icons.Rounded.Headphones
-                                        DetectedAudioOutputType.USB_DAC -> Icons.Rounded.Usb
-                                        DetectedAudioOutputType.CAR_OR_EXTERNAL -> Icons.Rounded.Speaker
-                                        DetectedAudioOutputType.PHONE_SPEAKER -> Icons.Rounded.PhoneAndroid
-                                    },
+                                    imageVector = deviceAudioSpec.icon,
                                     contentDescription = null,
                                     tint = SpotifyGreen,
                                     modifier = Modifier.size(20.dp)
@@ -2372,81 +2427,116 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
 
                     if (s.adaptiveAudioEnabled) {
                         Spacer(Modifier.height(10.dp))
-                        if (!showDeepHeadphoneSliders) {
+                        if (!showDeepDeviceSliders) {
                             OutlinedButton(
-                                onClick = { showDeepHeadphoneSliders = true },
-                                shape = RoundedCornerShape(50),
+                                onClick = { showDeepDeviceSliders = true },
+                                shape = RoundedCornerShape(deviceUiProfile.buttonCornerDp),
                                 border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(str.t("פתח הגדרות מעמיקות לאוזניות", "Open Deep Headphone Tuning"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(deviceAudioSpec.openTuningButtonLabel, color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Spacer(Modifier.height(6.dp))
                         } else {
-                        Text(str.t("פרופיל יצוא סאונד (מתעדכן חי):", "Output Sound Profile (Live):"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(AudioOutputProfileMode.entries) { mode ->
-                                FilterChip(
-                                    selected = s.audioOutputProfile == mode,
-                                    onClick = { vm.updateSettings(s.copy(audioOutputProfile = mode)) },
-                                    label = { Text(mode.label(isEn).substringBefore(" •"), fontSize = 11.5.sp) }
+                            Text(deviceAudioSpec.acousticTip, color = SpotifySubtle, fontSize = 11.sp, lineHeight = 15.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Text(str.t("פרופיל יצוא סאונד (מתעדכן חי):", "Output Sound Profile (Live):"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(AudioOutputProfileMode.entries) { mode ->
+                                    FilterChip(
+                                        selected = s.audioOutputProfile == mode,
+                                        onClick = { vm.updateSettings(s.copy(audioOutputProfile = mode)) },
+                                        label = { Text(mode.label(isEn).substringBefore(" •"), fontSize = 11.5.sp) }
+                                    )
+                                }
+                            }
+
+                            val clampedBass = s.adaptiveBassDepth.coerceIn(0f, deviceAudioSpec.maxSafeBass)
+                            val clampedSpatial = s.adaptiveSpatialWidth.coerceIn(0f, deviceAudioSpec.maxSafeSpatial)
+
+                            Spacer(Modifier.height(8.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(deviceAudioSpec.bassLabel, color = SpotifySubtle, fontSize = 11.5.sp)
+                                Text("${(clampedBass * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Slider(
+                                    value = clampedBass,
+                                    onValueChange = { nv ->
+                                        vm.updateSettings(s.copy(adaptiveBassDepth = nv))
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, nv, s.adaptiveClarity, clampedSpatial)
+                                    },
+                                    valueRange = 0f..deviceAudioSpec.maxSafeBass,
+                                    colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
                                 )
                             }
-                        }
 
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(str.t("עומק בס", "Bass Depth"), color = SpotifySubtle, fontSize = 11.5.sp)
-                            Text("${(s.adaptiveBassDepth * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Slider(
-                                value = s.adaptiveBassDepth,
-                                onValueChange = { vm.updateSettings(s.copy(adaptiveBassDepth = it)) },
-                                valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
-                            )
-                        }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(deviceAudioSpec.clarityLabel, color = SpotifySubtle, fontSize = 11.5.sp)
+                                Text("${(s.adaptiveClarity * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Slider(
+                                    value = s.adaptiveClarity,
+                                    onValueChange = { nv ->
+                                        vm.updateSettings(s.copy(adaptiveClarity = nv))
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, clampedBass, nv, clampedSpatial)
+                                    },
+                                    valueRange = 0f..1f,
+                                    colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
+                                )
+                            }
 
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(str.t("בהירות ושירה", "Vocal Clarity"), color = SpotifySubtle, fontSize = 11.5.sp)
-                            Text("${(s.adaptiveClarity * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Slider(
-                                value = s.adaptiveClarity,
-                                onValueChange = { vm.updateSettings(s.copy(adaptiveClarity = it)) },
-                                valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
-                            )
-                        }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(deviceAudioSpec.spatialLabel, color = SpotifySubtle, fontSize = 11.5.sp)
+                                Text("${(clampedSpatial * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Slider(
+                                    value = clampedSpatial,
+                                    onValueChange = { nv ->
+                                        vm.updateSettings(s.copy(adaptiveSpatialWidth = nv))
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, clampedBass, s.adaptiveClarity, nv)
+                                    },
+                                    valueRange = 0f..deviceAudioSpec.maxSafeSpatial,
+                                    colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
+                                )
+                            }
 
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(str.t("רוחב במת סטריאו (אוזניות)", "Stereo Stage Width"), color = SpotifySubtle, fontSize = 11.5.sp)
-                            Text("${(s.adaptiveSpatialWidth * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Slider(
-                                value = s.adaptiveSpatialWidth,
-                                onValueChange = { vm.updateSettings(s.copy(adaptiveSpatialWidth = it)) },
-                                valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
-                            )
-                        }
-                        Button(
-                            onClick = { showDeepHeadphoneSliders = false },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(str.t("סיום הגדרות אוזניות", "Finish Headphone Tuning"), fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
-                        }
-                        Spacer(Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, clampedBass, s.adaptiveClarity, clampedSpatial)
+                                        showDeepDeviceSliders = false
+                                        vm.notifyStatus(deviceAudioSpec.savedToastLabel)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                    shape = RoundedCornerShape(deviceUiProfile.buttonCornerDp),
+                                    modifier = Modifier.weight(1.45f)
+                                ) {
+                                    Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(deviceAudioSpec.finishButtonLabel, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val def = DeviceAudioTuningStore.defaultPresetForDevice(adaptiveState.detectedType)
+                                        vm.updateSettings(s.copy(adaptiveBassDepth = def.bassDepth, adaptiveClarity = def.clarity, adaptiveSpatialWidth = def.spatialWidth))
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, def.bassDepth, def.clarity, def.spatialWidth)
+                                        vm.notifyStatus(str.t("אופס לערכי ברירת מחדל של ${deviceAudioSpec.deviceShortName}", "Reset to optimal ${deviceAudioSpec.deviceShortName} preset"))
+                                    },
+                                    shape = RoundedCornerShape(deviceUiProfile.buttonCornerDp),
+                                    border = BorderStroke(1.dp, SpotifySubtle.copy(alpha = 0.45f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    modifier = Modifier.weight(0.55f)
+                                ) {
+                                    Text(str.t("אופטימלי", "Auto"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
                         }
                     }
 
