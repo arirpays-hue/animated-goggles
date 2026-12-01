@@ -868,7 +868,7 @@ fun AppViewModel.playTrack(
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
                 val lyrics = runCatching {
                     if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
-                    else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
+                    else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode, settings = settings)
                 }.getOrDefault(emptyList())
                 if (_uiState.value.currentTrack?.id == track.id) {
                     _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
@@ -1558,7 +1558,7 @@ fun AppViewModel.retryLyrics(customQuery: String? = null) {
         val lyrics = if (track.isPodcastOrAudiobook && customQuery.isNullOrBlank()) {
             repo.fetchPodcastTranscript(track, offlineOnly = _uiState.value.settings.offlineMode)
         } else {
-            repo.fetchSyncedLyrics(track, customQuery, offlineOnly = _uiState.value.settings.offlineMode)
+            repo.fetchSyncedLyrics(track, customQuery, offlineOnly = _uiState.value.settings.offlineMode, settings = _uiState.value.settings)
         }
         if (_uiState.value.currentTrack?.id == track.id) {
             _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
