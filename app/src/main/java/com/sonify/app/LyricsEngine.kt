@@ -2,6 +2,8 @@ package com.sonify.app
 
 import android.content.Context
 import android.graphics.Color as AndroidColor
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.text.Html
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.Dispatchers
@@ -161,6 +163,23 @@ class LyricsEngine(private val context: Context) {
         runCatching { lyricsCacheDir.listFiles()?.forEach { it.delete() } }
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    private fun buildMetaCacheKey(track: Track): String {
+        val t = normalizeTokens(cleanTitle(track.title)).joinToString("_")
+        val a = normalizeTokens(cleanArtist(track.artist)).joinToString("_")
+        if (t.isBlank()) return ""
+        val raw = "${a}__${t}"
+        return "meta_${raw.hashCode().toUInt().toString(16)}"
+    }
+
     fun getCached(trackId: String, suffix: String = songCacheSuffix): List<LyricLine> {
         val f = cacheFile(trackId, suffix)
         if (!f.exists()) return emptyList()
@@ -173,13 +192,123 @@ class LyricsEngine(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveCache(trackId: String, lines: List<LyricLine>, suffix: String = songCacheSuffix) {
+    /**
+     * Multi-tier offline cache lookup (current version -> legacy versions -> normalized title+artist key)
+     * so cached songs & local audio files keep their lyrics even with zero reception or after app updates.
+     */
+    private fun getCachedOfflineFallback(track: Track): List<LyricLine> {
+        val suffixes = listOf(songCacheSuffix, "_v6", "_v5", "")
+        for (suf in suffixes) {
+            val hit = getCached(track.id, suf)
+            if (hit.isNotEmpty()) return hit
+        }
+        val metaKey = buildMetaCacheKey(track)
+        if (metaKey.isNotBlank()) {
+            val metaHit = getCached(metaKey, "_meta")
+            if (metaHit.isNotEmpty()) return metaHit
+        }
+        return emptyList()
+    }
+
+    private fun saveCache(
+        trackId: String,
+        lines: List<LyricLine>,
+        suffix: String = songCacheSuffix,
+        trackForMetaKey: Track? = null
+    ) {
         if (lines.isEmpty()) return
         runCatching {
             val arr = JSONArray()
             lines.forEach { l -> arr.put(JSONObject().apply { put("t", l.timeMs); put("x", l.text) }) }
-            cacheFile(trackId, suffix).writeText(arr.toString())
+            val serialized = arr.toString()
+            cacheFile(trackId, suffix).writeText(serialized)
+            if (trackForMetaKey != null) {
+                val metaKey = buildMetaCacheKey(trackForMetaKey)
+                if (metaKey.isNotBlank()) {
+                    cacheFile(metaKey, "_meta").writeText(serialized)
+                }
+            }
         }
+    }
+
+    /**
+     * Progress-bar-based lyric position alignment for no-reception / offline / unsynced playback:
+     * - When lyrics have no real timestamps (plain text or synthetic 3.2-3.5s spacing), distributes
+     *   every line proportionally across the song's real progress bar `[intro .. outro]` weighted by
+     *   line character/word length so the active highlight tracks the progress bar smoothly 0% -> 100%.
+     * - When offline/no-reception cached synced lyrics overflow or are heavily misaligned with the
+     *   local audio file's actual progress-bar duration, rescales/clamps them cleanly onto `[0 .. durationMs]`.
+     */
+    fun alignLyricsToProgressBar(
+        lines: List<LyricLine>,
+        trackDurationMs: Long,
+        forceProgressBarMapping: Boolean = false
+    ): List<LyricLine> {
+        if (lines.isEmpty()) return emptyList()
+        val sorted = lines.filter { it.text.isNotBlank() }.sortedBy { it.timeMs }
+        if (sorted.isEmpty()) return emptyList()
+        if (trackDurationMs < 15_000L) return sorted
+
+        val hasRealSync = hasRealTimestamps(sorted) && !forceProgressBarMapping
+        val lastMs = sorted.last().timeMs
+
+        // If timestamps are genuinely synced and fit comfortably within the progress bar, keep exact sync!
+        if (hasRealSync && lastMs in (trackDurationMs / 3L)..(trackDurationMs + 2_500L)) {
+            val maxClamp = (trackDurationMs - 300L).coerceAtLeast(0L)
+            return sorted.map { l ->
+                if (l.timeMs > maxClamp) l.copy(timeMs = maxClamp) else l
+            }
+        }
+
+        // If synced lyrics overflow the offline/local track's progress bar, rescale proportionally to preserve pacing!
+        if (hasRealSync && lastMs > trackDurationMs + 2_500L) {
+            val targetEndMs = (trackDurationMs * 0.95).toLong().coerceAtLeast(10_000L)
+            val scale = targetEndMs.toDouble() / lastMs.toDouble()
+            return sorted.map { l ->
+                l.copy(timeMs = (l.timeMs * scale).toLong().coerceIn(0L, targetEndMs))
+            }
+        }
+
+        // Unsynced / plain / no-reception progress-bar alignment weighted by each line's sung text length
+        val introPadMs = (trackDurationMs * 0.045).toLong().coerceIn(1_800L, 12_000L)
+        val outroEndMs = (trackDurationMs * 0.94).toLong().coerceAtLeast(introPadMs + 6_000L)
+        val usableSpanMs = (outroEndMs - introPadMs).coerceAtLeast(4_000L)
+
+        if (sorted.size == 1) {
+            return listOf(sorted.first().copy(timeMs = introPadMs))
+        }
+
+        val weights = sorted.map { line ->
+            val charWeight = line.text.length.coerceIn(6, 72).toDouble()
+            val wordWeight = line.text.split(Regex("\\s+")).count { it.isNotBlank() }.coerceIn(1, 18) * 2.5
+            charWeight + wordWeight
+        }
+        val totalWeight = weights.sum().coerceAtLeast(1.0)
+        var cumulative = 0.0
+        return sorted.mapIndexed { idx, line ->
+            val frac = (cumulative / totalWeight).coerceIn(0.0, 1.0)
+            cumulative += weights[idx]
+            val mappedMs = introPadMs + (usableSpanMs * frac).toLong()
+            line.copy(timeMs = mappedMs.coerceIn(0L, outroEndMs))
+        }
+    }
+
+    /**
+     * Resolves the active lyric line index directly from the progress bar `(positionMs / durationMs)`
+     * as an offline/no-reception safety helper when timestamps are missing or unsynced.
+     */
+    fun resolveLyricIndexForProgress(
+        lines: List<LyricLine>,
+        positionMs: Long,
+        durationMs: Long
+    ): Int {
+        if (lines.isEmpty()) return 0
+        if (hasRealTimestamps(lines) && (durationMs <= 0L || lines.last().timeMs <= durationMs + 5_000L)) {
+            return lines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+        }
+        if (durationMs <= 0L) return 0
+        val aligned = alignLyricsToProgressBar(lines, durationMs, forceProgressBarMapping = true)
+        return aligned.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
     }
 
     fun cleanTitle(title: String): String {
@@ -335,11 +464,20 @@ class LyricsEngine(private val context: Context) {
         offlineOnly: Boolean = false
     ): List<LyricLine> = withContext(Dispatchers.IO) {
         val isManual = !manualOverrideQuery.isNullOrBlank()
+        val hasReception = !offlineOnly && isNetworkAvailable()
         if (!isManual) {
             val cached = getCached(track.id, songCacheSuffix)
-            if (cached.isNotEmpty()) return@withContext cached
+            if (cached.isNotEmpty()) {
+                return@withContext alignLyricsToProgressBar(cached, track.durationMs)
+            }
         }
-        if (offlineOnly) return@withContext emptyList()
+        if (!hasReception) {
+            val offlineCached = getCachedOfflineFallback(track)
+            if (offlineCached.isNotEmpty()) {
+                return@withContext alignLyricsToProgressBar(offlineCached, track.durationMs)
+            }
+            return@withContext emptyList()
+        }
 
         if (track.isPodcastOrAudiobook && !isManual) {
             return@withContext fetchPodcastTranscript(track, offlineOnly = false)
@@ -450,17 +588,21 @@ class LyricsEngine(private val context: Context) {
             .maxByOrNull { scoreSyncedCandidate(it) }
 
         if (bestSyncedCand != null) {
-            val calibrated = calibrateIntroOffsetIfNeeded(bestSyncedCand, expectedDurMs, offTopicTiming)
-            saveCache(track.id, calibrated, songCacheSuffix)
+            val calibrated = alignLyricsToProgressBar(
+                calibrateIntroOffsetIfNeeded(bestSyncedCand, expectedDurMs, offTopicTiming),
+                expectedDurMs
+            )
+            saveCache(track.id, calibrated, songCacheSuffix, trackForMetaKey = track)
             return@withContext calibrated
         }
 
-        // WAVE 2: Non-YouTube plain lyrics (LRCLIB/SimpMusic plain, Lyrist, Lyrics.ovh) — still before touching YouTube!
+        // WAVE 2: Non-YouTube plain lyrics (LRCLIB/SimpMusic plain, Lyrist, Lyrics.ovh) — aligned to progress bar!
         val wave1Plain = listOfNotNull(lrcExactCand, lrcSearchCand, simpCand, netEaseCand)
             .firstOrNull { it.lines.isNotEmpty() }?.lines
         if (wave1Plain != null) {
-            saveCache(track.id, wave1Plain, songCacheSuffix)
-            return@withContext wave1Plain
+            val alignedPlain = alignLyricsToProgressBar(wave1Plain, expectedDurMs)
+            saveCache(track.id, alignedPlain, songCacheSuffix, trackForMetaKey = track)
+            return@withContext alignedPlain
         }
 
         val (lyristRes, ovhRes) = coroutineScope {
@@ -478,8 +620,9 @@ class LyricsEngine(private val context: Context) {
         }
         val wave2Plain = listOf(lyristRes, ovhRes).firstOrNull { it.isNotEmpty() }
         if (wave2Plain != null) {
-            saveCache(track.id, wave2Plain, songCacheSuffix)
-            return@withContext wave2Plain
+            val alignedPlain = alignLyricsToProgressBar(wave2Plain, expectedDurMs)
+            saveCache(track.id, alignedPlain, songCacheSuffix, trackForMetaKey = track)
+            return@withContext alignedPlain
         }
 
         // WAVE 3 (LAST RESORT ONLY): YouTube Music Native -> YouTube Manual Captions -> YouTube Music Android/Counterpart
@@ -504,12 +647,14 @@ class LyricsEngine(private val context: Context) {
             }
             val ytSynced = listOf(ytmNative, ytCapRes).firstOrNull { it.size >= 3 && hasRealTimestamps(it) }
             if (ytSynced != null) {
-                saveCache(track.id, ytSynced, songCacheSuffix)
-                return@withContext ytSynced
+                val alignedYt = alignLyricsToProgressBar(ytSynced, expectedDurMs)
+                saveCache(track.id, alignedYt, songCacheSuffix, trackForMetaKey = track)
+                return@withContext alignedYt
             }
             if (ytmNative.isNotEmpty()) {
-                saveCache(track.id, ytmNative, songCacheSuffix)
-                return@withContext ytmNative
+                val alignedYtPlain = alignLyricsToProgressBar(ytmNative, expectedDurMs)
+                saveCache(track.id, alignedYtPlain, songCacheSuffix, trackForMetaKey = track)
+                return@withContext alignedYtPlain
             }
         }
 
@@ -523,8 +668,15 @@ class LyricsEngine(private val context: Context) {
         }.getOrDefault(emptyList())
 
         if (wave3Ytm.isNotEmpty()) {
-            saveCache(track.id, wave3Ytm, songCacheSuffix)
-            return@withContext wave3Ytm
+            val alignedW3 = alignLyricsToProgressBar(wave3Ytm, expectedDurMs)
+            saveCache(track.id, alignedW3, songCacheSuffix, trackForMetaKey = track)
+            return@withContext alignedW3
+        }
+
+        // Final safety net if reception dropped mid-request: use any locally cached version aligned to progress bar!
+        val fallbackOffline = getCachedOfflineFallback(track)
+        if (fallbackOffline.isNotEmpty()) {
+            return@withContext alignLyricsToProgressBar(fallbackOffline, expectedDurMs)
         }
 
         emptyList()
@@ -1160,7 +1312,7 @@ class LyricsEngine(private val context: Context) {
         }
         if (matchedItems.isEmpty()) return null
 
-        val creditMetaRegex = Regex("^(作词|作曲|编曲|制作人|混音|母带|监制|词|曲|by)\s*[:：]", RegexOption.IGNORE_CASE)
+        val creditMetaRegex = Regex("^(作词|作曲|编曲|制作人|混音|母带|监制|词|曲|by)\\s*[:：]", RegexOption.IGNORE_CASE)
         for ((songId, cDurMs, _) in matchedItems) {
             val lyrReq = Request.Builder()
                 .url("https://music.163.com/api/song/lyric?id=$songId&lv=1&kv=1&tv=-1")
