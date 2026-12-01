@@ -489,21 +489,33 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     if (next1 == null && next2 == null) return
 
     prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-        // Immediate lightweight InnerTube URL prefetch for next 2 tracks (zero-wait Next skip!)
+        // Audio-First: ALWAYS wait until the newly selected track is actually playing & buffered
+        // so background prefetches NEVER steal bandwidth during track switches!
+        var playWait = 0
+        while (playWait < 24 && isActive) {
+            val playingNow = withContext(Dispatchers.Main) {
+                audioEngine.isCurrentlyPlaying() && !_uiState.value.isResolvingStream
+            }
+            if (playingNow) break
+            delay(300L)
+            playWait++
+        }
+        if (!isActive) return@launch
+        delay(600L)
+        if (!isActive) return@launch
+
+        // Lightweight InnerTube URL prefetch for next 2 tracks AFTER current song is playing
         val upcomingYtIds = listOfNotNull(next1, next2)
             .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
             .map { it.id }
         if (upcomingYtIds.isNotEmpty() && !settings.dataSaver) {
-            delay(180L)
-            if (isActive) {
-                val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
-                runCatching {
-                    InnerTubeTurboStreamEngine.prefetchQueueTracks(
-                        context = getApplication(),
-                        videoIds = upcomingYtIds,
-                        preferredKbps = prefKbps
-                    )
-                }
+            val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
+            runCatching {
+                InnerTubeTurboStreamEngine.prefetchQueueTracks(
+                    context = getApplication(),
+                    videoIds = upcomingYtIds,
+                    preferredKbps = prefKbps
+                )
             }
         }
 
@@ -594,6 +606,17 @@ fun AppViewModel.playTrack(
     activeResolveTrackJob?.cancel()
     activeVideoToggleJob?.cancel()
     activeStartupStallWatchdogJob?.cancel()
+    prefetchJob?.cancel()
+    lyricsJob?.cancel()
+    extrasJob?.cancel()
+    if (!isSamplePreview) {
+        // Hard-abort any in-flight background prefetch/precache TCP sockets so the new song starts immediately!
+        InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+        // If switching from another track that is currently streaming/buffering, stop it immediately to free HTTP/2 & decoder!
+        if (prevTrack != null && prevTrack.id != track.id) {
+            audioEngine.stopImmediately()
+        }
+    }
 
     if (!isSamplePreview) {
         samplePlayJob?.cancel()
@@ -744,9 +767,21 @@ fun AppViewModel.playTrack(
     }
 
     if (!isSamplePreview) {
+        val needsAudioHeadStart = !isOfflineReady && !isDiskWarmed && cachedStream == null && track.source == StreamSource.YOUTUBE && !settings.offlineMode
+
         lyricsJob?.cancel()
         if (shouldFetchLyrics) {
             lyricsJob = viewModelScope.launch {
+                if (needsAudioHeadStart) {
+                    // Let audio stream win the network first (starts as soon as playback begins, max 1.6s wait)
+                    var ticks = 0
+                    while (ticks < 8 && isActive) {
+                        if (!_uiState.value.isResolvingStream && audioEngine.isCurrentlyPlaying()) break
+                        delay(200L)
+                        ticks++
+                    }
+                }
+                if (_uiState.value.currentTrack?.id != track.id) return@launch
                 val lyrics = runCatching {
                     if (track.isPodcastOrAudiobook) repo.fetchPodcastTranscript(track, offlineOnly = settings.offlineMode)
                     else repo.fetchSyncedLyrics(track, offlineOnly = settings.offlineMode)
@@ -763,6 +798,15 @@ fun AppViewModel.playTrack(
         extrasJob?.cancel()
         if (cachedExtras == null && track.source != StreamSource.LOCAL) {
             extrasJob = viewModelScope.launch {
+                if (needsAudioHeadStart) {
+                    var ticks = 0
+                    while (ticks < 10 && isActive) {
+                        if (!_uiState.value.isResolvingStream && audioEngine.isCurrentlyPlaying()) break
+                        delay(220L)
+                        ticks++
+                    }
+                }
+                if (_uiState.value.currentTrack?.id != track.id) return@launch
                 val extras = runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
                 if (extras != null) nowPlayingExtrasCache[track.id] = extras
                 if (_uiState.value.currentTrack?.id == track.id) {
