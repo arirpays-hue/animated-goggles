@@ -2,9 +2,16 @@
 
 package com.sonify.app
 
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.foundation.Image
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
@@ -31,7 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -526,6 +535,8 @@ fun ListeningStreakAndReceiptSheet(
     val scope = rememberCoroutineScope()
     var streakInfo by remember { mutableStateOf(ListeningStreakStore.recordTodayAndRead(context)) }
     var isSharingReceipt by remember { mutableStateOf(false) }
+    var isSavingGallery by remember { mutableStateOf(false) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val totalMin = (state.stats.totalListeningMs / 60_000L).toInt()
     val topTracks = remember(state.stats.trackPlayCounts, state.likedTracks, state.recentTracks) {
@@ -534,6 +545,17 @@ fun ListeningStreakAndReceiptSheet(
     }
     val topArtists = remember(state.stats.artistPlayCounts) {
         state.stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(5)
+    }
+
+    LaunchedEffect(topTracks, totalMin, streakInfo.streakDays, isEn) {
+        previewBitmap = renderReceiptBitmap(
+            tracks = topTracks,
+            counts = state.stats.trackPlayCounts,
+            topArtists = topArtists.map { it.key to it.value },
+            totalMin = totalMin,
+            streakDays = streakInfo.streakDays,
+            isEn = isEn
+        )
     }
 
     ModalBottomSheet(
@@ -616,115 +638,288 @@ fun ListeningStreakAndReceiptSheet(
                 }
             }
 
+            // Live Visual Receipt Preview
+            previewBitmap?.let { bmp ->
+                Spacer(Modifier.height(14.dp))
+                Text(str.t("תצוגה מקדימה של קבלת ההאזנות:", "Receipt Preview:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(250.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFF4F1E8)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Receipt Preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(6.dp)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = {
-                    if (isSharingReceipt) return@Button
-                    isSharingReceipt = true
-                    scope.launch {
-                        val file = renderReceiptPng(context, topTracks, state.stats.trackPlayCounts, totalMin, streakInfo.streakDays, isEn)
-                        isSharingReceipt = false
-                        if (file != null) {
-                            runCatching {
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "image/png"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (isSharingReceipt) return@Button
+                        isSharingReceipt = true
+                        scope.launch {
+                            val bmp = previewBitmap ?: renderReceiptBitmap(
+                                tracks = topTracks,
+                                counts = state.stats.trackPlayCounts,
+                                topArtists = topArtists.map { it.key to it.value },
+                                totalMin = totalMin,
+                                streakDays = streakInfo.streakDays,
+                                isEn = isEn
+                            )
+                            val uri = if (bmp != null) saveReceiptToShareableUri(context, bmp) else null
+                            isSharingReceipt = false
+                            if (uri != null) {
+                                val launched = runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "image/png"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_TEXT, "Sonify Listening Receipt • $totalMin min • ${streakInfo.streakDays}d streak")
+                                        clipData = ClipData.newRawUri("Sonify Receipt", uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, str.t("שתף קבלת האזנות", "Share Receipt")))
+                                    true
+                                }.getOrDefault(false)
+                                if (!launched) {
+                                    shareReceiptTextFallback(context, topTracks, state.stats.trackPlayCounts, totalMin, streakInfo.streakDays, str)
                                 }
-                                context.startActivity(Intent.createChooser(intent, str.t("שתף קבלת האזנות", "Share Receipt")))
-                            }.onFailure {
-                                vm.notifyStatus(str.t("הקבלה נשמרה!", "Receipt generated!"))
+                            } else {
+                                shareReceiptTextFallback(context, topTracks, state.stats.trackPlayCounts, totalMin, streakInfo.streakDays, str)
                             }
                         }
+                    },
+                    enabled = !isSharingReceipt,
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1.2f).height(46.dp)
+                ) {
+                    if (isSharingReceipt) {
+                        CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    } else {
+                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(str.t("שתף תמונה (PNG)", "Share PNG"), fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.fillMaxWidth().height(46.dp)
-            ) {
-                Icon(Icons.Rounded.Share, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(str.t("שתף תמונת קבלת האזנות (Receipt PNG)", "Share Listening Receipt PNG"), fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        if (isSavingGallery) return@OutlinedButton
+                        isSavingGallery = true
+                        scope.launch {
+                            val bmp = previewBitmap ?: renderReceiptBitmap(
+                                tracks = topTracks,
+                                counts = state.stats.trackPlayCounts,
+                                topArtists = topArtists.map { it.key to it.value },
+                                totalMin = totalMin,
+                                streakDays = streakInfo.streakDays,
+                                isEn = isEn
+                            )
+                            val uri = if (bmp != null) saveReceiptToShareableUri(context, bmp) else null
+                            isSavingGallery = false
+                            vm.notifyStatus(
+                                if (uri != null) str.t("תמונת הקבלה נשמרה בגלריה (Pictures/Sonify)!", "Receipt saved to Gallery (Pictures/Sonify)!")
+                                else str.t("לא ניתן לשמור תמונה כרגע", "Could not save receipt image")
+                            )
+                        }
+                    },
+                    enabled = !isSavingGallery,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                    modifier = Modifier.weight(0.85f).height(46.dp)
+                ) {
+                    Icon(Icons.Rounded.Download, null, tint = SpotifyGreen, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(str.t("שמור בגלריה", "Save"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
             }
         }
     }
 }
 
-private suspend fun renderReceiptPng(
+private fun shareReceiptTextFallback(
     context: Context,
     tracks: List<Track>,
     counts: Map<String, Int>,
     totalMin: Int,
     streakDays: Int,
-    isEn: Boolean
-): File? = withContext(Dispatchers.Default) {
+    str: AppStrings
+) {
+    val lines = buildString {
+        appendLine("🧾 SONIFY RECEIPT")
+        appendLine("──────────────────")
+        tracks.take(8).forEachIndexed { idx, t ->
+            appendLine("${idx + 1}. ${t.title} - ${t.artist} (${(counts[t.id] ?: 1).coerceAtLeast(1)}x)")
+        }
+        appendLine("──────────────────")
+        appendLine("Total: $totalMin min • Streak: $streakDays days")
+    }
     runCatching {
-        val w = 820
-        val h = 1120
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, lines)
+        }
+        context.startActivity(Intent.createChooser(intent, str.t("שתף קבלת האזנות", "Share Receipt")))
+    }
+}
+
+/**
+ * Saves the Receipt PNG directly into MediaStore (`Pictures/Sonify`) so sharing works on ALL Android 10–16
+ * devices with ZERO FileProvider XML configuration and ZERO storage permissions!
+ */
+private suspend fun saveReceiptToShareableUri(context: Context, bitmap: Bitmap): Uri? = withContext(Dispatchers.IO) {
+    val filename = "Sonify_Receipt_${System.currentTimeMillis()}.png"
+
+    // Tier 1: MediaStore.Images.Media (Universal Android 10+ shareable content:// URI, no FileProvider needed!)
+    val mediaStoreUri = runCatching {
+        val resolver = context.applicationContext.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sonify")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+        resolver.openOutputStream(uri)?.use { out ->
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 96, out)) {
+                resolver.delete(uri, null, null)
+                return@runCatching null
+            }
+        } ?: run {
+            resolver.delete(uri, null, null)
+            return@runCatching null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val doneVals = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(uri, doneVals, null, null)
+        }
+        uri
+    }.getOrNull()
+
+    if (mediaStoreUri != null) return@withContext mediaStoreUri
+
+    // Tier 2: FileProvider fallback if declared under common authorities
+    val cacheFile = runCatching {
+        val f = File(context.cacheDir, "sonify_receipt.png")
+        FileOutputStream(f).use { bitmap.compress(Bitmap.CompressFormat.PNG, 96, it) }
+        f
+    }.getOrNull() ?: return@withContext null
+
+    for (auth in listOf("${context.packageName}.fileprovider", "${context.packageName}.provider")) {
+        val fpUri = runCatching { FileProvider.getUriForFile(context, auth, cacheFile) }.getOrNull()
+        if (fpUri != null) return@withContext fpUri
+    }
+    null
+}
+
+private suspend fun renderReceiptBitmap(
+    tracks: List<Track>,
+    counts: Map<String, Int>,
+    topArtists: List<Pair<String, Int>>,
+    totalMin: Int,
+    streakDays: Int,
+    isEn: Boolean
+): Bitmap? = withContext(Dispatchers.Default) {
+    runCatching {
+        val w = 860
+        val h = 1180
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.drawColor(AndroidColor.rgb(244, 241, 232)) // Classic paper receipt tone
+        c.drawColor(AndroidColor.rgb(245, 242, 233))
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.rgb(20, 20, 22)
-            textSize = 54f
+            color = AndroidColor.rgb(18, 18, 20)
+            textSize = 56f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.rgb(80, 80, 86)
+            color = AndroidColor.rgb(82, 82, 88)
             textSize = 24f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
         }
         val rowLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.rgb(24, 24, 28)
-            textSize = 25f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            color = AndroidColor.rgb(22, 22, 26)
+            textSize = 26f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val artPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.rgb(92, 92, 100)
+            textSize = 21f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
         val rowRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.rgb(24, 24, 28)
+            color = AndroidColor.rgb(22, 22, 26)
             textSize = 25f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
         }
         val dashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = AndroidColor.rgb(120, 120, 128)
+            color = AndroidColor.rgb(130, 130, 138)
             strokeWidth = 2.5f
         }
-
-        c.drawText("SONIFY RECEIPT", w / 2f, 95f, titlePaint)
-        val dateStr = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date()).uppercase()
-        c.drawText("ORDER #2026 • $dateStr", w / 2f, 138f, subPaint)
-        c.drawLine(50f, 168f, w - 50f, 168f, dashPaint)
-
-        var y = 220f
-        tracks.take(8).forEachIndexed { idx, t ->
-            val plays = (counts[t.id] ?: 1).coerceAtLeast(1)
-            val label = "${idx + 1}. ${t.title.take(26)}"
-            c.drawText(label, 54f, y, rowLeft)
-            c.drawText("${plays}x", w - 54f, y, rowRight)
-            y += 30f
-            val artPaint = Paint(rowLeft).apply { textSize = 20f; color = AndroidColor.rgb(95, 95, 102); typeface = Typeface.MONOSPACE }
-            c.drawText("   ${t.artist.take(32)}", 54f, y, artPaint)
-            y += 54f
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.rgb(29, 185, 84)
         }
 
-        c.drawLine(50f, y + 10f, w - 50f, y + 10f, dashPaint)
-        y += 62f
-        c.drawText(if (isEn) "TOTAL MINUTES:" else "TOTAL TIME:", 54f, y, rowLeft)
-        c.drawText("$totalMin MIN", w - 54f, y, rowRight)
-        y += 42f
-        c.drawText("DAILY STREAK:", 54f, y, rowLeft)
-        c.drawText("$streakDays DAYS", w - 54f, y, rowRight)
+        // Top green ribbon accent
+        c.drawRect(0f, 0f, w.toFloat(), 14f, accentPaint)
+        c.drawText("SONIFY RECEIPT", w / 2f, 96f, titlePaint)
+        val dateStr = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date()).uppercase()
+        c.drawText("ORDER #2026  •  $dateStr", w / 2f, 138f, subPaint)
+        c.drawLine(54f, 172f, w - 54f, 172f, dashPaint)
 
-        c.drawText("THANK YOU FOR LISTENING!", w / 2f, h - 70f, subPaint)
+        var y = 224f
+        if (tracks.isNotEmpty()) {
+            tracks.take(8).forEachIndexed { idx, t ->
+                val plays = (counts[t.id] ?: 1).coerceAtLeast(1)
+                c.drawText("${idx + 1}. ${t.title.take(30)}", 56f, y, rowLeft)
+                c.drawText("${plays}x", w - 56f, y, rowRight)
+                y += 30f
+                c.drawText("    ${t.artist.take(36)}", 56f, y, artPaint)
+                y += 54f
+            }
+        } else {
+            topArtists.take(8).forEachIndexed { idx, (art, plays) ->
+                c.drawText("${idx + 1}. ${art.take(30)}", 56f, y, rowLeft)
+                c.drawText("${plays}x", w - 56f, y, rowRight)
+                y += 66f
+            }
+        }
 
-        val outFile = File(context.cacheDir, "sonify_receipt.png")
-        FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
-        bmp.recycle()
-        outFile
+        val summaryY = maxOf(y + 12f, 900f)
+        c.drawLine(54f, summaryY, w - 54f, summaryY, dashPaint)
+        c.drawText(if (isEn) "TOTAL MINUTES:" else "TOTAL LISTENING:", 56f, summaryY + 54f, rowLeft)
+        c.drawText("$totalMin MIN", w - 56f, summaryY + 54f, rowRight)
+        c.drawText("DAILY STREAK:", 56f, summaryY + 98f, rowLeft)
+        c.drawText("$streakDays DAYS", w - 56f, summaryY + 98f, rowRight)
+
+        // Decorative crisp receipt barcode at bottom
+        val barTop = summaryY + 132f
+        val barBot = barTop + 56f
+        val rng = Random(totalMin * 31 + streakDays)
+        var bx = 180f
+        val barPaint = Paint().apply { color = AndroidColor.rgb(24, 24, 28) }
+        while (bx < w - 180f) {
+            val bw = if (rng.nextBoolean()) 6f else 3f
+            if (rng.nextInt(10) > 2) c.drawRect(bx, barTop, bx + bw, barBot, barPaint)
+            bx += bw + 4f
+        }
+        c.drawText("THANK YOU FOR LISTENING ON SONIFY!", w / 2f, h - 42f, subPaint)
+
+        bmp
     }.getOrNull()
 }
 
