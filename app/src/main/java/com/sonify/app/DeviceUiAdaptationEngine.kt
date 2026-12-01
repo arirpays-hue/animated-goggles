@@ -274,15 +274,19 @@ data class DeviceAudioSliderUiSpec(
 object DeviceAudioTuningStore {
     private const val PREF_NAME = "sonify_per_device_audio_tuning_v1"
 
-    fun buildUiSpec(state: AdaptiveAudioOutputState, isEn: Boolean): DeviceAudioSliderUiSpec {
-        val customDeviceName = state.deviceName.trim()
-        val hasNamedBt = state.detectedType == DetectedAudioOutputType.BLUETOOTH_HEADPHONES &&
+    fun buildUiSpec(
+        detectedType: DetectedAudioOutputType,
+        deviceName: String,
+        isEn: Boolean
+    ): DeviceAudioSliderUiSpec {
+        val customDeviceName = deviceName.trim()
+        val hasNamedBt = detectedType == DetectedAudioOutputType.BLUETOOTH_HEADPHONES &&
             customDeviceName.isNotBlank() &&
             !customDeviceName.contains("Bluetooth", ignoreCase = true) &&
             !customDeviceName.contains("אוזניות") &&
             customDeviceName.length <= 18
 
-        return when (state.detectedType) {
+        return when (detectedType) {
             DetectedAudioOutputType.PHONE_SPEAKER -> DeviceAudioSliderUiSpec(
                 deviceShortName = if (isEn) "Phone Speaker" else "רמקול המכשיר",
                 openTuningButtonLabel = if (isEn) "Deep Phone Speaker Tuning" else "הגדרות מעמיקות לרמקול המכשיר",
