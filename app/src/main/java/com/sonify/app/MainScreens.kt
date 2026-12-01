@@ -2757,7 +2757,18 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 OptionSheetRow(Icons.Rounded.Shuffle, str.t("ערבב סדר רשימה קבוע", "Shuffle Order Permanently")) { showLikedOptions = false; vm.sortLikedSongs("shuffle") }
                 OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("נקה כפילויות", "Remove Duplicates")) { showLikedOptions = false; vm.removeDuplicatesFromLikedSongs() }
                 if (!state.settings.offlineMode && playlist.tracks.isNotEmpty()) {
-                    OptionSheetRow(Icons.Rounded.DownloadForOffline, str.t("הורד את כל השירים שאהבת לאופליין", "Download All Liked Offline")) { showLikedOptions = false; vm.downloadEntirePlaylist(playlist) }
+                    val likedDlIcon = if (allDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.DownloadForOffline
+                    val likedDlLabel = when {
+                        isBulkDownloadingThis -> str.t("עצור הורדת שירים שאהבת (${state.bulkDownloadDone}/${state.bulkDownloadTotal})", "Cancel Liked Download (${state.bulkDownloadDone}/${state.bulkDownloadTotal})")
+                        allDownloaded -> str.t("כל השירים שאהבת כבר באופליין", "All Liked Songs Downloaded")
+                        else -> str.t("הורד את כל השירים שאהבת לאופליין", "Download All Liked Offline")
+                    }
+                    val likedDlTint = when {
+                        isBulkDownloadingThis -> Color(0xFFFF8A80)
+                        allDownloaded -> SpotifyGreen
+                        else -> SpotifyWhite
+                    }
+                    OptionSheetRow(likedDlIcon, likedDlLabel, tint = likedDlTint) { showLikedOptions = false; vm.downloadEntirePlaylist(playlist) }
                 }
                 if (playlist.tracks.isNotEmpty()) {
                     OptionSheetRow(Icons.Rounded.Share, str.t("שתף אוסף כקישור לאפליקציה", "Share Collection Link")) {
@@ -3638,6 +3649,9 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
     val isLiked = state.likedTracks.any { it.id == track.id }
     val isHidden = track.id in state.hiddenTrackIds
     val isLocal = track.source == StreamSource.LOCAL
+    val isOffline = track.id in state.offlineTrackIds
+    val isDownloading = track.id in state.downloadingIds
+    val downloadPct = state.downloadProgress[track.id]
     val isUnknownArtist = track.artist.isBlank() ||
         track.artist.contains("unknown", true) ||
         track.artist == "אמן לא ידוע" ||
@@ -3704,8 +3718,26 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         OptionSheetRow(Icons.Rounded.Radio, str.startRadio) { vm.startSongOrArtistRadio(track) }
                     }
                     if (!isLocal) {
-                        if (!state.settings.offlineMode) {
-                            OptionSheetRow(Icons.Rounded.Download, str.t("הורד אודיו להאזנה אופליין", "Download Audio Offline")) { vm.downloadOffline(track); vm.openTrackOptions(null) }
+                        if (!state.settings.offlineMode || isOffline || isDownloading) {
+                            val offlineRowIcon = when {
+                                isOffline -> Icons.Rounded.DownloadDone
+                                isDownloading -> Icons.Rounded.DownloadForOffline
+                                else -> Icons.Rounded.Download
+                            }
+                            val offlineRowLabel = when {
+                                isOffline -> str.t("הסר אודיו מהורדות אופליין", "Remove Offline Audio")
+                                isDownloading -> if (downloadPct != null) {
+                                    str.t("מוריד אודיו לאופליין ($downloadPct%) • בטל", "Downloading Offline ($downloadPct%) • Cancel")
+                                } else {
+                                    str.t("מוריד אודיו לאופליין... • בטל", "Downloading Offline... • Cancel")
+                                }
+                                else -> str.t("הורד אודיו להאזנה אופליין", "Download Audio Offline")
+                            }
+                            val offlineRowTint = if (isOffline || isDownloading) SpotifyGreen else SpotifyWhite
+                            OptionSheetRow(offlineRowIcon, offlineRowLabel, tint = offlineRowTint) {
+                                vm.downloadOffline(track)
+                                vm.openTrackOptions(null)
+                            }
                         }
                         OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה", "Share Direct App Link")) {
                             val link = SonifyShareLinks.trackUrl(track, 0L)
