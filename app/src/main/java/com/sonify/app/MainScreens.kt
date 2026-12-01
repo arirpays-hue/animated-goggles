@@ -608,6 +608,11 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         )
     }
 
+    val combinedMadeForYou = remember(smartAutoMixes, state.homeMixPlaylists, state.homeFilter) {
+        val autoPart = if (state.homeFilter == HomeFilter.PODCASTS || state.homeFilter == HomeFilter.AUDIOBOOKS) emptyList() else smartAutoMixes
+        (autoPart + state.homeMixPlaylists).distinctBy { it.id }
+    }
+
     val shouldLoadMore by remember {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
@@ -1085,10 +1090,6 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        val combinedMadeForYou = remember(smartAutoMixes, state.homeMixPlaylists, state.homeFilter) {
-            val autoPart = if (state.homeFilter == HomeFilter.PODCASTS || state.homeFilter == HomeFilter.AUDIOBOOKS) emptyList() else smartAutoMixes
-            (autoPart + state.homeMixPlaylists).distinctBy { it.id }
-        }
         if (combinedMadeForYou.isNotEmpty()) {
             item(key = "made_for_you") {
                 Spacer(Modifier.height(20.dp))
