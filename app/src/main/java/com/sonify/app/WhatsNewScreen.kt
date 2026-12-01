@@ -31,8 +31,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -67,7 +70,8 @@ data class WhatsNewItem(
     val genreHint: String = "",
     val sourceLabel: String = "",
     val isExplicit: Boolean = false,
-    val directTrack: Track? = null
+    val directTrack: Track? = null,
+    val sourceAlbumId: String = ""
 )
 
 data class WhatsNewFeedData(
@@ -213,7 +217,8 @@ object WhatsNewMultiSourceFetcher {
                     isIsraeli = existing.isIsraeli || item.isIsraeli,
                     isFromFollowedArtist = existing.isFromFollowedArtist || item.isFromFollowedArtist,
                     genreHint = existing.genreHint.ifBlank { item.genreHint },
-                    directTrack = existing.directTrack ?: item.directTrack
+                    directTrack = existing.directTrack ?: item.directTrack,
+                    sourceAlbumId = existing.sourceAlbumId.ifBlank { item.sourceAlbumId }
                 )
                 dedupMap[key] = merged
             }
@@ -280,7 +285,8 @@ object WhatsNewMultiSourceFetcher {
                         isFromFollowedArtist = matchesArtistSet(artist, followedLower),
                         genreHint = genre,
                         sourceLabel = "Apple Music",
-                        isExplicit = isExp
+                        isExplicit = isExp,
+                        sourceAlbumId = if (kind == WhatsNewKind.ALBUM) id else ""
                     )
                 )
             }
@@ -319,7 +325,8 @@ object WhatsNewMultiSourceFetcher {
                         isFromFollowedArtist = matchesArtistSet(artist, followedLower),
                         genreHint = if (recType == "ep") "EP" else if (kind == WhatsNewKind.ALBUM) "Album" else "Single",
                         sourceLabel = "Deezer",
-                        isExplicit = o.optBoolean("explicit_lyrics", false)
+                        isExplicit = o.optBoolean("explicit_lyrics", false),
+                        sourceAlbumId = if (kind == WhatsNewKind.ALBUM) o.optLong("id", 0L).takeIf { it > 0L }?.toString().orEmpty() else ""
                     )
                 )
             }
@@ -434,6 +441,221 @@ object WhatsNewMultiSourceFetcher {
         val low = artist.lowercase()
         return set.any { low.contains(it) || it.contains(low) }
     }
+
+    /**
+     * Resolves ALL tracks of a What's New Album (never just 1 single track!):
+     * Tier 1: Direct YouTube Music Album (MPRE/OLAK) browse lookup -> full official tracklist
+     * Tier 2: Official tracklist from Deezer Album API or Apple iTunes Lookup API resolved on YouTube in parallel
+     * Tier 3: Matching YouTube Music album playlist or multi-track search fallback
+     */
+    suspend fun fetchFullAlbumTracks(
+        item: WhatsNewItem,
+        repo: StreamRepository,
+        settings: AppSettings
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanArtist = repo.lyricsEngine.cleanArtist(item.artist).ifBlank { item.artist.trim() }
+        val cleanAlbum = item.title.trim()
+
+        // Tier 1: Search YouTube Music specifically for Albums (MPRE / OLAK)
+        val ytmAlbumId = runCatching { searchYtMusicAlbumBrowseId(cleanArtist, cleanAlbum) }.getOrNull()
+        if (!ytmAlbumId.isNullOrBlank()) {
+            val ytmTracks = runCatching {
+                repo.fetchPlaylistTracks(
+                    playlistId = ytmAlbumId,
+                    maxTracks = 60,
+                    fallbackCoverUrl = item.artworkUrl,
+                    fallbackArtist = cleanArtist
+                )
+            }.getOrDefault(emptyList())
+            if (ytmTracks.size >= 2) {
+                return@withContext ytmTracks.map { t ->
+                    t.copy(
+                        album = t.album.ifBlank { cleanAlbum },
+                        artworkUrl = t.artworkUrl.ifBlank { item.artworkUrl }
+                    )
+                }
+            }
+        }
+
+        // Tier 2: Official Tracklist from Deezer or Apple/iTunes Catalog API -> Resolve tracks on YouTube
+        val officialTitles = when {
+            item.sourceAlbumId.isNotBlank() && item.sourceLabel.equals("Deezer", true) ->
+                runCatching { fetchDeezerAlbumTrackNames(item.sourceAlbumId) }.getOrDefault(emptyList())
+            item.sourceAlbumId.isNotBlank() && (item.sourceLabel.equals("Apple Music", true) || item.sourceLabel.equals("iTunes", true)) ->
+                runCatching { fetchItunesAlbumTrackNames(item.sourceAlbumId) }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
+
+        if (officialTitles.size >= 2) {
+            val resolved = mutableListOf<Track>()
+            val cap = officialTitles.take(24)
+            for (batch in cap.chunked(5)) {
+                val hits = coroutineScope {
+                    batch.map { (trkTitle, trkArtist) ->
+                        async {
+                            val effectiveArtist = trkArtist.ifBlank { cleanArtist }
+                            val q = "$effectiveArtist $trkTitle"
+                            runCatching {
+                                repo.searchTracks(q, settings, maxResults = 3).firstOrNull()
+                            }.getOrNull()?.let { found ->
+                                found.copy(
+                                    album = cleanAlbum,
+                                    artworkUrl = found.artworkUrl.ifBlank { item.artworkUrl }
+                                )
+                            }
+                        }
+                    }.awaitAll()
+                }
+                hits.filterNotNull().forEach { t ->
+                    if (resolved.none { it.id == t.id }) resolved.add(t)
+                }
+            }
+            if (resolved.size >= 2) return@withContext resolved
+        }
+
+        // Tier 3: YouTube Music matching album playlist
+        val plHit = runCatching {
+            val query = if (cleanArtist.equals("Various Artists", true)) "$cleanAlbum album" else "$cleanArtist $cleanAlbum"
+            repo.searchPlaylists(query).firstOrNull { rp ->
+                val tl = rp.title.lowercase()
+                tl.contains(cleanAlbum.lowercase().take(12)) || cleanAlbum.lowercase().contains(tl.take(12))
+            }
+        }.getOrNull()
+        if (plHit != null) {
+            val plTracks = runCatching {
+                repo.fetchPlaylistTracks(
+                    playlistId = plHit.id,
+                    maxTracks = 50,
+                    fallbackCoverUrl = item.artworkUrl,
+                    fallbackArtist = cleanArtist
+                )
+            }.getOrDefault(emptyList())
+            if (plTracks.size >= 2) {
+                return@withContext plTracks.map { t ->
+                    t.copy(album = t.album.ifBlank { cleanAlbum }, artworkUrl = t.artworkUrl.ifBlank { item.artworkUrl })
+                }
+            }
+        }
+
+        // Final fallback: multi-track search for album songs
+        val searchQuery = if (cleanArtist.equals("Various Artists", true)) cleanAlbum else "$cleanArtist $cleanAlbum"
+        runCatching {
+            repo.searchTracks(searchQuery, settings, maxResults = 16).map { t ->
+                t.copy(album = t.album.ifBlank { cleanAlbum }, artworkUrl = t.artworkUrl.ifBlank { item.artworkUrl })
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun searchYtMusicAlbumBrowseId(artist: String, albumTitle: String): String? {
+        val query = if (artist.equals("Various Artists", true)) albumTitle else "$artist $albumTitle"
+        val bodyJson = JSONObject().apply {
+            put("query", query)
+            put("params", "EgWKAQIYAWoKEAkQBRAKEAMQBA==")
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB_REMIX"); put("clientVersion", "1.20260401.01.00"); put("hl", "he"); put("gl", "IL")
+                })
+            })
+        }
+        val req = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .build()
+
+        val foundAlbums = mutableListOf<Triple<String, String, String>>() // id, title, subtitle
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            extractAlbumCandidates(JSONObject(resp.body?.string() ?: return null), foundAlbums)
+        }
+        if (foundAlbums.isEmpty()) return null
+
+        val normTarget = normalizeKey(albumTitle)
+        val normArtist = normalizeKey(artist)
+        val best = foundAlbums.maxByOrNull { (_, t, sub) ->
+            val nt = normalizeKey(t)
+            val ns = normalizeKey(sub)
+            var score = 0
+            if (nt == normTarget) score += 100
+            else if (nt.contains(normTarget) || normTarget.contains(nt)) score += 65
+            if (normArtist.isNotBlank() && !artist.equals("Various Artists", true) && (ns.contains(normArtist) || nt.contains(normArtist))) score += 45
+            score
+        }
+        return best?.first
+    }
+
+    private fun extractAlbumCandidates(node: Any?, out: MutableList<Triple<String, String, String>>) {
+        if (out.size >= 10 || node == null) return
+        when (node) {
+            is JSONObject -> {
+                if (node.has("musicResponsiveListItemRenderer")) {
+                    val item = node.optJSONObject("musicResponsiveListItemRenderer") ?: return
+                    val bId = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                    if (bId.startsWith("MPRE") || bId.startsWith("OLAK")) {
+                        val cols = item.optJSONArray("flexColumns")
+                        val title = extractRuns(cols?.optJSONObject(0)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text"))
+                        val sub = extractRuns(cols?.optJSONObject(1)?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text"))
+                        if (title.isNotBlank()) out.add(Triple(bId, title, sub))
+                    }
+                } else {
+                    val keys = node.keys()
+                    while (keys.hasNext()) extractAlbumCandidates(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) extractAlbumCandidates(node.opt(i), out)
+            }
+        }
+    }
+
+    private fun extractRuns(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val simple = obj.optString("simpleText")
+        if (simple.isNotBlank()) return simple
+        val runs = obj.optJSONArray("runs") ?: return ""
+        return buildString { for (i in 0 until runs.length()) append(runs.optJSONObject(i)?.optString("text").orEmpty()) }
+    }
+
+    private fun fetchDeezerAlbumTrackNames(albumId: String): List<Pair<String, String>> {
+        val req = Request.Builder()
+            .url("https://api.deezer.com/album/$albumId/tracks?limit=40")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val arr = JSONObject(resp.body?.string() ?: return emptyList()).optJSONArray("data") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title_short").ifBlank { o.optString("title") }.trim()
+                    val artist = o.optJSONObject("artist")?.optString("name")?.trim().orEmpty()
+                    if (title.isNotBlank()) add(title to artist)
+                }
+            }
+        }
+    }
+
+    private fun fetchItunesAlbumTrackNames(collectionId: String): List<Pair<String, String>> {
+        val req = Request.Builder()
+            .url("https://itunes.apple.com/lookup?id=$collectionId&entity=song&limit=40")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val arr = JSONObject(resp.body?.string() ?: return emptyList()).optJSONArray("results") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (!o.optString("wrapperType").equals("track", true)) continue
+                    val title = o.optString("trackName").trim()
+                    val artist = o.optString("artistName").trim()
+                    if (title.isNotBlank()) add(title to artist)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -490,7 +712,11 @@ fun WhatsNewCategoryScreen(
         loadFeed(force = false)
     }
 
-    fun playWhatsNewItem(item: WhatsNewItem, addToQueueOnly: Boolean = false) {
+    fun openOrPlayWhatsNewItem(item: WhatsNewItem, addToQueueOnly: Boolean = false, autoPlayAlbum: Boolean = false) {
+        if (item.kind == WhatsNewKind.ALBUM && !addToQueueOnly) {
+            vm.openWhatsNewAlbum(item, autoPlayFirst = autoPlayAlbum)
+            return
+        }
         if (item.directTrack != null) {
             if (addToQueueOnly) vm.addToQueue(item.directTrack)
             else vm.playTrack(item.directTrack, listOf(item.directTrack))
@@ -742,7 +968,7 @@ fun WhatsNewCategoryScreen(
                         Spacer(Modifier.height(12.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
-                                onClick = { playWhatsNewItem(heroDrop) },
+                                onClick = { openOrPlayWhatsNewItem(heroDrop) },
                                 enabled = resolvingItemId != heroDrop.id,
                                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                                 shape = RoundedCornerShape(50),
@@ -751,9 +977,18 @@ fun WhatsNewCategoryScreen(
                                 if (resolvingItemId == heroDrop.id) {
                                     CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                                 } else {
-                                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
+                                    Icon(
+                                        if (heroDrop.kind == WhatsNewKind.ALBUM) Icons.Rounded.Album else Icons.Rounded.PlayArrow,
+                                        null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(str.t("הפעל עכשיו", "Play Now"), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                    Text(
+                                        if (heroDrop.kind == WhatsNewKind.ALBUM) str.t("פתח אלבום", "Open Album")
+                                        else str.t("הפעל עכשיו", "Play Now"),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp
+                                    )
                                 }
                             }
                             OutlinedButton(
@@ -815,7 +1050,7 @@ fun WhatsNewCategoryScreen(
                 ) {
                     items(followedDrops, key = { "wnf_${it.id}" }) { item ->
                         Column(
-                            modifier = Modifier.width(138.dp).spotifyPressClickable { playWhatsNewItem(item) }
+                            modifier = Modifier.width(138.dp).spotifyPressClickable { openOrPlayWhatsNewItem(item) }
                         ) {
                             Box(modifier = Modifier.size(138.dp)) {
                                 ArtworkImage(item.artworkUrl, item.title, Modifier.fillMaxSize(), targetSizePx = 240)
@@ -853,7 +1088,7 @@ fun WhatsNewCategoryScreen(
                     items(freshAlbums, key = { "wna_${it.id}" }) { alb ->
                         Column(
                             modifier = Modifier.width(142.dp).spotifyPressClickable {
-                                playWhatsNewItem(alb)
+                                vm.openWhatsNewAlbum(alb, autoPlayFirst = false)
                             }
                         ) {
                             Box(modifier = Modifier.size(142.dp)) {
@@ -896,8 +1131,9 @@ fun WhatsNewCategoryScreen(
                         cur.title.equals(item.title, true) && cur.artist.contains(item.artist.take(8), true)
                     } == true && state.isPlaying,
                     isEn = isEn,
-                    onPlay = { playWhatsNewItem(item) },
-                    onAddQueue = { playWhatsNewItem(item, addToQueueOnly = true) },
+                    onOpenCard = { openOrPlayWhatsNewItem(item, autoPlayAlbum = false) },
+                    onPlay = { openOrPlayWhatsNewItem(item, autoPlayAlbum = true) },
+                    onAddQueue = { openOrPlayWhatsNewItem(item, addToQueueOnly = true) },
                     onOpenArtist = { vm.openArtistPage(item.artist, item.artworkUrl) },
                     onShare = {
                         val txt = "${item.title} - ${item.artist} (${item.sourceLabel})"
@@ -930,8 +1166,9 @@ fun WhatsNewCategoryScreen(
                         cur.title.equals(item.title, true) && cur.artist.contains(item.artist.take(8), true)
                     } == true && state.isPlaying,
                     isEn = isEn,
-                    onPlay = { playWhatsNewItem(item) },
-                    onAddQueue = { playWhatsNewItem(item, addToQueueOnly = true) },
+                    onOpenCard = { openOrPlayWhatsNewItem(item, autoPlayAlbum = false) },
+                    onPlay = { openOrPlayWhatsNewItem(item, autoPlayAlbum = true) },
+                    onAddQueue = { openOrPlayWhatsNewItem(item, addToQueueOnly = true) },
                     onOpenArtist = { vm.openArtistPage(item.artist, item.artworkUrl) },
                     onShare = {
                         val txt = "${item.title} - ${item.artist} (${item.sourceLabel})"
@@ -972,6 +1209,7 @@ private fun WhatsNewReleaseCard(
     isResolving: Boolean,
     isCurrentPlaying: Boolean,
     isEn: Boolean,
+    onOpenCard: () -> Unit,
     onPlay: () -> Unit,
     onAddQueue: () -> Unit,
     onOpenArtist: () -> Unit,
@@ -987,7 +1225,7 @@ private fun WhatsNewReleaseCard(
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(SpotifyDarkSurface)
-            .spotifyPressClickable(pressedScale = 0.985f, onClick = onPlay)
+            .spotifyPressClickable(pressedScale = 0.985f, onClick = onOpenCard)
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
