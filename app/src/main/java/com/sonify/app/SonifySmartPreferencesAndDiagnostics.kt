@@ -445,7 +445,7 @@ fun AppDiagnosticsSettingsCard(
                     DiagnosticRow(
                         label = str.t("מכסת AI API", "AI API Quota Status"),
                         ok = cooldownSec == 0,
-                        statusText = if (cooldownSec == 0) str.t("זמין (${quotaState.savedApiCallsCount} קריאות נחסכו)", "Ready (${quotaState.savedApiCallsCount} saved)")
+                        statusText = if (cooldownSec == 0) str.t("זמין (${quotaState.savedCallsCount} קריאות נחסכו)", "Ready (${quotaState.savedCallsCount} saved)")
                         else str.t("המתנה ${cooldownSec}s", "Cooldown ${cooldownSec}s")
                     )
                     DiagnosticRow(
