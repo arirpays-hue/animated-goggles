@@ -2552,8 +2552,17 @@ private fun MiniBadge(text: String) {
 fun LibraryScreen(state: UiState, vm: AppViewModel) {
     val str = state.strings
     val isEn = str.isEn
+    val context = LocalContext.current
     var showLibSearch by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var showDeviceVideosHub by remember { mutableStateOf(false) }
+    val deviceVideos by DeviceVideoRepository.videos.collectAsState()
+
+    LaunchedEffect(Unit) {
+        if (DeviceVideoRepository.hasVideoPermission(context)) {
+            DeviceVideoRepository.scanDeviceVideos(context)
+        }
+    }
 
     val activeFolder = state.folders.firstOrNull { it.id == state.selectedFolderId }
 
@@ -2685,6 +2694,25 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         0xFF1E3264,
                         Icons.Rounded.MusicNote
                     ) { vm.openLocalFilesPlaylist() }
+                    val videoSub = if (deviceVideos.isNotEmpty()) {
+                        val moviesCount = deviceVideos.count { it.isMovieLike }
+                        if (moviesCount > 0) "${deviceVideos.size} ${str.t("סרטונים", "videos")} • $moviesCount ${str.t("סרטים", "movies")}"
+                        else "${deviceVideos.size} ${str.t("סרטונים", "videos")} • ${str.t("מסך סרטים ווידאו", "Movies & Video Cinema")}"
+                    } else {
+                        str.t("סרטים וסרטונים • אחסון מקומי", "Movies & Videos • Local Storage")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SpotifyDarkSurface)
+                            .spotifyPressClickable(pressedScale = 0.98f) { showDeviceVideosHub = true }.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DeviceVideoLibraryIconBox(size = 52.dp, cornerRadius = 8.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(str.t("קובצי וידאו במכשיר", "Device Video Files"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(videoSub, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
             }
@@ -2845,6 +2873,14 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showDeviceVideosHub) {
+        DeviceVideoLibraryDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showDeviceVideosHub = false }
+        )
     }
 }
 
