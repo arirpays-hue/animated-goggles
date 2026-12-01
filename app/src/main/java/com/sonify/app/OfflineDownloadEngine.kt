@@ -177,16 +177,20 @@ class OfflineDownloadEngine(private val context: Context) {
         val dlPrefs = context.getSharedPreferences("sonify_ytdlp", Context.MODE_PRIVATE)
         val lastUpdate = dlPrefs.getLong("last_update_ms", 0L)
         val threeDaysMs = 3L * 24L * 60L * 60L * 1000L
-        if (!ytDlpUpdateRunning && (System.currentTimeMillis() - lastUpdate > threeDaysMs)) {
+        if (!ytDlpUpdateRunning && queuedOrActiveCount.get() == 0 && (System.currentTimeMillis() - lastUpdate > threeDaysMs)) {
             ytDlpUpdateRunning = true
             runCatching {
-                withTimeoutOrNull(30_000L) {
-                    ytDlpMutex.withLock {
-                        YoutubeDL.getInstance().updateYoutubeDL(
-                            context.applicationContext,
-                            YoutubeDL.UpdateChannel.NIGHTLY
-                        )
-                        dlPrefs.edit().putLong("last_update_ms", System.currentTimeMillis()).apply()
+                withTimeoutOrNull(18_000L) {
+                    if (queuedOrActiveCount.get() == 0) {
+                        ytDlpMutex.withLock {
+                            if (queuedOrActiveCount.get() == 0) {
+                                YoutubeDL.getInstance().updateYoutubeDL(
+                                    context.applicationContext,
+                                    YoutubeDL.UpdateChannel.NIGHTLY
+                                )
+                                dlPrefs.edit().putLong("last_update_ms", System.currentTimeMillis()).apply()
+                            }
+                        }
                     }
                 }
             }
@@ -456,12 +460,12 @@ class OfflineDownloadEngine(private val context: Context) {
         }
 
         return when (method) {
-            DownloadMethod.AUTO_SMART -> listOf(hlsTurboStep, microBurstStep, capturedStep, ytDlpStep, proxyStep)
+            DownloadMethod.AUTO_SMART -> listOf(microBurstStep, hlsTurboStep, capturedStep, ytDlpStep, proxyStep)
             DownloadMethod.HLS_TURBO -> listOf(hlsTurboStep, microBurstStep, ytDlpStep)
             DownloadMethod.MICRO_BURST -> listOf(microBurstStep, hlsTurboStep, ytDlpStep)
             DownloadMethod.INNERTUBE_DIRECT -> listOf(directStreamStep, microBurstStep, hlsTurboStep, ytDlpStep)
-            DownloadMethod.YTDLP_ENGINE -> listOf(ytDlpStep, hlsTurboStep, microBurstStep)
-            DownloadMethod.PROXY_FAST -> listOf(proxyStep, hlsTurboStep, microBurstStep, ytDlpStep)
+            DownloadMethod.YTDLP_ENGINE -> listOf(ytDlpStep, microBurstStep, hlsTurboStep)
+            DownloadMethod.PROXY_FAST -> listOf(proxyStep, microBurstStep, hlsTurboStep, ytDlpStep)
         }
     }
 
@@ -533,7 +537,12 @@ class OfflineDownloadEngine(private val context: Context) {
             } else {
                 (listOfNotNull(preferred) + audioOnly.map { it.second }).distinct()
             }
-            val chosen = ordered.firstOrNull { verifyPureAudioUrl(it, ua) } ?: return null
+            // ANDROID_VR direct URLs don't need a redundant 16KB pre-probe round-trip before download starts!
+            val chosen = if (clientType == "ANDROID_VR" && !preferHls) {
+                ordered.firstOrNull { !it.contains(".m3u8", true) }
+            } else {
+                ordered.firstOrNull { verifyPureAudioUrl(it, ua) }
+            } ?: return null
             val kbps = audioOnly.firstOrNull { it.second == chosen }?.first ?: 128
             ResolvedStreams(audioUrl = chosen, userAgent = ua, codecLabel = "${kbps}kbps Audio")
         }
@@ -895,82 +904,87 @@ class OfflineDownloadEngine(private val context: Context) {
         val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
         return try {
             val workers = parallel.coerceIn(2, 8)
-            val chunkSize = blockSizeBytes.coerceIn(192 * 1024L, 512 * 1024L)
+            // Split into `workers` contiguous parallel ranges (1 HTTP request per thread — zero batch-barrier stalls!)
+            val partSize = ((clen + workers - 1L) / workers).coerceAtLeast(blockSizeBytes.coerceAtLeast(128 * 1024L))
             val ranges = mutableListOf<Pair<Long, Long>>()
             var cursor = 0L
             while (cursor < clen) {
-                val end = (cursor + chunkSize - 1).coerceAtMost(clen - 1)
+                val end = (cursor + partSize - 1L).coerceAtMost(clen - 1L)
                 ranges.add(cursor to end)
-                cursor = end + 1
+                cursor = end + 1L
             }
 
-            val writeLock = Any()
             val totalWritten = AtomicLong(0L)
+            val lastProgressMs = AtomicLong(0L)
             val aborted = AtomicBoolean(false)
 
-            RandomAccessFile(tmp, "rw").use { raf ->
-                raf.setLength(clen)
+            RandomAccessFile(tmp, "rw").use { it.setLength(clen) }
 
-                suspend fun streamRangeToDisk(start: Long, end: Long): Boolean {
-                    var activeUrl = baseUrl
-                    for (attempt in 0..2) {
-                        if (aborted.get()) return false
-                        val sep = if (activeUrl.contains("?")) "&" else "?"
-                        val req = buildMediaRequest("$activeUrl${sep}range=$start-$end", userAgent, cookie, extraHeaders, isWebOrigin)
-                        var writtenThisAttempt = 0L
-                        val result = runCatching {
-                            downloadClient.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) return@use -1
-                                val ct = resp.header("Content-Type").orEmpty().lowercase()
-                                if (ct.startsWith("video/") || ct.contains("yt-ump") || ct.contains("text/html")) {
-                                    aborted.set(true)
-                                    return@use -1
+            suspend fun streamRangeToDisk(start: Long, end: Long): Boolean {
+                var activeUrl = baseUrl
+                for (attempt in 0..1) {
+                    if (aborted.get()) return false
+                    val sep = if (activeUrl.contains("?")) "&" else "?"
+                    val req = buildMediaRequest("$activeUrl${sep}range=$start-$end", userAgent, cookie, extraHeaders, isWebOrigin)
+                    var writtenThisAttempt = 0L
+                    val result = runCatching {
+                        downloadClient.newCall(req).execute().use { resp ->
+                            if (resp.code in listOf(403, 404, 410)) {
+                                aborted.set(true)
+                                return@use -1
+                            }
+                            if (!resp.isSuccessful) return@use -1
+                            val ct = resp.header("Content-Type").orEmpty().lowercase()
+                            if (ct.startsWith("video/") || ct.contains("yt-ump") || ct.contains("text/html")) {
+                                aborted.set(true)
+                                return@use -1
+                            }
+                            val body = resp.body ?: return@use -1
+                            if (ct.contains("text/plain")) {
+                                val txt = body.string().trim()
+                                if (txt.startsWith("https://")) {
+                                    activeUrl = sanitizeYouTubePlaybackUrl(txt)
+                                    return@use 2
                                 }
-                                val body = resp.body ?: return@use -1
-                                if (ct.contains("text/plain")) {
-                                    val txt = body.string().trim()
-                                    if (txt.startsWith("https://")) {
-                                        activeUrl = sanitizeYouTubePlaybackUrl(txt)
-                                        return@use 2
-                                    }
-                                    return@use -1
-                                }
-                                val buf = ByteArray(24 * 1024)
-                                var pos = start
+                                return@use -1
+                            }
+                            val buf = ByteArray(64 * 1024)
+                            var pos = start
+                            RandomAccessFile(tmp, "rw").use { raf ->
+                                raf.seek(start)
                                 body.byteStream().use { input ->
                                     while (true) {
                                         if (aborted.get()) return@use -1
                                         val n = input.read(buf)
                                         if (n <= 0) break
-                                        synchronized(writeLock) {
-                                            raf.seek(pos)
-                                            raf.write(buf, 0, n)
-                                        }
+                                        raf.write(buf, 0, n)
                                         pos += n
                                         writtenThisAttempt += n
                                         val writtenNow = totalWritten.addAndGet(n.toLong())
-                                        onProgress(((writtenNow * 98) / clen).toInt().coerceIn(5, 98))
+                                        val now = System.currentTimeMillis()
+                                        val prev = lastProgressMs.get()
+                                        if (now - prev >= 100L && lastProgressMs.compareAndSet(prev, now)) {
+                                            onProgress(((writtenNow * 98) / clen).toInt().coerceIn(5, 98))
+                                        }
                                     }
                                 }
-                                if (pos >= end) 1 else -1
                             }
-                        }.getOrDefault(-1)
-                        if (result == 1) return true
-                        if (writtenThisAttempt > 0) totalWritten.addAndGet(-writtenThisAttempt)
-                        if (aborted.get()) return false
-                        delay(250L * (attempt + 1))
-                    }
-                    return false
+                            if (pos >= end) 1 else -1
+                        }
+                    }.getOrDefault(-1)
+                    if (result == 1) return true
+                    if (writtenThisAttempt > 0) totalWritten.addAndGet(-writtenThisAttempt)
+                    if (aborted.get()) return false
+                    delay(180L * (attempt + 1))
                 }
+                return false
+            }
 
-                for (batch in ranges.chunked(workers)) {
-                    val allOk = coroutineScope {
-                        batch.map { (s, e) -> async(Dispatchers.IO) { streamRangeToDisk(s, e) } }.awaitAll().all { it }
-                    }
-                    if (!allOk || aborted.get()) {
-                        return false
-                    }
-                }
+            val allOk = coroutineScope {
+                ranges.map { (s, e) -> async(Dispatchers.IO) { streamRangeToDisk(s, e) } }.awaitAll().all { it }
+            }
+            if (!allOk || aborted.get()) {
+                return false
             }
 
             if (tmp.exists() && tmp.length() > 20_480) {
