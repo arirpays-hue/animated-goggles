@@ -1287,8 +1287,9 @@ fun AppViewModel.seekTo(ms: Long) {
     val st = _uiState.value
     val dur = st.durationMs
     val clamped = if (dur > 2_000L) ms.coerceIn(0L, dur - 600L) else ms.coerceAtLeast(0L)
+    uiSeekOriginPosMs = st.positionMs
     pendingUiSeekMs = clamped
-    uiSeekLockUntilMs = System.currentTimeMillis() + 2_200L
+    uiSeekLockUntilMs = System.currentTimeMillis() + 900L
     resetPositionStabilizer(st.currentTrack?.id.orEmpty(), clamped)
     if (st.currentTrack?.isPodcastOrAudiobook == true && st.samplesFeed == null) {
         savePodcastProgress(st.currentTrack.id, clamped, forceDisk = true)
