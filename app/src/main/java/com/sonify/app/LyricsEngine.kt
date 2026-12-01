@@ -120,7 +120,7 @@ class LyricsEngine(private val context: Context) {
 
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val androidMusicUa = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip"
-    private val songCacheSuffix = "_v5"
+    private val songCacheSuffix = "_v6"
 
     private val lyricsCacheDir: File
         get() = File(context.filesDir, "lyrics_cache").apply { if (!exists()) mkdirs() }
@@ -216,10 +216,10 @@ class LyricsEngine(private val context: Context) {
         val candTokens = normalizeTokens(candTitleClean)
         if (expTokens.isEmpty() || candTokens.isEmpty()) return false
 
-        // Reject different-length versions when both durations are known (>12s diff)
+        // Reject different-length versions when both durations are known (>8s diff causes drift!)
         if (expectedDurationMs > 30_000L && candDurationMs > 30_000L) {
             val diffSec = abs(expectedDurationMs - candDurationMs) / 1000L
-            if (diffSec > 12L) return false
+            if (diffSec > 8L) return false
         }
 
         val expJoined = expTokens.joinToString(" ")
@@ -330,9 +330,8 @@ class LyricsEngine(private val context: Context) {
             rawCleanTitle.takeIf { it.length >= 2 }
         ).distinct()
 
-        // WAVE 1: Race 4 fastest & highest-coverage synced sources in parallel!
-        // Preference order prioritizes exact-ID sources (YouTube Music native & SimpMusic) and exact-duration LRCLIB.
-        val (lrcExact, lrcStructured, simpRes, ytmNative) = coroutineScope {
+        // WAVE 1: Race ALL non-YouTube synced sources in parallel (LRCLIB Exact, LRCLIB Search, SimpMusic, NetEase)!
+        val (lrcExact, lrcStructured, simpRes, netEaseRes) = coroutineScope {
             val j1 = async {
                 if (rawCleanArtist.isBlank()) emptyList()
                 else fetchLrclibExact(encArtist, listOf(encTitle, encTitleNoP).distinct(), expectedDurMs)
@@ -353,35 +352,6 @@ class LyricsEngine(private val context: Context) {
                 } else emptyList()
             }
             val j4 = async {
-                if (track.source == StreamSource.YOUTUBE && !isManual) {
-                    runCatching { fetchYouTubeMusicNativeLyrics(track.id, originalLang, expectedDurMs) }.getOrDefault(emptyList())
-                } else emptyList()
-            }
-            Quad(j1.await(), j2.await(), j3.await(), j4.await())
-        }
-
-        // Prefer exact-videoId synced lyrics first (ytmNative / simpRes) to eliminate version drift,
-        // then duration-matched LRCLIB exact / search.
-        val wave1Synced = listOf(ytmNative, simpRes, lrcExact, lrcStructured)
-            .firstOrNull { it.size >= 3 && hasRealTimestamps(it) }
-        if (wave1Synced != null) {
-            saveCache(track.id, wave1Synced, songCacheSuffix)
-            return@withContext wave1Synced
-        }
-        val wave1Plain = listOf(ytmNative, lrcExact, lrcStructured, simpRes).firstOrNull { it.isNotEmpty() }
-        if (wave1Plain != null) {
-            saveCache(track.id, wave1Plain, songCacheSuffix)
-            return@withContext wave1Plain
-        }
-
-        // WAVE 2: Lyrist + Duration-Matched NetEase + YouTube Manual Captions (Original Language) + Lyrics.ovh
-        val (lyristRes, netEaseRes, ytCapRes, ovhRes) = coroutineScope {
-            val j1 = async {
-                if (rawCleanArtist.isNotBlank() && titleNoParens.isNotBlank()) {
-                    runCatching { fetchLyristLyrics(encTitleNoP, encArtist) }.getOrDefault(emptyList())
-                } else emptyList()
-            }
-            val j2 = async {
                 val q = searchQueries.firstOrNull().orEmpty()
                 if (q.isNotBlank()) {
                     runCatching {
@@ -395,8 +365,57 @@ class LyricsEngine(private val context: Context) {
                     }.getOrDefault(emptyList())
                 } else emptyList()
             }
-            val j3 = async {
-                if (track.source == StreamSource.YOUTUBE && !isManual) {
+            Quad(j1.await(), j2.await(), j3.await(), j4.await())
+        }
+
+        fun looksLikeCleanNativeSynced(lines: List<LyricLine>): Boolean {
+            if (lines.size < 3 || !hasRealTimestamps(lines)) return false
+            val slashRatio = lines.count { it.text.contains(" / ") || it.text.contains(" | ") }.toFloat() / lines.size.toFloat()
+            return slashRatio < 0.25f
+        }
+
+        // Priority 1: Clean, real-synced non-YouTube lyrics (LRCLIB Exact -> LRCLIB Search -> SimpMusic -> NetEase)
+        val syncedPool = listOf(lrcExact, lrcStructured, simpRes, netEaseRes)
+            .filter { it.size >= 3 && hasRealTimestamps(it) }
+        val wave1Synced = syncedPool.firstOrNull { looksLikeCleanNativeSynced(it) } ?: syncedPool.firstOrNull()
+        if (wave1Synced != null) {
+            saveCache(track.id, wave1Synced, songCacheSuffix)
+            return@withContext wave1Synced
+        }
+
+        // WAVE 2: Non-YouTube plain lyrics (LRCLIB/SimpMusic plain, Lyrist, Lyrics.ovh) — still before touching YouTube!
+        val wave1Plain = listOf(lrcExact, lrcStructured, simpRes, netEaseRes).firstOrNull { it.isNotEmpty() }
+        if (wave1Plain != null) {
+            saveCache(track.id, wave1Plain, songCacheSuffix)
+            return@withContext wave1Plain
+        }
+
+        val (lyristRes, ovhRes) = coroutineScope {
+            val j1 = async {
+                if (rawCleanArtist.isNotBlank() && titleNoParens.isNotBlank()) {
+                    runCatching { fetchLyristLyrics(encTitleNoP, encArtist) }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+            val j2 = async {
+                if (rawCleanArtist.isNotBlank() && titleNoParens.isNotBlank()) {
+                    runCatching { fetchLyricsOvh(encArtist, encTitleNoP) }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+            j1.await() to j2.await()
+        }
+        val wave2Plain = listOf(lyristRes, ovhRes).firstOrNull { it.isNotEmpty() }
+        if (wave2Plain != null) {
+            saveCache(track.id, wave2Plain, songCacheSuffix)
+            return@withContext wave2Plain
+        }
+
+        // WAVE 3 (LAST RESORT ONLY): YouTube Music Native -> YouTube Manual Captions -> YouTube Music Android/Counterpart
+        if (track.source == StreamSource.YOUTUBE && !isManual) {
+            val (ytmNative, ytCapRes) = coroutineScope {
+                val j1 = async {
+                    runCatching { fetchYouTubeMusicNativeLyrics(track.id, originalLang, expectedDurMs) }.getOrDefault(emptyList())
+                }
+                val j2 = async {
                     runCatching {
                         fetchYouTubeCaptionsMultiClient(
                             videoId = track.id,
@@ -407,23 +426,20 @@ class LyricsEngine(private val context: Context) {
                             allowServerTranslation = false
                         )
                     }.getOrDefault(emptyList())
-                } else emptyList()
+                }
+                j1.await() to j2.await()
             }
-            val j4 = async {
-                if (rawCleanArtist.isNotBlank() && titleNoParens.isNotBlank()) {
-                    runCatching { fetchLyricsOvh(encArtist, encTitleNoP) }.getOrDefault(emptyList())
-                } else emptyList()
+            val ytSynced = listOf(ytmNative, ytCapRes).firstOrNull { it.size >= 3 && hasRealTimestamps(it) }
+            if (ytSynced != null) {
+                saveCache(track.id, ytSynced, songCacheSuffix)
+                return@withContext ytSynced
             }
-            Quad(j1.await(), j2.await(), j3.await(), j4.await())
+            if (ytmNative.isNotEmpty()) {
+                saveCache(track.id, ytmNative, songCacheSuffix)
+                return@withContext ytmNative
+            }
         }
 
-        val wave2Winner = listOf(netEaseRes, ytCapRes, lyristRes, ovhRes).firstOrNull { it.isNotEmpty() }
-        if (wave2Winner != null) {
-            saveCache(track.id, wave2Winner, songCacheSuffix)
-            return@withContext wave2Winner
-        }
-
-        // WAVE 3: Strictly-Verified YouTube Music Original-Language Counterpart Fallback
         val wave3Ytm = runCatching {
             fetchYouTubeMusicOriginalLanguageFallback(
                 track = track,
@@ -679,7 +695,7 @@ class LyricsEngine(private val context: Context) {
                     if (!resp.isSuccessful) return@use emptyList()
                     val obj = JSONObject(resp.body?.string() ?: return@use emptyList())
                     val cDurMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
-                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && abs(expectedDurationMs - cDurMs) > 10_000L) {
+                    if (expectedDurationMs > 30_000L && cDurMs > 30_000L && abs(expectedDurationMs - cDurMs) > 7_000L) {
                         return@use emptyList()
                     }
                     parseLrclibObject(obj, expectedDurationMs)
@@ -731,12 +747,23 @@ class LyricsEngine(private val context: Context) {
                         }
                     }.sortedBy { it.second }.map { it.first }
 
+                    // Prefer synced LRCLIB candidates WITHOUT bilingual slash transliterations first!
+                    var slashFallbackSynced: List<LyricLine>? = null
                     for (obj in matchingObjs) {
-                        if (obj.safeStr("syncedLyrics").isNotBlank()) {
+                        val rawSynced = obj.safeStr("syncedLyrics")
+                        if (rawSynced.isNotBlank()) {
                             val parsed = parseLrclibObject(obj, expectedDurationMs)
-                            if (parsed.isNotEmpty()) return@use parsed
+                            if (parsed.size >= 3) {
+                                val slashCount = parsed.count { it.text.contains(" / ") || it.text.contains(" | ") }
+                                if (slashCount * 4 < parsed.size) {
+                                    return@use parsed
+                                } else if (slashFallbackSynced == null) {
+                                    slashFallbackSynced = parsed
+                                }
+                            }
                         }
                     }
+                    if (slashFallbackSynced != null) return@use slashFallbackSynced
                     for (obj in matchingObjs) {
                         val parsed = parseLrclibObject(obj, expectedDurationMs)
                         if (parsed.isNotEmpty()) return@use parsed
