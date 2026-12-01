@@ -49,7 +49,12 @@ internal fun AppViewModel.registerOfflineTracksMetadata(tracks: List<Track>) {
         }
     }
     if (changed) {
-        prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList())).apply()
+        val snapshot = offlineCatalog.values.toList()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(snapshot)).apply()
+            }
+        }
     }
 }
 
@@ -242,10 +247,17 @@ fun AppViewModel.downloadOffline(track: Track) {
     if (track.source == StreamSource.LOCAL) return
     val st = _uiState.value
     val s = st.strings
+    if (track.id in st.downloadingIds) {
+        OfflineDownloadCoordinator.cancelSingle(getApplication(), track.id, s.isEn)
+        return
+    }
     if (st.offlineTrackIds.contains(track.id)) {
         repo.deleteOfflineTrack(track.id)
         offlineCatalog.remove(track.id)
-        prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList())).apply()
+        val snapshot = offlineCatalog.values.toList()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(snapshot)).apply() }
+        }
         val newIds = repo.getOfflineTrackIds()
         _uiState.update { cur ->
             val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_offline") {
