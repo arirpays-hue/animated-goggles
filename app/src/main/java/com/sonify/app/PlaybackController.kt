@@ -854,11 +854,15 @@ fun AppViewModel.playTrack(
         val needsAudioHeadStart = !isOfflineReady && !isDiskWarmed && cachedStream == null && track.source == StreamSource.YOUTUBE && !settings.offlineMode
 
         lyricsJob?.cancel()
+        lastLyricsTrackId = track.id
+        lastLyricsDurationUsedMs = 0L
+        midSongLyricsResyncAttemptedForTrackId = ""
+        midSongEmptyRetryAttemptedForTrackId = ""
         if (shouldFetchLyrics) {
             lyricsJob = viewModelScope.launch {
                 // Wait for ExoPlayer's TRUE decoded audio duration (getExactDecodedDurationMs, NOT stale search metadata!)
                 // so synced lyrics match the exact playing audio master down to the millisecond!
-                val maxDurTicks = if (needsAudioHeadStart || track.durationMs <= 0L) 12 else 7
+                val maxDurTicks = if (needsAudioHeadStart || track.durationMs <= 0L) 16 else 8
                 var ticks = 0
                 var decodedDurMs = 0L
                 while (ticks < maxDurTicks && isActive) {
@@ -880,6 +884,8 @@ fun AppViewModel.playTrack(
                     else repo.fetchSyncedLyrics(lyricTrack, offlineOnly = settings.offlineMode, settings = settings)
                 }.getOrDefault(emptyList())
                 if (_uiState.value.currentTrack?.id == track.id) {
+                    lastLyricsTrackId = track.id
+                    lastLyricsDurationUsedMs = actualDurMs
                     _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
                     if (lyrics.isNotEmpty() && !track.isPodcastOrAudiobook && !settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
                         toggleTranslateLyrics()
@@ -1574,7 +1580,43 @@ fun AppViewModel.retryLyrics(customQuery: String? = null) {
             repo.fetchSyncedLyrics(lyricTrack, customQuery, offlineOnly = _uiState.value.settings.offlineMode, settings = _uiState.value.settings)
         }
         if (_uiState.value.currentTrack?.id == track.id) {
+            lastLyricsTrackId = track.id
+            lastLyricsDurationUsedMs = liveDur
             _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+        }
+    }
+}
+
+/**
+ * Silently upgrades or recovers synced lyrics WHILE THE SONG IS ALREADY PLAYING:
+ * - Triggered automatically when ExoPlayer's real decoded duration arrives after initial fetch
+ *   (or differs by >=2.5s), OR when initial fetch returned empty during a brief network blip.
+ * - Keeps currently visible lyrics on screen (zero loading flicker) and hot-swaps in place;
+ *   PlayerScreens immediately snaps the active line to the song's live playback position!
+ */
+internal fun AppViewModel.resyncLyricsMidPlayback(track: Track, realDurationMs: Long) {
+    val st = _uiState.value
+    if (st.currentTrack?.id != track.id || track.isPodcastOrAudiobook) return
+    val settings = st.settings
+    lyricsJob?.cancel()
+    lyricsJob = viewModelScope.launch {
+        val lyricTrack = if (realDurationMs > 15_000L) track.copy(durationMs = realDurationMs) else track
+        val fresh = runCatching {
+            repo.fetchSyncedLyrics(
+                track = lyricTrack,
+                offlineOnly = settings.offlineMode,
+                settings = settings,
+                forceRefresh = true
+            )
+        }.getOrDefault(emptyList())
+        if (_uiState.value.currentTrack?.id != track.id) return@launch
+        lastLyricsTrackId = track.id
+        lastLyricsDurationUsedMs = realDurationMs
+        if (fresh.isNotEmpty()) {
+            _uiState.update { it.copy(lyrics = fresh, isLoadingLyrics = false, showTranslatedLyrics = false) }
+            if (!settings.offlineMode && settings.autoTranslateLyrics && repo.aiClient.hasValidConfig(settings)) {
+                toggleTranslateLyrics()
+            }
         }
     }
 }
