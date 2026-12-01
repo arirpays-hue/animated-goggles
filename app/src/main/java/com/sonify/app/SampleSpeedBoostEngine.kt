@@ -77,12 +77,11 @@ object SampleSpeedStore {
 }
 
 /**
- * Ultra-Fast Song Samples Accelerator:
- * Cuts sample switching load time from 4-8s down to ~0.4-1.1s by:
- * 1) Racing ANDROID_VR + IOS InnerTube in parallel with a tight 2.6s deadline
- * 2) Selecting lightweight 64-128kbps AAC/Opus audio streams specifically for short 22s previews (3x faster buffering!)
- * 3) Skipping redundant deep range-probe roundtrips on verified OK googlevideo URLs
- * 4) Pre-resolving & disk-warming the next 3 upcoming samples in the background + preloading Coil artwork
+ * Ultra-Fast Verified Song Samples Accelerator:
+ * 1) Races ANDROID_VR + IOS + TV_SIMPLY in parallel with a tight 3.6s deadline
+ * 2) Selects lightweight 64-128kbps AAC/Opus audio streams for short 22s previews
+ * 3) Performs a fast 1KB Range verification so 403/yt-ump URLs NEVER break ExoPlayer or cause stale playback
+ * 4) Pre-resolves & disk-warms the next 3 upcoming samples + preloads Coil artwork
  */
 object SampleSpeedBoostEngine {
 
@@ -101,7 +100,11 @@ object SampleSpeedBoostEngine {
 
     fun getCachedSampleStream(trackId: String): ResolvedStreams? {
         val hit = fastSampleCache[trackId] ?: return null
-        return if (System.currentTimeMillis() - hit.second < 30L * 60_000L) hit.first else null
+        return if (System.currentTimeMillis() - hit.second < 25L * 60_000L) hit.first else null
+    }
+
+    fun evict(trackId: String) {
+        fastSampleCache.remove(trackId)
     }
 
     fun clearCache() {
@@ -109,15 +112,11 @@ object SampleSpeedBoostEngine {
         fastSampleCache.clear()
     }
 
-    /**
-     * Resolves a lightweight, fast-starting audio stream for a Sample track in ~0.4-1.2s.
-     */
     suspend fun resolveInstantSampleStream(
         track: Track,
         repo: StreamRepository,
         existingCache: Map<String, Pair<ResolvedStreams, Long>> = emptyMap()
     ): ResolvedStreams? = withContext(Dispatchers.IO) {
-        // 0. Local/Offline/Precache instant 0ms hit
         val offlineFile = repo.getOfflineFile(track.id)
         if (offlineFile.exists() && offlineFile.length() > 4096L) {
             return@withContext ResolvedStreams(offlineFile.toURI().toString(), isOffline = true, codecLabel = "OFFLINE")
@@ -130,18 +129,16 @@ object SampleSpeedBoostEngine {
             return@withContext ResolvedStreams(track.localUri, codecLabel = "LOCAL")
         }
 
-        // 1. Memory cache hits (0ms)
         getCachedSampleStream(track.id)?.let { return@withContext it }
-        existingCache[track.id]?.takeIf { System.currentTimeMillis() - it.second < 35L * 60_000L }?.first?.let {
+        existingCache[track.id]?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L }?.first?.let {
             fastSampleCache[track.id] = it to System.currentTimeMillis()
             return@withContext it
         }
 
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return@withContext null
 
-        // 2. Coalesce duplicate in-flight requests for the same track
         inFlightJobs[track.id]?.let { existingDeferred ->
-            return@withContext withTimeoutOrNull(3_200L) { existingDeferred.await() }
+            return@withContext withTimeoutOrNull(3_800L) { existingDeferred.await() }
         }
 
         val deferred = CompletableDeferred<ResolvedStreams?>()
@@ -159,10 +156,6 @@ object SampleSpeedBoostEngine {
         }
     }
 
-    /**
-     * Pre-warms the next 3 sample tracks (streams + disk head + artwork) in parallel
-     * so swiping up/down starts playing almost immediately.
-     */
     fun prewarmUpcomingSamples(
         context: Context,
         tracks: List<Track>,
@@ -185,7 +178,6 @@ object SampleSpeedBoostEngine {
 
         lookaheadJob = bgScope.launch {
             val appCtx = context.applicationContext
-            // Preload artwork thumbnails first (tiny & instant visual switch)
             upcoming.forEach { t ->
                 if (t.artworkUrl.isNotBlank()) {
                     runCatching {
@@ -198,14 +190,12 @@ object SampleSpeedBoostEngine {
                 }
             }
 
-            // Resolve next 3 audio streams concurrently
             coroutineScope {
                 upcoming.take(3).mapIndexed { idx, t ->
                     async {
                         val res = runCatching { resolveInstantSampleStream(t, repo, existingCache) }.getOrNull()
                         if (res != null && !res.isOffline) {
                             existingCache[t.id] = res to System.currentTimeMillis()
-                            // Warm the disk cache for the immediately next track (idx == 0)
                             if (idx == 0) {
                                 runCatching { audioEngine.prewarmNextTrackDiskCache(t, res) }
                             }
@@ -219,11 +209,11 @@ object SampleSpeedBoostEngine {
     private suspend fun raceFastLightweightAudio(videoId: String): ResolvedStreams? {
         val winner = CompletableDeferred<ResolvedStreams?>()
         val done = AtomicBoolean(false)
-        val remaining = AtomicInteger(2)
+        val remaining = AtomicInteger(3)
 
-        fun launchClient(isIos: Boolean) {
+        fun launchClient(clientMode: Int) {
             bgScope.launch {
-                val res = runCatching { fetchFastSingleClient(videoId, isIos) }.getOrNull()
+                val res = runCatching { fetchFastSingleClient(videoId, clientMode, done) }.getOrNull()
                 if (res != null && done.compareAndSet(false, true)) {
                     winner.complete(res)
                 } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
@@ -232,17 +222,41 @@ object SampleSpeedBoostEngine {
             }
         }
 
-        launchClient(isIos = false) // ANDROID_VR (fast direct googlevideo audio)
-        launchClient(isIos = true)  // IOS (fast direct audio / HLS)
+        launchClient(0) // ANDROID_VR
+        launchClient(1) // IOS
+        launchClient(2) // TV_SIMPLY
 
-        val fast = withTimeoutOrNull(2_800L) { winner.await() }
+        val fast = withTimeoutOrNull(3_600L) { winner.await() }
         done.set(true)
         return fast
     }
 
-    private fun fetchFastSingleClient(videoId: String, isIos: Boolean): ResolvedStreams? {
-        val (clientObj, ua, idHdr, verHdr) = if (!isIos) {
-            QuadSample(
+    private fun verifyFastAudioUrl(url: String, ua: String): Boolean = runCatching {
+        if (url.contains(".m3u8", true) || url.contains("manifest/hls", true)) {
+            val req = Request.Builder().url(url).header("User-Agent", ua).build()
+            return@runCatching ultraFastHttp.newCall(req).execute().use { resp ->
+                resp.isSuccessful && resp.body?.string().orEmpty().contains("#EXTM3U")
+            }
+        }
+        val probeUrl = if (url.contains("googlevideo.com") && !url.contains("range=")) {
+            val sep = if (url.contains("?")) "&" else "?"
+            "${url}${sep}range=0-1023"
+        } else url
+        val rb = Request.Builder().url(probeUrl).header("User-Agent", ua)
+        if (!probeUrl.contains("range=")) rb.header("Range", "bytes=0-1023")
+        ultraFastHttp.newCall(rb.build()).execute().use { resp ->
+            if (resp.code !in listOf(200, 206)) return@use false
+            val ct = resp.header("Content-Type").orEmpty().lowercase()
+            if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) return@use false
+            val buf = ByteArray(128)
+            (resp.body?.byteStream()?.read(buf) ?: 0) > 16
+        }
+    }.getOrDefault(false)
+
+    private fun fetchFastSingleClient(videoId: String, clientMode: Int, abortFlag: AtomicBoolean): ResolvedStreams? {
+        if (abortFlag.get()) return null
+        val (clientObj, ua, idHdr, verHdr) = when (clientMode) {
+            0 -> QuadSample(
                 JSONObject().apply {
                     put("clientName", "ANDROID_VR"); put("clientVersion", "1.65.10")
                     put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
@@ -251,8 +265,7 @@ object SampleSpeedBoostEngine {
                 "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                 "28", "1.65.10"
             )
-        } else {
-            QuadSample(
+            1 -> QuadSample(
                 JSONObject().apply {
                     put("clientName", "IOS"); put("clientVersion", "20.14.2")
                     put("deviceMake", "Apple"); put("deviceModel", "iPhone16,2")
@@ -260,6 +273,14 @@ object SampleSpeedBoostEngine {
                 },
                 "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
                 "5", "20.14.2"
+            )
+            else -> QuadSample(
+                JSONObject().apply {
+                    put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER"); put("clientVersion", "2.0")
+                    put("hl", "he"); put("gl", "IL")
+                },
+                "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                "85", "2.0"
             )
         }
 
@@ -276,7 +297,7 @@ object SampleSpeedBoostEngine {
             .build()
 
         return ultraFastHttp.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+            if (!resp.isSuccessful || abortFlag.get()) return null
             val root = JSONObject(resp.body?.string() ?: return null)
             if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
             val sd = root.optJSONObject("streamingData") ?: return null
@@ -295,17 +316,22 @@ object SampleSpeedBoostEngine {
                 }
             }
 
-            // Pick a fast-buffering 64-130kbps audio stream for instant sample playback (avoids heavy bitrate stalls!)
-            val picked = audioOptions
-                .sortedBy { kotlin.math.abs(it.first - 96) }
-                .firstOrNull()
-                ?: if (!hls.isNullOrBlank()) (128 to hls) else null
+            // Try closest to 96kbps first (fast buffering), verify playable before returning!
+            val orderedCandidates = buildList {
+                if (clientMode == 1 && !hls.isNullOrBlank()) add(128 to hls)
+                addAll(audioOptions.sortedBy { kotlin.math.abs(it.first - 96) }.take(2))
+                if (clientMode != 1 && !hls.isNullOrBlank()) add(128 to hls)
+            }.distinctBy { it.second }
 
-            if (picked == null) return null
+            val verified = orderedCandidates.firstOrNull { (_, u) ->
+                if (abortFlag.get()) return null
+                verifyFastAudioUrl(u, ua)
+            } ?: return null
+
             ResolvedStreams(
-                audioUrl = picked.second,
+                audioUrl = verified.second,
                 userAgent = ua,
-                codecLabel = "${picked.first}kbps Fast"
+                codecLabel = if (verified.second == hls) "HLS Fast" else "${verified.first}kbps Fast"
             )
         }
     }
