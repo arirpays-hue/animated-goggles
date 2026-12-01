@@ -23,6 +23,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -48,10 +49,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -504,9 +507,9 @@ fun WorkoutCommuteQuickDeckDialog(
 
                 // Mathematically bounded proportional sizing so total content height NEVER exceeds availH
                 val hPad = (availW * 0.042f).coerceIn(12.dp, 24.dp)
-                val topPad = (availH * 0.012f).coerceIn(6.dp, 14.dp)
+                val topPad = (availH * 0.018f).coerceIn(10.dp, 18.dp)
                 val bottomPad = (availH * 0.018f).coerceIn(12.dp, 20.dp)
-                val sectionGap = (availH * 0.014f).coerceIn(6.dp, 14.dp)
+                val sectionGap = (availH * 0.015f).coerceIn(8.dp, 15.dp)
 
                 val topBtnSize = if (isNarrowW) 34.dp else 38.dp
                 val artSize = if (isLandscapeDeck) 52.dp else (availH * 0.072f).coerceIn(44.dp, 62.dp)
@@ -529,18 +532,21 @@ fun WorkoutCommuteQuickDeckDialog(
 
                 val topBarContent: @Composable () -> Unit = {
                     Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Mode Toggle Pill (Workout / Drive) — solid dark pill background, zero bleed-through or overflow
+                        // Mode Toggle Pill (Workout / Drive) — sleek, balanced spacing
                         Row(
                             modifier = Modifier
                                 .weight(1f, fill = false)
                                 .clip(RoundedCornerShape(50))
                                 .background(Color(0xFF171C1F))
                                 .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             QuickDeckMode.entries.forEach { m ->
@@ -553,21 +559,21 @@ fun WorkoutCommuteQuickDeckDialog(
                                             activeMode = m
                                             WorkoutCommuteStore.update(context) { it.copy(defaultMode = m) }
                                         }
-                                        .padding(horizontal = if (isNarrowW) 9.dp else 12.dp, vertical = 7.dp),
+                                        .padding(horizontal = if (isNarrowW) 9.dp else 11.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         m.icon,
                                         null,
                                         tint = if (sel) Color.Black else SpotifyWhite,
-                                        modifier = Modifier.size(if (isNarrowW) 13.5.dp else 15.5.dp)
+                                        modifier = Modifier.size(if (isNarrowW) 13.5.dp else 15.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = if (m == QuickDeckMode.WORKOUT) str.t("אימון", "Workout") else str.t("נהיגה", "Drive"),
                                         color = if (sel) Color.Black else SpotifyWhite,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = if (isNarrowW) 11.sp else 12.5.sp,
+                                        fontSize = if (isNarrowW) 11.sp else 12.sp,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -576,14 +582,16 @@ fun WorkoutCommuteQuickDeckDialog(
                             }
                         }
 
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(if (isNarrowW) 8.dp else 12.dp))
 
+                        // Crisp non-inflating action circles (avoids Material3 48dp IconButton crowding!)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowW) 5.dp else 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowW) 8.dp else 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
+                                    .height(topBtnSize)
                                     .clip(RoundedCornerShape(50))
                                     .background(Color(0xFF1C2124))
                                     .clickable {
@@ -591,27 +599,30 @@ fun WorkoutCommuteQuickDeckDialog(
                                         WorkoutCommuteStore.update(context) { it.copy(skipSeconds = nextSkip) }
                                         vm.notifyStatus(str.t("דילוג מהיר הוגדר ל-±${nextSkip} שניות", "Quick skip set to ±${nextSkip}s"))
                                     }
-                                    .padding(horizontal = if (isNarrowW) 8.dp else 11.dp, vertical = 7.dp)
+                                    .padding(horizontal = if (isNarrowW) 10.dp else 12.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text("±${skipSec}s", color = accentColor, fontWeight = FontWeight.Black, fontSize = if (isNarrowW) 11.sp else 12.sp, maxLines = 1)
                             }
 
-                            IconButton(
-                                onClick = { isPocketLocked = true },
+                            Box(
                                 modifier = Modifier
                                     .size(topBtnSize)
                                     .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.20f))
+                                    .background(accentColor.copy(alpha = 0.22f))
+                                    .clickable { isPocketLocked = true },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(Icons.Rounded.Lock, str.t("נעילת כיס", "Pocket Lock"), tint = accentColor, modifier = Modifier.size(18.dp))
                             }
 
-                            IconButton(
-                                onClick = onDismiss,
+                            Box(
                                 modifier = Modifier
                                     .size(topBtnSize)
                                     .clip(CircleShape)
                                     .background(Color(0xFF1E2226))
+                                    .clickable { onDismiss() },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite, modifier = Modifier.size(19.dp))
                             }
@@ -1095,6 +1106,9 @@ private fun PocketLockShieldOverlay(
     str: AppStrings,
     onUnlocked: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val latestOnUnlocked by rememberUpdatedState(onUnlocked)
+
     var tapCount by remember { mutableIntStateOf(0) }
     var firstTapTimeMs by remember { mutableLongStateOf(0L) }
     var windowProgress by remember { mutableFloatStateOf(0f) }
@@ -1129,25 +1143,29 @@ private fun PocketLockShieldOverlay(
 
     val smoothSweep by animateFloatAsState(
         targetValue = windowProgress * 360f,
-        animationSpec = tween(durationMillis = 36, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 32, easing = LinearEasing),
         label = "pocket_double_tap_sweep"
     )
 
-    // Consume ALL background taps so accidental pocket/hand touches never reach controls beneath,
-    // and tapping outside the unlock button resets the tap counter!
+    // Outer shield absorbs ALL touches outside the unlock circle (requireUnconsumed = true ensures
+    // taps consumed by the inner circle NEVER bubble here and NEVER reset tapCount!)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = if (autoDim) 0.96f else 0.88f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {
-                    tapCount = 0
-                    firstTapTimeMs = 0L
-                    windowProgress = 0f
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    down.consume()
+                    val up = waitForUpOrCancellation()
+                    if (up != null) {
+                        up.consume()
+                        tapCount = 0
+                        firstTapTimeMs = 0L
+                        windowProgress = 0f
+                    }
                 }
-            )
+            }
             .padding(top = safeTopDp, bottom = safeBottomDp)
             .padding(horizontal = 28.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
@@ -1186,13 +1204,13 @@ private fun PocketLockShieldOverlay(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(12.dp)
                         .clip(CircleShape)
                         .background(if (tapCount >= 1) accentColor else Color.White.copy(alpha = 0.22f))
                 )
                 Box(
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(12.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.22f))
                 )
@@ -1201,40 +1219,41 @@ private fun PocketLockShieldOverlay(
             Spacer(Modifier.height(16.dp))
 
             // Pocket-Safe Double-Tap Circular Pad:
-            // Requires 2 quick discrete taps (< 360ms each, minimal drag) within 1 second (1000ms).
-            // Continuous pressure in a pocket (> 360ms) is automatically ignored & resets the counter!
+            // Consumes down & up events so the outer shield NEVER cancels tap 1!
+            // Requires 2 quick discrete taps (<= 420ms each, minimal drag) within 1 second (1000ms).
+            // Continuous pressure in a pocket (> 420ms) is automatically ignored & resets the counter!
             Box(
                 modifier = Modifier
-                    .size(152.dp)
+                    .size(156.dp)
                     .clip(CircleShape)
-                    .background(if (tapCount == 1) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
+                    .background(if (tapCount == 1) accentColor.copy(alpha = 0.24f) else SpotifyDarkSurface)
                     .pointerInput(Unit) {
-                        while (true) {
-                            val down = awaitPointerEventScope {
-                                awaitFirstDown(requireUnconsumed = false)
-                            }
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
                             val downTime = System.currentTimeMillis()
                             val downPos = down.position
-                            val up = awaitPointerEventScope {
-                                waitForUpOrCancellation()
-                            }
+                            val up = waitForUpOrCancellation()
                             if (up != null) {
+                                up.consume()
                                 val now = System.currentTimeMillis()
                                 val pressDur = now - downTime
                                 val movedPx = (up.position - downPos).getDistance()
-                                if (pressDur in 12L..360L && movedPx < 48f) {
+                                if (pressDur in 1L..420L && movedPx < 72f) {
                                     rejectedLongPress = false
-                                    if (tapCount == 1 && (now - firstTapTimeMs) in 55L..1000L) {
+                                    if (tapCount == 1 && (now - firstTapTimeMs) in 10L..1000L) {
                                         tapCount = 0
                                         firstTapTimeMs = 0L
                                         windowProgress = 0f
-                                        onUnlocked()
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnUnlocked()
                                     } else {
                                         tapCount = 1
                                         firstTapTimeMs = now
                                         windowProgress = 1f
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
-                                } else if (pressDur > 360L) {
+                                } else if (pressDur > 420L) {
                                     // Continuous pocket press detected -> reject & reset!
                                     tapCount = 0
                                     firstTapTimeMs = 0L
