@@ -162,6 +162,37 @@ class StreamRepository(private val context: Context) {
 
     suspend fun precacheTrackAudio(track: Track, settings: AppSettings): Boolean {
         if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE) return false
+        val targetFile = getPrecachedAudioFile(track.id)
+        if (targetFile.exists() && targetFile.length() > 48_000L) {
+            targetFile.setLastModified(System.currentTimeMillis())
+            return true
+        }
+        val turboCfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
+        if (turboCfg.turboParallelDownloads) {
+            val q = effectiveQuality(settings, forDownload = false)
+            val resolved = runCatching {
+                InnerTubeTurboStreamEngine.resolveTrackFast(
+                    context = context,
+                    videoId = track.id,
+                    preferredKbps = q.kbps.coerceIn(48, 320),
+                    needVideo = false
+                )
+            }.getOrNull()
+            if (resolved != null && !resolved.audioUrl.contains(".m3u8", true) &&
+                verifyMediaStreamDeep(resolved.audioUrl, resolved.sourceClient.userAgent, strictAudioOnly = true)
+            ) {
+                val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
+                    context = context,
+                    streamUrl = resolved.audioUrl,
+                    targetFile = targetFile,
+                    expectedSizeBytes = resolved.contentLengthBytes,
+                    userAgent = resolved.sourceClient.userAgent
+                )
+                if (ok && targetFile.exists() && targetFile.length() > 48_000L) {
+                    return true
+                }
+            }
+        }
         return downloadEngine.precacheAudioTrack(track, effectiveQuality(settings, forDownload = false))
     }
 
@@ -178,6 +209,44 @@ class StreamRepository(private val context: Context) {
         val artJob = async(Dispatchers.IO) {
             runCatching { OfflineArtworkStore.downloadArtworkForTrack(context, track) }.getOrDefault(false)
         }
+
+        // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (visionOS / Android VR / WEB_REMIX / TVHTML5 / WEB_CREATOR)
+        val turboCfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
+        if (track.source == StreamSource.YOUTUBE && track.id.length == 11 && turboCfg.turboParallelDownloads) {
+            val dlQuality = effectiveQuality(settings, forDownload = true)
+            val turboResolved = runCatching {
+                InnerTubeTurboStreamEngine.resolveTrackFast(
+                    context = context,
+                    videoId = track.id,
+                    preferredKbps = dlQuality.kbps.coerceIn(48, 320),
+                    needVideo = false
+                )
+            }.getOrNull()
+
+            if (turboResolved != null && !turboResolved.audioUrl.contains(".m3u8", true) &&
+                verifyMediaStreamDeep(turboResolved.audioUrl, turboResolved.sourceClient.userAgent, strictAudioOnly = true)
+            ) {
+                val targetFile = getOfflineFile(track.id)
+                var lastSpeedMbps = 0f
+                val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
+                    context = context,
+                    streamUrl = turboResolved.audioUrl,
+                    targetFile = targetFile,
+                    expectedSizeBytes = turboResolved.contentLengthBytes,
+                    userAgent = turboResolved.sourceClient.userAgent
+                ) { pct, speed ->
+                    lastSpeedMbps = speed
+                    onProgress(pct)
+                }
+                if (ok && targetFile.exists() && targetFile.length() > 16_384L) {
+                    artJob.await()
+                    val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
+                    return@coroutineScope true to "Turbo ${turboResolved.sourceClient.displayName}$spdTxt"
+                }
+            }
+        }
+
+        // Seamless fallback to existing multi-method download engine (yt-dlp / HLS / proxy / captured streams)
         val audioResult = downloadEngine.downloadAudioTrack(track, settings, nonYt, capturedStreams, onProgress)
         if (audioResult.first) {
             artJob.await()
@@ -194,6 +263,7 @@ class StreamRepository(private val context: Context) {
 
     fun clearCache() {
         runCatching {
+            InnerTubeTurboStreamEngine.clearCache()
             PlaybackDiskManager.clearPlaybackDisk(context)
             context.cacheDir.listFiles()?.forEach { f ->
                 if (f.name != "exo_stream_cache" && f.name != "stream_precache") f.deleteRecursively()
@@ -2521,6 +2591,30 @@ class StreamRepository(private val context: Context) {
         startAttempt: Int,
         strictAudioOnly: Boolean = false
     ): ResolvedStreams? {
+        // Fast Path: User-configured InnerTube Turbo Clients (visionOS, Android VR, WEB_REMIX, TVHTML5, WEB_CREATOR)
+        if (startAttempt <= 1) {
+            val turboStream = runCatching {
+                InnerTubeTurboStreamEngine.resolveTrackFast(
+                    context = context,
+                    videoId = videoId,
+                    preferredKbps = quality.kbps.coerceIn(48, 320),
+                    needVideo = !strictAudioOnly,
+                    forceRefresh = startAttempt > 0
+                )
+            }.getOrNull()
+
+            if (turboStream != null &&
+                verifyMediaStreamDeep(turboStream.audioUrl, turboStream.sourceClient.userAgent, strictAudioOnly = strictAudioOnly)
+            ) {
+                return ResolvedStreams(
+                    audioUrl = turboStream.audioUrl,
+                    videoUrl = if (strictAudioOnly) null else turboStream.videoUrl,
+                    userAgent = turboStream.sourceClient.userAgent,
+                    codecLabel = turboStream.codecLabel
+                )
+            }
+        }
+
         if (startAttempt == 0) {
             val preferHighOpus = quality == AudioQuality.VERY_HIGH ||
                 quality == AudioQuality.LOSSLESS ||
