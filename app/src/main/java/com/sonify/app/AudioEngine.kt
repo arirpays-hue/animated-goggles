@@ -41,8 +41,12 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import android.net.Uri
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -68,6 +72,130 @@ import kotlin.math.abs
  * Background-resilient WebView that prevents Android / Xiaomi HyperOS from suspending
  * Chromium audio playback and JS timers when the Activity leaves the foreground.
  */
+/**
+ * Anti-Throttle Chunked HTTP DataSource for progressive YouTube googlevideo.com streams:
+ * Splits open-ended progressive reads into 1.5MB `&range=start-end` requests so every chunk
+ * rides YouTube's unthrottled initial burst window (eliminating video/audio clip stuttering!).
+ * Passes HLS (.m3u8) and non-googlevideo URLs straight through with zero overhead.
+ */
+private class YouTubeChunkedHttpDataSource(
+    private val upstream: DefaultHttpDataSource,
+    private val chunkSizeBytes: Long = 1_572_864L
+) : DataSource {
+
+    private var activeOriginalSpec: DataSpec? = null
+    private var chunkedMode: Boolean = false
+    private var totalClenBytes: Long = -1L
+    private var nextBytePos: Long = 0L
+    private var remainingTotalBytes: Long = 0L
+    private var currentChunkEndInclusive: Long = -1L
+    private var upstreamOpen: Boolean = false
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        close()
+        activeOriginalSpec = dataSpec
+        val rawUrl = dataSpec.uri.toString()
+        val isGvsProgressive = rawUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
+            !rawUrl.contains(".m3u8", ignoreCase = true) &&
+            !rawUrl.contains("manifest/hls", ignoreCase = true) &&
+            !rawUrl.contains("range=", ignoreCase = true)
+        val clen = if (isGvsProgressive) {
+            Regex("[?&]clen=(\\d+)").find(rawUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+        } else -1L
+
+        val openEnded = dataSpec.length == C.LENGTH_UNSET.toLong()
+        if (isGvsProgressive && clen > chunkSizeBytes && openEnded && dataSpec.position < clen) {
+            chunkedMode = true
+            totalClenBytes = clen
+            nextBytePos = dataSpec.position.coerceAtLeast(0L)
+            remainingTotalBytes = (clen - nextBytePos).coerceAtLeast(0L)
+            openNextChunk()
+            return remainingTotalBytes
+        }
+
+        chunkedMode = false
+        val len = upstream.open(dataSpec)
+        upstreamOpen = true
+        return len
+    }
+
+    private fun openNextChunk(): Boolean {
+        closeUpstreamOnly()
+        val orig = activeOriginalSpec ?: return false
+        if (remainingTotalBytes <= 0L || nextBytePos >= totalClenBytes) return false
+        val endByte = minOf(totalClenBytes - 1L, nextBytePos + chunkSizeBytes - 1L)
+        currentChunkEndInclusive = endByte
+        val baseUrl = orig.uri.toString()
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        val chunkUri = Uri.parse("${baseUrl}${sep}range=$nextBytePos-$endByte")
+        val chunkSpec = DataSpec.Builder()
+            .setUri(chunkUri)
+            .setHttpRequestHeaders(orig.httpRequestHeaders)
+            .setFlags(orig.flags)
+            .build()
+        upstream.open(chunkSpec)
+        upstreamOpen = true
+        return true
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (!chunkedMode) {
+            return upstream.read(buffer, offset, length)
+        }
+        if (remainingTotalBytes <= 0L) return C.RESULT_END_OF_INPUT
+        val readNow = upstream.read(buffer, offset, length)
+        if (readNow != C.RESULT_END_OF_INPUT) {
+            nextBytePos += readNow
+            remainingTotalBytes = (remainingTotalBytes - readNow).coerceAtLeast(0L)
+            return readNow
+        }
+        // Current 1.5MB chunk finished -> seamlessly open the next 1.5MB burst!
+        if (remainingTotalBytes <= 0L || nextBytePos >= totalClenBytes) {
+            return C.RESULT_END_OF_INPUT
+        }
+        return if (openNextChunk()) {
+            val nextRead = upstream.read(buffer, offset, length)
+            if (nextRead != C.RESULT_END_OF_INPUT) {
+                nextBytePos += nextRead
+                remainingTotalBytes = (remainingTotalBytes - nextRead).coerceAtLeast(0L)
+            }
+            nextRead
+        } else {
+            C.RESULT_END_OF_INPUT
+        }
+    }
+
+    override fun getUri(): Uri? = activeOriginalSpec?.uri ?: upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    private fun closeUpstreamOnly() {
+        if (upstreamOpen) {
+            upstreamOpen = false
+            runCatching { upstream.close() }
+        }
+    }
+
+    override fun close() {
+        closeUpstreamOnly()
+        chunkedMode = false
+        activeOriginalSpec = null
+        totalClenBytes = -1L
+        nextBytePos = 0L
+        remainingTotalBytes = 0L
+        currentChunkEndInclusive = -1L
+    }
+
+    class Factory(private val upstreamFactory: DefaultHttpDataSource.Factory) : DataSource.Factory {
+        override fun createDataSource(): DataSource = YouTubeChunkedHttpDataSource(upstreamFactory.createDataSource())
+    }
+}
+
 class BackgroundAudioWebView(context: Context) : WebView(context) {
     @Volatile var keepAudioAliveInBackground: Boolean = false
 
@@ -862,6 +990,21 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Returns the TRUE decoded duration reported by ExoPlayer/WebEngine ONLY after the expected
+     * track is actually loaded & ready (returns 0L while still resolving or showing old track).
+     */
+    fun getExactDecodedDurationMs(expectedTrackId: String): Long {
+        if (webEngine.isActive()) {
+            return webEngine.currentDurationMs().takeIf { it > 15_000L } ?: 0L
+        }
+        val curMid = player.currentMediaItem?.mediaId.orEmpty()
+        if (expectedTrackId.isNotBlank() && curMid != expectedTrackId) return 0L
+        if (player.playbackState != Player.STATE_READY) return 0L
+        val d = player.duration
+        return if (d != C.TIME_UNSET && d > 15_000L) d else 0L
+    }
+
     fun onAppBackgrounded() {
         val playing = isCurrentlyPlaying()
         if (webEngine.isActive()) {
@@ -1353,7 +1496,7 @@ class AudioEngine(private val context: Context) {
         if (!cookie.isNullOrBlank()) {
             httpFactory.setDefaultRequestProperties(mapOf("Cookie" to cookie))
         }
-        val created = DefaultMediaSourceFactory(httpFactory)
+        val created = DefaultMediaSourceFactory(YouTubeChunkedHttpDataSource.Factory(httpFactory))
         cachedDirectVideoFactoryKey = key
         cachedDirectVideoMediaSourceFactory = created
         return created
@@ -1403,10 +1546,20 @@ class AudioEngine(private val context: Context) {
             .build()
 
         val finalSource = if (videoMode) {
-            // Direct HTTP streaming (zero SimpleCache disk contention!) + adjustPeriodTimeOffsets=true
-            // keeps YouTube adaptive video + clip audio tightly synchronized without audio choppiness!
+            // Priority 1: Unified ABR HLS (.m3u8) plays 5s unthrottled segments with automatic 4G+/Wi-Fi
+            // quality scaling & zero A/V drift!
+            // Priority 2: Chunked 1.5MB range-burst MergingMediaSource bypasses YouTube progressive throttling!
             val directFactory = getOrCreateDirectVideoMediaSourceFactory(resolved.userAgent, resolved.cookie)
-            if (!resolved.videoOnlyUrl.isNullOrBlank()) {
+            val isHlsVideo = !resolved.videoUrl.isNullOrBlank() &&
+                (resolved.videoUrl.contains(".m3u8", true) || resolved.videoUrl.contains("manifest/hls", true))
+            if (isHlsVideo) {
+                val hlsItem = MediaItem.Builder()
+                    .setUri(resolved.videoUrl)
+                    .setMediaId(track.id)
+                    .setMediaMetadata(meta)
+                    .build()
+                directFactory.createMediaSource(hlsItem)
+            } else if (!resolved.videoOnlyUrl.isNullOrBlank()) {
                 val videoItem = MediaItem.Builder()
                     .setUri(resolved.videoOnlyUrl)
                     .build()
