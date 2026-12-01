@@ -16,6 +16,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.LruCache
 import android.util.Size as AndroidSize
 import android.view.View
@@ -63,6 +65,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +95,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class DeviceVideoItem(
@@ -262,6 +268,9 @@ object DeviceVideoProgressStore {
  * Fast, permission-safe MediaStore video scanner + LRU thumbnail cache.
  */
 object DeviceVideoRepository {
+    private const val PREF_PICKED = "sonify_picked_device_videos_v1"
+    private const val PERM_VISUAL_USER_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+
     private val thumbCache = object : LruCache<Long, Bitmap>(64) {}
 
     private val _videos = MutableStateFlow<List<DeviceVideoItem>>(emptyList())
@@ -274,78 +283,202 @@ object DeviceVideoRepository {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
-    fun hasVideoPermission(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, requiredVideoPermission()) == PackageManager.PERMISSION_GRANTED
+    fun requiredVideoPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO, PERM_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+        else ->
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    fun hasVideoPermission(context: Context): Boolean {
+        val primary = ContextCompat.checkSelfPermission(context, requiredVideoPermission()) == PackageManager.PERMISSION_GRANTED
+        if (primary) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (ContextCompat.checkSelfPermission(context, PERM_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks whether READ_MEDIA_VIDEO / READ_EXTERNAL_STORAGE is actually declared in AndroidManifest.xml.
+     * On Android 13+, calling RequestPermission() without READ_MEDIA_VIDEO in AndroidManifest.xml
+     * gets silently auto-denied by the OS with zero popup dialog!
+     */
+    fun isPermissionDeclaredInManifest(context: Context): Boolean {
+        val target = requiredVideoPermission()
+        return runCatching {
+            val pm = context.applicationContext.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+            }
+            pkgInfo.requestedPermissions?.any { it == target } == true
+        }.getOrDefault(false)
+    }
+
+    suspend fun addPickedVideoUris(context: Context, uris: List<Uri>): Int = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext 0
+        val app = context.applicationContext
+        val existing = loadPickedUris(app).toMutableList()
+        var added = 0
+        for (uri in uris) {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val s = uri.toString()
+            if (s !in existing) {
+                existing.add(0, s)
+                added++
+            }
+        }
+        app.getSharedPreferences(PREF_PICKED, Context.MODE_PRIVATE)
+            .edit()
+            .putString("uris_json", JSONArray(existing.take(150)).toString())
+            .apply()
+        scanDeviceVideos(app)
+        added
+    }
+
+    private fun loadPickedUris(context: Context): List<String> {
+        val raw = context.applicationContext.getSharedPreferences(PREF_PICKED, Context.MODE_PRIVATE)
+            .getString("uris_json", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun resolvePickedVideoItems(context: Context): List<DeviceVideoItem> {
+        val app = context.applicationContext
+        val uris = loadPickedUris(app)
+        if (uris.isEmpty()) return emptyList()
+        val out = mutableListOf<DeviceVideoItem>()
+        for (raw in uris) {
+            val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: continue
+            val item = runCatching {
+                var displayName = ""
+                var sizeBytes = 0L
+                app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (nIdx >= 0) displayName = c.getString(nIdx).orEmpty()
+                        if (sIdx >= 0) sizeBytes = c.getLong(sIdx).coerceAtLeast(0L)
+                    }
+                }
+                var durMs = 0L
+                var w = 0
+                var h = 0
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(app, uri)
+                    durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                } finally {
+                    runCatching { mmr.release() }
+                }
+                val niceTitle = displayName.substringBeforeLast('.').ifBlank { uri.lastPathSegment?.substringAfterLast('/') ?: "Video" }
+                val stableId = -kotlin.math.abs(raw.hashCode().toLong()).coerceAtLeast(1L)
+                DeviceVideoItem(
+                    id = stableId,
+                    title = niceTitle,
+                    folderName = "Movies / Picked",
+                    contentUri = uri,
+                    durationMs = durMs.coerceAtLeast(1_000L),
+                    sizeBytes = sizeBytes,
+                    width = w,
+                    height = h,
+                    dateAddedSec = System.currentTimeMillis() / 1000L
+                )
+            }.getOrNull()
+            if (item != null) out.add(item)
+        }
+        return out
+    }
 
     suspend fun scanDeviceVideos(context: Context): List<DeviceVideoItem> = withContext(Dispatchers.IO) {
-        if (!hasVideoPermission(context)) {
-            _videos.value = emptyList()
-            return@withContext emptyList()
-        }
         val list = mutableListOf<DeviceVideoItem>()
-        runCatching {
-            val projection = arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.DISPLAY_NAME,
-                MediaStore.Video.Media.TITLE,
-                MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
-                MediaStore.Video.Media.DURATION,
-                MediaStore.Video.Media.SIZE,
-                MediaStore.Video.Media.WIDTH,
-                MediaStore.Video.Media.HEIGHT,
-                MediaStore.Video.Media.DATE_ADDED
-            )
-            context.applicationContext.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                "${MediaStore.Video.Media.DURATION} >= ?",
-                arrayOf("1000"),
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            )?.use { c ->
-                val idCol = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                val nameCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                val titleCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
-                val bucketCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
-                val durCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-                val sizeCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-                val widthCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
-                val heightCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
-                val dateCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+        if (hasVideoPermission(context)) {
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Video.Media._ID,
+                    MediaStore.Video.Media.DISPLAY_NAME,
+                    MediaStore.Video.Media.TITLE,
+                    MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+                    MediaStore.Video.Media.DURATION,
+                    MediaStore.Video.Media.SIZE,
+                    MediaStore.Video.Media.WIDTH,
+                    MediaStore.Video.Media.HEIGHT,
+                    MediaStore.Video.Media.DATE_ADDED
+                )
+                context.applicationContext.contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    "${MediaStore.Video.Media.DURATION} >= ?",
+                    arrayOf("1000"),
+                    "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                )?.use { c ->
+                    val idCol = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                    val nameCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                    val titleCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
+                    val bucketCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                    val durCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                    val sizeCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                    val widthCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+                    val heightCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+                    val dateCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
 
-                while (c.moveToNext()) {
-                    val id = c.getLong(idCol)
-                    val dur = c.getLong(durCol)
-                    if (dur < 1000L) continue
-                    val rawName = c.getString(nameCol)?.trim().orEmpty()
-                    val rawTitle = c.getString(titleCol)?.trim().orEmpty()
-                    val niceTitle = rawTitle.ifBlank { rawName.substringBeforeLast('.') }.ifBlank { "Video #$id" }
-                    val folder = c.getString(bucketCol)?.trim()?.ifBlank { "Device" } ?: "Device"
-                    val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-                    list.add(
-                        DeviceVideoItem(
-                            id = id,
-                            title = niceTitle,
-                            folderName = folder,
-                            contentUri = uri,
-                            durationMs = dur,
-                            sizeBytes = c.getLong(sizeCol).coerceAtLeast(0L),
-                            width = c.getInt(widthCol).coerceAtLeast(0),
-                            height = c.getInt(heightCol).coerceAtLeast(0),
-                            dateAddedSec = c.getLong(dateCol).coerceAtLeast(0L)
+                    while (c.moveToNext()) {
+                        val id = c.getLong(idCol)
+                        val dur = c.getLong(durCol)
+                        if (dur < 1000L) continue
+                        val rawName = c.getString(nameCol)?.trim().orEmpty()
+                        val rawTitle = c.getString(titleCol)?.trim().orEmpty()
+                        val niceTitle = rawTitle.ifBlank { rawName.substringBeforeLast('.') }.ifBlank { "Video #$id" }
+                        val folder = c.getString(bucketCol)?.trim()?.ifBlank { "Device" } ?: "Device"
+                        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                        list.add(
+                            DeviceVideoItem(
+                                id = id,
+                                title = niceTitle,
+                                folderName = folder,
+                                contentUri = uri,
+                                durationMs = dur,
+                                sizeBytes = c.getLong(sizeCol).coerceAtLeast(0L),
+                                width = c.getInt(widthCol).coerceAtLeast(0),
+                                height = c.getInt(heightCol).coerceAtLeast(0),
+                                dateAddedSec = c.getLong(dateCol).coerceAtLeast(0L)
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
-        _videos.value = list
-        list
+        val picked = resolvePickedVideoItems(context)
+        val merged = (list + picked).distinctBy { it.contentUri.toString() }
+        _videos.value = merged
+        merged
     }
 
     suspend fun loadThumbnail(context: Context, video: DeviceVideoItem): Bitmap? {
         thumbCache.get(video.id)?.let { return it }
         return withContext(Dispatchers.IO) {
             val bmp = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && video.id > 0L) {
                     context.applicationContext.contentResolver.loadThumbnail(
                         video.contentUri,
                         AndroidSize(360, 220),
@@ -420,7 +553,11 @@ fun DeviceVideoLibraryDialog(
     val videos by DeviceVideoRepository.videos.collectAsState()
     val progressMap by DeviceVideoProgressStore.progressMap.collectAsState()
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val manifestHasVideoPerm = remember { DeviceVideoRepository.isPermissionDeclaredInManifest(context) }
     var hasPerm by remember { mutableStateOf(DeviceVideoRepository.hasVideoPermission(context)) }
+    var permFeedbackMsg by remember { mutableStateOf<String?>(null) }
+    var lastPermLaunchMs by remember { mutableLongStateOf(0L) }
     var isScanning by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedSort by remember { mutableStateOf(DeviceVideoSort.NEWEST) }
@@ -429,25 +566,105 @@ fun DeviceVideoLibraryDialog(
     var activeMovieState by remember { mutableStateOf<Pair<List<DeviceVideoItem>, Int>?>(null) }
     var detailsVideo by remember { mutableStateOf<DeviceVideoItem?>(null) }
 
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasPerm = granted || DeviceVideoRepository.hasVideoPermission(context)
-        if (hasPerm) {
-            scope.launch {
-                isScanning = true
-                DeviceVideoRepository.scanDeviceVideos(context)
-                isScanning = false
+    fun openAppPermissionSettings() {
+        runCatching {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun triggerRescan() {
+        scope.launch {
+            isScanning = true
+            DeviceVideoRepository.scanDeviceVideos(context)
+            isScanning = false
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val anyGranted = results.values.any { it } || DeviceVideoRepository.hasVideoPermission(context)
+        hasPerm = anyGranted
+        if (anyGranted) {
+            permFeedbackMsg = null
+            triggerRescan()
+        } else {
+            val elapsed = System.currentTimeMillis() - lastPermLaunchMs
+            if (!manifestHasVideoPerm) {
+                permFeedbackMsg = str.t(
+                    "חסרה שורת ההרשאה READ_MEDIA_VIDEO בקובץ AndroidManifest.xml — אפשר להוסיף אותה ב-GitHub, או ללחוץ מיד על 'בחר סרטים / סרטונים ידנית' למטה (עובד עכשיו בלי הרשאה!).",
+                    "READ_MEDIA_VIDEO is missing from AndroidManifest.xml — add it in GitHub, or tap 'Pick Videos Manually' below (works right now!)."
+                )
+            } else if (elapsed < 450L) {
+                // Android silently blocked the popup ("Don't ask again") -> jump straight to App Permissions Settings!
+                permFeedbackMsg = str.t(
+                    "אנדרואיד חסם את חלון ההרשאה — פתחתי את הגדרות האפליקציה, הפעל שם 'תמונות וסרטונים' וחזור לכאן.",
+                    "Android blocked the prompt — enable 'Photos & Videos' in App Settings and return."
+                )
+                openAppPermissionSettings()
+            } else {
+                permFeedbackMsg = str.t(
+                    "ההרשאה לא אושרה — ניתן לנסות שוב או לבחור סרטונים ידנית למטה.",
+                    "Permission denied — try again or pick videos manually below."
+                )
             }
         }
+    }
+
+    val pickVideosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            scope.launch {
+                isScanning = true
+                val added = DeviceVideoRepository.addPickedVideoUris(context, uris)
+                isScanning = false
+                permFeedbackMsg = null
+                vm.notifyStatus(
+                    if (added > 0) str.t("נוספו $added סרטונים למסך הקולנוע!", "Added $added videos to Cinema Hub!")
+                    else str.t("הסרטונים כבר נמצאים ברשימה", "Selected videos are already loaded")
+                )
+            }
+        }
+    }
+
+    fun requestVideoAccessNow() {
+        if (!manifestHasVideoPerm) {
+            permFeedbackMsg = str.t(
+                "ב-AndroidManifest.xml עדיין חסרה הרשאת READ_MEDIA_VIDEO ולכן אנדרואיד לא מציג את חלון ההרשאה. הוסף אותה במניפסט, או השתמש בכפתור 'בחר סרטים / סרטונים ידנית' שמתחת (עובד מיד!).",
+                "READ_MEDIA_VIDEO is not declared in AndroidManifest.xml yet, so Android suppresses the popup. Add it to your Manifest, or use 'Pick Videos Manually' below (works immediately!)."
+            )
+            return
+        }
+        lastPermLaunchMs = System.currentTimeMillis()
+        runCatching {
+            permLauncher.launch(DeviceVideoRepository.requiredVideoPermissions())
+        }.onFailure {
+            openAppPermissionSettings()
+        }
+    }
+
+    // Automatically re-check permission & scan when returning from Android App Settings!
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowPerm = DeviceVideoRepository.hasVideoPermission(context)
+                if (nowPerm != hasPerm) {
+                    hasPerm = nowPerm
+                }
+                if (nowPerm) {
+                    permFeedbackMsg = null
+                    triggerRescan()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
         DeviceVideoProgressStore.ensureLoaded(context)
         hasPerm = DeviceVideoRepository.hasVideoPermission(context)
-        if (hasPerm) {
-            isScanning = true
-            DeviceVideoRepository.scanDeviceVideos(context)
-            isScanning = false
-        }
+        triggerRescan()
     }
 
     val folders = remember(videos) {
@@ -541,18 +758,19 @@ fun DeviceVideoLibraryDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        IconButton(onClick = {
+                            runCatching { pickVideosLauncher.launch(arrayOf("video/*")) }
+                        }) {
+                            Icon(Icons.Rounded.Add, str.t("הוסף סרטונים ידנית", "Pick Videos"), tint = SpotifyWhite)
+                        }
                         IconButton(onClick = { gridView = !gridView }) {
                             Icon(if (gridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, "View", tint = SpotifyWhite)
                         }
                         IconButton(onClick = {
-                            if (!hasPerm) {
-                                permLauncher.launch(DeviceVideoRepository.requiredVideoPermission())
+                            if (!hasPerm && videos.isEmpty()) {
+                                requestVideoAccessNow()
                             } else {
-                                scope.launch {
-                                    isScanning = true
-                                    DeviceVideoRepository.scanDeviceVideos(context)
-                                    isScanning = false
-                                }
+                                triggerRescan()
                             }
                         }) {
                             Icon(Icons.Rounded.Refresh, "Rescan", tint = SpotifyGreen)
@@ -560,8 +778,8 @@ fun DeviceVideoLibraryDialog(
                     }
                 }
 
-                // Permission Prompt Card if not yet granted
-                if (!hasPerm) {
+                // Permission Prompt Card when no automatic permission AND no manually picked videos yet
+                if (!hasPerm && videos.isEmpty()) {
                     item(key = "vid_perm_card") {
                         Card(
                             modifier = Modifier.fillMaxWidth().padding(18.dp),
@@ -584,16 +802,37 @@ fun DeviceVideoLibraryDialog(
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     str.t(
-                                        "כדי לסרוק ולהציג את כל הסרטונים והסרטים השמורים בטלפון שלך עם נגן קולנוע מובנה, אשר הרשאת צפייה בווידאו.",
-                                        "Allow video access to scan and watch all local videos and movies with our built-in Cinema Player."
+                                        "כדי לסרוק ולהציג אוטומטית את כל הסרטונים והסרטים בטלפון, אשר הרשאת צפייה בווידאו — או בחר סרטונים ישירות ללא צורך בהרשאה.",
+                                        "Allow video access to auto-scan all videos & movies on your phone — or pick videos directly with zero permissions."
                                     ),
                                     color = SpotifySubtle,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center
                                 )
+
+                                permFeedbackMsg?.let { msg ->
+                                    Spacer(Modifier.height(12.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF3A1E1E))
+                                            .padding(10.dp)
+                                    ) {
+                                        Text(
+                                            text = msg,
+                                            color = Color(0xFFFFB4AB),
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+
                                 Spacer(Modifier.height(16.dp))
                                 Button(
-                                    onClick = { permLauncher.launch(DeviceVideoRepository.requiredVideoPermission()) },
+                                    onClick = { requestVideoAccessNow() },
                                     colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.fillMaxWidth().height(46.dp)
@@ -601,6 +840,36 @@ fun DeviceVideoLibraryDialog(
                                     Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(str.t("אפשר גישה לווידאו וסרוק עכשיו", "Allow Video Access & Scan"), fontWeight = FontWeight.ExtraBold)
+                                }
+
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching { pickVideosLauncher.launch(arrayOf("video/*")) }
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.75f)),
+                                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FolderOpen, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        str.t("בחר סרטים / סרטונים ידנית (עובד מיד)", "Pick Videos Manually (Instant)"),
+                                        color = SpotifyWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+
+                                Spacer(Modifier.height(6.dp))
+                                TextButton(onClick = { openAppPermissionSettings() }) {
+                                    Icon(Icons.Rounded.Settings, null, tint = SpotifySubtle, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        str.t("פתח הגדרות הרשאות אפליקציה", "Open App Permission Settings"),
+                                        color = SpotifySubtle,
+                                        fontSize = 12.sp
+                                    )
                                 }
                             }
                         }
