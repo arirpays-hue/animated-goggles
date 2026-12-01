@@ -1,5 +1,6 @@
 package com.sonify.app
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -65,11 +66,11 @@ data class AiTrackSoundProfile(
 /**
  * AI Music Enhancement & Anti-Distortion Mastering Engine.
  * Integrates:
- * - Instant zero-latency local mastering + optional Cloud AI per-track refinement
+ * - Instant zero-latency local mastering + optional Cloud AI refinement (strictly gated by AiQuotaSaverStore + Disk Cache!)
  * - Cover Art & Mood Vision profiling
  * - Per-Artist learned sound preferences
  * - Auto Voice/Music switching for podcasts & audiobooks
- * - De-Harshing (4kHz–8kHz), Low-Mid Mud Cut (250Hz), Drive/Noisy Boost, Spectral Focus & Dynamic Loudness Headroom
+ * - De-Harshing (4kHz-8kHz), Low-Mid Mud Cut (250Hz), Drive/Noisy Boost, Spectral Focus & Dynamic Loudness Headroom
  */
 object AiAudioEnhancerEngine {
 
@@ -86,15 +87,22 @@ object AiAudioEnhancerEngine {
         aiClient: AiApiClient,
         dynamicAccentHex: Long = 0xFF1DB954L,
         labSettings: AiSoundLabSettings = AiSoundLabStore.state.value,
-        learnedPref: LearnedArtistSoundPref? = null
+        learnedPref: LearnedArtistSoundPref? = null,
+        context: Context? = null
     ): AiTrackSoundProfile = withContext(Dispatchers.IO) {
         val effectiveMode = if (labSettings.perArtistLearningEnabled && learnedPref != null && !track.isPodcastOrAudiobook) {
             learnedPref.mode
         } else mode
 
-        val moodTagKey = if (labSettings.coverMoodVisionEnabled) dynamicAccentHex.toString() else "nomood"
-        val cacheKey = "${track.id}_${effectiveMode.name}_${moodTagKey}_${learnedPref?.artistKey ?: "none"}"
-        profileCache[cacheKey]?.let { return@withContext it }
+        // Stable cache key per track + mode (never re-queries Cloud AI when cover color updates!)
+        val cacheKey = "${track.id}_${effectiveMode.name}_${learnedPref?.artistKey ?: "none"}"
+        profileCache[cacheKey]?.let { cached ->
+            if (labSettings.coverMoodVisionEnabled && !track.isPodcastOrAudiobook) {
+                val mood = CoverMoodAnalyzer.analyze(track, dynamicAccentHex)
+                return@withContext cached.copy(moodLabelHe = mood.moodTagHe, moodLabelEn = mood.moodTagEn)
+            }
+            return@withContext cached
+        }
 
         val localProfile = buildInstantLocalProfile(
             track = track,
@@ -117,6 +125,27 @@ object AiAudioEnhancerEngine {
             CoverMoodAnalyzer.analyze(track, dynamicAccentHex)
         } else null
 
+        // Check persistent disk cache first (zero API calls for previously profiled songs!)
+        val diskKey = "ai_eq_${track.id}_${effectiveMode.name}"
+        val diskJson = context?.let { AiQuotaSaverStore.readDiskCache(it, diskKey, maxAgeHours = 720L) }
+        if (!diskJson.isNullOrBlank()) {
+            parseCloudProfileJson(diskJson, track, localProfile, moodResult, learnedPref, labSettings)?.let { restored ->
+                profileCache[cacheKey] = restored
+                return@withContext restored
+            }
+        }
+
+        // Respect API Quota Saver (ON by default): skip background per-track Cloud AI calls & use instant local mastering!
+        val allowCloudCall = if (context != null) {
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.BACKGROUND_OPTIONAL, AiQuotaFeature.AUTO_SOUND_EQ)
+        } else {
+            !AiQuotaSaverStore.state.value.enabled
+        }
+        if (!allowCloudCall) {
+            profileCache[cacheKey] = localProfile
+            return@withContext localProfile
+        }
+
         val cloudProfile = runCatching {
             val moodLine = if (moodResult != null) {
                 "Cover artwork & visual mood cue: ${moodResult.promptHintEn}."
@@ -129,33 +158,49 @@ object AiAudioEnhancerEngine {
                 Return ONLY JSON:
                 {"genreEn":"Electronic","genreHe":"אלקטרוני","bands":[2,3,1,0,-1,0,1,2,2,1],"bass":0.64,"clarity":0.66,"spatial":0.44}
             """.trimIndent()
-            val (raw, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 220)
+            val (raw, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 220)
+            if (context != null) AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
             if (raw.isNullOrBlank()) return@runCatching null
-            val body = raw.substringAfter("{").substringBeforeLast("}")
-            val json = JSONObject("{$body}")
-            val arr = json.optJSONArray("bands") ?: return@runCatching null
-            if (arr.length() != 10) return@runCatching null
-            val bands = List(10) { i -> arr.optInt(i, 0).coerceIn(-4, 4) }
-            AiTrackSoundProfile(
-                trackId = track.id,
-                genreLabelHe = json.optString("genreHe", localProfile.genreLabelHe).ifBlank { localProfile.genreLabelHe },
-                genreLabelEn = json.optString("genreEn", localProfile.genreLabelEn).ifBlank { localProfile.genreLabelEn },
-                bandOffsetsDb = bands,
-                targetBassDepth = json.optDouble("bass", localProfile.targetBassDepth.toDouble()).toFloat().coerceIn(0.25f, 0.78f),
-                targetClarity = json.optDouble("clarity", localProfile.targetClarity.toDouble()).toFloat().coerceIn(0.30f, 0.80f),
-                targetSpatialWidth = json.optDouble("spatial", localProfile.targetSpatialWidth.toDouble()).toFloat().coerceIn(0.15f, 0.65f),
-                poweredByCloudAi = true,
-                moodLabelHe = moodResult?.moodTagHe.orEmpty(),
-                moodLabelEn = moodResult?.moodTagEn.orEmpty(),
-                learnedFromArtist = learnedPref != null && labSettings.perArtistLearningEnabled,
-                isPodcastOrBook = track.isPodcastOrAudiobook
-            )
+            val parsed = parseCloudProfileJson(raw, track, localProfile, moodResult, learnedPref, labSettings)
+            if (parsed != null && context != null) {
+                AiQuotaSaverStore.writeDiskCache(context, diskKey, raw)
+            }
+            parsed
         }.getOrNull()
 
         val chosen = cloudProfile ?: localProfile
         profileCache[cacheKey] = chosen
         chosen
     }
+
+    private fun parseCloudProfileJson(
+        raw: String,
+        track: Track,
+        localProfile: AiTrackSoundProfile,
+        moodResult: ArtworkMoodResult?,
+        learnedPref: LearnedArtistSoundPref?,
+        labSettings: AiSoundLabSettings
+    ): AiTrackSoundProfile? = runCatching {
+        val body = raw.substringAfter("{").substringBeforeLast("}")
+        val json = JSONObject("{$body}")
+        val arr = json.optJSONArray("bands") ?: return@runCatching null
+        if (arr.length() != 10) return@runCatching null
+        val bands = List(10) { i -> arr.optInt(i, 0).coerceIn(-4, 4) }
+        AiTrackSoundProfile(
+            trackId = track.id,
+            genreLabelHe = json.optString("genreHe", localProfile.genreLabelHe).ifBlank { localProfile.genreLabelHe },
+            genreLabelEn = json.optString("genreEn", localProfile.genreLabelEn).ifBlank { localProfile.genreLabelEn },
+            bandOffsetsDb = bands,
+            targetBassDepth = json.optDouble("bass", localProfile.targetBassDepth.toDouble()).toFloat().coerceIn(0.25f, 0.78f),
+            targetClarity = json.optDouble("clarity", localProfile.targetClarity.toDouble()).toFloat().coerceIn(0.30f, 0.80f),
+            targetSpatialWidth = json.optDouble("spatial", localProfile.targetSpatialWidth.toDouble()).toFloat().coerceIn(0.15f, 0.65f),
+            poweredByCloudAi = true,
+            moodLabelHe = moodResult?.moodTagHe.orEmpty(),
+            moodLabelEn = moodResult?.moodTagEn.orEmpty(),
+            learnedFromArtist = learnedPref != null && labSettings.perArtistLearningEnabled,
+            isPodcastOrBook = track.isPodcastOrAudiobook
+        )
+    }.getOrNull()
 
     fun buildInstantLocalProfile(
         track: Track,
@@ -315,7 +360,6 @@ object AiAudioEnhancerEngine {
         var clarity = base.adaptiveClarity
         var spatial = base.adaptiveSpatialWidth
 
-        // Stage A: AI Track Profile (or Auto Voice override for podcasts/audiobooks)
         if (aiEnabled && profile != null) {
             for (i in 0 until 10) {
                 bands[i] += (profile.bandOffsetsDb.getOrElse(i) { 0 } * scale).roundToInt()
@@ -331,55 +375,50 @@ object AiAudioEnhancerEngine {
             spatial = spatial.coerceAtMost(0.18f)
         }
 
-        // Stage B: Vocal / Instrumental Spectral Emphasis (skipped for spoken-word auto-voice)
         if (!autoVoiceOverride) {
             when (effectiveFocus) {
                 SpectralFocusMode.VOCAL_EMPHASIS -> {
-                    bands[1] -= 1 // 62Hz slightly tighter
-                    bands[4] += 1 // 500Hz body
-                    bands[5] += 2 // 1kHz vocal core
-                    bands[6] += 2 // 2kHz vocal presence
-                    bands[7] += 1 // 4kHz articulation
+                    bands[1] -= 1
+                    bands[4] += 1
+                    bands[5] += 2
+                    bands[6] += 2
+                    bands[7] += 1
                     clarity += 0.10f
                     spatial -= 0.06f
                 }
                 SpectralFocusMode.INSTRUMENTAL_STAGE -> {
-                    bands[0] += 1 // 31Hz sub depth
-                    bands[1] += 1 // 62Hz punch
-                    bands[5] -= 1 // 1kHz slight vocal recess
-                    bands[6] -= 1 // 2kHz slight vocal recess
-                    bands[8] += 2 // 8kHz instrument air
-                    bands[9] += 2 // 16kHz sparkle
+                    bands[0] += 1
+                    bands[1] += 1
+                    bands[5] -= 1
+                    bands[6] -= 1
+                    bands[8] += 2
+                    bands[9] += 2
                     spatial += 0.14f
                 }
                 SpectralFocusMode.BALANCED -> Unit
             }
         }
 
-        // Stage C: Low-Mid Mud Cut (125Hz–250Hz cleanup when bass is boosted)
         if (effectiveMudCut && !autoVoiceOverride && (bands[0] >= 1 || bands[1] >= 1 || bass >= 0.48f)) {
-            bands[3] -= 2 // 250Hz mud removal
-            if (bands[2] > 1) bands[2] -= 1 // 125Hz tightness
+            bands[3] -= 2
+            if (bands[2] > 1) bands[2] -= 1
         }
 
-        // Stage D: High-Frequency De-Harshing / Sibilance Control (4kHz–8kHz)
         if (effectiveDeHarshing) {
             val cut4k = (labSettings.deHarshingLevel * 2.4f).roundToInt().coerceIn(1, 3)
             val cut8k = (labSettings.deHarshingLevel * 2.0f).roundToInt().coerceIn(1, 2)
-            bands[7] -= cut4k // 4kHz harshness
-            bands[8] -= cut8k // 8kHz sibilance
+            bands[7] -= cut4k
+            bands[8] -= cut8k
         }
 
-        // Stage E: Drive / Noisy Environment Dynamics Boost
         if (labSettings.driveNoisyBoostEnabled || base.carModeOptimized) {
-            bands[1] += 1 // 62Hz road-noise compensation
-            bands[4] += 1 // 500Hz fullness
-            bands[5] += 2 // 1kHz presence
-            bands[6] += 2 // 2kHz intelligibility
+            bands[1] += 1
+            bands[4] += 1
+            bands[5] += 2
+            bands[6] += 2
             clarity += 0.08f
         }
 
-        // Stage F: Strict Dynamic Loudness & Anti-Clipping Headroom Limiter
         val clamped = bands.map { it.coerceIn(-8, 6) }
         val peakCeiling = if (labSettings.dynamicLoudnessMatchEnabled) 4 else 5
         val peak = clamped.maxOrNull() ?: 0
@@ -399,9 +438,6 @@ object AiAudioEnhancerEngine {
         )
     }
 
-    /**
-     * Even when AI Enhance is OFF, caps extreme manual EQ / bass boosts so streamed audio stays crisp & non-raspy.
-     */
     fun enforceAntiClippingSafety(
         base: AppSettings,
         labSettings: AiSoundLabSettings = AiSoundLabStore.state.value
@@ -423,10 +459,6 @@ object AiAudioEnhancerEngine {
     }
 }
 
-/**
- * Drop-in Settings Card with Toggle Switch for AI Music Enhancement.
- * Can be placed in Settings -> Audio Quality / Equalizer / Playback / Devices.
- */
 @Composable
 fun AiMusicEnhanceSettingsCard(
     state: UiState,
@@ -494,7 +526,6 @@ fun AiMusicEnhanceSettingsCard(
             if (state.aiMusicEnhanceEnabled) {
                 Spacer(Modifier.height(12.dp))
 
-                // Active AI profile indicator (including Mood Vision & Per-Artist Learned badges)
                 if (activeProfile != null) {
                     val badges = buildList {
                         add(activeProfile.label(isEn))
