@@ -458,12 +458,63 @@ private object PersistentClipSurfaceKeeper {
     }
 }
 
+/**
+ * Heals Android Chromium WebView HTML5 <video> audio stuttering caused by screen rotation
+ * (Fullscreen <-> Portrait) or WebView reparenting (NowPlaying <-> MiniPlayer).
+ * Re-anchors the WebView media pipeline at the EXACT live timestamp with zero jump to 0:00.
+ */
+private object WebClipAudioHealer {
+    @Volatile var lastHost: String = ""
+    @Volatile var lastTrackId: String = ""
+    @Volatile private var lastHealAtMs: Long = 0L
+
+    fun reset() {
+        lastHost = ""
+        lastTrackId = ""
+    }
+
+    suspend fun healAfterSurfaceTransition(
+        vm: AppViewModel,
+        track: Track,
+        settleDelayMs: Long = 360L
+    ) {
+        delay(settleDelayMs)
+        val now = System.currentTimeMillis()
+        if (now - lastHealAtMs < 450L) return
+        val st = vm.uiState.value
+        if (!st.isVideoMode || !st.isUsingWebEngine || st.settings.offlineMode || st.samplesFeed != null) return
+        if (st.currentTrack?.id != track.id) return
+        lastHealAtMs = now
+        val livePos = st.positionMs.coerceAtLeast(0L)
+        val wasPlaying = st.isPlaying
+        val clipId = st.activeVideoClipId?.takeIf { it.isNotBlank() } ?: track.id
+        vm.resetPositionStabilizer(track.id, livePos)
+        vm.audioEngine.playViaWebEngine(clipId, livePos, track.title, track.artist, objectFitCover = false)
+        if (!wasPlaying) {
+            delay(240L)
+            vm.audioEngine.setPlaying(false)
+        }
+    }
+}
+
 @Composable
 fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Modifier) {
     val track = state.currentTrack ?: return
+    val keepVideoBehindMini = !state.showNowPlaying && state.isVideoMode && !state.settings.offlineMode && state.samplesFeed == null
     LaunchedEffect(state.isVideoMode, state.settings.offlineMode) {
         if (!state.isVideoMode || state.settings.offlineMode) {
             PersistentClipSurfaceKeeper.releaseIfNotVideoMode(vm.audioEngine.player)
+            WebClipAudioHealer.reset()
+        }
+    }
+    LaunchedEffect(keepVideoBehindMini, track.id, state.isUsingWebEngine) {
+        if (keepVideoBehindMini && state.isUsingWebEngine) {
+            val cameFromNowPlaying = WebClipAudioHealer.lastHost == "NOW_PLAYING" && WebClipAudioHealer.lastTrackId == track.id
+            WebClipAudioHealer.lastHost = "MINI_PLAYER"
+            WebClipAudioHealer.lastTrackId = track.id
+            if (cameFromNowPlaying) {
+                WebClipAudioHealer.healAfterSurfaceTransition(vm, track, settleDelayMs = 340L)
+            }
         }
     }
     val miniCtx = LocalContext.current
@@ -482,10 +533,44 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
         label = "mini_like_pop"
     )
 
-    Column(
+    Box(
         modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp)).background(accent)
+            .clip(RoundedCornerShape(10.dp))
     ) {
+        // Full-size opaque-covered video keeper BEHIND the mini-player card (never 1.dp / alpha 0.01f!)
+        // Prevents Chromium tiny-viewport throttling while keeping the UI 100% identical on top.
+        if (keepVideoBehindMini) {
+            Box(modifier = Modifier.matchParentSize().clipToBounds()) {
+                if (state.isUsingWebEngine) {
+                    CleanYouTubeWebVideoSurface(
+                        track = track,
+                        isPlaying = state.isPlaying,
+                        isBusy = false,
+                        isFullscreen = false,
+                        onAttachWebView = { vm.audioEngine.attachWebView(it) },
+                        onTogglePlayPause = { vm.togglePlayPause() },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).apply {
+                                isOpaque = true
+                                PersistentClipSurfaceKeeper.bindToTextureView(this, vm.audioEngine.player, state.videoAspectRatio, false)
+                            }
+                        },
+                        update = { tv ->
+                            PersistentClipSurfaceKeeper.bindToTextureView(tv, vm.audioEngine.player, state.videoAspectRatio, false)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().background(accent)
+        ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 modifier = Modifier.weight(1f).clickable { vm.setShowNowPlaying(true) }
@@ -552,36 +637,6 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(2.5.dp), color = SpotifyWhite, trackColor = SpotifyWhite.copy(alpha = 0.24f))
         }
-        // Live 1dp video keeper while NowPlayingScreen is minimized during a video clip:
-        // Keeps the TextureView SurfaceTexture draining (ExoPlayer) or WebView attached (YouTube WebEngine)
-        // so MediaCodec / Chromium NEVER throttle or stutter audio when minimized!
-        if (!state.showNowPlaying && state.isVideoMode && !state.settings.offlineMode && state.samplesFeed == null) {
-            Box(modifier = Modifier.size(1.dp).alpha(0.01f).clipToBounds()) {
-                if (state.isUsingWebEngine) {
-                    CleanYouTubeWebVideoSurface(
-                        track = track,
-                        isPlaying = state.isPlaying,
-                        isBusy = false,
-                        isFullscreen = false,
-                        onAttachWebView = { vm.audioEngine.attachWebView(it) },
-                        onTogglePlayPause = { vm.togglePlayPause() },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).apply {
-                                isOpaque = true
-                                PersistentClipSurfaceKeeper.bindToTextureView(this, vm.audioEngine.player, state.videoAspectRatio, false)
-                            }
-                        },
-                        update = { tv ->
-                            PersistentClipSurfaceKeeper.bindToTextureView(tv, vm.audioEngine.player, state.videoAspectRatio, false)
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
         }
     }
 }
@@ -1032,14 +1087,34 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     LaunchedEffect(state.isVideoMode, state.settings.offlineMode) {
         if (!state.isVideoMode || state.settings.offlineMode) {
             PersistentClipSurfaceKeeper.releaseIfNotVideoMode(vm.audioEngine.player)
+            WebClipAudioHealer.reset()
         }
     }
 
-    // Keep WebView video sizing clean after exiting fullscreen without reloading or restarting
-    LaunchedEffect(isFullscreenVideo, state.isUsingWebEngine) {
-        if (!isFullscreenVideo && state.isUsingWebEngine && state.isVideoMode) {
-            delay(160L)
-            runCatching { vm.audioEngine.webEngine.setVideoObjectFitCover(false) }
+    // Heal WebEngine audio when maximizing back from FloatingMiniPlayer during a video clip
+    LaunchedEffect(state.isVideoMode, state.isUsingWebEngine, track.id) {
+        if (state.isVideoMode && state.isUsingWebEngine && !state.settings.offlineMode) {
+            val returningFromMini = WebClipAudioHealer.lastHost == "MINI_PLAYER" && WebClipAudioHealer.lastTrackId == track.id
+            WebClipAudioHealer.lastHost = "NOW_PLAYING"
+            WebClipAudioHealer.lastTrackId = track.id
+            if (returningFromMini) {
+                WebClipAudioHealer.healAfterSurfaceTransition(vm, track, settleDelayMs = 340L)
+            }
+        }
+    }
+
+    // Heal WebEngine audio cleanly after Fullscreen <-> Portrait rotation & resize settle (0 choppy sound!)
+    var lastObservedFullscreen by remember(track.id) { mutableStateOf(false) }
+    LaunchedEffect(isFullscreenVideo, state.isUsingWebEngine, state.isVideoMode) {
+        if (isFullscreenVideo != lastObservedFullscreen) {
+            lastObservedFullscreen = isFullscreenVideo
+            if (state.isVideoMode && state.isUsingWebEngine && !state.settings.offlineMode) {
+                WebClipAudioHealer.healAfterSurfaceTransition(vm, track, settleDelayMs = 400L)
+                if (!isFullscreenVideo) {
+                    delay(180L)
+                    runCatching { vm.audioEngine.webEngine.setVideoObjectFitCover(false) }
+                }
+            }
         }
     }
 
@@ -2205,8 +2280,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
 
         // LAYER 3: SINGLE PERSISTENT VIDEO HOST (NEVER DETACHED when toggling Fullscreen <-> Portrait!)
-        // In Portrait mode it tracks the inline frame coordinates 1:1 with absoluteOffset (RTL-safe!).
-        // In Fullscreen mode it smoothly fills the entire screen — 0 View detach, 0 Surface teardown, 0 audio stutter!
+        // Forced to LayoutDirection.Ltr so Box Alignment.TopStart is ALWAYS absolute (0,0) top-left —
+        // eliminating the RTL horizontal shift / left black strip completely!
+        val appLayoutDir = LocalLayoutDirection.current
         if (isActiveVideoClip) {
             val clipHostMod = if (isInFullscreenNow) {
                 Modifier.fillMaxSize()
@@ -2214,6 +2290,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().clipToBounds()
             }
 
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Box(
                 modifier = clipHostMod.onGloballyPositioned { coords ->
                     videoLayerPosInWindow = coords.positionInWindow()
@@ -2291,34 +2368,39 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    // Portrait inline controls overlaid cleanly on the video frame
+                    // Portrait inline controls overlaid cleanly on the video frame (restoring Hebrew/English direction!)
                     if (!isInFullscreenNow && hasInlineBounds) {
-                        if (canSwitchVideo) {
-                            Row(
-                                modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
-                                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.82f))
-                                    .spotifyPressClickable(enabled = !state.isFindingVideoClip) { vm.toggleVideoClipMode() }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (state.isFindingVideoClip) {
-                                    CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                } else {
-                                    Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (canSwitchVideo) {
+                                    Row(
+                                        modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
+                                            .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.82f))
+                                            .spotifyPressClickable(enabled = !state.isFindingVideoClip) { vm.toggleVideoClipMode() }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (state.isFindingVideoClip) {
+                                            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (state.isFindingVideoClip) str.findingVideo else str.switchToAudio,
+                                            color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (state.isFindingVideoClip) str.findingVideo else str.switchToAudio,
-                                    color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold
-                                )
+                                IconButton(
+                                    onClick = { showFsControls = true; fsControlsTick++; isFullscreenVideo = true },
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.78f))
+                                ) { Icon(Icons.Rounded.Fullscreen, str.fullScreen, tint = SpotifyWhite, modifier = Modifier.size(20.dp)) }
                             }
                         }
-                        IconButton(
-                            onClick = { showFsControls = true; fsControlsTick++; isFullscreenVideo = true },
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.78f))
-                        ) { Icon(Icons.Rounded.Fullscreen, str.fullScreen, tint = SpotifyWhite, modifier = Modifier.size(20.dp)) }
                     }
                 }
+            }
             }
         }
 
