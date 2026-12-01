@@ -83,16 +83,16 @@ class StreamRepository(private val context: Context) {
         .build()
 
     private val fastProxyClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(11, TimeUnit.SECONDS)
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(5500, TimeUnit.MILLISECONDS)
+        .callTimeout(7500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(3000, TimeUnit.MILLISECONDS)
+        .callTimeout(3500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -207,9 +207,11 @@ class StreamRepository(private val context: Context) {
         val nonYt: (suspend () -> ResolvedStreams?)? = if (track.source != StreamSource.YOUTUBE) {
             { resolveStreams(track, settings, forDownload = true) }
         } else null
-        // Download the track's cover image in parallel so downloaded tracks ALWAYS keep crisp offline artwork!
-        val artJob = async(Dispatchers.IO) {
-            runCatching { OfflineArtworkStore.downloadArtworkForTrack(context, track) }.getOrDefault(false)
+
+        fun launchArtworkNonBlocking() {
+            raceScope.launch {
+                runCatching { OfflineArtworkStore.downloadArtworkForTrack(context, track) }
+            }
         }
 
         // Zero-Wait Path: if this track is already precached on disk, promote it directly in ~20ms!
@@ -228,47 +230,61 @@ class StreamRepository(private val context: Context) {
             if (copied && targetFile.exists() && targetFile.length() > 48_000L) {
                 InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
                 onProgress(100)
-                artJob.await()
+                launchArtworkNonBlocking()
                 return@coroutineScope true to "Instant Disk Cache"
             }
         }
 
-        // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (ANDROID_VR / TVHTML5 / WEB_REMIX / WEB_CREATOR)
+        // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (with 2nd-client retry before ever touching yt-dlp!)
         val turboCfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
         if (track.source == StreamSource.YOUTUBE && track.id.length == 11 && turboCfg.turboParallelDownloads) {
-            // Free background playlist/browse pre-warm sockets immediately so this explicit download gets 100% bandwidth!
-            InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
-            onProgress(1)
+            InnerTubeTurboStreamEngine.beginForegroundOperation()
+            try {
+                InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+                onProgress(1)
 
-            val dlQuality = effectiveQuality(settings, forDownload = true)
-            val turboResolved = runCatching {
-                InnerTubeTurboStreamEngine.resolveTrackFast(
-                    context = context,
-                    videoId = track.id,
-                    preferredKbps = dlQuality.kbps.coerceIn(48, 320),
-                    needVideo = false,
-                    forDownload = true
-                )
-            }.getOrNull()
+                val dlQuality = effectiveQuality(settings, forDownload = true)
+                val targetKbps = dlQuality.kbps.coerceIn(48, 320)
 
-            if (turboResolved != null && !turboResolved.audioUrl.contains(".m3u8", true)) {
-                var lastSpeedMbps = 0f
-                val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
-                    context = context,
-                    streamUrl = turboResolved.audioUrl,
-                    targetFile = targetFile,
-                    expectedSizeBytes = turboResolved.contentLengthBytes,
-                    userAgent = turboResolved.sourceClient.userAgent
-                ) { pct, speed ->
-                    lastSpeedMbps = speed
-                    onProgress(pct)
+                for (dlAttempt in 0..1) {
+                    val turboResolved = runCatching {
+                        InnerTubeTurboStreamEngine.resolveTrackFast(
+                            context = context,
+                            videoId = track.id,
+                            preferredKbps = targetKbps,
+                            needVideo = false,
+                            forceRefresh = dlAttempt > 0,
+                            forDownload = true
+                        )
+                    }.getOrNull() ?: break
+
+                    if (!turboResolved.audioUrl.contains(".m3u8", true)) {
+                        var lastSpeedMbps = 0f
+                        val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
+                            context = context,
+                            streamUrl = turboResolved.audioUrl,
+                            targetFile = targetFile,
+                            expectedSizeBytes = turboResolved.contentLengthBytes,
+                            userAgent = turboResolved.sourceClient.userAgent
+                        ) { pct, speed ->
+                            lastSpeedMbps = speed
+                            onProgress(pct)
+                        }
+                        if (ok && targetFile.exists() && targetFile.length() > 16_384L) {
+                            InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
+                            // Download artwork asynchronously AFTER audio finishes so cover CDN NEVER slows or blocks audio!
+                            launchArtworkNonBlocking()
+                            val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
+                            return@coroutineScope true to "Turbo ${turboResolved.sourceClient.displayName}$spdTxt"
+                        }
+                        // First URL failed (e.g. expired cache or 403) -> cool down that client and retry once fresh!
+                        InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, turboResolved.codecLabel)
+                    } else {
+                        InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, turboResolved.codecLabel)
+                    }
                 }
-                if (ok && targetFile.exists() && targetFile.length() > 16_384L) {
-                    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
-                    artJob.await()
-                    val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
-                    return@coroutineScope true to "Turbo ${turboResolved.sourceClient.displayName}$spdTxt"
-                }
+            } finally {
+                InnerTubeTurboStreamEngine.endForegroundOperation()
             }
         }
 
@@ -276,9 +292,7 @@ class StreamRepository(private val context: Context) {
         val audioResult = downloadEngine.downloadAudioTrack(track, settings, nonYt, capturedStreams, onProgress)
         if (audioResult.first) {
             InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
-            artJob.await()
-        } else {
-            artJob.cancel()
+            launchArtworkNonBlocking()
         }
         audioResult
     }
@@ -2618,19 +2632,22 @@ class StreamRepository(private val context: Context) {
         startAttempt: Int,
         strictAudioOnly: Boolean = false
     ): ResolvedStreams? {
-        // Fast Path: User-configured InnerTube Turbo Clients (visionOS, Android VR, WEB_REMIX, TVHTML5, WEB_CREATOR)
+        // Fast Path: User-configured InnerTube Turbo Clients (Android VR, visionOS, TVHTML5, WEB_REMIX, WEB_CREATOR)
+        // Always pass needVideo = false for audio-only streaming so direct unthrottled audio wins in ~0.3-0.7s!
+        var turboAttempted = false
         if (startAttempt <= 1) {
+            turboAttempted = true
             val turboStream = runCatching {
                 InnerTubeTurboStreamEngine.resolveTrackFast(
                     context = context,
                     videoId = videoId,
                     preferredKbps = quality.kbps.coerceIn(48, 320),
-                    needVideo = !strictAudioOnly,
-                    forceRefresh = startAttempt > 0
+                    needVideo = false,
+                    forceRefresh = startAttempt > 0,
+                    forDownload = strictAudioOnly
                 )
             }.getOrNull()
 
-            // InnerTubeTurboStreamEngine already verified real 16KB unthrottled transfer inside the race — return immediately!
             if (turboStream != null) {
                 return ResolvedStreams(
                     audioUrl = turboStream.audioUrl,
@@ -2641,7 +2658,8 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        if (startAttempt == 0) {
+        // Skip duplicate 7.2s legacy InnerTube race if InnerTubeTurboStreamEngine already raced all clients!
+        if (startAttempt == 0 && !turboAttempted) {
             val preferHighOpus = quality == AudioQuality.VERY_HIGH ||
                 quality == AudioQuality.LOSSLESS ||
                 quality == AudioQuality.HIGH
