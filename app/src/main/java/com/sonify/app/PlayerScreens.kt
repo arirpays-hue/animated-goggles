@@ -9,6 +9,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.view.View
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -82,9 +83,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
@@ -268,6 +271,19 @@ private fun PodcastSkip15Button(
 @Composable
 fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Modifier) {
     val track = state.currentTrack ?: return
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                val p = vm.audioEngine.player
+                if (p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                    p.trackSelectionParameters = p.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                        .build()
+                }
+            }
+        }
+    }
     val isLiked = state.likedTracks.any { it.id == track.id }
     val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val accent by animateColorAsState(Color(state.dynamicAccentColor), animationSpec = tween(480), label = "mini_accent")
@@ -740,6 +756,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showKaraokeSheet by remember { mutableStateOf(false) }
     var showSongNotesSheet by remember { mutableStateOf(false) }
     var showAutomixSheet by remember { mutableStateOf(false) }
+    var showWorkoutCommuteDeck by remember { mutableStateOf(false) }
 
     val npVis by NowPlayingVisibilityStore.prefs.collectAsState()
     LaunchedEffect(Unit) {
@@ -768,9 +785,135 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var isScrubbing by remember(track.id) { mutableStateOf(false) }
     var scrubFraction by remember(track.id) { mutableFloatStateOf(0f) }
 
+    var fullscreenResizeZoom by remember { mutableStateOf(false) }
+    var showFsControls by remember { mutableStateOf(true) }
+    var fsControlsTick by remember { mutableIntStateOf(0) }
+    var fsSkipFeedback by remember { mutableStateOf<String?>(null) }
+
+    // Keep screen awake & manage landscape orientation cleanly when watching fullscreen video
     DisposableEffect(isFullscreenVideo) {
-        activity?.requestedOrientation = if (isFullscreenVideo) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        if (isFullscreenVideo) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // Re-enable video track smoothly when returning from minimized state (prevents A/V clock stutter!)
+    LaunchedEffect(state.isVideoMode, track.id, state.isUsingWebEngine) {
+        if (state.isVideoMode && !state.isUsingWebEngine) {
+            runCatching {
+                val p = vm.audioEngine.player
+                if (p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                    p.trackSelectionParameters = p.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                        .build()
+                    delay(65L)
+                    val curPos = p.currentPosition
+                    if (curPos > 0L) p.seekTo(curPos)
+                }
+            }
+        }
+    }
+
+    // When minimizing NowPlayingScreen during a video clip, cleanly disable video renderer BEFORE surface release
+    // so MediaCodecVideoRenderer never stalls and audio stays 100% smooth without stuttering!
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                val st = vm.uiState.value
+                if (st.isVideoMode && !st.isUsingWebEngine && st.samplesFeed == null) {
+                    val p = vm.audioEngine.player
+                    if (!p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                        p.trackSelectionParameters = p.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                            .build()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreenVideo, showFsControls, fsControlsTick, state.isPlaying, isScrubbing) {
+        if (isFullscreenVideo && showFsControls && state.isPlaying && !isScrubbing) {
+            delay(3600L)
+            showFsControls = false
+        }
+    }
+
+    LaunchedEffect(fsSkipFeedback) {
+        if (fsSkipFeedback != null) {
+            delay(750L)
+            fsSkipFeedback = null
+        }
+    }
+
+    // SINGLE PERSISTENT Video Surface moved seamlessly between inline & fullscreen via movableContentOf:
+    // Entering or exiting fullscreen NEVER destroys PlayerView/WebView and NEVER clears the ExoPlayer Surface -> ZERO audio stutter!
+    val latestTrack by rememberUpdatedState(track)
+    val latestIsPlaying by rememberUpdatedState(state.isPlaying)
+    val latestIsBusy by rememberUpdatedState(state.isBusyLoading || state.isFindingVideoClip)
+    val latestAspectRatio by rememberUpdatedState(state.videoAspectRatio)
+
+    val sharedVideoSurface = remember(track.id, state.isUsingWebEngine) {
+        movableContentOf<Boolean, Boolean> { inFullscreen, useZoomInFs ->
+            if (state.isUsingWebEngine) {
+                val safeFullRatio = latestAspectRatio.coerceIn(0.56f, 2.40f)
+                CleanYouTubeWebVideoSurface(
+                    track = latestTrack,
+                    isPlaying = latestIsPlaying,
+                    isBusy = latestIsBusy,
+                    isFullscreen = inFullscreen,
+                    onAttachWebView = { vm.audioEngine.attachWebView(it) },
+                    onTogglePlayPause = { vm.togglePlayPause() },
+                    modifier = if (inFullscreen) Modifier.aspectRatio(safeFullRatio) else Modifier.fillMaxSize()
+                )
+            } else {
+                val targetResize = when {
+                    !inFullscreen -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    useZoomInFs -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                                setBackgroundColor(AndroidColor.BLACK)
+                                setShutterBackgroundColor(AndroidColor.BLACK)
+                                setKeepContentOnPlayerReset(true)
+                                useController = false
+                                resizeMode = targetResize
+                                player = vm.audioEngine.player
+                            }
+                        },
+                        update = { pv ->
+                            pv.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                            pv.setBackgroundColor(AndroidColor.BLACK)
+                            pv.setShutterBackgroundColor(AndroidColor.BLACK)
+                            pv.resizeMode = targetResize
+                            if (pv.player !== vm.audioEngine.player) {
+                                pv.player = vm.audioEngine.player
+                            }
+                        },
+                        onRelease = { pv ->
+                            if (pv.player === vm.audioEngine.player) {
+                                pv.player = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize().clipToBounds()
+                    )
+                }
+            }
+        }
     }
 
     val scrollState = rememberScrollState()
@@ -781,62 +924,302 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     }
     val canSwitchVideo = track.source == StreamSource.YOUTUBE && !state.settings.offlineMode
 
-    if (isFullscreenVideo && state.isVideoMode && !state.settings.offlineMode) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            if (state.isUsingWebEngine) {
-                val safeFullRatio = state.videoAspectRatio.coerceIn(0.56f, 2.40f)
-                CleanYouTubeWebVideoSurface(
-                    track = track,
-                    isPlaying = state.isPlaying,
-                    isBusy = state.isBusyLoading || state.isFindingVideoClip,
-                    isFullscreen = true,
-                    onAttachWebView = { vm.audioEngine.attachWebView(it) },
-                    onTogglePlayPause = { vm.togglePlayPause() },
-                    modifier = Modifier.aspectRatio(safeFullRatio)
-                )
-            } else {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                layoutDirection = View.LAYOUT_DIRECTION_LTR
-                                setBackgroundColor(AndroidColor.BLACK)
-                                setShutterBackgroundColor(AndroidColor.BLACK)
-                                player = vm.audioEngine.player
-                                useController = false
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            }
-                        },
-                        update = { pv ->
-                            pv.layoutDirection = View.LAYOUT_DIRECTION_LTR
-                            pv.setBackgroundColor(AndroidColor.BLACK)
-                            pv.setShutterBackgroundColor(AndroidColor.BLACK)
-                            pv.player = vm.audioEngine.player
-                        },
-                        onRelease = { it.player = null },
-                        modifier = Modifier.fillMaxSize().clipToBounds()
-                    )
-                }
-                if (state.isFindingVideoClip || (state.isBusyLoading && !state.isPlaying)) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
-                    }
-                }
-            }
-            IconButton(
-                onClick = { isFullscreenVideo = false },
-                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.65f))
-            ) { Icon(Icons.Rounded.FullscreenExit, "Exit Fullscreen", tint = SpotifyWhite) }
-        }
-        return
-    }
-
     val lyricDisplayRows = remember(state.lyrics, isPodcast) { buildLyricDisplayRows(state.lyrics, isPodcast) }
     val realArtistPhoto = extras?.artistPhotoUrl?.takeIf { it.isNotBlank() } ?: track.artworkUrl
     val creditsList = extras?.credits?.takeIf { it.isNotEmpty() }
         ?: listOf(TrackCreditEntry(track.artist, str.t("האמן/ית הראשי/ת", "Main Artist"), isMainArtist = true))
     val epComments = state.podcastComments[track.id].orEmpty()
 
+    if (isFullscreenVideo && state.isVideoMode && !state.settings.offlineMode) {
+        val fsDuration = state.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+        val fsProgressFrac = if (isScrubbing) scrubFraction else (state.positionMs.toFloat() / fsDuration.toFloat()).coerceIn(0f, 1f)
+        val fsShownPos = (fsProgressFrac * fsDuration).toLong()
+
+        fun triggerFsSkip(deltaMs: Long) {
+            vm.skipByDelta(deltaMs)
+            val sec = (deltaMs / 1000L).toInt()
+            fsSkipFeedback = if (sec > 0) "+${sec}s" else "${sec}s"
+            fsControlsTick++
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            showFsControls = !showFsControls
+                            fsControlsTick++
+                        },
+                        onDoubleTap = { offset ->
+                            if (offset.x < size.width / 2f) triggerFsSkip(-10_000L)
+                            else triggerFsSkip(10_000L)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            // Persistent moved video surface (ZERO audio stutter on enter/exit!)
+            sharedVideoSurface(true, fullscreenResizeZoom)
+
+            if (!state.isUsingWebEngine && (state.isFindingVideoClip || (state.isBusyLoading && !state.isPlaying))) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
+                }
+            }
+
+            // Double-tap / skip feedback badge
+            AnimatedVisibility(
+                visible = fsSkipFeedback != null,
+                enter = fadeIn(tween(110)),
+                exit = fadeOut(tween(220)),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                ) {
+                    Text(fsSkipFeedback.orEmpty(), color = SpotifyGreen, fontWeight = FontWeight.Black, fontSize = 24.sp)
+                }
+            }
+
+            // Full Normative Video Player HUD (Auto-Hiding Overlay)
+            AnimatedVisibility(
+                visible = showFsControls,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(220)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.78f),
+                                0.35f to Color.Black.copy(alpha = 0.16f),
+                                0.65f to Color.Black.copy(alpha = 0.16f),
+                                1f to Color.Black.copy(alpha = 0.88f)
+                            )
+                        )
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    // Top Bar: Title, Switch to Audio, Fit/Zoom, Exit Fullscreen
+                    Row(
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                track.title,
+                                color = SpotifyWhite,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.5.sp,
+                                maxLines = 1,
+                                modifier = Modifier.basicMarquee()
+                            )
+                            Text(
+                                track.artist,
+                                color = SpotifyWhite.copy(alpha = 0.78f),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            // Switch back to audio pill
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .clickable {
+                                        isFullscreenVideo = false
+                                        vm.toggleVideoClipMode()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(str.switchToAudio, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            if (!state.isUsingWebEngine) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .clickable {
+                                            fullscreenResizeZoom = !fullscreenResizeZoom
+                                            fsControlsTick++
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        if (fullscreenResizeZoom) str.t("מלא מסך", "Zoom") else str.t("התאם", "Fit"),
+                                        color = SpotifyWhite,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { isFullscreenVideo = false },
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.68f))
+                            ) {
+                                Icon(Icons.Rounded.FullscreenExit, "Exit Fullscreen", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+
+                    // Center Transport Controls: Prev | -10s | Play/Pause | +10s | Next
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { vm.skipPrevious(); fsControlsTick++ },
+                                modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))
+                            ) {
+                                Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { triggerFsSkip(-10_000L) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(66.dp)
+                                    .clip(CircleShape)
+                                    .background(SpotifyWhite)
+                                    .spotifyPressClickable(pressedScale = 0.90f) {
+                                        vm.togglePlayPause()
+                                        fsControlsTick++
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (state.isBusyLoading) {
+                                    CircularProgressIndicator(color = Color.Black, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                                } else {
+                                    Icon(
+                                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(38.dp)
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { triggerFsSkip(10_000L) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Forward10, "+10s", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                            }
+
+                            IconButton(
+                                onClick = { vm.skipNext(); fsControlsTick++ },
+                                modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))
+                            ) {
+                                Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                            }
+                        }
+                    }
+
+                    // Bottom Progress Bar + Quick ±15s Jump Pills
+                    Column(
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            SpotifySeekBar(
+                                progress = fsProgressFrac,
+                                onScrubChange = { frac ->
+                                    isScrubbing = true
+                                    scrubFraction = frac
+                                    fsControlsTick++
+                                },
+                                onScrubFinished = { frac ->
+                                    scrubFraction = frac
+                                    isScrubbing = false
+                                    val targetMs = (frac * fsDuration).toLong()
+                                    vm.seekTo(targetMs)
+                                    fsControlsTick++
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(formatTime(fsShownPos), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "-15s",
+                                        color = SpotifyWhite.copy(alpha = 0.88f),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .clickable { triggerFsSkip(-15_000L) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                    Text(
+                                        "+15s",
+                                        color = SpotifyWhite.copy(alpha = 0.88f),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .clickable { triggerFsSkip(15_000L) }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Text(formatTime(fsDuration), color = SpotifyWhite.copy(alpha = 0.84f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Always-accessible subtle exit/show pill when controls are hidden (especially helpful in WebEngine mode)
+            if (!showFsControls) {
+                IconButton(
+                    onClick = { showFsControls = true; fsControlsTick++ },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(10.dp)
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f))
+                ) {
+                    Icon(Icons.Rounded.FullscreenExit, "Controls", tint = SpotifyWhite.copy(alpha = 0.78f), modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    } else {
     Box(
         modifier = Modifier.fillMaxSize()
             .background(Brush.verticalGradient(listOf(if (isPodcast) Color(0xFF1A1412) else accent, Color(0xFF121212), SpotifyBlack)))
@@ -910,46 +1293,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 contentAlignment = Alignment.Center
             ) {
                 if (state.isVideoMode && !state.settings.offlineMode) {
-                    if (state.isUsingWebEngine) {
-                        CleanYouTubeWebVideoSurface(
-                            track = track,
-                            isPlaying = state.isPlaying,
-                            isBusy = state.isBusyLoading || state.isFindingVideoClip,
-                            isFullscreen = false,
-                            onAttachWebView = { vm.audioEngine.attachWebView(it) },
-                            onTogglePlayPause = { vm.togglePlayPause() },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        layoutDirection = View.LAYOUT_DIRECTION_LTR
-                                        setBackgroundColor(AndroidColor.BLACK)
-                                        setShutterBackgroundColor(AndroidColor.BLACK)
-                                        player = vm.audioEngine.player
-                                        useController = false
-                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    }
-                                },
-                                update = { pv ->
-                                    pv.layoutDirection = View.LAYOUT_DIRECTION_LTR
-                                    pv.setBackgroundColor(AndroidColor.BLACK)
-                                    pv.setShutterBackgroundColor(AndroidColor.BLACK)
-                                    pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    pv.player = vm.audioEngine.player
-                                },
-                                onRelease = { it.player = null },
-                                modifier = Modifier.fillMaxSize().clipToBounds()
-                            )
-                        }
-                        if (state.isFindingVideoClip || (state.isBusyLoading && !state.isPlaying)) {
-                            Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                                ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize(), trackId = track.id, targetSizePx = 360)
-                                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
-                                CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
-                            }
+                    sharedVideoSurface(false, false)
+                    if (!state.isUsingWebEngine && (state.isFindingVideoClip || (state.isBusyLoading && !state.isPlaying))) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                            ArtworkImage(track.artworkUrl, track.title, Modifier.fillMaxSize(), trackId = track.id, targetSizePx = 360)
+                            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+                            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
                         }
                     }
                 } else {
@@ -989,7 +1338,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 if (state.isVideoMode && !state.settings.offlineMode) {
                     IconButton(
-                        onClick = { isFullscreenVideo = true },
+                        onClick = { showFsControls = true; fsControlsTick++; isFullscreenVideo = true },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.78f))
                     ) { Icon(Icons.Rounded.Fullscreen, str.fullScreen, tint = SpotifyWhite, modifier = Modifier.size(20.dp)) }
                 }
@@ -1254,6 +1603,16 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 Icons.Rounded.Star,
                                 str.t("דירוג והערות", "Rating & Notes"),
                                 tint = if (hasSongRatingOrNote) Color(0xFFFFC107) else SpotifyWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    if (npVis.showWorkoutCommuteDeckButton) {
+                        IconButton(onClick = { showWorkoutCommuteDeck = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Rounded.DirectionsCar,
+                                str.t("מצב נהיגה ואימון מהיר", "Workout & Drive Quick-Deck"),
+                                tint = SpotifyWhite.copy(alpha = 0.85f),
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -1970,6 +2329,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             Spacer(Modifier.height(42.dp))
         }
     }
+    }
 
     // Podcast Comments Modal Sheet
     if (showPodcastCommentsSheet && isPodcast) {
@@ -2440,6 +2800,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showAutomixSheet = false }
+        )
+    }
+
+    if (showWorkoutCommuteDeck) {
+        WorkoutCommuteQuickDeckDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showWorkoutCommuteDeck = false }
         )
     }
 }
