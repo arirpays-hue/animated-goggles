@@ -3789,9 +3789,10 @@ class StreamRepository(private val context: Context) {
         track: Track,
         manualOverrideQuery: String? = null,
         offlineOnly: Boolean = false,
-        settings: AppSettings? = null
+        settings: AppSettings? = null,
+        forceRefresh: Boolean = false
     ): List<LyricLine> = withContext(Dispatchers.IO) {
-        val raw = lyricsEngine.fetchSongLyrics(track, manualOverrideQuery, offlineOnly)
+        val raw = lyricsEngine.fetchSongLyrics(track, manualOverrideQuery, offlineOnly, forceRefresh)
         if (raw.isEmpty()) return@withContext raw
         ensureOriginalNativeScripts(track, raw, offlineOnly, settings)
     }
