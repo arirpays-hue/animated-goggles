@@ -5,6 +5,8 @@ package com.sonify.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -35,6 +37,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -1358,6 +1361,7 @@ fun DeviceMoviePlayerDialog(
     if (videos.isEmpty()) return
     val context = LocalContext.current
     val activity = context as? Activity
+    val scope = rememberCoroutineScope()
 
     var currentIdx by remember(videos, startIndex) { mutableIntStateOf(startIndex.coerceIn(0, videos.lastIndex)) }
     val currentVideo = videos.getOrElse(currentIdx) { videos.first() }
@@ -1380,6 +1384,44 @@ fun DeviceMoviePlayerDialog(
     var resizeModeIdx by remember { mutableIntStateOf(0) } // 0=FIT, 1=ZOOM, 2=FILL
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var skipFeedbackText by remember { mutableStateOf<String?>(null) }
+
+    // Subtitle (.srt / .vtt) state
+    var subtitleCues by remember(currentVideo.id) { mutableStateOf<List<LocalSubtitleCue>>(emptyList()) }
+    var subtitleFileName by remember(currentVideo.id) { mutableStateOf("") }
+    var subtitleConfig by remember { mutableStateOf(SubtitleDisplayConfig()) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
+
+    // Swipe gesture HUD (Left = Brightness, Right = Volume, Horizontal = Seek)
+    var gestureHudLabel by remember { mutableStateOf<String?>(null) }
+    var gestureHudFrac by remember { mutableStateOf<Float?>(null) }
+    var brightnessFrac by remember {
+        val cur = activity?.window?.attributes?.screenBrightness ?: -1f
+        mutableFloatStateOf(if (cur in 0.05f..1f) cur else 0.55f)
+    }
+    var volumeFrac by remember { mutableFloatStateOf(vm.audioEngine.getSystemVolumeFraction()) }
+    var swipeSeekTargetMs by remember { mutableLongStateOf(-1L) }
+
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val cues = LocalSubtitleParser.loadFromUri(context, uri)
+                if (cues.isNotEmpty()) {
+                    var name = ""
+                    runCatching {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) name = c.getString(0).orEmpty()
+                        }
+                    }
+                    subtitleCues = cues
+                    subtitleFileName = name.ifBlank { "Subtitles" }
+                    subtitleConfig = subtitleConfig.copy(enabled = true)
+                    vm.notifyStatus(str.t("נטענו ${cues.size} שורות כתוביות!", "Loaded ${cues.size} subtitle cues!"))
+                } else {
+                    vm.notifyStatus(str.t("לא נמצאו כתוביות תקינות בקובץ (.srt / .vtt)", "No valid .srt / .vtt subtitles found"))
+                }
+            }
+        }
+    }
 
     val resizeModes = listOf(
         AspectRatioFrameLayout.RESIZE_MODE_FIT to str.t("התאם", "Fit"),
@@ -1425,6 +1467,13 @@ fun DeviceMoviePlayerDialog(
             }
             moviePlayer.removeListener(listener)
             moviePlayer.release()
+            runCatching {
+                val lp = activity?.window?.attributes
+                if (lp != null) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    activity.window.attributes = lp
+                }
+            }
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
@@ -1459,19 +1508,19 @@ fun DeviceMoviePlayerDialog(
         while (isActive) {
             val cur = moviePlayer.currentPosition.coerceAtLeast(0L)
             val dur = moviePlayer.duration.takeIf { it > 0L } ?: currentVideo.durationMs.coerceAtLeast(1L)
-            if (!isScrubbing) positionMs = cur
+            if (!isScrubbing && swipeSeekTargetMs < 0L) positionMs = cur
             durationMs = dur
             tick++
             if (tick % 8 == 0 && cur > 0L) {
                 DeviceVideoProgressStore.savePosition(context, currentVideo.id, cur, dur)
             }
-            delay(350L)
+            delay(300L)
         }
     }
 
-    // Auto-hide controls after 3.5 seconds while playing
-    LaunchedEffect(showControls, controlsTouchTick, isPlaying, isScrubbing) {
-        if (showControls && isPlaying && !isScrubbing) {
+    // Auto-hide controls after 3.6 seconds while playing
+    LaunchedEffect(showControls, controlsTouchTick, isPlaying, isScrubbing, showSubtitleSheet) {
+        if (showControls && isPlaying && !isScrubbing && !showSubtitleSheet) {
             delay(3600L)
             showControls = false
         }
@@ -1491,6 +1540,55 @@ fun DeviceMoviePlayerDialog(
         val sec = (deltaMs / 1000L).toInt()
         skipFeedbackText = if (sec > 0) "+${sec}s" else "${sec}s"
         controlsTouchTick++
+    }
+
+    fun switchToBackgroundAudioOnly() {
+        val curPos = moviePlayer.currentPosition.coerceAtLeast(0L)
+        val effDur = moviePlayer.duration.takeIf { it > 0L } ?: currentVideo.durationMs
+        DeviceVideoProgressStore.savePosition(context, currentVideo.id, curPos, effDur)
+        val audioTrack = Track(
+            id = "local_vid_audio_${currentVideo.id}",
+            title = currentVideo.title,
+            artist = currentVideo.folderName,
+            album = str.t("אודיו מתוך וידאו", "Video Background Audio"),
+            artworkUrl = "",
+            durationMs = effDur,
+            source = StreamSource.LOCAL,
+            localUri = currentVideo.contentUri.toString()
+        )
+        moviePlayer.pause()
+        vm.playTrack(audioTrack, listOf(audioTrack), startAtMs = curPos, autoPlay = true)
+        vm.notifyStatus(str.t("ממשיך להשמיע אודיו ברקע (ניתן לכבות מסך)", "Continuing audio in background (screen-off ready)"))
+        onDismiss()
+    }
+
+    fun tryEnterPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+            val entered = runCatching {
+                val ratioW = currentVideo.width.takeIf { it > 0 } ?: 16
+                val ratioH = currentVideo.height.takeIf { it > 0 } ?: 9
+                val clampedRatio = Rational(ratioW, ratioH).let { r ->
+                    val f = r.toFloat()
+                    when {
+                        f > 2.35f -> Rational(235, 100)
+                        f < 0.45f -> Rational(45, 100)
+                        else -> r
+                    }
+                }
+                val params = PictureInPictureParams.Builder().setAspectRatio(clampedRatio).build()
+                activity.enterPictureInPictureMode(params)
+            }.getOrDefault(false)
+            if (!entered) {
+                vm.notifyStatus(str.t("PiP לא מופעל במניפסט — עובר לניגון אודיו ברקע", "PiP not declared in Manifest — switching to background audio"))
+                switchToBackgroundAudioOnly()
+            }
+        } else {
+            switchToBackgroundAudioOnly()
+        }
+    }
+
+    val activeSubtitleText = remember(subtitleCues, positionMs, subtitleConfig.offsetMs, subtitleConfig.enabled) {
+        if (subtitleConfig.enabled) LocalSubtitleParser.findActiveCue(subtitleCues, positionMs, subtitleConfig.offsetMs) else null
     }
 
     Dialog(
@@ -1519,6 +1617,82 @@ fun DeviceMoviePlayerDialog(
                         }
                     )
                 }
+                .pointerInput(isScreenLocked, currentVideo.id) {
+                    // Swipe Gestures: Left Vertical = Brightness, Right Vertical = Volume, Horizontal = Seek!
+                    var dragMode = 0 // 0=undecided, 1=brightness, 2=volume, 3=horizontal seek
+                    var startX = 0f
+                    var totalDx = 0f
+                    var startPosAtDrag = 0L
+                    detectDragGestures(
+                        onDragStart = { startOffset ->
+                            if (isScreenLocked) return@detectDragGestures
+                            dragMode = 0
+                            startX = startOffset.x
+                            totalDx = 0f
+                            startPosAtDrag = moviePlayer.currentPosition.coerceAtLeast(0L)
+                            volumeFrac = vm.audioEngine.getSystemVolumeFraction()
+                        },
+                        onDrag = { change, dragAmount ->
+                            if (isScreenLocked) return@detectDragGestures
+                            change.consume()
+                            if (dragMode == 0) {
+                                if (kotlin.math.abs(dragAmount.x) > kotlin.math.abs(dragAmount.y) * 1.25f) {
+                                    dragMode = 3
+                                } else {
+                                    dragMode = if (startX < size.width / 2f) 1 else 2
+                                }
+                            }
+                            when (dragMode) {
+                                1 -> {
+                                    val delta = -dragAmount.y / (size.height.toFloat().coerceAtLeast(300f) * 0.72f)
+                                    brightnessFrac = (brightnessFrac + delta).coerceIn(0.05f, 1.0f)
+                                    runCatching {
+                                        val lp = activity?.window?.attributes
+                                        if (lp != null) {
+                                            lp.screenBrightness = brightnessFrac
+                                            activity.window.attributes = lp
+                                        }
+                                    }
+                                    gestureHudLabel = "${str.t("בהירות", "Brightness")} ${(brightnessFrac * 100).toInt()}%"
+                                    gestureHudFrac = brightnessFrac
+                                }
+                                2 -> {
+                                    val delta = -dragAmount.y / (size.height.toFloat().coerceAtLeast(300f) * 0.72f)
+                                    volumeFrac = (volumeFrac + delta).coerceIn(0f, 1f)
+                                    vm.setVolumeFromDevicesSheet(volumeFrac)
+                                    gestureHudLabel = "${str.t("עוצמה", "Volume")} ${(volumeFrac * 100).toInt()}%"
+                                    gestureHudFrac = volumeFrac
+                                }
+                                3 -> {
+                                    totalDx += dragAmount.x
+                                    val seekDeltaMs = ((totalDx / size.width.toFloat().coerceAtLeast(300f)) * 90_000f).toLong()
+                                    val target = (startPosAtDrag + seekDeltaMs).coerceIn(0L, durationMs)
+                                    swipeSeekTargetMs = target
+                                    positionMs = target
+                                    val secDelta = (seekDeltaMs / 1000L).toInt()
+                                    val sign = if (secDelta >= 0) "+" else ""
+                                    gestureHudLabel = "${fmtVideoDuration(target)}  (${sign}${secDelta}s)"
+                                    gestureHudFrac = if (durationMs > 0L) (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragMode == 3 && swipeSeekTargetMs >= 0L) {
+                                moviePlayer.seekTo(swipeSeekTargetMs)
+                            }
+                            swipeSeekTargetMs = -1L
+                            gestureHudLabel = null
+                            gestureHudFrac = null
+                            dragMode = 0
+                        },
+                        onDragCancel = {
+                            swipeSeekTargetMs = -1L
+                            gestureHudLabel = null
+                            gestureHudFrac = null
+                            dragMode = 0
+                        }
+                    )
+                }
         ) {
             // Single persistent PlayerView (never destroyed on orientation/resize change -> 0 audio stutter!)
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -1541,6 +1715,16 @@ fun DeviceMoviePlayerDialog(
                 )
             }
 
+            // Live Synced Subtitles Overlay (.srt / .vtt)
+            CinemaSubtitleOverlay(
+                text = activeSubtitleText,
+                config = subtitleConfig,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (showControls) 96.dp else 28.dp)
+            )
+
             if (isBuffering) {
                 CircularProgressIndicator(
                     color = SpotifyGreen,
@@ -1549,9 +1733,34 @@ fun DeviceMoviePlayerDialog(
                 )
             }
 
+            // Swipe Gesture Live HUD (Brightness / Volume / Horizontal Seek)
+            gestureHudLabel?.let { label ->
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.80f))
+                        .padding(horizontal = 22.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(label, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    gestureHudFrac?.let { f ->
+                        Spacer(Modifier.height(8.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            LinearProgressIndicator(
+                                progress = { f },
+                                modifier = Modifier.width(150.dp).height(5.dp).clip(RoundedCornerShape(50)),
+                                color = SpotifyGreen,
+                                trackColor = Color.White.copy(alpha = 0.22f)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Double-Tap / Skip instant badge
             AnimatedVisibility(
-                visible = skipFeedbackText != null,
+                visible = skipFeedbackText != null && gestureHudLabel == null,
                 enter = fadeIn(tween(120)),
                 exit = fadeOut(tween(220)),
                 modifier = Modifier.align(Alignment.Center)
@@ -1612,9 +1821,9 @@ fun DeviceMoviePlayerDialog(
                             )
                             .statusBarsPadding()
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        // Top Bar: Close, Title, Speed, Aspect Ratio, Rotate, Lock
+                        // Top Bar: Close, Title, Subtitles, Background Audio, PiP, Speed, Aspect Ratio, Rotate, Lock
                         Row(
                             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -1625,12 +1834,12 @@ fun DeviceMoviePlayerDialog(
                             }) {
                                 Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite)
                             }
-                            Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                                 Text(
                                     currentVideo.title,
                                     color = SpotifyWhite,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     maxLines = 1,
                                     modifier = Modifier.basicMarquee()
                                 )
@@ -1644,7 +1853,24 @@ fun DeviceMoviePlayerDialog(
                                     fontSize = 11.sp
                                 )
                             }
-                            // Playback speed cycle chip
+                            // Subtitles (.srt / .vtt)
+                            IconButton(onClick = { showSubtitleSheet = true; controlsTouchTick++ }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Rounded.Subtitles,
+                                    str.t("כתוביות", "Subtitles"),
+                                    tint = if (subtitleCues.isNotEmpty() && subtitleConfig.enabled) SpotifyGreen else SpotifyWhite,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            // Audio-only background playback
+                            IconButton(onClick = { switchToBackgroundAudioOnly() }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Headphones, str.t("אודיו ברקע", "Background Audio"), tint = SpotifyGreen, modifier = Modifier.size(21.dp))
+                            }
+                            // PiP window button
+                            IconButton(onClick = { tryEnterPipMode() }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.PictureInPictureAlt, "PiP", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+                            }
+                            // Speed chip
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
@@ -1656,12 +1882,11 @@ fun DeviceMoviePlayerDialog(
                                         moviePlayer.playbackParameters = PlaybackParameters(playbackSpeed)
                                         controlsTouchTick++
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             ) {
-                                Text("${playbackSpeed}x", color = if (playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("${playbackSpeed}x", color = if (playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                             }
                             Spacer(Modifier.width(4.dp))
-                            // Aspect ratio cycle chip
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
@@ -1670,15 +1895,15 @@ fun DeviceMoviePlayerDialog(
                                         resizeModeIdx = (resizeModeIdx + 1) % resizeModes.size
                                         controlsTouchTick++
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             ) {
-                                Text(resizeModes[resizeModeIdx].second, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                Text(resizeModes[resizeModeIdx].second, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                             }
-                            IconButton(onClick = { isLandscape = !isLandscape; controlsTouchTick++ }) {
-                                Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = SpotifyWhite)
+                            IconButton(onClick = { isLandscape = !isLandscape; controlsTouchTick++ }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
                             }
-                            IconButton(onClick = { isScreenLocked = true; controlsTouchTick++ }) {
-                                Icon(Icons.Rounded.Lock, "Lock", tint = SpotifyWhite)
+                            IconButton(onClick = { isScreenLocked = true; controlsTouchTick++ }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.Lock, "Lock", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
                             }
                         }
 
@@ -1712,9 +1937,7 @@ fun DeviceMoviePlayerDialog(
                                         .clickable { jumpBy(-10_000L) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(28.dp))
-                                    }
+                                    Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(28.dp))
                                 }
 
                                 Box(
@@ -1768,7 +1991,7 @@ fun DeviceMoviePlayerDialog(
                             }
                         }
 
-                        // Bottom Progress Bar & Quick ±30s Movie Jumps
+                        // Bottom Progress Bar & Quick ±30s + Background Audio Pill
                         Column(
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         ) {
@@ -1800,28 +2023,39 @@ fun DeviceMoviePlayerDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(fmtVideoDuration(displayPos), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             "-30s",
                                             color = SpotifyWhite.copy(alpha = 0.85f),
-                                            fontSize = 12.sp,
+                                            fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
                                                 .background(Color.White.copy(alpha = 0.12f))
                                                 .clickable { jumpBy(-30_000L) }
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                        Text(
+                                            str.t("המשך כאודיו", "Audio Only"),
+                                            color = SpotifyGreen,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(SpotifyGreen.copy(alpha = 0.16f))
+                                                .clickable { switchToBackgroundAudioOnly() }
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                         Text(
                                             "+30s",
                                             color = SpotifyWhite.copy(alpha = 0.85f),
-                                            fontSize = 12.sp,
+                                            fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
                                                 .background(Color.White.copy(alpha = 0.12f))
                                                 .clickable { jumpBy(30_000L) }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
                                         )
                                     }
                                     Text(fmtVideoDuration(effDur), color = SpotifyWhite.copy(alpha = 0.82f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1832,6 +2066,24 @@ fun DeviceMoviePlayerDialog(
                 }
             }
         }
+    }
+
+    if (showSubtitleSheet) {
+        MovieSubtitleSettingsSheet(
+            cuesCount = subtitleCues.size,
+            loadedFileName = subtitleFileName,
+            config = subtitleConfig,
+            str = str,
+            onPickSubtitleFile = {
+                runCatching { subtitlePicker.launch(arrayOf("*/*")) }
+            },
+            onUpdateConfig = { subtitleConfig = it },
+            onClearSubtitles = {
+                subtitleCues = emptyList()
+                subtitleFileName = ""
+            },
+            onDismiss = { showSubtitleSheet = false }
+        )
     }
 }
 
