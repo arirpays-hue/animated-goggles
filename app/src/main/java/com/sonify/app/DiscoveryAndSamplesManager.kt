@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 
 private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+private val sampleSwitchToken = java.util.concurrent.atomic.AtomicLong(0L)
 
 /**
  * Home Feed, Infinite AI Feed, Search, Artist Pages, Category Hubs,
@@ -778,7 +779,7 @@ private fun AppViewModel.startSamplePlaybackWatchdog(track: Track, hookStartMs: 
                     val safePos = if (dur > 25_000L && hookStartMs < dur - 15_000L) hookStartMs else 0L
                     if (!st.isUsingWebEngine && track.source == StreamSource.YOUTUBE && !st.settings.offlineMode) {
                         val useVideo = shouldUseSampleVideoNow(st.settings)
-                        val vidId = st.activeVideoClipId ?: track.id
+                        val vidId = track.id
                         activateWebFallback(
                             track = track,
                             startAtMs = safePos,
@@ -939,27 +940,35 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
 }
 
 fun AppViewModel.playSampleTrack(track: Track) {
+    val myToken = sampleSwitchToken.incrementAndGet()
     val st = _uiState.value
     val feed = st.samplesFeed
     val muted = feed?.isMuted == true
     sampleUserPaused = false
+
+    // Cancel ANY previous sample job & watchdog and immediately stop previous audio/WebView so Sample #1 NEVER lingers!
+    samplePlayJob?.cancel()
+    sampleWatchdogJob?.cancel()
+    audioEngine.stopImmediately()
     audioEngine.setMuted(muted)
+
     val hookStartMs = computeSampleHookStartMs(track)
     activeSampleHookStartMs = hookStartMs
     lastSampleLoopTriggerMs = 0L
 
     val curIdx = feed?.tracks?.indexOfFirst { it.id == track.id } ?: -1
     if (feed != null && feed.tracks.isNotEmpty() && curIdx >= 0) {
-        SampleSpeedBoostEngine.prewarmUpcomingSamples(
-            context = getApplication(),
-            tracks = feed.tracks,
-            currentIndex = curIdx,
-            repo = repo,
-            audioEngine = audioEngine,
-            existingCache = resolvedStreamCache
-        )
         if (curIdx + 1 < feed.tracks.size) {
             prefetchSampleStreams(feed.tracks, curIdx + 1)
+        } else {
+            SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                context = getApplication(),
+                tracks = feed.tracks,
+                currentIndex = curIdx,
+                repo = repo,
+                audioEngine = audioEngine,
+                existingCache = resolvedStreamCache
+            )
         }
     }
 
@@ -969,8 +978,6 @@ fun AppViewModel.playSampleTrack(track: Track) {
             ?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L && it.first.hasVideoClip }
             ?.first
     } else null
-
-    samplePlayJob?.cancel()
 
     // 1. Instant 0ms hit if Wi-Fi Video is enabled AND already cached
     if (cachedVid != null) {
@@ -984,6 +991,7 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 currentIndex = 0,
                 currentTrack = track,
                 resolvedStreams = cachedVid,
+                activeVideoClipId = track.id,
                 isUsingWebEngine = false,
                 isVideoMode = true,
                 isSampleVideoReady = true,
@@ -999,9 +1007,9 @@ fun AppViewModel.playSampleTrack(track: Track) {
         return
     }
 
-    // 2. Instant 0ms hit if fast audio stream is already pre-warmed in SampleSpeedBoostEngine or memory cache!
+    // 2. Instant 0ms hit if fast verified audio stream is already pre-warmed!
     val instantCachedAudio = SampleSpeedBoostEngine.getCachedSampleStream(track.id)
-        ?: resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }?.first
+        ?: resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L }?.first
 
     if (instantCachedAudio != null) {
         resetPositionStabilizer(track.id, hookStartMs)
@@ -1014,6 +1022,7 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 currentIndex = 0,
                 currentTrack = track,
                 resolvedStreams = instantCachedAudio,
+                activeVideoClipId = null,
                 isUsingWebEngine = false,
                 isVideoMode = false,
                 isSampleVideoReady = false,
@@ -1029,13 +1038,16 @@ fun AppViewModel.playSampleTrack(track: Track) {
         return
     }
 
-    // 3. Cold sample: Ultra-fast parallel 96kbps audio race (~0.4-1.1s, skips 5-8s OfficialVideo + Video probing!)
+    // 3. Cold sample: Ultra-fast parallel verified 96kbps audio race (~0.5-1.2s)
     samplePlayJob = viewModelScope.launch {
         _uiState.update {
             it.copy(
                 queue = listOf(track),
                 currentIndex = 0,
                 currentTrack = track,
+                resolvedStreams = null,
+                activeVideoClipId = null,
+                isUsingWebEngine = false,
                 isResolvingStream = true,
                 isPlayerBuffering = true,
                 isVideoMode = false,
@@ -1050,7 +1062,10 @@ fun AppViewModel.playSampleTrack(track: Track) {
         val fastAudio = SampleSpeedBoostEngine.resolveInstantSampleStream(track, repo, resolvedStreamCache)
             ?: resolveFastWithCache(track, _uiState.value.settings, attempt = 0)
 
-        if (_uiState.value.samplesFeed == null || _uiState.value.currentTrack?.id != track.id) return@launch
+        // Guard against stale swipes!
+        if (sampleSwitchToken.get() != myToken || _uiState.value.samplesFeed == null || _uiState.value.currentTrack?.id != track.id) {
+            return@launch
+        }
 
         if (fastAudio != null) {
             if (!fastAudio.isOffline) {
@@ -1091,6 +1106,7 @@ fun AppViewModel.playSampleTrack(track: Track) {
 }
 
 fun AppViewModel.playFullTrackFromSample(track: Track, list: List<Track>) {
+    sampleSwitchToken.incrementAndGet()
     samplesJob?.cancel()
     samplePlayJob?.cancel()
     samplePrefetchJob?.cancel()
@@ -1112,6 +1128,7 @@ fun AppViewModel.toggleSamplesMute() {
 }
 
 fun AppViewModel.closeSamplesFeed() {
+    sampleSwitchToken.incrementAndGet()
     samplesJob?.cancel()
     samplePlayJob?.cancel()
     samplePrefetchJob?.cancel()
