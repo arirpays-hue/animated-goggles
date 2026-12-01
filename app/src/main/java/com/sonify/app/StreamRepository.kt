@@ -185,7 +185,12 @@ class StreamRepository(private val context: Context) {
 
     fun clearLyricsCache() = lyricsEngine.clearCache()
 
-    suspend fun testAiConnection(settings: AppSettings): Pair<Boolean, String> = aiClient.testConnection(settings)
+    suspend fun testAiConnection(settings: AppSettings): Pair<Boolean, String> {
+        val res = aiClient.testConnection(settings)
+        if (res.first) AiQuotaSaverStore.clearCooldown(context)
+        else AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, res.second)
+        return res
+    }
 
     // ---------- Verified Real Live Events ----------
     suspend fun fetchRealLiveEvents(
@@ -623,7 +628,11 @@ class StreamRepository(private val context: Context) {
 
         if (rankedPool.isEmpty()) return@withContext emptyList()
 
-        val aiRefined = if (aiClient.hasValidConfig(settings) && rankedPool.size >= 8) {
+        val aiRefined = if (
+            aiClient.hasValidConfig(settings) &&
+            rankedPool.size >= 8 &&
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.BACKGROUND_OPTIONAL, AiQuotaFeature.COMMUNITY_TASTE)
+        ) {
             runCatching { refineCommunityPoolWithAi(rankedPool, topArtists.take(8), likedTracks.take(10), maxResults, settings) }.getOrNull()
         } else null
 
@@ -695,7 +704,11 @@ class StreamRepository(private val context: Context) {
 
         if (pool.isEmpty()) return@withContext emptyList()
 
-        val aiRanked = if (aiClient.hasValidConfig(settings) && pool.size >= 6) {
+        val aiRanked = if (
+            aiClient.hasValidConfig(settings) &&
+            pool.size >= 6 &&
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.BACKGROUND_OPTIONAL, AiQuotaFeature.COMMUNITY_TASTE)
+        ) {
             runCatching { refineCommunityPlaylistsWithAi(pool, topArtists.take(8), likedTracks.take(8), maxResults, settings) }.getOrNull()
         } else null
 
@@ -723,7 +736,8 @@ class StreamRepository(private val context: Context) {
             $numbered
         """.trimIndent()
 
-        val (raw, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 320)
+        val (raw, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 320)
+        AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
         if (raw.isNullOrBlank()) return emptyList()
         val jsonBody = raw.substringAfter("{").substringBeforeLast("}")
         val arr = JSONObject("{$jsonBody}").optJSONArray("indices") ?: return emptyList()
@@ -759,7 +773,8 @@ class StreamRepository(private val context: Context) {
             $numberedCandidates
         """.trimIndent()
 
-        val (raw, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 450)
+        val (raw, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 450)
+        AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
         if (raw.isNullOrBlank()) return emptyList()
         val jsonBody = raw.substringAfter("{").substringBeforeLast("}")
         val arr = JSONObject("{$jsonBody}").optJSONArray("indices") ?: return emptyList()
@@ -2896,7 +2911,11 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        val aiConcepts = if (!isPod && !isBook && aiClient.hasValidConfig(settings)) {
+        val aiConcepts = if (
+            !isPod && !isBook &&
+            aiClient.hasValidConfig(settings) &&
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.BACKGROUND_OPTIONAL, AiQuotaFeature.HOME_FEED)
+        ) {
             runCatching { requestAiInfiniteBatch(tasteArtists.take(10), likedTracks.take(12), existingTitles, isEn, settings) }.getOrNull()
         } else null
 
@@ -3039,7 +3058,8 @@ class StreamRepository(private val context: Context) {
         settings: AppSettings
     ): Triple<String, String, List<Triple<String, String, String>>>? {
         val prompt = AiPlaylistPrompts.buildHomeShelfPrompt(topArtists, likedTracks, existingTitles, isEn)
-        val (text, _) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 700)
+        val (text, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 700)
+        AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
         if (text.isNullOrBlank()) return null
         return runCatching {
             val jsonBody = text.substringAfter("{").substringBeforeLast("}")
@@ -3074,7 +3094,10 @@ class StreamRepository(private val context: Context) {
         val targetCount = if (config.autoCountByAi) inferAutoTrackCount(config.prompt) else config.targetCount.coerceIn(10, 50)
         val effectiveLikedContext = if (strictStyle) emptyList() else likedContext
 
-        if (aiClient.hasValidConfig(settings)) {
+        if (
+            aiClient.hasValidConfig(settings) &&
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.USER_EXPLICIT_WITH_FALLBACK, AiQuotaFeature.EXPLICIT_PLAYLIST)
+        ) {
             val aiPlan = runCatching { requestAiSongList(config, effectiveLikedContext, settings, strictStyle = strictStyle) }.getOrNull()
             if (aiPlan != null && aiPlan.second.isNotEmpty()) {
                 val limit = if (config.autoCountByAi) aiPlan.second.size.coerceIn(12, 45) else targetCount
@@ -3196,8 +3219,17 @@ class StreamRepository(private val context: Context) {
         strictStyle: Boolean = false
     ): Pair<String, List<String>>? {
         val isEn = settings.language == AppLanguage.ENGLISH
-        val sysPrompt = AiPlaylistPrompts.buildCustomPlaylistPrompt(config, likedContext, isEn, strictStyle = strictStyle)
-        val (text, _) = aiClient.generateText(sysPrompt, settings, expectJson = true, maxTokens = 2048)
+        val cacheKey = "ai_pl_${config.prompt.lowercase().trim()}_${config.languagePref}_${config.energyPref}_${config.eraPref}_${strictStyle}_$isEn"
+        val cachedJson = AiQuotaSaverStore.readDiskCache(context, cacheKey, maxAgeHours = 72L)
+        val text = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val sysPrompt = AiPlaylistPrompts.buildCustomPlaylistPrompt(config, likedContext, isEn, strictStyle = strictStyle)
+            val (rawResp, err) = aiClient.generateText(sysPrompt, settings, expectJson = true, maxTokens = 2048)
+            AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
+            if (!rawResp.isNullOrBlank()) AiQuotaSaverStore.writeDiskCache(context, cacheKey, rawResp)
+            rawResp
+        }
         if (text.isNullOrBlank()) return null
         return runCatching {
             val jsonBody = text.substringAfter("{").substringBeforeLast("}")
@@ -3221,7 +3253,7 @@ class StreamRepository(private val context: Context) {
         if (lines.isEmpty()) return@withContext null to "אין מילים לתרגום"
 
         val result = lines.toMutableList()
-        val batchSize = 35
+        val batchSize = 75
         var offset = 0
         var translatedCount = 0
 
@@ -3229,17 +3261,28 @@ class StreamRepository(private val context: Context) {
             val end = (offset + batchSize).coerceAtMost(lines.size)
             val slice = lines.subList(offset, end)
             val numberedInput = slice.mapIndexed { idx, l -> "$idx|${l.text.replace("\n", " ")}" }.joinToString("\n")
-            val prompt = """
-                Translate each numbered song lyric line naturally into ${targetLanguage.apiName}.
-                Keep the exact line index and pipe format: INDEX|TRANSLATED_LINE
-                Do not add explanations, markdown, or extra lines.
-                
-                $numberedInput
-            """.trimIndent()
+            val batchCacheKey = "tr_lyr_${targetLanguage.name}_$numberedInput"
+            val cachedOutput = AiQuotaSaverStore.readDiskCache(context, batchCacheKey, maxAgeHours = 720L)
 
-            val (rawOutput, err) = aiClient.generateText(prompt, settings, expectJson = false, maxTokens = 2200)
-            if (rawOutput.isNullOrBlank()) {
-                return@withContext null to (err ?: "שגיאה בתרגום המילים")
+            val rawOutput: String?
+            if (!cachedOutput.isNullOrBlank()) {
+                rawOutput = cachedOutput
+            } else {
+                val prompt = """
+                    Translate each numbered song lyric line naturally into ${targetLanguage.apiName}.
+                    Keep the exact line index and pipe format: INDEX|TRANSLATED_LINE
+                    Do not add explanations, markdown, or extra lines.
+                    
+                    $numberedInput
+                """.trimIndent()
+
+                val (apiOutput, err) = aiClient.generateText(prompt, settings, expectJson = false, maxTokens = 2600)
+                AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
+                if (apiOutput.isNullOrBlank()) {
+                    return@withContext null to (err ?: "שגיאה בתרגום המילים")
+                }
+                AiQuotaSaverStore.writeDiskCache(context, batchCacheKey, apiOutput)
+                rawOutput = apiOutput
             }
 
             val cleanedLines = rawOutput
