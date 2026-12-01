@@ -574,6 +574,45 @@ fun AppViewModel.openArtistRelease(release: ArtistRelease, artistName: String) {
     }
 }
 
+fun AppViewModel.openWhatsNewAlbum(item: WhatsNewItem, autoPlayFirst: Boolean = false) {
+    val albumPlId = "MPRE_wn_${item.id}"
+    val placeholder = Playlist(
+        id = albumPlId,
+        name = item.title,
+        creator = item.artist,
+        description = listOf(item.genreHint, item.releaseDateIso, item.sourceLabel).filter { it.isNotBlank() }.joinToString(" • "),
+        coverUrl = item.artworkUrl,
+        isRemote = true
+    )
+    _uiState.update {
+        it.copy(
+            isLoadingPlaylist = true,
+            openedArtist = null,
+            openedArtistProfile = null,
+            openedCategoryHub = null,
+            openedLiveEvent = null,
+            openedPlaylist = placeholder
+        )
+    }
+    viewModelScope.launch {
+        val tracks = WhatsNewMultiSourceFetcher.fetchFullAlbumTracks(item, repo, _uiState.value.settings)
+        var loadedPlaylist: Playlist? = null
+        _uiState.update { state ->
+            val cur = state.openedPlaylist
+            if (cur != null && cur.id == albumPlId) {
+                val updated = cur.copy(tracks = tracks)
+                loadedPlaylist = updated
+                state.copy(isLoadingPlaylist = false, openedPlaylist = updated)
+            } else {
+                state.copy(isLoadingPlaylist = false)
+            }
+        }
+        if (autoPlayFirst && tracks.isNotEmpty()) {
+            playTrack(tracks.first(), tracks, sourcePlaylist = loadedPlaylist ?: placeholder.copy(tracks = tracks))
+        }
+    }
+}
+
 fun AppViewModel.toggleFollowArtist(artistName: String) {
     if (artistName.isBlank() || artistName.contains("unknown", true) || artistName == "אמן לא ידוע") return
     val cur = _uiState.value.followedArtists
@@ -658,16 +697,39 @@ internal fun computeSampleHookStartMs(track: Track): Long {
     }
 }
 
+private fun AppViewModel.shouldUseSampleVideoNow(settings: AppSettings): Boolean {
+    val mode = SampleSpeedStore.ensureLoaded(getApplication())
+    return mode == SampleLoadMode.FAST_AUDIO_AND_WIFI_VIDEO &&
+        !settings.dataSaver &&
+        !settings.offlineMode &&
+        repo.isOnWifi() &&
+        !repo.isWeakNetwork()
+}
+
 private fun AppViewModel.prefetchSampleStreams(tracks: List<Track>, startIndex: Int) {
     val st = _uiState.value
     if (st.settings.offlineMode || tracks.isEmpty()) return
-    val targets = tracks.drop(startIndex.coerceAtLeast(0)).take(3)
+
+    // Always pre-warm fast lightweight audio streams + artwork for the next 3 samples immediately!
+    val curIdx = (startIndex - 1).coerceAtLeast(0)
+    SampleSpeedBoostEngine.prewarmUpcomingSamples(
+        context = getApplication(),
+        tracks = tracks,
+        currentIndex = curIdx,
+        repo = repo,
+        audioEngine = audioEngine,
+        existingCache = resolvedStreamCache
+    )
+
+    // Only pre-resolve video clips in background if user explicitly enabled Wi-Fi Video mode on Wi-Fi
+    val wantVideo = shouldUseSampleVideoNow(st.settings)
+    if (!wantVideo) return
+
+    val targets = tracks.drop(startIndex.coerceAtLeast(0)).take(2)
     if (targets.isEmpty()) return
 
     samplePrefetchJob?.cancel()
     samplePrefetchJob = viewModelScope.launch(Dispatchers.IO) {
-        val settings = _uiState.value.settings
-        val wantVideo = !settings.dataSaver
         coroutineScope {
             targets.map { cand ->
                 async {
@@ -675,24 +737,11 @@ private fun AppViewModel.prefetchSampleStreams(tracks: List<Track>, startIndex: 
                     val cachedVid = resolvedVideoCache[cand.id]
                         ?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L && it.first.hasVideoClip }
                         ?.first
-                    if (wantVideo && cachedVid == null) {
-                        val vidId = officialVideoCache[cand.id]
-                            ?: runCatching { repo.findOfficialMusicVideoId(cand) }.getOrNull()?.also { officialVideoCache[cand.id] = it }
-                            ?: cand.id
-                        val fastVid = runCatching { repo.resolveFastSampleVideoStreams(vidId) }.getOrNull()
-                        if (fastVid != null && fastVid.hasVideoClip) {
-                            resolvedVideoCache[cand.id] = fastVid to System.currentTimeMillis()
-                            resolvedVideoCache[vidId] = fastVid to System.currentTimeMillis()
-                            resolvedStreamCache[cand.id] = fastVid to System.currentTimeMillis()
-                            audioEngine.prewarmNextTrackDiskCache(cand, fastVid)
-                            return@async
-                        }
-                    }
-                    val cachedAud = resolvedStreamCache[cand.id]
-                    if (cachedAud != null && (System.currentTimeMillis() - cachedAud.second) < 35L * 60_000L) return@async
-                    val resolved = runCatching { resolveFastWithCache(cand, settings, attempt = 0) }.getOrNull()
-                    if (resolved != null && !resolved.isOffline) {
-                        audioEngine.prewarmNextTrackDiskCache(cand, resolved)
+                    if (cachedVid != null) return@async
+                    // Skip slow multi-API video lookup during prewarm; resolve directly on the track ID for speed
+                    val fastVid = runCatching { repo.resolveFastSampleVideoStreams(cand.id) }.getOrNull()
+                    if (fastVid != null && fastVid.hasVideoClip) {
+                        resolvedVideoCache[cand.id] = fastVid to System.currentTimeMillis()
                     }
                 }
             }.awaitAll()
@@ -728,13 +777,14 @@ private fun AppViewModel.startSamplePlaybackWatchdog(track: Track, hookStartMs: 
                     val dur = st.durationMs.coerceAtLeast(track.durationMs)
                     val safePos = if (dur > 25_000L && hookStartMs < dur - 15_000L) hookStartMs else 0L
                     if (!st.isUsingWebEngine && track.source == StreamSource.YOUTUBE && !st.settings.offlineMode) {
-                        val vidId = st.activeVideoClipId ?: officialVideoCache[track.id] ?: track.id
+                        val useVideo = shouldUseSampleVideoNow(st.settings)
+                        val vidId = st.activeVideoClipId ?: track.id
                         activateWebFallback(
                             track = track,
                             startAtMs = safePos,
                             autoPlay = true,
                             videoIdOverride = vidId,
-                            forSampleVideo = !st.settings.dataSaver
+                            forSampleVideo = useVideo
                         )
                     } else {
                         audioEngine.seekTo(safePos)
@@ -799,7 +849,15 @@ fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
             cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
         }
         if (found.isNotEmpty()) {
-            prefetchSampleStreams(found, 0)
+            SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                context = getApplication(),
+                tracks = found,
+                currentIndex = 0,
+                repo = repo,
+                audioEngine = audioEngine,
+                existingCache = resolvedStreamCache
+            )
+            prefetchSampleStreams(found, 1)
         }
     }
 }
@@ -867,7 +925,15 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
             cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
         }
         if (found.isNotEmpty()) {
-            prefetchSampleStreams(found, 0)
+            SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                context = getApplication(),
+                tracks = found,
+                currentIndex = 0,
+                repo = repo,
+                audioEngine = audioEngine,
+                existingCache = resolvedStreamCache
+            )
+            prefetchSampleStreams(found, 1)
         }
     }
 }
@@ -882,20 +948,31 @@ fun AppViewModel.playSampleTrack(track: Track) {
     activeSampleHookStartMs = hookStartMs
     lastSampleLoopTriggerMs = 0L
 
-    if (feed != null && feed.tracks.isNotEmpty()) {
-        val curIdx = feed.tracks.indexOfFirst { it.id == track.id }
-        if (curIdx >= 0 && curIdx + 1 < feed.tracks.size) {
+    val curIdx = feed?.tracks?.indexOfFirst { it.id == track.id } ?: -1
+    if (feed != null && feed.tracks.isNotEmpty() && curIdx >= 0) {
+        SampleSpeedBoostEngine.prewarmUpcomingSamples(
+            context = getApplication(),
+            tracks = feed.tracks,
+            currentIndex = curIdx,
+            repo = repo,
+            audioEngine = audioEngine,
+            existingCache = resolvedStreamCache
+        )
+        if (curIdx + 1 < feed.tracks.size) {
             prefetchSampleStreams(feed.tracks, curIdx + 1)
         }
     }
 
-    val cachedVid = if (!st.settings.dataSaver && !st.settings.offlineMode && track.source == StreamSource.YOUTUBE) {
+    val wantVideo = shouldUseSampleVideoNow(st.settings) && track.source == StreamSource.YOUTUBE
+    val cachedVid = if (wantVideo) {
         resolvedVideoCache[track.id]
             ?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L && it.first.hasVideoClip }
             ?.first
     } else null
 
     samplePlayJob?.cancel()
+
+    // 1. Instant 0ms hit if Wi-Fi Video is enabled AND already cached
     if (cachedVid != null) {
         resetPositionStabilizer(track.id, hookStartMs)
         pendingUiSeekMs = hookStartMs
@@ -922,69 +999,94 @@ fun AppViewModel.playSampleTrack(track: Track) {
         return
     }
 
-    _uiState.update { it.copy(isSampleVideoReady = false, sampleFirstFrameRendered = false) }
-    if (!st.settings.dataSaver && !st.settings.offlineMode && track.source == StreamSource.YOUTUBE) {
-        samplePlayJob = viewModelScope.launch {
+    // 2. Instant 0ms hit if fast audio stream is already pre-warmed in SampleSpeedBoostEngine or memory cache!
+    val instantCachedAudio = SampleSpeedBoostEngine.getCachedSampleStream(track.id)
+        ?: resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }?.first
+
+    if (instantCachedAudio != null) {
+        resetPositionStabilizer(track.id, hookStartMs)
+        pendingUiSeekMs = hookStartMs
+        uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
+        audioEngine.playResolved(instantCachedAudio, track, videoMode = false, startPositionMs = hookStartMs, autoPlay = true)
+        _uiState.update {
+            it.copy(
+                queue = listOf(track),
+                currentIndex = 0,
+                currentTrack = track,
+                resolvedStreams = instantCachedAudio,
+                isUsingWebEngine = false,
+                isVideoMode = false,
+                isSampleVideoReady = false,
+                sampleFirstFrameRendered = false,
+                isResolvingStream = false,
+                isPlayerBuffering = false,
+                positionMs = hookStartMs,
+                durationMs = track.durationMs
+            )
+        }
+        extractDynamicColorAndWidgetArt(track)
+        startSamplePlaybackWatchdog(track, hookStartMs)
+        return
+    }
+
+    // 3. Cold sample: Ultra-fast parallel 96kbps audio race (~0.4-1.1s, skips 5-8s OfficialVideo + Video probing!)
+    samplePlayJob = viewModelScope.launch {
+        _uiState.update {
+            it.copy(
+                queue = listOf(track),
+                currentIndex = 0,
+                currentTrack = track,
+                isResolvingStream = true,
+                isPlayerBuffering = true,
+                isVideoMode = false,
+                isSampleVideoReady = false,
+                sampleFirstFrameRendered = false,
+                positionMs = hookStartMs,
+                durationMs = track.durationMs
+            )
+        }
+        extractDynamicColorAndWidgetArt(track)
+
+        val fastAudio = SampleSpeedBoostEngine.resolveInstantSampleStream(track, repo, resolvedStreamCache)
+            ?: resolveFastWithCache(track, _uiState.value.settings, attempt = 0)
+
+        if (_uiState.value.samplesFeed == null || _uiState.value.currentTrack?.id != track.id) return@launch
+
+        if (fastAudio != null) {
+            if (!fastAudio.isOffline) {
+                resolvedStreamCache[track.id] = fastAudio to System.currentTimeMillis()
+            }
+            resetPositionStabilizer(track.id, hookStartMs)
+            pendingUiSeekMs = hookStartMs
+            uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
+            audioEngine.playResolved(fastAudio, track, videoMode = false, startPositionMs = hookStartMs, autoPlay = true)
             _uiState.update {
                 it.copy(
-                    queue = listOf(track),
-                    currentIndex = 0,
-                    currentTrack = track,
-                    isResolvingStream = true,
-                    isPlayerBuffering = true,
+                    resolvedStreams = fastAudio,
+                    activeVideoClipId = null,
+                    isUsingWebEngine = false,
                     isVideoMode = false,
                     isSampleVideoReady = false,
                     sampleFirstFrameRendered = false,
-                    positionMs = hookStartMs,
-                    durationMs = track.durationMs
+                    isResolvingStream = false
                 )
             }
-            extractDynamicColorAndWidgetArt(track)
-
-            val vidId = officialVideoCache[track.id]
-                ?: runCatching { repo.findOfficialMusicVideoId(track) }.getOrNull()?.also { officialVideoCache[track.id] = it }
-                ?: track.id
-            val fastVid = runCatching { repo.resolveFastSampleVideoStreams(vidId) }.getOrNull()
-
-            if (_uiState.value.samplesFeed == null || _uiState.value.currentTrack?.id != track.id) return@launch
-
-            if (fastVid != null && fastVid.hasVideoClip) {
-                resolvedVideoCache[track.id] = fastVid to System.currentTimeMillis()
-                resolvedVideoCache[vidId] = fastVid to System.currentTimeMillis()
-                resolvedStreamCache[track.id] = fastVid to System.currentTimeMillis()
-                resetPositionStabilizer(track.id, hookStartMs)
-                pendingUiSeekMs = hookStartMs
-                uiSeekLockUntilMs = System.currentTimeMillis() + 1_800L
-                audioEngine.playResolved(fastVid, track.copy(id = vidId), videoMode = true, startPositionMs = hookStartMs, autoPlay = true)
-                _uiState.update {
-                    it.copy(
-                        resolvedStreams = fastVid,
-                        activeVideoClipId = vidId,
-                        isUsingWebEngine = false,
-                        isVideoMode = true,
-                        isSampleVideoReady = true,
-                        sampleFirstFrameRendered = false,
-                        isResolvingStream = false
-                    )
-                }
-                startSamplePlaybackWatchdog(track, hookStartMs)
-            } else {
-                resetPositionStabilizer(track.id, hookStartMs)
-                pendingUiSeekMs = hookStartMs
-                uiSeekLockUntilMs = System.currentTimeMillis() + 1_800L
-                activateWebFallback(
-                    track = track,
-                    startAtMs = hookStartMs,
-                    autoPlay = true,
-                    videoIdOverride = vidId,
-                    forSampleVideo = true
-                )
-                startSamplePlaybackWatchdog(track, hookStartMs)
-            }
+            startSamplePlaybackWatchdog(track, hookStartMs)
+        } else if (track.source == StreamSource.YOUTUBE && !_uiState.value.settings.offlineMode && _uiState.value.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+            resetPositionStabilizer(track.id, hookStartMs)
+            pendingUiSeekMs = hookStartMs
+            uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
+            activateWebFallback(
+                track = track,
+                startAtMs = hookStartMs,
+                autoPlay = true,
+                videoIdOverride = track.id,
+                forSampleVideo = wantVideo
+            )
+            startSamplePlaybackWatchdog(track, hookStartMs)
+        } else {
+            _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false) }
         }
-    } else {
-        playTrack(track, listOf(track), startAtMs = hookStartMs, isSamplePreview = true, autoPlay = true)
-        startSamplePlaybackWatchdog(track, hookStartMs)
     }
 }
 
