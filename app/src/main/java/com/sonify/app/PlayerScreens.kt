@@ -2317,6 +2317,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
     val devices = remember(isEn, adaptiveState.deviceName) { vm.audioEngine.getOutputDevices(isEn) }
     var volumeFrac by remember { mutableFloatStateOf(vm.audioEngine.getSystemVolumeFraction()) }
     var joinCodeInput by remember { mutableStateOf("") }
+    var showDeepHeadphoneSliders by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = { vm.setShowDevicesSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
@@ -2371,6 +2372,19 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
 
                     if (s.adaptiveAudioEnabled) {
                         Spacer(Modifier.height(10.dp))
+                        if (!showDeepHeadphoneSliders) {
+                            OutlinedButton(
+                                onClick = { showDeepHeadphoneSliders = true },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(str.t("פתח הגדרות מעמיקות לאוזניות", "Open Deep Headphone Tuning"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        } else {
                         Text(str.t("פרופיל יצוא סאונד (מתעדכן חי):", "Output Sound Profile (Live):"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2421,6 +2435,18 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
                             )
+                        }
+                        Button(
+                            onClick = { showDeepHeadphoneSliders = false },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("סיום הגדרות אוזניות", "Finish Headphone Tuning"), fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        }
+                        Spacer(Modifier.height(8.dp))
                         }
                     }
 
