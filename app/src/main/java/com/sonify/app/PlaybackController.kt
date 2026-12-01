@@ -356,6 +356,11 @@ internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: A
         if (cached != null && (System.currentTimeMillis() - cached.second) < 35L * 60_000L) {
             return cached.first
         }
+        val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
+        InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbps)?.let { hit ->
+            resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
+            return hit
+        }
     }
     val fresh = repo.resolveStreams(track, settings, attemptIndex = attempt)
     if (fresh != null && !fresh.isOffline && track.source == StreamSource.YOUTUBE) {
@@ -486,6 +491,8 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
 
     val next1 = queue.getOrNull(currentIndex + 1)
     val next2 = queue.getOrNull(currentIndex + 2)
+    val next3 = queue.getOrNull(currentIndex + 3)
+    val next4 = queue.getOrNull(currentIndex + 4)
     if (next1 == null && next2 == null) return
 
     prefetchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -497,15 +504,15 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
                 audioEngine.isCurrentlyPlaying() && !_uiState.value.isResolvingStream
             }
             if (playingNow) break
-            delay(300L)
+            delay(250L)
             playWait++
         }
         if (!isActive) return@launch
-        delay(600L)
+        delay(350L)
         if (!isActive) return@launch
 
-        // Lightweight InnerTube URL prefetch for next 2 tracks AFTER current song is playing
-        val upcomingYtIds = listOfNotNull(next1, next2)
+        // Lightweight InnerTube URL prefetch for next 4 tracks AFTER current song is playing
+        val upcomingYtIds = listOfNotNull(next1, next2, next3, next4)
             .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
             .map { it.id }
         if (upcomingYtIds.isNotEmpty() && !settings.dataSaver) {
@@ -603,6 +610,19 @@ fun AppViewModel.playTrack(
         return
     }
 
+    val settings = state.settings
+    val prefKbpsNow = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+        repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
+    } else 160
+    val cachedStream: ResolvedStreams? = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+        resolvedStreamCache[track.id]
+            ?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }
+            ?.first
+            ?: InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, prefKbpsNow)?.also { hit ->
+                resolvedStreamCache[track.id] = hit to System.currentTimeMillis()
+            }
+    } else null
+
     activeResolveTrackJob?.cancel()
     activeVideoToggleJob?.cancel()
     activeStartupStallWatchdogJob?.cancel()
@@ -610,8 +630,11 @@ fun AppViewModel.playTrack(
     lyricsJob?.cancel()
     extrasJob?.cancel()
     if (!isSamplePreview) {
-        // Hard-abort any in-flight background prefetch/precache TCP sockets so the new song starts immediately!
-        InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+        // If the tapped song is NOT already pre-warmed/offline, abort all background pre-warm sockets
+        // immediately so this song gets 100% of the network pipe!
+        if (cachedStream == null && !isOfflineReady && !isDiskWarmed) {
+            InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+        }
         // If switching from another track that is currently streaming/buffering, stop it immediately to free HTTP/2 & decoder!
         if (prevTrack != null && prevTrack.id != track.id) {
             audioEngine.stopImmediately()
@@ -678,10 +701,7 @@ fun AppViewModel.playTrack(
         state.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts).also { AppStatePersistence.saveStats(prefs, it) }
     } else state.stats
 
-    val settings = state.settings
-    val cachedStream = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
-        resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }?.first
-    } else null
+
     val useWebDirect = track.source == StreamSource.YOUTUBE &&
         cachedStream == null &&
         !isOfflineReady &&
@@ -754,6 +774,25 @@ fun AppViewModel.playTrack(
         if (!autoPlay) audioEngine.setPlaying(false)
     } else if (cachedStream != null) {
         audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = effectiveStartMs, autoPlay = autoPlay)
+        if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
+            val expectedPos = effectiveStartMs
+            activeStartupStallWatchdogJob = viewModelScope.launch {
+                delay(3_400L)
+                val st = _uiState.value
+                val stillStuck = st.currentTrack?.id == track.id &&
+                    !st.isUsingWebEngine &&
+                    !st.isVideoMode &&
+                    st.samplesFeed == null &&
+                    !st.isResolvingStream &&
+                    !audioEngine.isCurrentlyPlaying() &&
+                    kotlin.math.abs(st.positionMs - expectedPos) < 400L
+                if (stillStuck) {
+                    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, cachedStream.codecLabel)
+                    resolvedStreamCache.remove(track.id)
+                    handleStreamStutterRecovery()
+                }
+            }
+        }
     } else {
         resolveAndStartTrack(track, attempt = 0, forceVideo = false, startAtMs = effectiveStartMs, autoPlay = autoPlay)
     }
@@ -1042,6 +1081,7 @@ fun AppViewModel.toggleVideoClipMode() {
             ?: resolvedStreamCache[track.id]
                 ?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }
                 ?.first
+            ?: InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id)
 
         if (cachedAudio != null) {
             audioEngine.playResolved(cachedAudio, track, videoMode = false, startPositionMs = pos, autoPlay = playing)
