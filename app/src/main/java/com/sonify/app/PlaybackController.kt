@@ -511,9 +511,15 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
         delay(350L)
         if (!isActive) return@launch
 
-        // Lightweight InnerTube URL prefetch for next 4 tracks AFTER current song is playing
+        val offlineSet = _uiState.value.offlineTrackIds
+        fun isAlreadyOffline(t: Track): Boolean =
+            t.source == StreamSource.LOCAL ||
+                t.id in offlineSet ||
+                repo.getOfflineFile(t.id).let { it.exists() && it.length() > 4096L }
+
+        // Lightweight InnerTube URL prefetch for next 4 ONLINE tracks AFTER current song is playing (never touch offline songs!)
         val upcomingYtIds = listOfNotNull(next1, next2, next3, next4)
-            .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+            .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !isAlreadyOffline(it) }
             .map { it.id }
         if (upcomingYtIds.isNotEmpty() && !settings.dataSaver) {
             val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
@@ -535,7 +541,7 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
         }
         if (!isActive) return@launch
 
-        if (next1 != null && next1.source == StreamSource.YOUTUBE) {
+        if (next1 != null && next1.source == StreamSource.YOUTUBE && !isAlreadyOffline(next1)) {
             val cachedFull = if (settings.gaplessPlayback && !settings.dataSaver) {
                 runCatching { repo.precacheTrackAudio(next1, settings) }.getOrDefault(false)
             } else false
@@ -547,7 +553,7 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
             }
         }
 
-        if (next2 != null && next2.source == StreamSource.YOUTUBE && repo.isOnWifi() && settings.gaplessPlayback && !settings.dataSaver) {
+        if (next2 != null && next2.source == StreamSource.YOUTUBE && !isAlreadyOffline(next2) && repo.isOnWifi() && settings.gaplessPlayback && !settings.dataSaver) {
             delay(1200L)
             if (!isActive) return@launch
             val cached2 = runCatching { repo.precacheTrackAudio(next2, settings) }.getOrDefault(false)
@@ -600,10 +606,40 @@ fun AppViewModel.playTrack(
         savePodcastProgress(prevTrack.id, state.positionMs, forceDisk = true)
     }
 
+    val offlineFile = repo.getOfflineFile(track.id)
+    val precacheFile = repo.getPrecachedAudioFile(track.id)
+    val instantLocalStream: ResolvedStreams? = when {
+        offlineFile.exists() && offlineFile.length() > 4096L ->
+            ResolvedStreams(
+                audioUrl = offlineFile.toURI().toString(),
+                isLossless = track.source != StreamSource.YOUTUBE,
+                isOffline = true,
+                codecLabel = "OFFLINE"
+            )
+        track.source == StreamSource.LOCAL && !track.localUri.isNullOrBlank() -> {
+            val isFlac = track.title.endsWith(".flac", true) || track.album.contains("FLAC", true)
+            ResolvedStreams(
+                audioUrl = track.localUri,
+                isLossless = isFlac,
+                isOffline = true,
+                codecLabel = if (isFlac) "FLAC Lossless" else "LOCAL"
+            )
+        }
+        precacheFile.exists() && precacheFile.length() > 48_000L -> {
+            precacheFile.setLastModified(System.currentTimeMillis())
+            ResolvedStreams(
+                audioUrl = precacheFile.toURI().toString(),
+                isOffline = true,
+                codecLabel = "DISK CACHE"
+            )
+        }
+        else -> null
+    }
+
     val isDiskWarmed = PlaybackDiskManager.isTrackWarmedOnDisk(getApplication(), track.id)
-    val isOfflineReady = track.id in state.offlineTrackIds ||
-        track.source == StreamSource.LOCAL ||
-        repo.getPrecachedAudioFile(track.id).let { it.exists() && it.length() > 48_000 }
+    val isOfflineReady = instantLocalStream != null ||
+        track.id in state.offlineTrackIds ||
+        track.source == StreamSource.LOCAL
 
     if (state.settings.offlineMode && !isOfflineReady) {
         _uiState.update { it.copy(statusMessage = s.t("מצב אופליין פעיל — השיר הזה לא הורד", "Offline Mode ON — track not downloaded")) }
@@ -611,10 +647,11 @@ fun AppViewModel.playTrack(
     }
 
     val settings = state.settings
-    val prefKbpsNow = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
-        repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
-    } else 160
-    val cachedStream: ResolvedStreams? = if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+    // Offline / Local / Disk-Precached files ALWAYS take #1 priority — NEVER look up online stream cache for them!
+    val cachedStream: ResolvedStreams? = if (instantLocalStream != null) {
+        instantLocalStream
+    } else if (track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+        val prefKbpsNow = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
         resolvedStreamCache[track.id]
             ?.takeIf { (System.currentTimeMillis() - it.second) < 35L * 60_000L }
             ?.first
@@ -727,7 +764,8 @@ fun AppViewModel.playTrack(
 
     val shouldAutoVideo = !isSamplePreview && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
         openVideoImmediately || (
-            settings.autoVideoOnWifi &&
+            instantLocalStream == null &&
+                settings.autoVideoOnWifi &&
                 repo.isOnWifi() &&
                 !settings.dataSaver &&
                 !(track.isPodcastOrAudiobook && settings.audioOnlyPodcasts)
