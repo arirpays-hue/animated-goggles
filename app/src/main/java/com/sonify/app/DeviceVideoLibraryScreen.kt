@@ -22,7 +22,9 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.LruCache
 import android.util.Size as AndroidSize
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +41,9 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -69,6 +73,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.TextStyle
@@ -82,7 +87,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -542,6 +551,53 @@ private fun DeviceVideoThumbnail(
  * - Folder filter chips, Search bar, Sort modes, Grid/List toggle
  * - Launches the full normative Movie Player (DeviceMoviePlayerDialog)
  */
+/**
+ * Forces Compose Dialog windows to cover 100% of the physical screen (edge-to-edge, including
+ * display cutouts/notches in both portrait & landscape) so Dialog content NEVER shifts sideways
+ * or gets clipped off the right/bottom edge on Android 12-15 phones.
+ */
+@Composable
+private fun ConfigureEdgeToEdgeDialogWindow(immersiveCinema: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, immersiveCinema) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null) {
+            runCatching {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setDimAmount(0f)
+                window.setBackgroundDrawableResource(android.R.color.transparent)
+                window.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                window.setGravity(Gravity.FILL)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = window.attributes
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    window.attributes = lp
+                }
+                val controller = WindowCompat.getInsetsController(window, view)
+                if (immersiveCinema) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+        onDispose {
+            if (immersiveCinema && window != null) {
+                runCatching {
+                    WindowCompat.getInsetsController(window, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun DeviceVideoLibraryDialog(
     state: UiState,
@@ -707,13 +763,44 @@ fun DeviceVideoLibraryDialog(
         bytes / (1024f * 1024f * 1024f)
     }
 
+    var isMovieScreenLocked by remember { mutableStateOf(false) }
+
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+        onDismissRequest = {
+            if (activeMovieState != null) {
+                if (!isMovieScreenLocked) {
+                    activeMovieState = null
+                }
+            } else {
+                onDismiss()
+            }
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = activeMovieState == null || !isMovieScreenLocked,
+            dismissOnClickOutside = false
+        )
     ) {
+        ConfigureEdgeToEdgeDialogWindow(immersiveCinema = activeMovieState != null)
+
+        val currentMovie = activeMovieState
+        if (currentMovie != null) {
+            DeviceMoviePlayerContent(
+                videos = currentMovie.first,
+                startIndex = currentMovie.second,
+                str = str,
+                vm = vm,
+                onScreenLockChanged = { isMovieScreenLocked = it },
+                onDismiss = {
+                    isMovieScreenLocked = false
+                    activeMovieState = null
+                }
+            )
+        } else {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(SpotifyBlack)
                 .background(
                     Brush.verticalGradient(
                         0f to Color(0xFF2B0E1D),
@@ -721,8 +808,7 @@ fun DeviceVideoLibraryDialog(
                         1f to SpotifyBlack
                     )
                 )
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .safeDrawingPadding()
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -1263,6 +1349,7 @@ fun DeviceVideoLibraryDialog(
                 }
             }
         }
+        }
     }
 
     // Video Details / Actions Bottom Sheet
@@ -1331,21 +1418,14 @@ fun DeviceVideoLibraryDialog(
         }
     }
 
-    // Launch Full Functional Movie Player!
-    activeMovieState?.let { (playlist, startIndex) ->
-        DeviceMoviePlayerDialog(
-            videos = playlist,
-            startIndex = startIndex,
-            str = str,
-            vm = vm,
-            onDismiss = { activeMovieState = null }
-        )
-    }
 }
 
 /**
  * Full-Featured Local Movie & Video Player Dialog:
  * - Dedicated ExoPlayer (pauses background Sonify music automatically)
+ * - 100% Edge-to-Edge Dialog window with display-cutout support (zero sideways shift or cutoff!)
+ * - Fully adaptive HUD via BoxWithConstraints + safeDrawingPadding() for every screen size,
+ *   aspect ratio, orientation (portrait & landscape), notch/punch-hole, and split-screen window
  * - Auto-hiding cinema HUD, double-tap left/right to skip ±10s, functional SeekBar
  * - ±10s & ±30s skip buttons, Prev/Next video, Playback Speed, Fit/Zoom/Stretch, Rotation & Screen Lock
  * - Persistent resume-position memory ("Continue Watching")
@@ -1359,9 +1439,42 @@ fun DeviceMoviePlayerDialog(
     onDismiss: () -> Unit
 ) {
     if (videos.isEmpty()) return
+    var isScreenLocked by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = { if (!isScreenLocked) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = !isScreenLocked,
+            dismissOnClickOutside = false
+        )
+    ) {
+        ConfigureEdgeToEdgeDialogWindow(immersiveCinema = true)
+        DeviceMoviePlayerContent(
+            videos = videos,
+            startIndex = startIndex,
+            str = str,
+            vm = vm,
+            onScreenLockChanged = { isScreenLocked = it },
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+private fun DeviceMoviePlayerContent(
+    videos: List<DeviceVideoItem>,
+    startIndex: Int,
+    str: AppStrings,
+    vm: AppViewModel,
+    onScreenLockChanged: (Boolean) -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    if (videos.isEmpty()) return
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
+    val isEn = str.isEn
 
     var currentIdx by remember(videos, startIndex) { mutableIntStateOf(startIndex.coerceIn(0, videos.lastIndex)) }
     val currentVideo = videos.getOrElse(currentIdx) { videos.first() }
@@ -1384,6 +1497,10 @@ fun DeviceMoviePlayerDialog(
     var resizeModeIdx by remember { mutableIntStateOf(0) } // 0=FIT, 1=ZOOM, 2=FILL
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var skipFeedbackText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isScreenLocked) {
+        onScreenLockChanged(isScreenLocked)
+    }
 
     // Subtitle (.srt / .vtt) state
     var subtitleCues by remember(currentVideo.id) { mutableStateOf<List<LocalSubtitleCue>>(emptyList()) }
@@ -1457,6 +1574,7 @@ fun DeviceMoviePlayerDialog(
         }
         moviePlayer.addListener(listener)
         onDispose {
+            onScreenLockChanged(false)
             runCatching {
                 DeviceVideoProgressStore.savePosition(
                     context,
@@ -1591,474 +1709,582 @@ fun DeviceMoviePlayerDialog(
         if (subtitleConfig.enabled) LocalSubtitleParser.findActiveCue(subtitleCues, positionMs, subtitleConfig.offsetMs) else null
     }
 
-    Dialog(
-        onDismissRequest = { if (!isScreenLocked) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = !isScreenLocked,
-            dismissOnClickOutside = false
-        )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(isScreenLocked) {
-                    detectTapGestures(
-                        onTap = {
-                            showControls = !showControls
-                            controlsTouchTick++
-                        },
-                        onDoubleTap = { offset ->
-                            if (!isScreenLocked) {
-                                val isLeftHalf = offset.x < size.width / 2f
-                                if (isLeftHalf) jumpBy(-10_000L) else jumpBy(10_000L)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(isScreenLocked) {
+                detectTapGestures(
+                    onTap = {
+                        showControls = !showControls
+                        controlsTouchTick++
+                    },
+                    onDoubleTap = { offset ->
+                        if (!isScreenLocked) {
+                            val isLeftHalf = offset.x < size.width / 2f
+                            if (isLeftHalf) jumpBy(-10_000L) else jumpBy(10_000L)
+                        }
+                    }
+                )
+            }
+            .pointerInput(isScreenLocked, currentVideo.id) {
+                // Swipe Gestures: Left Vertical = Brightness, Right Vertical = Volume, Horizontal = Seek!
+                var dragMode = 0 // 0=undecided, 1=brightness, 2=volume, 3=horizontal seek
+                var startX = 0f
+                var totalDx = 0f
+                var startPosAtDrag = 0L
+                detectDragGestures(
+                    onDragStart = { startOffset ->
+                        if (isScreenLocked) return@detectDragGestures
+                        dragMode = 0
+                        startX = startOffset.x
+                        totalDx = 0f
+                        startPosAtDrag = moviePlayer.currentPosition.coerceAtLeast(0L)
+                        volumeFrac = vm.audioEngine.getSystemVolumeFraction()
+                    },
+                    onDrag = { change, dragAmount ->
+                        if (isScreenLocked) return@detectDragGestures
+                        change.consume()
+                        if (dragMode == 0) {
+                            if (kotlin.math.abs(dragAmount.x) > kotlin.math.abs(dragAmount.y) * 1.25f) {
+                                dragMode = 3
+                            } else {
+                                dragMode = if (startX < size.width / 2f) 1 else 2
                             }
                         }
-                    )
-                }
-                .pointerInput(isScreenLocked, currentVideo.id) {
-                    // Swipe Gestures: Left Vertical = Brightness, Right Vertical = Volume, Horizontal = Seek!
-                    var dragMode = 0 // 0=undecided, 1=brightness, 2=volume, 3=horizontal seek
-                    var startX = 0f
-                    var totalDx = 0f
-                    var startPosAtDrag = 0L
-                    detectDragGestures(
-                        onDragStart = { startOffset ->
-                            if (isScreenLocked) return@detectDragGestures
-                            dragMode = 0
-                            startX = startOffset.x
-                            totalDx = 0f
-                            startPosAtDrag = moviePlayer.currentPosition.coerceAtLeast(0L)
-                            volumeFrac = vm.audioEngine.getSystemVolumeFraction()
-                        },
-                        onDrag = { change, dragAmount ->
-                            if (isScreenLocked) return@detectDragGestures
-                            change.consume()
-                            if (dragMode == 0) {
-                                if (kotlin.math.abs(dragAmount.x) > kotlin.math.abs(dragAmount.y) * 1.25f) {
-                                    dragMode = 3
-                                } else {
-                                    dragMode = if (startX < size.width / 2f) 1 else 2
-                                }
-                            }
-                            when (dragMode) {
-                                1 -> {
-                                    val delta = -dragAmount.y / (size.height.toFloat().coerceAtLeast(300f) * 0.72f)
-                                    brightnessFrac = (brightnessFrac + delta).coerceIn(0.05f, 1.0f)
-                                    runCatching {
-                                        val lp = activity?.window?.attributes
-                                        if (lp != null) {
-                                            lp.screenBrightness = brightnessFrac
-                                            activity.window.attributes = lp
-                                        }
+                        when (dragMode) {
+                            1 -> {
+                                val delta = -dragAmount.y / (size.height.toFloat().coerceAtLeast(300f) * 0.72f)
+                                brightnessFrac = (brightnessFrac + delta).coerceIn(0.05f, 1.0f)
+                                runCatching {
+                                    val lp = activity?.window?.attributes
+                                    if (lp != null) {
+                                        lp.screenBrightness = brightnessFrac
+                                        activity.window.attributes = lp
                                     }
-                                    gestureHudLabel = "${str.t("בהירות", "Brightness")} ${(brightnessFrac * 100).toInt()}%"
-                                    gestureHudFrac = brightnessFrac
                                 }
-                                2 -> {
-                                    val delta = -dragAmount.y / (size.height.toFloat().coerceAtLeast(300f) * 0.72f)
-                                    volumeFrac = (volumeFrac + delta).coerceIn(0f, 1f)
-                                    vm.setVolumeFromDevicesSheet(volumeFrac)
-                                    gestureHudLabel = "${str.t("עוצמה", "Volume")} ${(volumeFrac * 100).toInt()}%"
-                                    gestureHudFrac = volumeFrac
-                                }
-                                3 -> {
-                                    totalDx += dragAmount.x
-                                    val seekDeltaMs = ((totalDx / size.width.toFloat().coerceAtLeast(300f)) * 90_000f).toLong()
-                                    val target = (startPosAtDrag + seekDeltaMs).coerceIn(0L, durationMs)
-                                    swipeSeekTargetMs = target
-                                    positionMs = target
-                                    val secDelta = (seekDeltaMs / 1000L).toInt()
-                                    val sign = if (secDelta >= 0) "+" else ""
-                                    gestureHudLabel = "${fmtVideoDuration(target)}  (${sign}${secDelta}s)"
-                                    gestureHudFrac = if (durationMs > 0L) (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                                }
+                                gestureHudLabel = "${str.t("בהירות", "Brightness")} ${(brightnessFrac * 100).toInt()}%"
+                                gestureHudFrac = brightnessFrac
                             }
-                        },
-                        onDragEnd = {
-                            if (dragMode == 3 && swipeSeekTargetMs >= 0L) {
-                                moviePlayer.seekTo(swipeSeekTargetMs)
+                            2 -> {
+                                val delta = -dragAmount.y / (size.height.toFloat().coerceAtLeast(300f) * 0.72f)
+                                volumeFrac = (volumeFrac + delta).coerceIn(0f, 1f)
+                                vm.setVolumeFromDevicesSheet(volumeFrac)
+                                gestureHudLabel = "${str.t("עוצמה", "Volume")} ${(volumeFrac * 100).toInt()}%"
+                                gestureHudFrac = volumeFrac
                             }
-                            swipeSeekTargetMs = -1L
-                            gestureHudLabel = null
-                            gestureHudFrac = null
-                            dragMode = 0
-                        },
-                        onDragCancel = {
-                            swipeSeekTargetMs = -1L
-                            gestureHudLabel = null
-                            gestureHudFrac = null
-                            dragMode = 0
-                        }
-                    )
-                }
-        ) {
-            // Single persistent PlayerView (never destroyed on orientation/resize change -> 0 audio stutter!)
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            layoutDirection = View.LAYOUT_DIRECTION_LTR
-                            setBackgroundColor(AndroidColor.BLACK)
-                            setShutterBackgroundColor(AndroidColor.BLACK)
-                            useController = false
-                            resizeMode = resizeModes[resizeModeIdx].first
-                            player = moviePlayer
+                            3 -> {
+                                totalDx += dragAmount.x
+                                val seekDeltaMs = ((totalDx / size.width.toFloat().coerceAtLeast(300f)) * 90_000f).toLong()
+                                val target = (startPosAtDrag + seekDeltaMs).coerceIn(0L, durationMs)
+                                swipeSeekTargetMs = target
+                                positionMs = target
+                                val secDelta = (seekDeltaMs / 1000L).toInt()
+                                val sign = if (secDelta >= 0) "+" else ""
+                                gestureHudLabel = "${fmtVideoDuration(target)}  (${sign}${secDelta}s)"
+                                gestureHudFrac = if (durationMs > 0L) (target.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            }
                         }
                     },
-                    update = { pv ->
-                        pv.resizeMode = resizeModes[resizeModeIdx].first
-                        if (pv.player !== moviePlayer) pv.player = moviePlayer
+                    onDragEnd = {
+                        if (dragMode == 3 && swipeSeekTargetMs >= 0L) {
+                            moviePlayer.seekTo(swipeSeekTargetMs)
+                        }
+                        swipeSeekTargetMs = -1L
+                        gestureHudLabel = null
+                        gestureHudFrac = null
+                        dragMode = 0
                     },
-                    modifier = Modifier.fillMaxSize().clipToBounds()
+                    onDragCancel = {
+                        swipeSeekTargetMs = -1L
+                        gestureHudLabel = null
+                        gestureHudFrac = null
+                        dragMode = 0
+                    }
                 )
             }
-
-            // Live Synced Subtitles Overlay (.srt / .vtt)
-            CinemaSubtitleOverlay(
-                text = activeSubtitleText,
-                config = subtitleConfig,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = if (showControls) 96.dp else 28.dp)
+    ) {
+        // Single persistent PlayerView (never destroyed on orientation/resize change -> 0 audio stutter!)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        layoutDirection = View.LAYOUT_DIRECTION_LTR
+                        setBackgroundColor(AndroidColor.BLACK)
+                        setShutterBackgroundColor(AndroidColor.BLACK)
+                        useController = false
+                        resizeMode = resizeModes[resizeModeIdx].first
+                        player = moviePlayer
+                    }
+                },
+                update = { pv ->
+                    pv.resizeMode = resizeModes[resizeModeIdx].first
+                    if (pv.player !== moviePlayer) pv.player = moviePlayer
+                },
+                modifier = Modifier.fillMaxSize().clipToBounds()
             )
+        }
 
-            if (isBuffering) {
-                CircularProgressIndicator(
-                    color = SpotifyGreen,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
+        // Live Synced Subtitles Overlay (.srt / .vtt) inside safe drawing bounds
+        CinemaSubtitleOverlay(
+            text = activeSubtitleText,
+            config = subtitleConfig,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(bottom = if (showControls) 88.dp else 20.dp)
+        )
 
-            // Swipe Gesture Live HUD (Brightness / Volume / Horizontal Seek)
-            gestureHudLabel?.let { label ->
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.80f))
-                        .padding(horizontal = 22.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(label, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                    gestureHudFrac?.let { f ->
-                        Spacer(Modifier.height(8.dp))
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            LinearProgressIndicator(
-                                progress = { f },
-                                modifier = Modifier.width(150.dp).height(5.dp).clip(RoundedCornerShape(50)),
-                                color = SpotifyGreen,
-                                trackColor = Color.White.copy(alpha = 0.22f)
-                            )
-                        }
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = SpotifyGreen,
+                strokeWidth = 3.dp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Swipe Gesture Live HUD (Brightness / Volume / Horizontal Seek)
+        gestureHudLabel?.let { label ->
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.80f))
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(label, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                gestureHudFrac?.let { f ->
+                    Spacer(Modifier.height(8.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        LinearProgressIndicator(
+                            progress = { f },
+                            modifier = Modifier.width(150.dp).height(5.dp).clip(RoundedCornerShape(50)),
+                            color = SpotifyGreen,
+                            trackColor = Color.White.copy(alpha = 0.22f)
+                        )
                     }
                 }
             }
+        }
 
-            // Double-Tap / Skip instant badge
-            AnimatedVisibility(
-                visible = skipFeedbackText != null && gestureHudLabel == null,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(220)),
-                modifier = Modifier.align(Alignment.Center)
+        // Double-Tap / Skip instant badge
+        AnimatedVisibility(
+            visible = skipFeedbackText != null && gestureHudLabel == null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 22.dp, vertical = 12.dp)
             ) {
+                Text(
+                    text = skipFeedbackText.orEmpty(),
+                    color = SpotifyGreen,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 24.sp
+                )
+            }
+        }
+
+        // Normative Screen-Shape & Cutout-Adaptive Cinema Player HUD
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (isScreenLocked) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(18.dp)
                 ) {
-                    Text(
-                        text = skipFeedbackText.orEmpty(),
-                        color = SpotifyGreen,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 24.sp
-                    )
-                }
-            }
-
-            // Normative Cinema Player HUD
-            AnimatedVisibility(
-                visible = showControls,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(220)),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (isScreenLocked) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(18.dp)
+                    Button(
+                        onClick = { isScreenLocked = false; controlsTouchTick++ },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.78f), contentColor = SpotifyGreen),
+                        border = BorderStroke(1.dp, SpotifyGreen),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     ) {
-                        Button(
-                            onClick = { isScreenLocked = false; controlsTouchTick++ },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.78f), contentColor = SpotifyGreen),
-                            border = BorderStroke(1.dp, SpotifyGreen),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.align(Alignment.BottomCenter)
-                        ) {
-                            Icon(Icons.Rounded.LockOpen, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(str.t("בטל נעילת מסך", "Unlock Screen"), fontWeight = FontWeight.Bold)
-                        }
+                        Icon(Icons.Rounded.LockOpen, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(str.t("בטל נעילת מסך", "Unlock Screen"), fontWeight = FontWeight.Bold)
                     }
-                } else {
-                    Box(
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.80f),
+                                0.34f to Color.Black.copy(alpha = 0.18f),
+                                0.66f to Color.Black.copy(alpha = 0.18f),
+                                1f to Color.Black.copy(alpha = 0.88f)
+                            )
+                        )
+                ) {
+                    // Safe-area-aware adaptive container (respects status bar, nav/gesture bar AND camera cutout!)
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.78f),
-                                    0.35f to Color.Black.copy(alpha = 0.20f),
-                                    0.65f to Color.Black.copy(alpha = 0.20f),
-                                    1f to Color.Black.copy(alpha = 0.88f)
-                                )
-                            )
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .safeDrawingPadding()
                     ) {
-                        // Top Bar: Close, Title, Subtitles, Background Audio, PiP, Speed, Aspect Ratio, Rotate, Lock
-                        Row(
-                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = {
-                                DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
-                                onDismiss()
-                            }) {
-                                Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite)
-                            }
-                            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                                Text(
-                                    currentVideo.title,
-                                    color = SpotifyWhite,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.5.sp,
-                                    maxLines = 1,
-                                    modifier = Modifier.basicMarquee()
-                                )
-                                Text(
-                                    buildList {
-                                        add(currentVideo.folderName)
-                                        if (currentVideo.qualityBadge.isNotBlank()) add(currentVideo.qualityBadge)
-                                        add("${currentIdx + 1}/${videos.size}")
-                                    }.joinToString(" • "),
-                                    color = SpotifyWhite.copy(alpha = 0.75f),
-                                    fontSize = 11.sp
-                                )
-                            }
-                            // Subtitles (.srt / .vtt)
-                            IconButton(onClick = { showSubtitleSheet = true; controlsTouchTick++ }, modifier = Modifier.size(36.dp)) {
-                                Icon(
-                                    Icons.Rounded.Subtitles,
-                                    str.t("כתוביות", "Subtitles"),
-                                    tint = if (subtitleCues.isNotEmpty() && subtitleConfig.enabled) SpotifyGreen else SpotifyWhite,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            // Audio-only background playback
-                            IconButton(onClick = { switchToBackgroundAudioOnly() }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Rounded.Headphones, str.t("אודיו ברקע", "Background Audio"), tint = SpotifyGreen, modifier = Modifier.size(21.dp))
-                            }
-                            // PiP window button
-                            IconButton(onClick = { tryEnterPipMode() }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Rounded.PictureInPictureAlt, "PiP", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
-                            }
-                            // Speed chip
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.14f))
-                                    .clickable {
-                                        val steps = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                        val nextIdx = (steps.indexOf(playbackSpeed) + 1) % steps.size
-                                        playbackSpeed = steps[nextIdx]
-                                        moviePlayer.playbackParameters = PlaybackParameters(playbackSpeed)
-                                        controlsTouchTick++
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                            ) {
-                                Text("${playbackSpeed}x", color = if (playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.14f))
-                                    .clickable {
-                                        resizeModeIdx = (resizeModeIdx + 1) % resizeModes.size
-                                        controlsTouchTick++
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                            ) {
-                                Text(resizeModes[resizeModeIdx].second, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                            IconButton(onClick = { isLandscape = !isLandscape; controlsTouchTick++ }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
-                            }
-                            IconButton(onClick = { isScreenLocked = true; controlsTouchTick++ }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Rounded.Lock, "Lock", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
-                            }
-                        }
+                        val availW = maxWidth
+                        val availH = maxHeight
+                        val minDim = if (availW < availH) availW else availH
+                        val isCompactWidth = availW < 500.dp
+                        val isUltraNarrow = availW < 380.dp
+                        val isShortHeight = availH < 340.dp
 
-                        // Center Controls: Prev | -10s | Play/Pause | +10s | Next
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        val hPad = (availW * 0.025f).coerceIn(10.dp, 22.dp)
+                        val vPad = (availH * 0.022f).coerceIn(6.dp, 16.dp)
+                        val topActionBtnSize = if (isCompactWidth || isShortHeight) 34.dp else 38.dp
+                        val playSize = (minDim * 0.175f).coerceIn(54.dp, 72.dp)
+                        val skipSize = (minDim * 0.138f).coerceIn(44.dp, 58.dp)
+                        val prevNextSize = (minDim * 0.118f).coerceIn(40.dp, 50.dp)
+                        val centerGap = (availW * 0.024f).coerceIn(8.dp, 22.dp)
+
+                        val videoSubtitleMeta = buildList {
+                            add(currentVideo.folderName)
+                            if (currentVideo.qualityBadge.isNotBlank()) add(currentVideo.qualityBadge)
+                            add("${currentIdx + 1}/${videos.size}")
+                        }.joinToString(" • ")
+
+                        val secondaryToolsRow: @Composable () -> Unit = {
                             Row(
-                                modifier = Modifier.align(Alignment.Center),
-                                horizontalArrangement = Arrangement.spacedBy(18.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                // Subtitles (.srt / .vtt)
                                 IconButton(
-                                    onClick = {
-                                        if (currentIdx > 0) {
-                                            DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
-                                            currentIdx--
-                                        } else {
-                                            moviePlayer.seekTo(0L)
-                                        }
-                                        controlsTouchTick++
-                                    },
-                                    modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
+                                    onClick = { showSubtitleSheet = true; controlsTouchTick++ },
+                                    modifier = Modifier.size(topActionBtnSize)
                                 ) {
-                                    Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                                    Icon(
+                                        Icons.Rounded.Subtitles,
+                                        str.t("כתוביות", "Subtitles"),
+                                        tint = if (subtitleCues.isNotEmpty() && subtitleConfig.enabled) SpotifyGreen else SpotifyWhite,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-
+                                // Audio-only background playback
+                                IconButton(
+                                    onClick = { switchToBackgroundAudioOnly() },
+                                    modifier = Modifier.size(topActionBtnSize)
+                                ) {
+                                    Icon(Icons.Rounded.Headphones, str.t("אודיו ברקע", "Background Audio"), tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                                }
+                                // PiP window button
+                                IconButton(
+                                    onClick = { tryEnterPipMode() },
+                                    modifier = Modifier.size(topActionBtnSize)
+                                ) {
+                                    Icon(Icons.Rounded.PictureInPictureAlt, "PiP", tint = SpotifyWhite, modifier = Modifier.size(19.dp))
+                                }
+                                // Speed chip
                                 Box(
                                     modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.50f))
-                                        .clickable { jumpBy(-10_000L) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(28.dp))
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
-                                        .background(SpotifyGreen)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.16f))
                                         .clickable {
-                                            if (moviePlayer.isPlaying) moviePlayer.pause() else moviePlayer.play()
-                                            controlsTouchTick++
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "Play/Pause",
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.50f))
-                                        .clickable { jumpBy(10_000L) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.Forward10, "+10s", tint = SpotifyWhite, modifier = Modifier.size(28.dp))
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        if (currentIdx + 1 < videos.size) {
-                                            DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
-                                            currentIdx++
+                                            val steps = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                            val nextIdx = (steps.indexOf(playbackSpeed) + 1) % steps.size
+                                            playbackSpeed = steps[nextIdx]
+                                            moviePlayer.playbackParameters = PlaybackParameters(playbackSpeed)
                                             controlsTouchTick++
                                         }
-                                    },
-                                    enabled = currentIdx + 1 < videos.size,
-                                    modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.SkipNext,
-                                        "Next",
-                                        tint = if (currentIdx + 1 < videos.size) SpotifyWhite else SpotifyWhite.copy(alpha = 0.35f),
-                                        modifier = Modifier.size(30.dp)
-                                    )
+                                    Text("${playbackSpeed}x", color = if (playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                                }
+                                // Fit / Zoom / Fill chip
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .clickable {
+                                            resizeModeIdx = (resizeModeIdx + 1) % resizeModes.size
+                                            controlsTouchTick++
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(resizeModes[resizeModeIdx].second, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                }
+                                // Rotate & Lock inside single row when landscape/wide
+                                if (!isCompactWidth) {
+                                    IconButton(
+                                        onClick = { isLandscape = !isLandscape; controlsTouchTick++ },
+                                        modifier = Modifier.size(topActionBtnSize)
+                                    ) {
+                                        Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = SpotifyWhite, modifier = Modifier.size(19.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { isScreenLocked = true; controlsTouchTick++ },
+                                        modifier = Modifier.size(topActionBtnSize)
+                                    ) {
+                                        Icon(Icons.Rounded.Lock, "Lock", tint = SpotifyWhite, modifier = Modifier.size(19.dp))
+                                    }
                                 }
                             }
                         }
 
-                        // Bottom Progress Bar & Quick ±30s + Background Audio Pill
-                        Column(
-                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = hPad, vertical = vPad)
                         ) {
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                val effDur = durationMs.coerceAtLeast(1L)
-                                val frac = if (isScrubbing) scrubFrac else (positionMs.toFloat() / effDur.toFloat()).coerceIn(0f, 1f)
-                                val displayPos = (frac * effDur).toLong()
-
-                                SpotifySeekBar(
-                                    progress = frac,
-                                    onScrubChange = { f ->
-                                        isScrubbing = true
-                                        scrubFrac = f
-                                        controlsTouchTick++
-                                    },
-                                    onScrubFinished = { f ->
-                                        scrubFrac = f
-                                        isScrubbing = false
-                                        val target = (f * effDur).toLong()
-                                        moviePlayer.seekTo(target)
-                                        positionMs = target
-                                        controlsTouchTick++
-                                    }
-                                )
-
+                            // TOP BAR: Exit Arrow ALWAYS inside safe bounds + Adaptive Portrait/Landscape Tool Layout
+                            Column(
+                                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(fmtVideoDuration(displayPos), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            "-30s",
-                                            color = SpotifyWhite.copy(alpha = 0.85f),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(Color.White.copy(alpha = 0.12f))
-                                                .clickable { jumpBy(-30_000L) }
-                                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                        )
-                                        Text(
-                                            str.t("המשך כאודיו", "Audio Only"),
-                                            color = SpotifyGreen,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(SpotifyGreen.copy(alpha = 0.16f))
-                                                .clickable { switchToBackgroundAudioOnly() }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                        Text(
-                                            "+30s",
-                                            color = SpotifyWhite.copy(alpha = 0.85f),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(Color.White.copy(alpha = 0.12f))
-                                                .clickable { jumpBy(30_000L) }
-                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    IconButton(
+                                        onClick = {
+                                            DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier
+                                            .size(if (isCompactWidth) 38.dp else 40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.52f))
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                            contentDescription = str.back,
+                                            tint = SpotifyWhite,
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
-                                    Text(fmtVideoDuration(effDur), color = SpotifyWhite.copy(alpha = 0.82f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                        Text(
+                                            currentVideo.title,
+                                            color = SpotifyWhite,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = if (isCompactWidth) 14.sp else 15.sp,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                        Text(
+                                            videoSubtitleMeta,
+                                            color = SpotifyWhite.copy(alpha = 0.78f),
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isCompactWidth) {
+                                        IconButton(
+                                            onClick = { isLandscape = !isLandscape; controlsTouchTick++ },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { isScreenLocked = true; controlsTouchTick++ },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Lock, "Lock", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+                                        }
+                                    } else {
+                                        Box(modifier = Modifier.widthIn(max = availW * 0.58f)) {
+                                            secondaryToolsRow()
+                                        }
+                                    }
+                                }
+
+                                // Portrait / narrow-screen second clean action row
+                                if (isCompactWidth) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.Black.copy(alpha = 0.45f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        secondaryToolsRow()
+                                    }
+                                }
+                            }
+
+                            // CENTER CONTROLS: Prev | -10s | Play/Pause | +10s | Next (Proportionally scaled!)
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalArrangement = Arrangement.spacedBy(centerGap),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            if (currentIdx > 0) {
+                                                DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
+                                                currentIdx--
+                                            } else {
+                                                moviePlayer.seekTo(0L)
+                                            }
+                                            controlsTouchTick++
+                                        },
+                                        modifier = Modifier.size(prevNextSize).clip(CircleShape).background(Color.Black.copy(alpha = 0.48f))
+                                    ) {
+                                        Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(prevNextSize * 0.62f))
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(skipSize)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.52f))
+                                            .clickable { jumpBy(-10_000L) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(skipSize * 0.52f))
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(playSize)
+                                            .clip(CircleShape)
+                                            .background(SpotifyGreen)
+                                            .clickable {
+                                                if (moviePlayer.isPlaying) moviePlayer.pause() else moviePlayer.play()
+                                                controlsTouchTick++
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(playSize * 0.58f)
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(skipSize)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.52f))
+                                            .clickable { jumpBy(10_000L) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Forward10, "+10s", tint = SpotifyWhite, modifier = Modifier.size(skipSize * 0.52f))
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            if (currentIdx + 1 < videos.size) {
+                                                DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
+                                                currentIdx++
+                                                controlsTouchTick++
+                                            }
+                                        },
+                                        enabled = currentIdx + 1 < videos.size,
+                                        modifier = Modifier.size(prevNextSize).clip(CircleShape).background(Color.Black.copy(alpha = 0.48f))
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.SkipNext,
+                                            "Next",
+                                            tint = if (currentIdx + 1 < videos.size) SpotifyWhite else SpotifyWhite.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(prevNextSize * 0.62f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // BOTTOM PROGRESS BAR & QUICK ±30s + BACKGROUND AUDIO PILL (100% visible above gesture bar!)
+                            Column(
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            ) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    val effDur = durationMs.coerceAtLeast(1L)
+                                    val frac = if (isScrubbing) scrubFrac else (positionMs.toFloat() / effDur.toFloat()).coerceIn(0f, 1f)
+                                    val displayPos = (frac * effDur).toLong()
+
+                                    SpotifySeekBar(
+                                        progress = frac,
+                                        onScrubChange = { f ->
+                                            isScrubbing = true
+                                            scrubFrac = f
+                                            controlsTouchTick++
+                                        },
+                                        onScrubFinished = { f ->
+                                            scrubFrac = f
+                                            isScrubbing = false
+                                            val target = (f * effDur).toLong()
+                                            moviePlayer.seekTo(target)
+                                            positionMs = target
+                                            controlsTouchTick++
+                                        }
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            fmtVideoDuration(displayPos),
+                                            color = SpotifyWhite,
+                                            fontSize = if (isUltraNarrow) 11.sp else 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(if (isUltraNarrow) 5.dp else 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "-30s",
+                                                color = SpotifyWhite.copy(alpha = 0.88f),
+                                                fontSize = if (isUltraNarrow) 10.5.sp else 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.White.copy(alpha = 0.14f))
+                                                    .clickable { jumpBy(-30_000L) }
+                                                    .padding(horizontal = if (isUltraNarrow) 7.dp else 9.dp, vertical = 4.dp)
+                                            )
+                                            Text(
+                                                str.t("המשך כאודיו", "Audio Only"),
+                                                color = SpotifyGreen,
+                                                fontSize = if (isUltraNarrow) 10.sp else 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(SpotifyGreen.copy(alpha = 0.18f))
+                                                    .clickable { switchToBackgroundAudioOnly() }
+                                                    .padding(horizontal = if (isUltraNarrow) 8.dp else 10.dp, vertical = 4.dp)
+                                            )
+                                            Text(
+                                                "+30s",
+                                                color = SpotifyWhite.copy(alpha = 0.88f),
+                                                fontSize = if (isUltraNarrow) 10.5.sp else 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.White.copy(alpha = 0.14f))
+                                                    .clickable { jumpBy(30_000L) }
+                                                    .padding(horizontal = if (isUltraNarrow) 7.dp else 9.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Text(
+                                            fmtVideoDuration(effDur),
+                                            color = SpotifyWhite.copy(alpha = 0.84f),
+                                            fontSize = if (isUltraNarrow) 11.sp else 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
