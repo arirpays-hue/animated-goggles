@@ -653,6 +653,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Spacer(Modifier.height(5.dp))
                             }
                         }
+
+                        Spacer(Modifier.height(10.dp))
+                        InnerTubeStreamSourcesCard(str = str, vm = vm)
                     }
 
                     val quals = s.streamSource.supportedQualities()
