@@ -4,6 +4,10 @@ package com.sonify.app
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.view.Gravity
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -46,7 +50,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -288,6 +296,45 @@ private fun launchFavoriteQuickDeckPlaylist(
  * - One-tap Favorite Workout/Commute Playlist launcher + Automix & Crossfade Studio shortcut
  * - Optional Keep-Screen-On while open
  */
+/**
+ * Configures the Compose Dialog window to be truly edge-to-edge (MATCH_PARENT x MATCH_PARENT,
+ * transparent status/nav bars, display cutout support) so the Dialog NEVER shifts downward
+ * under the bottom gesture bar or gets clipped off any edge on Android 11-15 devices.
+ */
+@Composable
+private fun ConfigureQuickDeckDialogWindow() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null) {
+            runCatching {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setDimAmount(0f)
+                window.setBackgroundDrawableResource(android.R.color.transparent)
+                @Suppress("DEPRECATION")
+                window.statusBarColor = AndroidColor.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = AndroidColor.TRANSPARENT
+                window.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                window.setGravity(Gravity.FILL)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = window.attributes
+                    lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    window.attributes = lp
+                }
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+        }
+        onDispose { }
+    }
+}
+
 @Composable
 fun WorkoutCommuteQuickDeckDialog(
     state: UiState,
@@ -353,7 +400,9 @@ fun WorkoutCommuteQuickDeckDialog(
             dismissOnClickOutside = false
         )
     ) {
-        // Solid opaque base FIRST so NowPlayingScreen underneath NEVER bleeds through the gradient!
+        ConfigureQuickDeckDialogWindow()
+
+        // Solid opaque edge-to-edge background covering status bar, cutouts & gesture bar cleanly
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -366,47 +415,49 @@ fun WorkoutCommuteQuickDeckDialog(
                     )
                 )
         ) {
-            // Measure exact SAFE usable area INSIDE statusBarsPadding + navigationBarsPadding!
+            val fontScale = LocalDensity.current.fontScale
+
+            // Measure exact SAFE usable area INSIDE status bar, camera cutout, and bottom navigation/gesture bar!
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .safeDrawingPadding()
             ) {
                 val availW = maxWidth
                 val availH = maxHeight
                 val isLandscapeDeck = availW > availH && availW >= 500.dp
-                val isUltraCompactH = availH < 540.dp
-                val isCompactH = availH < 660.dp
+                val needsScrollPortrait = !isLandscapeDeck && (availH < 600.dp || fontScale > 1.15f)
+                val isCompactH = availH < 680.dp
                 val isNarrowW = availW < 365.dp
 
-                // Proportional screen-shape sizing (adapts cleanly to 21:9, 20:9, 19.5:9, 16:9, foldables & tablets!)
-                val hPad = (availW * 0.044f).coerceIn(12.dp, 24.dp)
-                val vPad = (availH * 0.015f).coerceIn(8.dp, 18.dp)
-                val sectionGap = (availH * 0.018f).coerceIn(8.dp, 18.dp)
+                // Mathematically bounded proportional sizing so total content height NEVER exceeds availH
+                val hPad = (availW * 0.042f).coerceIn(12.dp, 24.dp)
+                val topPad = (availH * 0.012f).coerceIn(6.dp, 14.dp)
+                val bottomPad = (availH * 0.018f).coerceIn(12.dp, 22.dp)
+                val sectionGap = (availH * 0.014f).coerceIn(6.dp, 14.dp)
 
-                val topBtnSize = if (isNarrowW) 36.dp else 40.dp
-                val artSize = if (isLandscapeDeck) 56.dp else (availH * 0.088f).coerceIn(48.dp, 76.dp)
+                val topBtnSize = if (isNarrowW) 34.dp else 38.dp
+                val artSize = if (isLandscapeDeck) 52.dp else (availH * 0.074f).coerceIn(44.dp, 64.dp)
                 val mainBtnH = if (isLandscapeDeck) {
-                    (availH * 0.24f).coerceIn(66.dp, 96.dp)
+                    (availH * 0.22f).coerceIn(60.dp, 88.dp)
                 } else {
-                    (availH * 0.132f).coerceIn(64.dp, 114.dp)
+                    (availH * 0.114f).coerceIn(58.dp, 98.dp)
                 }
                 val playBtnH = if (isLandscapeDeck) {
-                    (availH * 0.28f).coerceIn(74.dp, 108.dp)
+                    (availH * 0.25f).coerceIn(68.dp, 98.dp)
                 } else {
-                    (availH * 0.150f).coerceIn(72.dp, 128.dp)
+                    (availH * 0.130f).coerceIn(64.dp, 110.dp)
                 }
                 val skipBtnH = if (isLandscapeDeck) {
-                    (availH * 0.17f).coerceIn(52.dp, 72.dp)
+                    (availH * 0.16f).coerceIn(46.dp, 66.dp)
                 } else {
-                    (availH * 0.094f).coerceIn(52.dp, 84.dp)
+                    (availH * 0.080f).coerceIn(46.dp, 72.dp)
                 }
-                val bottomBtnH = if (isLandscapeDeck) 48.dp else (availH * 0.078f).coerceIn(48.dp, 64.dp)
+                val bottomBtnH = if (isLandscapeDeck) 46.dp else (availH * 0.070f).coerceIn(46.dp, 58.dp)
 
                 val topBarContent: @Composable () -> Unit = {
                     Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -417,7 +468,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                 .clip(RoundedCornerShape(50))
                                 .background(Color(0xFF171C1F))
                                 .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             QuickDeckMode.entries.forEach { m ->
@@ -430,32 +481,33 @@ fun WorkoutCommuteQuickDeckDialog(
                                             activeMode = m
                                             WorkoutCommuteStore.update(context) { it.copy(defaultMode = m) }
                                         }
-                                        .padding(horizontal = if (isNarrowW) 10.dp else 13.dp, vertical = 7.dp),
+                                        .padding(horizontal = if (isNarrowW) 9.dp else 12.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         m.icon,
                                         null,
                                         tint = if (sel) Color.Black else SpotifyWhite,
-                                        modifier = Modifier.size(if (isNarrowW) 14.dp else 16.dp)
+                                        modifier = Modifier.size(if (isNarrowW) 13.5.dp else 15.5.dp)
                                     )
-                                    Spacer(Modifier.width(5.dp))
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = if (m == QuickDeckMode.WORKOUT) str.t("אימון", "Workout") else str.t("נהיגה", "Drive"),
                                         color = if (sel) Color.Black else SpotifyWhite,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = if (isNarrowW) 11.5.sp else 13.sp,
+                                        fontSize = if (isNarrowW) 11.sp else 12.5.sp,
                                         maxLines = 1,
-                                        softWrap = false
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
 
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowW) 6.dp else 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowW) 5.dp else 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -467,9 +519,9 @@ fun WorkoutCommuteQuickDeckDialog(
                                         WorkoutCommuteStore.update(context) { it.copy(skipSeconds = nextSkip) }
                                         vm.notifyStatus(str.t("דילוג מהיר הוגדר ל-±${nextSkip} שניות", "Quick skip set to ±${nextSkip}s"))
                                     }
-                                    .padding(horizontal = if (isNarrowW) 9.dp else 12.dp, vertical = 8.dp)
+                                    .padding(horizontal = if (isNarrowW) 8.dp else 11.dp, vertical = 7.dp)
                             ) {
-                                Text("±${skipSec}s", color = accentColor, fontWeight = FontWeight.Black, fontSize = if (isNarrowW) 11.5.sp else 12.5.sp, maxLines = 1)
+                                Text("±${skipSec}s", color = accentColor, fontWeight = FontWeight.Black, fontSize = if (isNarrowW) 11.sp else 12.sp, maxLines = 1)
                             }
 
                             IconButton(
@@ -477,9 +529,9 @@ fun WorkoutCommuteQuickDeckDialog(
                                 modifier = Modifier
                                     .size(topBtnSize)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF163523))
+                                    .background(accentColor.copy(alpha = 0.20f))
                             ) {
-                                Icon(Icons.Rounded.Lock, str.t("נעילת כיס", "Pocket Lock"), tint = accentColor, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.Lock, str.t("נעילת כיס", "Pocket Lock"), tint = accentColor, modifier = Modifier.size(18.dp))
                             }
 
                             IconButton(
@@ -489,7 +541,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                     .clip(CircleShape)
                                     .background(Color(0xFF1E2226))
                             ) {
-                                Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.Close, str.back, tint = SpotifyWhite, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -498,10 +550,10 @@ fun WorkoutCommuteQuickDeckDialog(
                 val nowPlayingCardContent: @Composable () -> Unit = {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface),
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(if (isCompactH) 12.dp else 15.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = if (isCompactH) 10.dp else 12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -519,24 +571,24 @@ fun WorkoutCommuteQuickDeckDialog(
                                         modifier = Modifier.size(artSize).clip(RoundedCornerShape(10.dp)).background(SpotifyCard),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(activeMode.icon, null, tint = accentColor, modifier = Modifier.size(28.dp))
+                                        Icon(activeMode.icon, null, tint = accentColor, modifier = Modifier.size(26.dp))
                                     }
                                 }
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(11.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = track?.title ?: str.t("אין שיר מתנגן כרגע", "No track playing"),
                                         color = SpotifyWhite,
                                         fontWeight = FontWeight.Black,
-                                        fontSize = if (isCompactH) 16.5.sp else 19.sp,
+                                        fontSize = if (isCompactH) 15.5.sp else 18.sp,
                                         maxLines = 1,
                                         modifier = Modifier.basicMarquee()
                                     )
-                                    Spacer(Modifier.height(3.dp))
+                                    Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = track?.artist ?: str.t("הפעל פלייליסט מועדף למטה", "Tap your favorite playlist below"),
                                         color = SpotifySubtle,
-                                        fontSize = if (isCompactH) 12.5.sp else 14.sp,
+                                        fontSize = if (isCompactH) 12.sp else 13.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -545,19 +597,19 @@ fun WorkoutCommuteQuickDeckDialog(
                                 if (track != null) {
                                     IconButton(
                                         onClick = { vm.toggleLike(track) },
-                                        modifier = Modifier.size(44.dp)
+                                        modifier = Modifier.size(40.dp)
                                     ) {
                                         Icon(
                                             imageVector = SonifySmartPrefsStore.likeIconVector(isLiked, smartUx.likeIconStyle),
                                             contentDescription = "Like",
                                             tint = if (isLiked) accentColor else SpotifyWhite,
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
                             }
 
-                            Spacer(Modifier.height(if (isCompactH) 8.dp else 10.dp))
+                            Spacer(Modifier.height(if (isCompactH) 6.dp else 8.dp))
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 SpotifySeekBar(
                                     progress = progress,
@@ -567,8 +619,8 @@ fun WorkoutCommuteQuickDeckDialog(
                                     }
                                 )
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(fmtQuickDeckTime(state.positionMs), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                    Text(fmtQuickDeckTime(duration), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(fmtQuickDeckTime(state.positionMs), color = SpotifySubtle, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(fmtQuickDeckTime(duration), color = SpotifySubtle, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -577,32 +629,32 @@ fun WorkoutCommuteQuickDeckDialog(
 
                 val transportControlsContent: @Composable () -> Unit = {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(if (isCompactH) 10.dp else 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompactH) 8.dp else 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(mainBtnH)
-                                        .clip(RoundedCornerShape(24.dp))
+                                        .clip(RoundedCornerShape(22.dp))
                                         .background(SpotifyCard)
                                         .spotifyPressClickable(pressedScale = 0.92f) { vm.skipPrevious() },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 38.dp else 46.dp))
+                                    Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 34.dp else 42.dp))
                                 }
 
                                 Box(
                                     modifier = Modifier
                                         .weight(1.25f)
                                         .height(playBtnH)
-                                        .clip(RoundedCornerShape(28.dp))
+                                        .clip(RoundedCornerShape(26.dp))
                                         .background(accentColor)
                                         .spotifyPressClickable(pressedScale = 0.92f) {
                                             if (track != null) vm.togglePlayPause()
@@ -611,13 +663,13 @@ fun WorkoutCommuteQuickDeckDialog(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (state.isBusyLoading) {
-                                        CircularProgressIndicator(color = Color.Black, strokeWidth = 3.5.dp, modifier = Modifier.size(34.dp))
+                                        CircularProgressIndicator(color = Color.Black, strokeWidth = 3.5.dp, modifier = Modifier.size(32.dp))
                                     } else {
                                         Icon(
                                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             contentDescription = "Play/Pause",
                                             tint = Color.Black,
-                                            modifier = Modifier.size(if (isCompactH) 46.dp else 56.dp)
+                                            modifier = Modifier.size(if (isCompactH) 42.dp else 52.dp)
                                         )
                                     }
                                 }
@@ -626,33 +678,33 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(mainBtnH)
-                                        .clip(RoundedCornerShape(24.dp))
+                                        .clip(RoundedCornerShape(22.dp))
                                         .background(SpotifyCard)
                                         .spotifyPressClickable(pressedScale = 0.92f) { vm.skipNext() },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 38.dp else 46.dp))
+                                    Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 34.dp else 42.dp))
                                 }
                             }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .weight(1.2f)
                                         .height(skipBtnH)
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(18.dp))
                                         .background(SpotifyDarkSurface)
                                         .spotifyPressClickable(pressedScale = 0.93f) { vm.skipByDelta(-skipMs) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.FastRewind, null, tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 22.dp else 26.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("-${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = if (isCompactH) 16.sp else 18.sp)
+                                        Icon(Icons.Rounded.FastRewind, null, tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 20.dp else 24.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("-${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = if (isCompactH) 15.sp else 17.sp, maxLines = 1)
                                     }
                                 }
 
@@ -660,7 +712,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(0.85f)
                                         .height(skipBtnH)
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(18.dp))
                                         .background(if (state.shuffleEnabled) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
                                         .spotifyPressClickable(pressedScale = 0.93f) { vm.cycleShuffleMode() },
                                     contentAlignment = Alignment.Center
@@ -669,7 +721,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                         imageVector = if (state.smartShuffleEnabled) Icons.Rounded.AutoAwesome else Icons.Rounded.Shuffle,
                                         contentDescription = str.shuffle,
                                         tint = if (state.shuffleEnabled) accentColor else SpotifyWhite,
-                                        modifier = Modifier.size(if (isCompactH) 26.dp else 30.dp)
+                                        modifier = Modifier.size(if (isCompactH) 24.dp else 28.dp)
                                     )
                                 }
 
@@ -677,15 +729,15 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(1.2f)
                                         .height(skipBtnH)
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(18.dp))
                                         .background(SpotifyDarkSurface)
                                         .spotifyPressClickable(pressedScale = 0.93f) { vm.skipByDelta(skipMs) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("+${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = if (isCompactH) 16.sp else 18.sp)
-                                        Spacer(Modifier.width(5.dp))
-                                        Icon(Icons.Rounded.FastForward, null, tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 22.dp else 26.dp))
+                                        Text("+${skipSec}s", color = SpotifyWhite, fontWeight = FontWeight.Black, fontSize = if (isCompactH) 15.sp else 17.sp, maxLines = 1)
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(Icons.Rounded.FastForward, null, tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 20.dp else 24.dp))
                                     }
                                 }
                             }
@@ -695,9 +747,9 @@ fun WorkoutCommuteQuickDeckDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(SpotifyDarkSurface)
-                                    .padding(horizontal = 10.dp, vertical = if (isCompactH) 4.dp else 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
@@ -706,9 +758,9 @@ fun WorkoutCommuteQuickDeckDialog(
                                         volumeFrac = nv
                                         vm.setVolumeFromDevicesSheet(nv)
                                     },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
-                                    Icon(Icons.Rounded.VolumeDown, "Vol-", tint = SpotifyWhite, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Rounded.VolumeDown, "Vol-", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                                 }
                                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                     Slider(
@@ -731,9 +783,9 @@ fun WorkoutCommuteQuickDeckDialog(
                                         volumeFrac = nv
                                         vm.setVolumeFromDevicesSheet(nv)
                                     },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
-                                    Icon(Icons.Rounded.VolumeUp, "Vol+", tint = SpotifyWhite, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Rounded.VolumeUp, "Vol+", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                                 }
                             }
                         }
@@ -741,25 +793,25 @@ fun WorkoutCommuteQuickDeckDialog(
                 }
 
                 val bottomShortcutsContent: @Composable () -> Unit = {
-                    Column(verticalArrangement = Arrangement.spacedBy(if (isCompactH) 8.dp else 10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(if (isCompactH) 7.dp else 9.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(SpotifyCard)
                                 .spotifyPressClickable(pressedScale = 0.97f) {
                                     launchFavoriteQuickDeckPlaylist(activeMode, deckPrefs, state, vm)
                                 }
-                                .padding(horizontal = 14.dp, vertical = if (isCompactH) 10.dp else 13.dp),
+                                .padding(horizontal = 12.dp, vertical = if (isCompactH) 8.dp else 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
-                                modifier = Modifier.size(42.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.22f)),
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.22f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.PlaylistPlay, null, tint = accentColor, modifier = Modifier.size(24.dp))
+                                Icon(Icons.Rounded.PlaylistPlay, null, tint = accentColor, modifier = Modifier.size(22.dp))
                             }
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (activeMode == QuickDeckMode.WORKOUT) {
@@ -768,7 +820,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                         str.t("פלייליסט נהיגה/נסיעה מועדף", "Favorite Commute Playlist")
                                     },
                                     color = accentColor,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -776,7 +828,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                 Text(
                                     text = favTitle,
                                     color = SpotifyWhite,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -784,15 +836,15 @@ fun WorkoutCommuteQuickDeckDialog(
                             }
                             IconButton(
                                 onClick = { vm.applyEnergyFlowToQueue() },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Rounded.Bolt, str.t("סדר תור לפי עקומת אנרגיה", "Energy Flow Queue"), tint = accentColor, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.Bolt, str.t("סדר תור לפי עקומת אנרגיה", "Energy Flow Queue"), tint = accentColor, modifier = Modifier.size(19.dp))
                             }
                             IconButton(
                                 onClick = { showPlaylistPickerFor = activeMode },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Rounded.Edit, str.t("החלף פלייליסט", "Change Playlist"), tint = SpotifySubtle, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.Edit, str.t("החלף פלייליסט", "Change Playlist"), tint = SpotifySubtle, modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -807,19 +859,19 @@ fun WorkoutCommuteQuickDeckDialog(
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = if (automixActive) accentColor.copy(alpha = 0.14f) else SpotifyDarkSurface
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.weight(1f).height(bottomBtnH)
                             ) {
-                                Icon(Icons.Rounded.Tune, null, tint = if (automixActive) accentColor else SpotifyWhite, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Rounded.Tune, null, tint = if (automixActive) accentColor else SpotifyWhite, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(7.dp))
                                 Column(modifier = Modifier.weight(1f, fill = false)) {
-                                    Text("Automix", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Automix", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         text = if (state.settings.crossfadeSeconds > 0) "Crossfade ${state.settings.crossfadeSeconds}s"
                                         else if (state.settings.automixEnabled) str.t("פעיל", "ON")
                                         else str.t("מעברים", "Transitions"),
                                         color = if (automixActive) accentColor else SpotifySubtle,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -830,14 +882,14 @@ fun WorkoutCommuteQuickDeckDialog(
                                 onClick = { isPocketLocked = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard, contentColor = SpotifyWhite),
                                 shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.weight(1f).height(bottomBtnH)
                             ) {
-                                Icon(Icons.Rounded.Lock, null, tint = accentColor, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Rounded.Lock, null, tint = accentColor, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(7.dp))
                                 Column(modifier = Modifier.weight(1f, fill = false)) {
-                                    Text(str.t("נעילת כיס", "Pocket Lock"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(str.t("מונע לחיצות", "Blocks taps"), color = SpotifySubtle, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(str.t("נעילת כיס", "Pocket Lock"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(str.t("מונע לחיצות", "Blocks taps"), color = SpotifySubtle, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -849,18 +901,18 @@ fun WorkoutCommuteQuickDeckDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = hPad, vertical = vPad),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(start = hPad, end = hPad, top = topPad, bottom = bottomPad),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         topBarContent()
                         Row(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 nowPlayingCardContent()
                                 bottomShortcutsContent()
@@ -873,13 +925,13 @@ fun WorkoutCommuteQuickDeckDialog(
                             }
                         }
                     }
-                } else if (isUltraCompactH) {
-                    // Ultra-Compact / Split-Screen Safe Scroll Mode (zero clipping on tiny windows)
+                } else if (needsScrollPortrait) {
+                    // Compact / Split-Screen / Large-Font Safe Scroll Mode (zero clipping ever!)
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = hPad, vertical = vPad),
+                            .padding(start = hPad, end = hPad, top = topPad, bottom = bottomPad),
                         verticalArrangement = Arrangement.spacedBy(sectionGap)
                     ) {
                         topBarContent()
@@ -888,11 +940,11 @@ fun WorkoutCommuteQuickDeckDialog(
                         bottomShortcutsContent()
                     }
                 } else {
-                    // Full-Height Balanced Portrait Layout: fills 100% of tall/standard phone screen with ZERO empty void!
+                    // Full-Height Balanced Portrait Layout: fits 100% cleanly inside safe bounds above gesture bar!
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = hPad, vertical = vPad),
+                            .padding(start = hPad, end = hPad, top = topPad, bottom = bottomPad),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
@@ -987,6 +1039,7 @@ private fun PocketLockShieldOverlay(
                 indication = null,
                 onClick = {}
             )
+            .safeDrawingPadding()
             .padding(28.dp),
         contentAlignment = Alignment.Center
     ) {
