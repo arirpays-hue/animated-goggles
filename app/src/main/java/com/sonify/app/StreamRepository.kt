@@ -3682,22 +3682,30 @@ class StreamRepository(private val context: Context) {
 
         if (offlineOnly) return preCleaned
 
-        // 1. Try YouTube Music's official native-script lyrics tab (keeps Hebrew in עברית, French in Français, English in English!)
-        if (track.source == StreamSource.YOUTUBE && track.id.length == 11) {
-            val ytmNativeLines = runCatching { fetchYouTubeMusicOfficialNativeLyrics(track.id) }.getOrDefault(emptyList())
-            if (ytmNativeLines.size >= 4 && ytmNativeLines.any { hasNonLatinNativeScript(it) }) {
-                val aligned = alignNativeLinesToSyncedTimestamps(preCleaned, ytmNativeLines)
-                if (aligned.isNotEmpty()) return aligned
-            }
-        }
-
-        // 2. If configured AI API is available, restore every romanized language in each line to its TRUE native script!
+        // 1. If configured AI API is available, restore every romanized language 1:1 while preserving 100% of exact LRC timestamps!
         if (settings != null && aiClient.hasValidConfig(settings) &&
             AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.USER_EXPLICIT_WITH_FALLBACK, AiQuotaFeature.EXPLICIT_PLAYLIST)
         ) {
             val aiRestored = runCatching { restoreMixedLanguageScriptsWithAi(track, rawLines, preCleaned, settings, cacheKey) }.getOrNull()
             if (!aiRestored.isNullOrEmpty() && aiRestored.any { hasNonLatinNativeScript(it.text) }) {
                 return aiRestored
+            }
+        }
+
+        // 2. YouTube Music native lyrics are STRICTLY LAST RESORT and NEVER overwrite real synced LRC timestamps
+        //    (only used when base lyrics are unsynced plain lines OR exact 1:1 line count match)!
+        val baseHasRealSync = preCleaned.size >= 3 && run {
+            val d1 = preCleaned[1].timeMs - preCleaned[0].timeMs
+            val d2 = preCleaned[2].timeMs - preCleaned[1].timeMs
+            !(d1 == d2 && d1 in listOf(3200L, 3400L, 3500L))
+        }
+        if (track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+            val ytmNativeLines = runCatching { fetchYouTubeMusicOfficialNativeLyrics(track.id) }.getOrDefault(emptyList())
+            if (ytmNativeLines.size >= 4 && ytmNativeLines.any { hasNonLatinNativeScript(it) }) {
+                if (!baseHasRealSync || ytmNativeLines.size == preCleaned.size) {
+                    val aligned = alignNativeLinesToSyncedTimestamps(preCleaned, ytmNativeLines)
+                    if (aligned.isNotEmpty()) return aligned
+                }
             }
         }
 
