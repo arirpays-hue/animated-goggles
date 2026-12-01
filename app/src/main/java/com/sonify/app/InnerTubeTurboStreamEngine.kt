@@ -80,6 +80,8 @@ enum class InnerTubeClientProfile(
     val userAgent: String,
     val endpointUrl: String,
     val originHeader: String,
+    val sendWebHeaders: Boolean = false,
+    val preferHlsPlayback: Boolean = false,
     val osName: String? = null,
     val osVersion: String? = null,
     val deviceMake: String? = null,
@@ -87,38 +89,56 @@ enum class InnerTubeClientProfile(
     val androidSdkVersion: Int? = null,
     val requiresEmbedThirdParty: Boolean = false
 ) {
-    VISION_OS(
-        displayName = "visionOS",
-        category = InnerTubeClientCategory.NATIVE,
-        descHe = "Apple Vision • ללא הגבלת מהירות (Throttle), מהיר ואמין במיוחד",
-        descEn = "Apple Vision. No throttle gate; very reliable.",
-        apiClientName = "IOS",
-        apiClientVersion = "20.10.4",
-        clientHeaderId = "5",
-        userAgent = "com.google.ios.youtube/20.10.4 (RealityDevice14,1; U; CPU OS 18_3_2 like Mac OS X)",
-        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        originHeader = "https://www.youtube.com",
-        osName = "iOS",
-        osVersion = "18.3.2.22D82",
-        deviceMake = "Apple",
-        deviceModel = "RealityDevice14,1"
-    ),
     ANDROID_VR(
         displayName = "Android VR",
         category = InnerTubeClientCategory.NATIVE,
-        descHe = "לקוח Android VR (כל הגרסאות) • שליפה ישירה ללא פענוח איטי",
-        descEn = "Android VR clients (all versions).",
+        descHe = "לקוח Android VR • מהיר ביותר ללא הגבלת מהירות (Opus/M4A ישיר)",
+        descEn = "Android VR client. Fastest unthrottled direct Opus/M4A.",
         apiClientName = "ANDROID_VR",
-        apiClientVersion = "1.61.48",
+        apiClientVersion = "1.65.10",
         clientHeaderId = "28",
-        userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 14; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip",
+        userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
         endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        originHeader = "https://www.youtube.com",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = false,
         osName = "Android",
-        osVersion = "14",
+        osVersion = "12L",
         deviceMake = "Oculus",
         deviceModel = "Quest 3",
-        androidSdkVersion = 34
+        androidSdkVersion = 32
+    ),
+    VISION_OS(
+        displayName = "visionOS",
+        category = InnerTubeClientCategory.NATIVE,
+        descHe = "Apple Vision / iOS • הזרמת HLS מיידית ללא תקיעות",
+        descEn = "Apple Vision / iOS. Instant HLS playback with no throttle.",
+        apiClientName = "IOS",
+        apiClientVersion = "20.14.2",
+        clientHeaderId = "5",
+        userAgent = "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "",
+        sendWebHeaders = false,
+        preferHlsPlayback = true,
+        osName = "iPhone",
+        osVersion = "18.4.0.22E240",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2"
+    ),
+    TVHTML5(
+        displayName = "TVHTML5",
+        category = InnerTubeClientCategory.WEB,
+        descHe = "לקוח טלוויזיה חכמה • גיבוי אמין ומהיר ללא חסימות",
+        descEn = "TV client. Reliable unthrottled fallback.",
+        apiClientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+        apiClientVersion = "2.0",
+        clientHeaderId = "85",
+        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        originHeader = "https://www.youtube.com",
+        sendWebHeaders = true,
+        requiresEmbedThirdParty = true
     ),
     WEB_REMIX(
         displayName = "WEB_REMIX",
@@ -126,24 +146,12 @@ enum class InnerTubeClientProfile(
         descHe = "לקוח YouTube Music ראשי • מכסה את רוב השירים והאלבומים",
         descEn = "Primary client. Covers most music tracks.",
         apiClientName = "WEB_REMIX",
-        apiClientVersion = "1.20250310.01.00",
+        apiClientVersion = "1.20260401.01.00",
         clientHeaderId = "67",
         userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
         endpointUrl = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
-        originHeader = "https://music.youtube.com"
-    ),
-    TVHTML5(
-        displayName = "TVHTML5",
-        category = InnerTubeClientCategory.WEB,
-        descHe = "לקוח טלוויזיה חכמה • גיבוי אמין כשלקוחות אחרים חסומים",
-        descEn = "TV client. Reliable fallback.",
-        apiClientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-        apiClientVersion = "2.0",
-        clientHeaderId = "85",
-        userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-        endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        originHeader = "https://www.youtube.com",
-        requiresEmbedThirdParty = true
+        originHeader = "https://music.youtube.com",
+        sendWebHeaders = true
     ),
     WEB_CREATOR(
         displayName = "WEB_CREATOR",
@@ -151,11 +159,12 @@ enum class InnerTubeClientProfile(
         descHe = "לקוח יוצרים (Studio) • גיבוי נוסף לשירים מוגבלים",
         descEn = "Creator web client.",
         apiClientName = "WEB_CREATOR",
-        apiClientVersion = "1.20250310.01.00",
+        apiClientVersion = "1.20260401.01.00",
         clientHeaderId = "62",
         userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
         endpointUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        originHeader = "https://www.youtube.com"
+        originHeader = "https://www.youtube.com",
+        sendWebHeaders = true
     );
 
     fun desc(isEn: Boolean): String = if (isEn) descEn else descHe
@@ -163,10 +172,10 @@ enum class InnerTubeClientProfile(
 
 data class InnerTubeStreamSettings(
     val streamOrder: List<InnerTubeClientProfile> = listOf(
-        InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.ANDROID_VR,
-        InnerTubeClientProfile.WEB_REMIX,
+        InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.TVHTML5,
+        InnerTubeClientProfile.WEB_REMIX,
         InnerTubeClientProfile.WEB_CREATOR
     ),
     val enabledClients: Set<InnerTubeClientProfile> = InnerTubeClientProfile.entries.toSet(),
@@ -177,12 +186,12 @@ data class InnerTubeStreamSettings(
 ) {
     fun orderedEnabledClients(): List<InnerTubeClientProfile> {
         val active = streamOrder.filter { it in enabledClients }
-        return active.ifEmpty { listOf(InnerTubeClientProfile.VISION_OS, InnerTubeClientProfile.ANDROID_VR) }
+        return active.ifEmpty { listOf(InnerTubeClientProfile.ANDROID_VR, InnerTubeClientProfile.VISION_OS) }
     }
 }
 
 object InnerTubeStreamPrefsStore {
-    private const val PREF_NAME = "sonify_innertube_turbo_v1"
+    private const val PREF_NAME = "sonify_innertube_turbo_v2"
 
     private val _settings = MutableStateFlow(InnerTubeStreamSettings())
     val settings: StateFlow<InnerTubeStreamSettings> = _settings.asStateFlow()
@@ -215,7 +224,7 @@ object InnerTubeStreamPrefsStore {
                         for (i in 0 until arr.length()) {
                             runCatching { InnerTubeClientProfile.valueOf(arr.optString(i)) }.getOrNull()?.let { add(it) }
                         }
-                    }.ifEmpty { setOf(InnerTubeClientProfile.VISION_OS, InnerTubeClientProfile.ANDROID_VR) }
+                    }.ifEmpty { setOf(InnerTubeClientProfile.ANDROID_VR, InnerTubeClientProfile.VISION_OS) }
                 }
             }.getOrDefault(InnerTubeClientProfile.entries.toSet())
 
@@ -236,7 +245,7 @@ object InnerTubeStreamPrefsStore {
 
     fun update(context: Context, transform: (InnerTubeStreamSettings) -> InnerTubeStreamSettings): InnerTubeStreamSettings {
         val next = transform(ensureLoaded(context))
-        val safeEnabled = next.enabledClients.ifEmpty { setOf(InnerTubeClientProfile.VISION_OS) }
+        val safeEnabled = next.enabledClients.ifEmpty { setOf(InnerTubeClientProfile.ANDROID_VR) }
         val sanitized = next.copy(
             enabledClients = safeEnabled,
             downloadThreads = next.downloadThreads.coerceIn(2, 8)
@@ -305,6 +314,9 @@ data class InnerTubeResolvedStream(
 ) {
     val codecLabel: String
         get() {
+            if (audioUrl.contains(".m3u8", true) || audioUrl.contains("manifest/hls", true)) {
+                return "${sourceClient.displayName} • HLS"
+            }
             val codec = when {
                 audioMimeType.contains("opus", true) || audioMimeType.contains("webm", true) -> "OPUS"
                 audioMimeType.contains("mp4", true) || audioMimeType.contains("aac", true) -> "M4A"
@@ -357,6 +369,16 @@ object InnerTubeTurboStreamEngine {
         .retryOnConnectionFailure(true)
         .build()
 
+    // Strict 2.2s throughput probe client: rejects throttled/PO-token-hung GVS streams BEFORE ExoPlayer ever sees them!
+    private val streamProbeClient = OkHttpClient.Builder()
+        .dispatcher(fastDispatcher)
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .callTimeout(3200, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+
     // Key = "$videoId|$preferredKbps|$needVideo"
     private val hotCache = ConcurrentHashMap<String, InnerTubeResolvedStream>()
     private val failCooldownUntil = ConcurrentHashMap<InnerTubeClientProfile, Long>()
@@ -376,6 +398,21 @@ object InnerTubeTurboStreamEngine {
     fun clearCache() {
         hotCache.clear()
         failCooldownUntil.clear()
+    }
+
+    /**
+     * Evicts a stalled track from hotCache and temporarily cools down the offending client
+     * so the next retry immediately uses a healthy unthrottled client!
+     */
+    fun markStreamSlowAndEvict(videoId: String, codecLabel: String? = null) {
+        hotCache.entries.removeIf { it.value.videoId == videoId }
+        if (!codecLabel.isNullOrBlank()) {
+            InnerTubeClientProfile.entries.firstOrNull {
+                codecLabel.startsWith(it.displayName, ignoreCase = true)
+            }?.let { badClient ->
+                failCooldownUntil[badClient] = System.currentTimeMillis() + 5L * 60_000L
+            }
+        }
     }
 
     /**
@@ -510,7 +547,7 @@ object InnerTubeTurboStreamEngine {
         streamUrl: String,
         targetFile: File,
         expectedSizeBytes: Long = -1L,
-        userAgent: String = InnerTubeClientProfile.VISION_OS.userAgent,
+        userAgent: String = InnerTubeClientProfile.ANDROID_VR.userAgent,
         onProgress: (percent: Int, speedMbps: Float) -> Unit = { _, _ -> }
     ): Boolean = withContext(Dispatchers.IO) {
         val cfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
@@ -713,6 +750,47 @@ object InnerTubeTurboStreamEngine {
         best
     }
 
+    private fun verifyStreamUnthrottled(url: String, userAgent: String, depth: Int = 0): Boolean {
+        if (depth > 2) return false
+        return runCatching {
+            if (url.contains(".m3u8", true) || url.contains("manifest/hls", true)) {
+                val req = Request.Builder().url(url).header("User-Agent", userAgent).build()
+                val text = streamProbeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return false
+                    resp.body?.string().orEmpty()
+                }
+                val sub = Regex("TYPE=AUDIO.*?URI=\"(https?://[^\"]+)\"").find(text)?.groupValues?.get(1)
+                    ?: text.lines().map { it.trim() }.firstOrNull { it.startsWith("http") }
+                    ?: return false
+                return verifyStreamUnthrottled(sub, userAgent, depth + 1)
+            }
+
+            // Read 48KB via standard Range header (identical to ExoPlayer!) with strict 2.5s read timeout.
+            // GVS-throttled / PO-token-blocked IOS URLs hang or return 403 here and get rejected immediately!
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Range", "bytes=0-49151")
+                .build()
+            val tStart = System.currentTimeMillis()
+            streamProbeClient.newCall(req).execute().use { resp ->
+                if (resp.code !in listOf(200, 206)) return false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) return false
+                val input = resp.body?.byteStream() ?: return false
+                val buf = ByteArray(16 * 1024)
+                var totalRead = 0
+                while (totalRead < 32_768) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    totalRead += n
+                    if (System.currentTimeMillis() - tStart > 2_400L) return false
+                }
+                totalRead >= 8_192
+            }
+        }.getOrDefault(false)
+    }
+
     private fun querySingleClient(
         client: InnerTubeClientProfile,
         videoId: String,
@@ -724,8 +802,8 @@ object InnerTubeTurboStreamEngine {
             val clientJson = JSONObject().apply {
                 put("clientName", client.apiClientName)
                 put("clientVersion", client.apiClientVersion)
-                put("hl", "en")
-                put("gl", "US")
+                put("hl", "he")
+                put("gl", "IL")
                 client.osName?.let { put("osName", it) }
                 client.osVersion?.let { put("osVersion", it) }
                 client.deviceMake?.let { put("deviceMake", it) }
@@ -745,18 +823,19 @@ object InnerTubeTurboStreamEngine {
                 put("racyCheckOk", true)
             }
 
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(client.endpointUrl)
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .header("User-Agent", client.userAgent)
                 .header("Content-Type", "application/json")
-                .header("Origin", client.originHeader)
-                .header("Referer", "${client.originHeader}/")
                 .header("X-YouTube-Client-Name", client.clientHeaderId)
                 .header("X-YouTube-Client-Version", client.apiClientVersion)
-                .build()
+            if (client.sendWebHeaders && client.originHeader.isNotBlank()) {
+                reqBuilder.header("Origin", client.originHeader)
+                reqBuilder.header("Referer", "${client.originHeader}/")
+            }
 
-            apiHttpClient.newCall(req).execute().use { resp ->
+            apiHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     markClientFail(client)
                     return null
@@ -773,6 +852,7 @@ object InnerTubeTurboStreamEngine {
                     return null
                 }
 
+                val hlsUrl = streamingData.optString("hlsManifestUrl").trim().takeIf { it.startsWith("http") }
                 val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
                 val muxed = streamingData.optJSONArray("formats") ?: JSONArray()
 
@@ -795,19 +875,7 @@ object InnerTubeTurboStreamEngine {
                     videoCandidates.add(f)
                 }
 
-                if (audioCandidates.isEmpty()) {
-                    markClientFail(client)
-                    return null
-                }
-
-                // Prefer direct M4A/AAC or Opus closest to desired bitrate (never over-bloated on low quality)
-                val targetBps = preferredKbps.coerceIn(48, 320) * 1000
-                val bestAudio = audioCandidates.minByOrNull { f ->
-                    val bps = f.optInt("averageBitrate", f.optInt("bitrate", 128_000))
-                    val mime = f.optString("mimeType").lowercase()
-                    val codecBonus = if (mime.contains("mp4a") || mime.contains("opus")) 0 else 45_000
-                    kotlin.math.abs(bps - targetBps) + codecBonus
-                } ?: audioCandidates.first()
+                val durMs = root.optJSONObject("videoDetails")?.optString("lengthSeconds")?.toLongOrNull()?.times(1000L) ?: 0L
 
                 val bestVideoUrl = if (needVideo && videoCandidates.isNotEmpty()) {
                     videoCandidates
@@ -818,26 +886,82 @@ object InnerTubeTurboStreamEngine {
                         ?: videoCandidates.firstOrNull()?.optString("url")?.takeIf { it.isNotBlank() }
                 } else null
 
-                val audioUrl = bestAudio.optString("url").trim()
-                if (audioUrl.isBlank()) {
+                // For visionOS / IOS playback, prefer HLS manifest first (avoids GVS adaptive PO-token stall!)
+                if (client.preferHlsPlayback && needVideo && !hlsUrl.isNullOrBlank()) {
+                    if (verifyStreamUnthrottled(hlsUrl, client.userAgent)) {
+                        failCooldownUntil.remove(client)
+                        return InnerTubeResolvedStream(
+                            videoId = videoId,
+                            audioUrl = hlsUrl,
+                            videoUrl = bestVideoUrl ?: hlsUrl,
+                            audioMimeType = "application/x-mpegURL",
+                            audioBitrateKbps = 128,
+                            contentLengthBytes = -1L,
+                            durationMs = durMs,
+                            sourceClient = client,
+                            latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    }
+                }
+
+                if (audioCandidates.isEmpty()) {
+                    markClientFail(client)
+                    return null
+                }
+
+                // Rank audio candidates: prefer Opus (130-160k) or M4A closest to desired bitrate
+                val targetBps = preferredKbps.coerceIn(48, 320) * 1000
+                val rankedAudios = audioCandidates.sortedBy { f ->
+                    val bps = f.optInt("averageBitrate", f.optInt("bitrate", 128_000))
+                    val mime = f.optString("mimeType").lowercase()
+                    val codecBonus = when {
+                        mime.contains("opus") -> 0
+                        mime.contains("mp4a") || mime.contains("mp4") -> 12_000
+                        else -> 50_000
+                    }
+                    kotlin.math.abs(bps - targetBps) + codecBonus
+                }
+
+                // Verify REAL 32-48KB unthrottled transfer BEFORE returning — prevents 0:00 infinite spinner!
+                val verifiedAudioObj = rankedAudios.take(2).firstOrNull { cand ->
+                    val u = cand.optString("url").trim()
+                    u.isNotBlank() && verifyStreamUnthrottled(u, client.userAgent)
+                }
+
+                if (verifiedAudioObj == null) {
+                    // Last chance on IOS/visionOS: try HLS if adaptive stalled
+                    if (!hlsUrl.isNullOrBlank() && needVideo && verifyStreamUnthrottled(hlsUrl, client.userAgent)) {
+                        failCooldownUntil.remove(client)
+                        return InnerTubeResolvedStream(
+                            videoId = videoId,
+                            audioUrl = hlsUrl,
+                            videoUrl = bestVideoUrl ?: hlsUrl,
+                            audioMimeType = "application/x-mpegURL",
+                            audioBitrateKbps = 128,
+                            contentLengthBytes = -1L,
+                            durationMs = durMs,
+                            sourceClient = client,
+                            latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    }
                     markClientFail(client)
                     return null
                 }
 
                 failCooldownUntil.remove(client)
-                val bps = bestAudio.optInt("averageBitrate", bestAudio.optInt("bitrate", 128_000))
-                val contentLen = bestAudio.optString("contentLength").toLongOrNull() ?: -1L
-                val durMs = bestAudio.optString("approxDurationMs").toLongOrNull()
-                    ?: (root.optJSONObject("videoDetails")?.optString("lengthSeconds")?.toLongOrNull()?.times(1000L) ?: 0L)
+                val audioUrl = verifiedAudioObj.optString("url").trim()
+                val bps = verifiedAudioObj.optInt("averageBitrate", verifiedAudioObj.optInt("bitrate", 128_000))
+                val contentLen = verifiedAudioObj.optString("contentLength").toLongOrNull() ?: -1L
+                val finalDurMs = verifiedAudioObj.optString("approxDurationMs").toLongOrNull() ?: durMs
 
                 InnerTubeResolvedStream(
                     videoId = videoId,
                     audioUrl = audioUrl,
                     videoUrl = bestVideoUrl,
-                    audioMimeType = bestAudio.optString("mimeType", "audio/mp4"),
+                    audioMimeType = verifiedAudioObj.optString("mimeType", "audio/mp4"),
                     audioBitrateKbps = (bps / 1000).coerceAtLeast(48),
                     contentLengthBytes = contentLen,
-                    durationMs = durMs,
+                    durationMs = finalDurMs,
                     sourceClient = client,
                     latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 )
