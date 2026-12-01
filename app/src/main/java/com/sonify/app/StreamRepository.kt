@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 data class ArtistRelease(
@@ -2504,26 +2506,72 @@ class StreamRepository(private val context: Context) {
         strictAudioOnly: Boolean = false
     ): ResolvedStreams? {
         if (startAttempt == 0) {
+            val preferHighOpus = quality == AudioQuality.VERY_HIGH ||
+                quality == AudioQuality.LOSSLESS ||
+                quality == AudioQuality.HIGH
             val winner = CompletableDeferred<ResolvedStreams?>()
             val finished = AtomicBoolean(false)
             val remaining = AtomicInteger(3)
+            val opusCapableRemaining = AtomicInteger(2) // ANDROID_VR + TV_SIMPLY
+            val aacFallback = AtomicReference<ResolvedStreams?>(null)
+            val fallbackGraceStarted = AtomicBoolean(false)
 
-            fun launchRacer(clientType: String, preferHls: Boolean) {
+            fun isPreferredHighBitrate(res: ResolvedStreams): Boolean =
+                res.codecLabel.contains("Opus", ignoreCase = true) ||
+                    (Regex("(\\d+)kbps").find(res.codecLabel)?.groupValues?.get(1)?.toIntOrNull() ?: 0) >= 136
+
+            fun launchRacer(clientType: String, preferHls: Boolean, opusCapable: Boolean) {
                 raceScope.launch {
                     val res = runCatching {
-                        fetchInnerTubeClient(videoId, clientType, quality, preferHls = preferHls, strictAudioOnly = strictAudioOnly, abortFlag = finished)
+                        fetchInnerTubeClient(
+                            videoId = videoId,
+                            clientType = clientType,
+                            quality = quality,
+                            preferHls = preferHls,
+                            strictAudioOnly = strictAudioOnly,
+                            abortFlag = finished
+                        )
                     }.getOrNull()
-                    if (res != null && finished.compareAndSet(false, true)) {
-                        winner.complete(res)
-                    } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
-                        winner.complete(null)
+
+                    val opusLeft = if (opusCapable) opusCapableRemaining.decrementAndGet() else opusCapableRemaining.get()
+
+                    if (res != null) {
+                        val acceptImmediately = !preferHighOpus || isPreferredHighBitrate(res) || opusLeft <= 0
+                        if (acceptImmediately) {
+                            if (finished.compareAndSet(false, true)) {
+                                winner.complete(res)
+                            }
+                        } else {
+                            // Hold lower-bitrate AAC/HLS briefly (~950ms) so ANDROID_VR/TV_SIMPLY can return ~145-160kbps Opus
+                            aacFallback.compareAndSet(null, res)
+                            if (fallbackGraceStarted.compareAndSet(false, true)) {
+                                raceScope.launch {
+                                    delay(950L)
+                                    val fb = aacFallback.get()
+                                    if (fb != null && finished.compareAndSet(false, true)) {
+                                        winner.complete(fb)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (opusCapable && opusLeft <= 0) {
+                        val fb = aacFallback.get()
+                        if (fb != null && finished.compareAndSet(false, true)) {
+                            winner.complete(fb)
+                        }
+                    }
+
+                    if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                        val fb = aacFallback.get()
+                        finished.set(true)
+                        winner.complete(fb)
                     }
                 }
             }
 
-            launchRacer("ANDROID_VR", preferHls = false)
-            launchRacer("IOS", preferHls = true)
-            launchRacer("TV_SIMPLY", preferHls = false)
+            launchRacer("ANDROID_VR", preferHls = false, opusCapable = true)
+            launchRacer("TV_SIMPLY", preferHls = false, opusCapable = true)
+            launchRacer("IOS", preferHls = !preferHighOpus, opusCapable = false)
 
             val fastWinner = withTimeoutOrNull(7_200L) { winner.await() }
             if (fastWinner != null) {
@@ -2531,6 +2579,7 @@ class StreamRepository(private val context: Context) {
                 return fastWinner
             }
             finished.set(true)
+            aacFallback.get()?.let { return it }
         }
 
         val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
@@ -2547,8 +2596,8 @@ class StreamRepository(private val context: Context) {
         val fmt = when (quality) {
             AudioQuality.LOW -> "bestaudio[abr<=64]/bestaudio/best"
             AudioQuality.NORMAL -> "bestaudio[abr<=105]/bestaudio/best"
-            AudioQuality.HIGH -> "bestaudio[abr<=160]/bestaudio/best"
-            AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> "bestaudio[ext=m4a]/bestaudio/best"
+            AudioQuality.HIGH -> "bestaudio[acodec^=opus][abr<=165]/bestaudio[abr<=165]/bestaudio/best"
+            AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> "bestaudio[acodec^=opus]/bestaudio/best"
         }
         val pkgCandidates = listOf(
             "com.yausername.youtubedl_android",
@@ -2584,12 +2633,18 @@ class StreamRepository(private val context: Context) {
                         ?: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                     val cookie = headersObj?.optString("Cookie")?.takeIf { it.isNotBlank() }
                     val abr = json.optDouble("abr", 0.0).toInt().takeIf { it > 0 } ?: quality.kbps.coerceAtMost(160)
+                    val acodec = json.optString("acodec").lowercase()
+                    val fmtLabel = when {
+                        acodec.contains("opus") -> "${abr}kbps Opus"
+                        acodec.contains("mp4a") || acodec.contains("aac") -> "${abr}kbps AAC"
+                        else -> "${abr}kbps Audio"
+                    }
 
                     ResolvedStreams(
                         audioUrl = directUrl,
                         userAgent = ua,
                         cookie = cookie,
-                        codecLabel = "${abr}kbps Audio"
+                        codecLabel = fmtLabel
                     )
                 }.getOrNull()
             }
@@ -2665,7 +2720,7 @@ class StreamRepository(private val context: Context) {
             val sd = root.optJSONObject("streamingData") ?: return null
             val hls = sd.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
 
-            val audioCandidates = mutableListOf<Pair<Int, String>>()
+            val audioCandidates = mutableListOf<AudioCandidate>()
             val videoCandidates = mutableListOf<Pair<Int, String>>()
             var muxedVideoUrl: String? = null
 
@@ -2683,7 +2738,11 @@ class StreamRepository(private val context: Context) {
                     val u = f.optString("url")
                     if (!u.startsWith("http")) continue
                     if (mime.startsWith("audio/")) {
-                        audioCandidates.add((f.optInt("bitrate", 128000) / 1000).coerceAtLeast(16) to u)
+                        val rawBitrate = f.optInt("averageBitrate", 0).takeIf { it > 0 } ?: f.optInt("bitrate", 128000)
+                        val kbps = (rawBitrate / 1000).coerceAtLeast(16)
+                        val isOpus = mime.contains("opus") || mime.contains("webm")
+                        val isAac = mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac")
+                        audioCandidates.add(AudioCandidate(kbps = kbps, isOpus = isOpus, isAac = isAac, url = u))
                     } else if (mime.startsWith("video/mp4")) {
                         val h = f.optInt("height", 360)
                         if (h in 360..maxVideoHeight) videoCandidates.add(h to u)
@@ -2692,12 +2751,16 @@ class StreamRepository(private val context: Context) {
             }
 
             val preferCleanAudio = AiSoundLabStore.ensureLoaded(context).cleanestAudioStreamPriority
-            val preferredAudio = pickAudioByQuality(audioCandidates, quality)
-            val altAudios = audioCandidates.sortedByDescending { it.first }.map { it.second }.filterNot { it == preferredAudio }.take(2)
+            val preferHighOpus = quality == AudioQuality.VERY_HIGH ||
+                quality == AudioQuality.LOSSLESS ||
+                quality == AudioQuality.HIGH
+            val rankedAudios = rankAudioCandidates(audioCandidates, quality)
+            val preferredAudio = rankedAudios.firstOrNull()?.url
+            val altAudios = rankedAudios.drop(1).map { it.url }.take(2)
             val candidateList = when {
-                strictAudioOnly -> if (preferHls && !preferCleanAudio) (listOfNotNull(hls, preferredAudio) + altAudios).distinct()
+                strictAudioOnly -> if (preferHls && !preferCleanAudio && !preferHighOpus) (listOfNotNull(hls, preferredAudio) + altAudios).distinct()
                 else (listOfNotNull(preferredAudio) + altAudios + listOfNotNull(hls)).distinct()
-                preferCleanAudio -> (listOfNotNull(preferredAudio) + altAudios.take(1) + listOfNotNull(hls, muxedVideoUrl)).distinct()
+                preferCleanAudio || preferHighOpus -> (listOfNotNull(preferredAudio) + altAudios.take(2) + listOfNotNull(hls, muxedVideoUrl)).distinct()
                 preferHls -> (listOfNotNull(hls, preferredAudio) + altAudios.take(1) + listOfNotNull(muxedVideoUrl)).distinct()
                 else -> (listOfNotNull(preferredAudio) + altAudios.take(1) + listOfNotNull(hls, muxedVideoUrl)).distinct()
             }
@@ -2736,15 +2799,18 @@ class StreamRepository(private val context: Context) {
                 finalVideoUrl = muxedVideoUrl ?: hls
             }
 
-            val chosenKbps = audioCandidates.firstOrNull { it.second == verifiedAudio }?.first ?: quality.kbps.coerceAtMost(160)
+            val chosenCand = audioCandidates.firstOrNull { it.url == verifiedAudio }
+            val chosenKbps = chosenCand?.kbps ?: quality.kbps.coerceAtMost(160)
             ResolvedStreams(
                 audioUrl = verifiedAudio,
                 videoUrl = finalVideoUrl,
                 videoOnlyUrl = bestVideoPair?.second,
                 userAgent = ua,
                 codecLabel = when {
-                    !strictAudioOnly && bestVideoPair != null && bestVideoPair.first >= 720 -> "${bestVideoPair.first}p HD"
+                    verifyVideo && !strictAudioOnly && bestVideoPair != null && bestVideoPair.first >= 720 -> "${bestVideoPair.first}p HD"
                     verifiedAudio == hls -> "HLS Audio"
+                    chosenCand?.isOpus == true -> "${chosenKbps}kbps Opus"
+                    chosenCand?.isAac == true -> "${chosenKbps}kbps AAC"
                     else -> "${chosenKbps}kbps Audio"
                 }
             )
@@ -2779,19 +2845,24 @@ class StreamRepository(private val context: Context) {
                 fastProxyClient.newCall(Request.Builder().url("$base/streams/$videoId").header("User-Agent", ua).build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val json = JSONObject(resp.body?.string() ?: return@use null)
-                    val audioStreams = mutableListOf<Pair<Int, String>>()
+                    val audioStreams = mutableListOf<AudioCandidate>()
                     json.optJSONArray("audioStreams")?.let { arr ->
                         for (i in 0 until arr.length()) {
                             val a = arr.optJSONObject(i) ?: continue
                             val u = a.optString("url")
                             val mime = a.optString("mimeType").lowercase()
+                            val codec = a.optString("codec").lowercase()
                             if (u.startsWith("http") && !mime.startsWith("video/")) {
-                                audioStreams.add((a.optInt("bitrate", 128000) / 1000).coerceAtLeast(16) to u)
+                                val kbps = (a.optInt("bitrate", 128000) / 1000).coerceAtLeast(16)
+                                val isOpus = mime.contains("opus") || mime.contains("webm") || codec.contains("opus")
+                                val isAac = mime.contains("mp4") || mime.contains("m4a") || codec.contains("mp4a")
+                                audioStreams.add(AudioCandidate(kbps = kbps, isOpus = isOpus, isAac = isAac, url = u))
                             }
                         }
                     }
                     val hls = if (strictAudioOnly) null else json.optString("hls").takeIf { it.startsWith("http") }
-                    val validAudio = listOfNotNull(pickAudioByQuality(audioStreams, quality), hls)
+                    val rankedPiped = rankAudioCandidates(audioStreams, quality).map { it.url }
+                    val validAudio = (rankedPiped.take(3) + listOfNotNull(hls)).distinct()
                         .firstOrNull { verifyMediaStreamDeep(it, ua, strictAudioOnly = strictAudioOnly) } ?: return@use null
                     var muxedVideo: String? = hls; var videoOnly: String? = null
                     if (!strictAudioOnly) {
@@ -2804,7 +2875,13 @@ class StreamRepository(private val context: Context) {
                             }
                         }
                     }
-                    ResolvedStreams(validAudio, if (strictAudioOnly) null else muxedVideo, videoOnly, ua, codecLabel = "Piped Audio")
+                    val pickedPiped = audioStreams.firstOrNull { it.url == validAudio }
+                    val pipedLabel = when {
+                        pickedPiped?.isOpus == true -> "${pickedPiped.kbps}kbps Opus"
+                        pickedPiped?.isAac == true -> "${pickedPiped.kbps}kbps AAC"
+                        else -> "Piped Audio"
+                    }
+                    ResolvedStreams(validAudio, if (strictAudioOnly) null else muxedVideo, videoOnly, ua, codecLabel = pipedLabel)
                 }
             }.getOrNull()
             if (res != null) return res
@@ -2829,14 +2906,32 @@ class StreamRepository(private val context: Context) {
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
-    private fun pickAudioByQuality(list: List<Pair<Int, String>>, quality: AudioQuality): String? {
-        if (list.isEmpty()) return null
-        val sorted = list.sortedBy { it.first }
+    private data class AudioCandidate(
+        val kbps: Int,
+        val isOpus: Boolean,
+        val isAac: Boolean,
+        val url: String
+    )
+
+    private fun rankAudioCandidates(list: List<AudioCandidate>, quality: AudioQuality): List<AudioCandidate> {
+        if (list.isEmpty()) return emptyList()
         return when (quality) {
-            AudioQuality.LOW -> sorted.first().second
-            AudioQuality.NORMAL -> sorted.minByOrNull { abs(it.first - 96) }?.second
-            AudioQuality.HIGH -> sorted.minByOrNull { abs(it.first - 140) }?.second
-            AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> sorted.last().second
+            AudioQuality.LOW -> list.sortedBy { it.kbps }
+            AudioQuality.NORMAL -> list.sortedWith(
+                compareBy<AudioCandidate> { abs(it.kbps - 96) }
+                    .thenByDescending { it.isOpus }
+            )
+            AudioQuality.HIGH -> {
+                val highOpus = list.filter { it.isOpus && it.kbps >= 115 }.sortedByDescending { it.kbps }
+                val rest = list.filterNot { it in highOpus }.sortedBy { abs(it.kbps - 140) }
+                highOpus + rest
+            }
+            AudioQuality.VERY_HIGH, AudioQuality.LOSSLESS -> {
+                // Prioritize highest-bitrate Opus (itag 251, ~135-165kbps) over 129kbps AAC
+                val topOpus = list.filter { it.isOpus && it.kbps >= 115 }.sortedByDescending { it.kbps }
+                val rest = list.filterNot { it in topOpus }.sortedByDescending { it.kbps }
+                topOpus + rest
+            }
         }
     }
 
