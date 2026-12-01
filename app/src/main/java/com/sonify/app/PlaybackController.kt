@@ -488,6 +488,24 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     if (next1 == null && next2 == null) return
 
     prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+        // Immediate lightweight InnerTube URL prefetch for next 2 tracks (zero-wait Next skip!)
+        val upcomingYtIds = listOfNotNull(next1, next2)
+            .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+            .map { it.id }
+        if (upcomingYtIds.isNotEmpty() && !settings.dataSaver) {
+            delay(180L)
+            if (isActive) {
+                val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
+                runCatching {
+                    InnerTubeTurboStreamEngine.prefetchQueueTracks(
+                        context = getApplication(),
+                        videoIds = upcomingYtIds,
+                        preferredKbps = prefKbps
+                    )
+                }
+            }
+        }
+
         var waited = 0
         while (waited < 16 && isActive) {
             val ready = withContext(Dispatchers.Main) { audioEngine.isComfortablyBuffered() }
