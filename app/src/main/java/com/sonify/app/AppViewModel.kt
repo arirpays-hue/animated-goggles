@@ -307,7 +307,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         loadSavedState()
-        viewModelScope.launch(Dispatchers.IO) { repo.prewarmYtDlp() }
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(15_000L)
+            runCatching { repo.prewarmYtDlp() }
+        }
 
         viewModelScope.launch {
             OfflineDownloadCoordinator.state.collect { dl ->
@@ -840,8 +843,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastWidgetTilesPushMs = 0L
+
     internal fun pushWidgetQuickTiles() {
+        val now = System.currentTimeMillis()
+        if ((now - lastWidgetTilesPushMs) < 25_000L) return
+        lastWidgetTilesPushMs = now
         viewModelScope.launch(Dispatchers.IO) {
+            // Audio-First head start: never compete with initial audio buffering during track switches!
+            delay(1_400L)
             val st = _uiState.value
             val tiles = buildList {
                 st.playlists.take(2).forEach { pl ->
@@ -859,7 +869,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         val req = ImageRequest.Builder(app)
                             .data(upgradeArtworkUrlGlobal(t.artworkUrl))
                             .allowHardware(false)
-                            .size(144)
+                            .size(128)
                             .build()
                         val bmp = ((app.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                         if (bmp != null) WidgetActionBridge.setTileBitmap(t.artworkUrl, bmp)
@@ -883,10 +893,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (track.artworkUrl.isBlank()) return@launch
                     val request = ImageRequest.Builder(app)
                         .data(upgradeArtworkUrlGlobal(track.artworkUrl))
-                        .memoryCachePolicy(CachePolicy.DISABLED)
-                        .diskCachePolicy(CachePolicy.DISABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
                         .allowHardware(false)
-                        .size(320)
+                        .size(192)
                         .build()
                     ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                 } ?: return@launch
