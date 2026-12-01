@@ -284,6 +284,9 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
             }
         }
     }
+    val miniCtx = LocalContext.current
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(miniCtx) }
     val isLiked = state.likedTracks.any { it.id == track.id }
     val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val accent by animateColorAsState(Color(state.dynamicAccentColor), animationSpec = tween(480), label = "mini_accent")
@@ -357,7 +360,7 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
                 )
             }
             IconButton(onClick = { vm.toggleLike(track) }, modifier = Modifier.size(36.dp).graphicsLayer { scaleX = likePop; scaleY = likePop }) {
-                Icon(if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, "Save", tint = if (isLiked) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(22.dp))
+                Icon(SonifySmartPrefsStore.likeIconVector(isLiked, smartUx.likeIconStyle), "Save", tint = if (isLiked) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(22.dp))
             }
             IconButton(onClick = { vm.togglePlayPause() }, modifier = Modifier.size(38.dp)) {
                 if (state.isBusyLoading) CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
@@ -739,7 +742,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         initialValue = 1.0f, targetValue = 1.055f,
         animationSpec = infiniteRepeatable(tween(4800), AnimRepeatMode.Reverse), label = "pulse"
     )
-    val useCanvasMotion = !isPodcast && state.settings.canvasEnabled && !state.settings.dataSaver && state.isPlaying && !state.isVideoMode
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(context) }
+    val useCanvasMotion = !isPodcast &&
+        state.settings.canvasEnabled &&
+        !state.settings.dataSaver &&
+        smartUx.performanceMode == PerformanceMotionMode.FULL_60FPS &&
+        state.isPlaying &&
+        !state.isVideoMode
 
     var isFullscreenVideo by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
@@ -1416,7 +1426,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     )
                 }
                 IconButton(onClick = { vm.toggleLike(track) }, modifier = Modifier.graphicsLayer { scaleX = likeScale; scaleY = likeScale }) {
-                    Icon(if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, "Save", tint = if (isLiked) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(28.dp))
+                    Icon(SonifySmartPrefsStore.likeIconVector(isLiked, smartUx.likeIconStyle), "Save", tint = if (isLiked) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(28.dp))
                 }
             }
 
@@ -1859,7 +1869,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 }
                             }
                             IconButton(onClick = { vm.toggleLike(track) }) {
-                                Icon(if (isLiked) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline, "Save", tint = if (isLiked) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(26.dp))
+                                Icon(SonifySmartPrefsStore.likeIconVector(isLiked, smartUx.likeIconStyle), "Save", tint = if (isLiked) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(26.dp))
                             }
                         }
                         val epDesc = extras?.episodeDescription?.takeIf { it.isNotBlank() }
@@ -2496,33 +2506,51 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Text(str.t("החזק ≡ וגרור לסידור", "Drag ≡ to reorder"), color = SpotifySubtle, fontSize = 11.5.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { vm.saveCurrentQueueAsPlaylist(); showQueueSheet = false },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.PlaylistAdd, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(str.t("שמור כפלייליסט", "Save as Playlist"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        OutlinedButton(
+                            onClick = { vm.applyEnergyFlowToQueue() },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("עקומת אנרגיה", "Energy Flow"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { showQueueSheet = false; showQueueTunerSheet = true },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(str.t("כוונון חכם", "Tune Queue"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    item {
+                        OutlinedButton(
+                            onClick = { vm.saveCurrentQueueAsPlaylist(); showQueueSheet = false },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlaylistAdd, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("שמור כפלייליסט", "Save as Playlist"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { vm.clearUpcomingQueue() },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(0.9f)
-                    ) {
-                        Icon(Icons.Rounded.ClearAll, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(str.t("נקה", "Clear"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    item {
+                        OutlinedButton(
+                            onClick = { showQueueSheet = false; showQueueTunerSheet = true },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("כוונון חכם", "Tune Queue"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = { vm.clearUpcomingQueue() },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.ClearAll, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("נקה", "Clear"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -2829,8 +2857,8 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
     var joinCodeInput by remember { mutableStateOf("") }
     var showDeepDeviceSliders by remember { mutableStateOf(false) }
 
-    LaunchedEffect(adaptiveState.detectedType) {
-        DeviceAudioTuningStore.loadForDevice(context, adaptiveState.detectedType)?.let { saved ->
+    LaunchedEffect(adaptiveState.detectedType, adaptiveState.deviceName) {
+        DeviceAudioTuningStore.loadForDevice(context, adaptiveState.detectedType, adaptiveState.deviceName)?.let { saved ->
             if (
                 kotlin.math.abs(s.adaptiveBassDepth - saved.bassDepth) > 0.01f ||
                 kotlin.math.abs(s.adaptiveClarity - saved.clarity) > 0.01f ||
@@ -2934,7 +2962,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                                     value = clampedBass,
                                     onValueChange = { nv ->
                                         vm.updateSettings(s.copy(adaptiveBassDepth = nv))
-                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, nv, s.adaptiveClarity, clampedSpatial)
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, adaptiveState.deviceName, nv, s.adaptiveClarity, clampedSpatial)
                                     },
                                     valueRange = 0f..deviceAudioSpec.maxSafeBass,
                                     colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
@@ -2950,7 +2978,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                                     value = s.adaptiveClarity,
                                     onValueChange = { nv ->
                                         vm.updateSettings(s.copy(adaptiveClarity = nv))
-                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, clampedBass, nv, clampedSpatial)
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, adaptiveState.deviceName, clampedBass, nv, clampedSpatial)
                                     },
                                     valueRange = 0f..1f,
                                     colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
@@ -2966,7 +2994,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                                     value = clampedSpatial,
                                     onValueChange = { nv ->
                                         vm.updateSettings(s.copy(adaptiveSpatialWidth = nv))
-                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, clampedBass, s.adaptiveClarity, nv)
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, adaptiveState.deviceName, clampedBass, s.adaptiveClarity, nv)
                                     },
                                     valueRange = 0f..deviceAudioSpec.maxSafeSpatial,
                                     colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen, inactiveTrackColor = SpotifyDarkSurface)
@@ -2976,7 +3004,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, clampedBass, s.adaptiveClarity, clampedSpatial)
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, adaptiveState.deviceName, clampedBass, s.adaptiveClarity, clampedSpatial)
                                         showDeepDeviceSliders = false
                                         vm.notifyStatus(deviceAudioSpec.savedToastLabel)
                                     },
@@ -2992,7 +3020,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                                     onClick = {
                                         val def = DeviceAudioTuningStore.defaultPresetForDevice(adaptiveState.detectedType)
                                         vm.updateSettings(s.copy(adaptiveBassDepth = def.bassDepth, adaptiveClarity = def.clarity, adaptiveSpatialWidth = def.spatialWidth))
-                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, def.bassDepth, def.clarity, def.spatialWidth)
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveState.detectedType, adaptiveState.deviceName, def.bassDepth, def.clarity, def.spatialWidth)
                                         vm.notifyStatus(str.t("אופס לערכי ברירת מחדל של ${deviceAudioSpec.deviceShortName}", "Reset to optimal ${deviceAudioSpec.deviceShortName} preset"))
                                     },
                                     shape = RoundedCornerShape(deviceUiProfile.buttonCornerDp),
