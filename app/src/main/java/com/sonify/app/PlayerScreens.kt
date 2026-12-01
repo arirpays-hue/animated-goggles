@@ -18,6 +18,7 @@ import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.Spring
@@ -36,9 +37,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -74,6 +79,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -81,6 +88,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -100,6 +108,8 @@ import java.lang.ref.WeakReference
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -2824,12 +2834,13 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
-    // Smooth Drag-Handle Reorderable Queue Sheet + Save Queue as Playlist / Clear Upcoming
+    // Smooth 60fps Zero-Jump Drag-Handle Reorderable Queue Sheet + Save Queue as Playlist / Clear Upcoming
     if (showQueueSheet) {
         val density = LocalDensity.current
-        val rowHeightPx = remember(density) { with(density) { 60.dp.toPx() } }
-        var draggedKey by remember { mutableStateOf<String?>(null) }
-        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+        val haptic = LocalHapticFeedback.current
+        val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val queueScope = rememberCoroutineScope()
+        val queueListState = rememberLazyListState()
 
         val keyedQueue = remember(state.queue) {
             val counts = HashMap<String, Int>()
@@ -2841,7 +2852,87 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         }
         val latestKeyedQueue by rememberUpdatedState(keyedQueue)
 
-        ModalBottomSheet(onDismissRequest = { draggedKey = null; showQueueSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        var dragFromIdx by remember { mutableStateOf<Int?>(null) }
+        var dragTargetIdx by remember { mutableIntStateOf(-1) }
+        var isSettlingDrop by remember { mutableStateOf(false) }
+        var dragItemHeightPx by remember { mutableFloatStateOf(with(density) { 58.dp.toPx() }) }
+        var dragPointerY by remember { mutableFloatStateOf(0f) }
+        var dragGrabOffsetY by remember { mutableFloatStateOf(0f) }
+        var listBoxWidthPx by remember { mutableFloatStateOf(1f) }
+        var listBoxHeightPx by remember { mutableFloatStateOf(1f) }
+        var dragFloatingY by remember { mutableFloatStateOf(0f) }
+        val floatingYAnim = remember { Animatable(0f) }
+        val floatingScaleAnim = remember { Animatable(1f) }
+
+        val handleZonePx = remember(density) { with(density) { 56.dp.toPx() } }
+        val edgeScrollZonePx = remember(density) { with(density) { 58.dp.toPx() } }
+
+        // Guard against external queue size changes during a drag
+        LaunchedEffect(keyedQueue.size) {
+            val activeFrom = dragFromIdx
+            if (activeFrom != null && activeFrom !in keyedQueue.indices) {
+                dragFromIdx = null
+                dragTargetIdx = -1
+                isSettlingDrop = false
+            }
+        }
+
+        fun computeQueueTargetIdx(fromIdx: Int, centerY: Float): Int {
+            val curList = latestKeyedQueue
+            if (curList.size <= 1) return 0
+            val vpStart = queueListState.layoutInfo.viewportStartOffset
+            val visibleItems = queueListState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val idx = info.index
+                if (idx in curList.indices) Triple(idx, (info.offset - vpStart).toFloat(), info.size.toFloat()) else null
+            }
+            val nonSelf = visibleItems.filter { it.first != fromIdx }
+            val lastBefore = nonSelf.lastOrNull { (_, topY, h) -> (topY + h / 2f) < centerY }
+            val computed = if (lastBefore != null) {
+                if (lastBefore.first < fromIdx) lastBefore.first + 1 else lastBefore.first
+            } else {
+                val firstVis = nonSelf.firstOrNull()?.first ?: fromIdx
+                if (firstVis < fromIdx) firstVis else (firstVis - 1).coerceAtLeast(0)
+            }
+            return computed.coerceIn(0, curList.lastIndex)
+        }
+
+        // Smooth 60fps edge auto-scroll when dragging near top/bottom of a long queue
+        LaunchedEffect(dragFromIdx, isSettlingDrop) {
+            val fromIdx = dragFromIdx ?: return@LaunchedEffect
+            if (isSettlingDrop) return@LaunchedEffect
+            while (isActive && dragFromIdx == fromIdx && !isSettlingDrop) {
+                val h = listBoxHeightPx
+                val py = dragPointerY
+                val scrollDelta = when {
+                    py < edgeScrollZonePx -> -(((edgeScrollZonePx - py) / edgeScrollZonePx).coerceIn(0.15f, 1f) * 15f)
+                    py > (h - edgeScrollZonePx) -> (((py - (h - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0.15f, 1f) * 15f)
+                    else -> 0f
+                }
+                if (scrollDelta != 0f) {
+                    val consumed = queueListState.scrollBy(scrollDelta)
+                    if (consumed != 0f) {
+                        val centerY = dragFloatingY + dragItemHeightPx / 2f
+                        val nextTarget = computeQueueTargetIdx(fromIdx, centerY)
+                        if (nextTarget != dragTargetIdx) {
+                            dragTargetIdx = nextTarget
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                }
+                delay(16L)
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = {
+                dragFromIdx = null
+                dragTargetIdx = -1
+                isSettlingDrop = false
+                showQueueSheet = false
+            },
+            containerColor = SpotifyDarkSurface,
+            contentColor = SpotifyWhite
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("${str.queue} (${state.queue.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -2896,69 +2987,217 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                LazyColumn(userScrollEnabled = draggedKey == null, modifier = Modifier.heightIn(max = 460.dp)) {
-                    itemsIndexed(keyedQueue, key = { _, pair -> pair.first }) { idx, (rowKey, item) ->
-                        val isBeingDragged = draggedKey == rowKey
+
+                // Stationary outer Box intercepts drags starting on ≡ handle so coordinate space NEVER shifts
+                // and ModalBottomSheet / LazyColumn NEVER fight or jump during reorder!
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .clipToBounds()
+                        .onSizeChanged {
+                            listBoxWidthPx = it.width.toFloat().coerceAtLeast(1f)
+                            listBoxHeightPx = it.height.toFloat().coerceAtLeast(1f)
+                        }
+                        .pointerInput(isRtlLayout) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (isSettlingDrop) return@awaitEachGesture
+                                val inHandleX = if (isRtlLayout) {
+                                    down.position.x >= (listBoxWidthPx - handleZonePx)
+                                } else {
+                                    down.position.x <= handleZonePx
+                                }
+                                if (!inHandleX) return@awaitEachGesture
+
+                                val vpStart = queueListState.layoutInfo.viewportStartOffset
+                                val hitInfo = queueListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    val topY = (info.offset - vpStart).toFloat()
+                                    down.position.y >= topY && down.position.y <= (topY + info.size)
+                                } ?: return@awaitEachGesture
+                                val curList = latestKeyedQueue
+                                val startIdx = hitInfo.index
+                                if (startIdx !in curList.indices) return@awaitEachGesture
+
+                                down.consume()
+                                val itemTopY = (hitInfo.offset - vpStart).toFloat()
+                                dragItemHeightPx = hitInfo.size.toFloat().coerceAtLeast(1f)
+                                dragGrabOffsetY = (down.position.y - itemTopY).coerceIn(0f, dragItemHeightPx)
+                                dragPointerY = down.position.y
+                                dragFromIdx = startIdx
+                                dragTargetIdx = startIdx
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                dragFloatingY = itemTopY
+                                queueScope.launch {
+                                    floatingScaleAnim.animateTo(
+                                        1.028f,
+                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                                    )
+                                }
+
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        change.consume()
+                                        break
+                                    }
+                                    change.consume()
+                                    dragPointerY = change.position.y
+                                    val clampedY = (change.position.y - dragGrabOffsetY)
+                                        .coerceIn(0f, (listBoxHeightPx - dragItemHeightPx).coerceAtLeast(0f))
+                                    dragFloatingY = clampedY
+
+                                    val centerY = clampedY + dragItemHeightPx / 2f
+                                    val nextTarget = computeQueueTargetIdx(startIdx, centerY)
+                                    if (nextTarget != dragTargetIdx) {
+                                        dragTargetIdx = nextTarget
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+
+                                // Smooth settle animation into exact open slot, then atomic commit!
+                                val finalFrom = dragFromIdx ?: startIdx
+                                val finalTo = dragTargetIdx.coerceIn(0, latestKeyedQueue.lastIndex.coerceAtLeast(0))
+                                isSettlingDrop = true
+                                val vpNow = queueListState.layoutInfo.viewportStartOffset
+                                val targetSlotInfo = queueListState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == finalTo }
+                                val startSettleY = dragFloatingY
+                                val destY = targetSlotInfo?.let { (it.offset - vpNow).toFloat() } ?: startSettleY
+
+                                queueScope.launch {
+                                    floatingYAnim.snapTo(startSettleY)
+                                    launch {
+                                        floatingScaleAnim.animateTo(
+                                            1f,
+                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                    floatingYAnim.animateTo(
+                                        destY,
+                                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                    )
+                                    if (finalFrom != finalTo && finalFrom in latestKeyedQueue.indices && finalTo in latestKeyedQueue.indices) {
+                                        vm.moveQueueItem(finalFrom, finalTo)
+                                    }
+                                    dragFromIdx = null
+                                    dragTargetIdx = -1
+                                    isSettlingDrop = false
+                                }
+                            }
+                        }
+                ) {
+                    LazyColumn(
+                        state = queueListState,
+                        userScrollEnabled = dragFromIdx == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(keyedQueue, key = { _, pair -> pair.first }) { idx, (_, item) ->
+                            val activeFrom = dragFromIdx
+                            val activeTo = dragTargetIdx
+                            val isDraggedPlaceholder = activeFrom == idx
+
+                            // Every neighbor smoothly springs into its new slot while dragging!
+                            val rawShiftY = when {
+                                activeFrom == null || activeTo < 0 || isDraggedPlaceholder -> 0f
+                                activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> -dragItemHeightPx
+                                activeFrom > activeTo && idx in activeTo until activeFrom -> dragItemHeightPx
+                                else -> 0f
+                            }
+                            val smoothShiftY by animateFloatAsState(
+                                targetValue = rawShiftY,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "queue_swap_shift"
+                            )
+                            val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
+
+                            // Live preview slot number while neighbors glide past
+                            val displayNumber = when {
+                                activeFrom == null || activeTo < 0 -> idx + 1
+                                activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> idx
+                                activeFrom > activeTo && idx in activeTo until activeFrom -> idx + 2
+                                else -> idx + 1
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = appliedShiftY
+                                        alpha = if (isDraggedPlaceholder) 0f else 1f
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = activeFrom == null) { vm.playTrack(item, state.queue) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.DragHandle, "Drag", tint = SpotifySubtle, modifier = Modifier.size(22.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                                    if (idx == state.currentIndex) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
+                                    else Text("$displayNumber", color = SpotifySubtle, fontSize = 12.sp)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                ArtworkImage(item.artworkUrl, item.title, Modifier.size(40.dp), trackId = item.id, targetSizePx = 120)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.title, color = if (idx == state.currentIndex) SpotifyGreen else SpotifyWhite, fontWeight = if (idx == state.currentIndex) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                                    Text(if (item.isSmartInjected) "${item.artist} • Smart Shuffle" else item.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1)
+                                }
+                                if (idx != state.currentIndex) {
+                                    IconButton(onClick = { if (activeFrom == null) vm.removeFromQueue(idx) }, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Rounded.Close, "Remove", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Elevated Floating Dragged Track Card — follows finger 1:1 with zero jitter & settles smoothly!
+                    val activeFrom = dragFromIdx
+                    val floatingItem = activeFrom?.let { keyedQueue.getOrNull(it)?.second }
+                    if (activeFrom != null && floatingItem != null) {
+                        val previewNum = (if (dragTargetIdx >= 0) dragTargetIdx else activeFrom) + 1
+                        val isPlayingDragged = activeFrom == state.currentIndex
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .zIndex(if (isBeingDragged) 10f else 0f)
+                                .zIndex(20f)
                                 .graphicsLayer {
-                                    translationY = if (isBeingDragged) dragOffsetY else 0f
-                                    scaleX = if (isBeingDragged) 1.02f else 1f
-                                    scaleY = if (isBeingDragged) 1.02f else 1f
+                                    translationY = if (isSettlingDrop) floatingYAnim.value else dragFloatingY
+                                    scaleX = floatingScaleAnim.value
+                                    scaleY = floatingScaleAnim.value
+                                    shadowElevation = 18f
                                 }
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isBeingDragged) SpotifyCard else Color.Transparent)
-                                .clickable { if (draggedKey == null) vm.playTrack(item, state.queue) }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF233229))
+                                .border(1.dp, SpotifyGreen.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .pointerInput(rowKey) {
-                                        detectDragGestures(
-                                            onDragStart = { draggedKey = rowKey; dragOffsetY = 0f },
-                                            onDragEnd = { draggedKey = null; dragOffsetY = 0f },
-                                            onDragCancel = { draggedKey = null; dragOffsetY = 0f },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffsetY += dragAmount.y
-                                                val steps = (dragOffsetY / rowHeightPx).roundToInt()
-                                                if (steps != 0) {
-                                                    val curList = latestKeyedQueue
-                                                    val curIdx = curList.indexOfFirst { it.first == rowKey }
-                                                    if (curIdx >= 0) {
-                                                        val targetIdx = (curIdx + steps).coerceIn(0, curList.lastIndex)
-                                                        if (targetIdx != curIdx) {
-                                                            vm.moveQueueItem(curIdx, targetIdx)
-                                                            dragOffsetY -= (targetIdx - curIdx) * rowHeightPx
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.DragHandle, "Drag", tint = if (isBeingDragged) SpotifyGreen else SpotifySubtle, modifier = Modifier.size(22.dp))
+                            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.DragHandle, "Dragging", tint = SpotifyGreen, modifier = Modifier.size(22.dp))
                             }
                             Spacer(Modifier.width(4.dp))
                             Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                                if (idx == state.currentIndex) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
-                                else Text("${idx + 1}", color = SpotifySubtle, fontSize = 12.sp)
+                                if (isPlayingDragged) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
+                                else Text("$previewNum", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                             }
                             Spacer(Modifier.width(6.dp))
-                            ArtworkImage(item.artworkUrl, item.title, Modifier.size(40.dp), trackId = item.id, targetSizePx = 120)
+                            ArtworkImage(floatingItem.artworkUrl, floatingItem.title, Modifier.size(40.dp), trackId = floatingItem.id, targetSizePx = 120)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(item.title, color = if (idx == state.currentIndex) SpotifyGreen else SpotifyWhite, fontWeight = if (idx == state.currentIndex) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                                Text(if (item.isSmartInjected) "${item.artist} • Smart Shuffle" else item.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1)
+                                Text(floatingItem.title, color = SpotifyGreen, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                                Text(if (floatingItem.isSmartInjected) "${floatingItem.artist} • Smart Shuffle" else floatingItem.artist, color = SpotifyWhite.copy(alpha = 0.78f), fontSize = 12.sp, maxLines = 1)
                             }
-                            if (idx != state.currentIndex) {
-                                IconButton(onClick = { vm.removeFromQueue(idx) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Rounded.Close, "Remove", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                            if (!isPlayingDragged) {
+                                Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Close, null, tint = SpotifySubtle.copy(alpha = 0.45f), modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
