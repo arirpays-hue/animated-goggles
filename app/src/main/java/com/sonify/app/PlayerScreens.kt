@@ -757,19 +757,20 @@ private fun isInstrumentalMarkerText(text: String): Boolean {
 
 private fun buildLyricDisplayRows(lyrics: List<LyricLine>, isPodcast: Boolean): List<LyricDisplayRow> {
     if (lyrics.isEmpty()) return emptyList()
+    val sorted = lyrics.sortedBy { it.timeMs }
     if (isPodcast) {
-        return lyrics.mapIndexed { idx, l -> LyricDisplayRow.TextLine(l.timeMs, l, idx) }
+        return sorted.mapIndexed { idx, l -> LyricDisplayRow.TextLine(l.timeMs, l, idx) }
     }
     val out = mutableListOf<LyricDisplayRow>()
-    if (lyrics.first().timeMs >= 3500L) {
+    if (sorted.first().timeMs >= 3500L) {
         out.add(LyricDisplayRow.MelodyRow(timeMs = 0L, breakId = 0))
     }
-    lyrics.forEachIndexed { idx, line ->
+    sorted.forEachIndexed { idx, line ->
         if (isInstrumentalMarkerText(line.text)) {
             out.add(LyricDisplayRow.MelodyRow(timeMs = line.timeMs, breakId = idx + 1))
         } else {
             out.add(LyricDisplayRow.TextLine(timeMs = line.timeMs, line = line, originalIndex = idx))
-            val next = lyrics.getOrNull(idx + 1)
+            val next = sorted.getOrNull(idx + 1)
             if (next != null && !isInstrumentalMarkerText(next.text) && (next.timeMs - line.timeMs) >= 7500L) {
                 out.add(LyricDisplayRow.MelodyRow(timeMs = line.timeMs + 3800L, breakId = idx + 1000))
             }
@@ -785,7 +786,7 @@ private suspend fun smoothGlideToLyric(listState: LazyListState, targetIndex: In
         if (kotlin.math.abs(delta) > 4f) {
             listState.animateScrollBy(
                 value = delta,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
             )
         }
     } else {
@@ -872,7 +873,7 @@ private fun SpotifyAnimatedLyricLine(
             isPast -> palette.pastLine
             else -> palette.upcomingLine
         },
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing),
         label = "sp_lyric_color"
     )
     val lineScale by animateFloatAsState(
@@ -1879,8 +1880,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 if (showLyricsCard) {
                     Spacer(Modifier.height(18.dp))
                     val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
-                    val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-                        lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
+                    val syncPosMs = state.positionMs + 140L
+                    val activeRowIdx = remember(lyricDisplayRows, syncPosMs) {
+                        lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
                     }
                     val inlineLyricsState = rememberLazyListState()
                     val density = LocalDensity.current
@@ -1976,7 +1978,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         modifier = Modifier.fillMaxSize()
                                     ) {
                                         itemsIndexed(lyricDisplayRows, key = { _, row -> "in_${row.keyId}" }) { idx, row ->
-                                            val isCurrent = playbackStarted && idx == activeRowIdx && state.positionMs >= row.timeMs
+                                            val isCurrent = playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
                                             val isPast = playbackStarted && idx < activeRowIdx
                                             when (row) {
                                                 is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, false, contrastPalette) { vm.seekTo(row.timeMs) }
@@ -3246,16 +3248,25 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     if (showFullLyrics && !state.isVideoMode) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
         val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
-        val activeRowIdx = remember(lyricDisplayRows, state.positionMs) {
-            lyricDisplayRows.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
+        val syncPosMs = state.positionMs + 140L
+        val activeRowIdx = remember(lyricDisplayRows, syncPosMs) {
+            lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
         }
         val lyricsListState = rememberLazyListState()
         val density = LocalDensity.current
         val fullTopOffsetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
+        var hasJumpedInitialFull by remember(track.id) { mutableStateOf(false) }
 
         LaunchedEffect(activeRowIdx, lyricDisplayRows.size, playbackStarted) {
             if (playbackStarted && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
-                runCatching { smoothGlideToLyric(lyricsListState, activeRowIdx, fullTopOffsetPx) }
+                runCatching {
+                    if (!hasJumpedInitialFull) {
+                        hasJumpedInitialFull = true
+                        lyricsListState.scrollToItem(index = activeRowIdx, scrollOffset = -fullTopOffsetPx)
+                    } else {
+                        smoothGlideToLyric(lyricsListState, activeRowIdx, fullTopOffsetPx)
+                    }
+                }
             }
         }
 
@@ -3339,7 +3350,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Box(modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)) {
                         LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(top = 18.dp, bottom = 180.dp)) {
                             itemsIndexed(lyricDisplayRows, key = { _, row -> "fl_${row.keyId}" }) { idx, row ->
-                                val isCurrent = playbackStarted && idx == activeRowIdx && state.positionMs >= row.timeMs
+                                val isCurrent = playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
                                 val isPast = playbackStarted && idx < activeRowIdx
                                 when (row) {
                                     is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, true, contrastPalette) { vm.seekTo(row.timeMs) }
