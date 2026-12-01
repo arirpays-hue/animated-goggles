@@ -150,9 +150,15 @@ class StreamRepository(private val context: Context) {
     fun getPrecachedAudioFile(trackId: String): File = downloadEngine.getPrecachedAudioFile(trackId)
     fun getOfflineTrackIds(): Set<String> = downloadEngine.getOfflineTrackIds()
     fun getOfflineFileSizeMb(trackId: String): Float = downloadEngine.getOfflineFileSizeMb(trackId)
-    fun getOfflineSizeMb(): Float = downloadEngine.getTotalOfflineSizeMb()
-    fun deleteAllOfflineTracks() = downloadEngine.deleteAllOfflineTracks()
-    fun deleteOfflineTrack(trackId: String) = downloadEngine.deleteOfflineTrack(trackId)
+    fun getOfflineSizeMb(): Float = downloadEngine.getTotalOfflineSizeMb() + OfflineArtworkStore.getTotalArtworkSizeMb(context)
+    fun deleteAllOfflineTracks() {
+        downloadEngine.deleteAllOfflineTracks()
+        OfflineArtworkStore.deleteAllArtwork(context)
+    }
+    fun deleteOfflineTrack(trackId: String) {
+        downloadEngine.deleteOfflineTrack(trackId)
+        OfflineArtworkStore.deleteArtwork(context, trackId)
+    }
 
     suspend fun precacheTrackAudio(track: Track, settings: AppSettings): Boolean {
         if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE) return false
@@ -164,11 +170,21 @@ class StreamRepository(private val context: Context) {
         settings: AppSettings,
         capturedStreams: List<CapturedMediaStream> = emptyList(),
         onProgress: (Int) -> Unit = {}
-    ): Pair<Boolean, String> {
+    ): Pair<Boolean, String> = coroutineScope {
         val nonYt: (suspend () -> ResolvedStreams?)? = if (track.source != StreamSource.YOUTUBE) {
             { resolveStreams(track, settings, forDownload = true) }
         } else null
-        return downloadEngine.downloadAudioTrack(track, settings, nonYt, capturedStreams, onProgress)
+        // Download the track's cover image in parallel so downloaded tracks ALWAYS keep crisp offline artwork!
+        val artJob = async(Dispatchers.IO) {
+            runCatching { OfflineArtworkStore.downloadArtworkForTrack(context, track) }.getOrDefault(false)
+        }
+        val audioResult = downloadEngine.downloadAudioTrack(track, settings, nonYt, capturedStreams, onProgress)
+        if (audioResult.first) {
+            artJob.await()
+        } else {
+            artJob.cancel()
+        }
+        audioResult
     }
 
     fun getCacheSizeMb(): Float {
