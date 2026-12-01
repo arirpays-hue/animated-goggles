@@ -723,9 +723,7 @@ fun AppViewModel.playTrack(
     }
 
     val updatedRecent = if (!isSamplePreview && !state.settings.privateSession) {
-        (listOf(track) + state.recentTracks.filterNot { it.id == track.id }).take(30).also {
-            prefs.edit().putString("recent_tracks", AppStatePersistence.encodeTracks(it)).apply()
-        }
+        (listOf(track) + state.recentTracks.filterNot { it.id == track.id }).take(30)
     } else state.recentTracks
 
     val updatedStats = if (!isSamplePreview && !state.settings.privateSession) {
@@ -735,8 +733,17 @@ fun AppViewModel.playTrack(
         if (track.source != StreamSource.LOCAL && !track.artist.contains("unknown", true) && track.artist != "אמן לא ידוע") {
             aCounts[track.artist] = (aCounts[track.artist] ?: 0) + 1
         }
-        state.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts).also { AppStatePersistence.saveStats(prefs, it) }
+        state.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts)
     } else state.stats
+
+    if (!isSamplePreview && !state.settings.privateSession) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                prefs.edit().putString("recent_tracks", AppStatePersistence.encodeTracks(updatedRecent)).apply()
+                AppStatePersistence.saveStats(prefs, updatedStats)
+            }
+        }
+    }
 
 
     val useWebDirect = track.source == StreamSource.YOUTUBE &&
@@ -815,7 +822,7 @@ fun AppViewModel.playTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(3_400L)
+                delay(2_800L)
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     !st.isUsingWebEngine &&
@@ -932,11 +939,17 @@ internal fun AppViewModel.resolveAndStartTrack(
         val settings = _uiState.value.settings
         val targetVideoId = videoIdOverride?.takeIf { it.length == 11 } ?: track.id
 
-        // When forceVideo == true, ALWAYS resolve the clip's own video+audio stream (never the offline/audio-only track!)
-        val resolved = if (forceVideo && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
-            resolveOnlineVideoStreams(targetVideoId)
-        } else {
-            resolveFastWithCache(track, settings, attempt = attempt)
+        // Signal foreground priority so background pre-warming immediately yields 100% bandwidth to this track!
+        InnerTubeTurboStreamEngine.beginForegroundOperation()
+        val resolved = try {
+            // When forceVideo == true, ALWAYS resolve the clip's own video+audio stream (never the offline/audio-only track!)
+            if (forceVideo && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
+                resolveOnlineVideoStreams(targetVideoId)
+            } else {
+                resolveFastWithCache(track, settings, attempt = attempt)
+            }
+        } finally {
+            InnerTubeTurboStreamEngine.endForegroundOperation()
         }
 
         val curState = _uiState.value
@@ -971,7 +984,7 @@ internal fun AppViewModel.resolveAndStartTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !resolved.isOffline && !settings.offlineMode && !allowVideo) {
             val expectedPos = startAtMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(3_800L)
+                delay(3_000L)
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     !st.isUsingWebEngine &&
