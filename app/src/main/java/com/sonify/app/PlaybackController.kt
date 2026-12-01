@@ -17,6 +17,7 @@ import org.json.JSONObject
 
 private var activeResolveTrackJob: Job? = null
 private var activeVideoToggleJob: Job? = null
+private var activeStartupStallWatchdogJob: Job? = null
 
 /**
  * True Fisher-Yates Non-Repeating Shuffle & Strict Playlist Lock Engine:
@@ -592,6 +593,7 @@ fun AppViewModel.playTrack(
 
     activeResolveTrackJob?.cancel()
     activeVideoToggleJob?.cancel()
+    activeStartupStallWatchdogJob?.cancel()
 
     if (!isSamplePreview) {
         samplePlayJob?.cancel()
@@ -841,6 +843,33 @@ internal fun AppViewModel.resolveAndStartTrack(
                 isVideoMode = allowVideo
             )
         }
+
+        // 3.8s Startup Stall Watchdog: if an online stream hangs at 0:00 buffering,
+        // automatically evict that client and switch to the next fast engine!
+        activeStartupStallWatchdogJob?.cancel()
+        if (autoPlay && track.source == StreamSource.YOUTUBE && !resolved.isOffline && !settings.offlineMode && !allowVideo) {
+            val expectedPos = startAtMs
+            activeStartupStallWatchdogJob = viewModelScope.launch {
+                delay(3_800L)
+                val st = _uiState.value
+                val stillStuck = st.currentTrack?.id == track.id &&
+                    !st.isUsingWebEngine &&
+                    !st.isVideoMode &&
+                    st.samplesFeed == null &&
+                    !st.isResolvingStream &&
+                    !audioEngine.isCurrentlyPlaying() &&
+                    kotlin.math.abs(st.positionMs - expectedPos) < 400L
+                if (stillStuck) {
+                    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, resolved.codecLabel)
+                    resolvedStreamCache.remove(track.id)
+                    if (attempt < 3) {
+                        handleStreamStutterRecovery()
+                    } else if (st.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                        activateWebFallback(track, startAtMs = expectedPos, autoPlay = true)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -869,6 +898,7 @@ internal fun AppViewModel.handleStreamStutterRecovery() {
         return
     }
 
+    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, state.resolvedStreams?.codecLabel)
     resolvedStreamCache.remove(track.id)
     val resumePos = state.positionMs
     retryAttemptForCurrent = (retryAttemptForCurrent + 1).coerceAtMost(4)
@@ -942,6 +972,7 @@ fun AppViewModel.toggleVideoClipMode() {
 
     activeResolveTrackJob?.cancel()
     activeVideoToggleJob?.cancel()
+    activeStartupStallWatchdogJob?.cancel()
 
     if (state.isVideoMode) {
         val pos = state.positionMs
