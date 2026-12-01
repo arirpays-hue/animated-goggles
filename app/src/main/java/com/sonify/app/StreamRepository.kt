@@ -2664,14 +2664,24 @@ class StreamRepository(private val context: Context) {
      * Prioritizes Apple IOS ABR HLS (.m3u8) FIRST (5-second unthrottled segments + automatic bitrate adaptation on 4G+/Wi-Fi),
      * falling back to hardware-decoded H.264 (avc1) on ANDROID_VR (720p Wi-Fi / 480p Cellular / 360p Weak)!
      */
-    suspend fun resolveHdVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
-        val maxH = recommendedMaxVideoHeight()
+    suspend fun resolveHdVideoStreams(
+        videoId: String,
+        preferLowBitrateFallback: Boolean = false
+    ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val baseMaxH = recommendedMaxVideoHeight()
+        val maxH = if (preferLowBitrateFallback) {
+            if (isOnWifi()) minOf(baseMaxH, 480) else 360
+        } else baseMaxH
         val audioQ = when {
             maxH <= 360 -> AudioQuality.NORMAL
             maxH <= 480 -> AudioQuality.HIGH
             else -> AudioQuality.VERY_HIGH
         }
-        val innerTubeClients = listOf("IOS" to true, "ANDROID_VR" to false)
+        val innerTubeClients = if (preferLowBitrateFallback) {
+            listOf("ANDROID_VR" to false, "IOS" to true)
+        } else {
+            listOf("IOS" to true, "ANDROID_VR" to false)
+        }
         for ((cType, preferHls) in innerTubeClients) {
             val res = runCatching {
                 fetchInnerTubeClient(
@@ -3104,11 +3114,14 @@ class StreamRepository(private val context: Context) {
                         audioCandidates.add(AudioCandidate(kbps = kbps, isOpus = isOpus, isAac = isAac, url = u))
                     } else if (mime.startsWith("video/mp4")) {
                         val h = f.optInt("height", 360)
-                        // Strongly prefer hardware-decoded H.264 (avc1) over software AV1/VP9 to prevent choppy playback!
+                        val fps = f.optInt("fps", 30)
+                        // Strongly prefer hardware-decoded H.264 (avc1) at <=30fps over 60fps / software AV1/VP9!
                         val isAvc1 = mime.contains("avc1")
                         val isHeavyAv1 = mime.contains("av01")
                         if (h in 360..maxVideoHeight && !isHeavyAv1) {
-                            val rankHeight = if (isAvc1) h + 10000 else h
+                            val codecBonus = if (isAvc1) 20000 else 0
+                            val fpsBonus = if (fps <= 35) 5000 else 0
+                            val rankHeight = codecBonus + fpsBonus + h
                             videoCandidates.add(rankHeight to u)
                         }
                     }
@@ -3153,7 +3166,7 @@ class StreamRepository(private val context: Context) {
                         .firstOrNull { (_, vUrl) ->
                             if (abortFlag?.get() == true) return null
                             verifyMediaStreamDeep(vUrl, ua, strictAudioOnly = false)
-                        }?.let { (rk, u) -> (rk % 10000) to u }
+                        }?.let { (rk, u) -> (rk % 5000) to u }
                     finalVideoUrl = if (bestVideoPair != null) {
                         hls ?: muxedVideoUrl
                     } else {
@@ -3166,7 +3179,7 @@ class StreamRepository(private val context: Context) {
                     }
                 }
             } else {
-                bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull()?.let { (rk, u) -> (rk % 10000) to u }
+                bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull()?.let { (rk, u) -> (rk % 5000) to u }
                 finalVideoUrl = hls ?: muxedVideoUrl
             }
 
