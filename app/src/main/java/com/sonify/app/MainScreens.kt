@@ -10,8 +10,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -40,12 +46,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -64,6 +77,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -2113,9 +2128,10 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showSmartToolsSheet by remember(playlist.id) { mutableStateOf(false) }
     var expandPlDesc by remember(playlist.id) { mutableStateOf(false) }
 
-    val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
-    var draggedTrackId by remember(playlist.id) { mutableStateOf<String?>(null) }
-    var dragOffsetY by remember(playlist.id) { mutableFloatStateOf(0f) }
+    val haptic = LocalHapticFeedback.current
+    val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val plScope = rememberCoroutineScope()
+    val plListState = rememberLazyListState()
 
     val visibleByOffline = remember(playlist.tracks, state.settings.offlineMode, state.settings.showUnplayableSongs, state.offlineTrackIds) {
         filterTracksForOfflineSetting(playlist.tracks, state)
@@ -2141,10 +2157,184 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val isUserOwned = !playlist.isRemote && !playlist.id.startsWith("virtual_")
     val isBulkDownloadingThis = state.activeBulkDownloadPlaylistId == playlist.id
     val allDownloaded = playlist.tracks.isNotEmpty() && playlist.tracks.all { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
+    val canDragReorderPl = editOrderMode && isUserOwned && searchInPl.isBlank()
 
+    var plDragFromIdx by remember(playlist.id) { mutableStateOf<Int?>(null) }
+    var plDragTargetIdx by remember(playlist.id) { mutableIntStateOf(-1) }
+    var plIsSettling by remember(playlist.id) { mutableStateOf(false) }
+    var plDragItemHeightPx by remember(playlist.id) { mutableFloatStateOf(with(density) { 66.dp.toPx() }) }
+    var plDragPointerY by remember(playlist.id) { mutableFloatStateOf(0f) }
+    var plDragGrabOffsetY by remember(playlist.id) { mutableFloatStateOf(0f) }
+    var plBoxWidthPx by remember { mutableFloatStateOf(1f) }
+    var plBoxHeightPx by remember { mutableFloatStateOf(1f) }
+    var plDragFloatingY by remember(playlist.id) { mutableFloatStateOf(0f) }
+    val plFloatingYAnim = remember(playlist.id) { Animatable(0f) }
+    val plFloatingScaleAnim = remember(playlist.id) { Animatable(1f) }
+    val plHandleZonePx = remember(density) { with(density) { 64.dp.toPx() } }
+    val plEdgeZonePx = remember(density) { with(density) { 64.dp.toPx() } }
+
+    LaunchedEffect(keyedFiltered.size, canDragReorderPl) {
+        val af = plDragFromIdx
+        if (!canDragReorderPl || (af != null && af !in keyedFiltered.indices)) {
+            plDragFromIdx = null
+            plDragTargetIdx = -1
+            plIsSettling = false
+        }
+    }
+
+    fun computePlTargetIdx(fromIdx: Int, centerY: Float): Int {
+        val curList = latestKeyedPl
+        if (curList.size <= 1) return 0
+        val keyToIdx = HashMap<Any, Int>(curList.size * 2)
+        curList.forEachIndexed { i, p -> keyToIdx[p.first] = i }
+        val vpStart = plListState.layoutInfo.viewportStartOffset
+        val visibleTrackItems = plListState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+            val tIdx = keyToIdx[info.key] ?: return@mapNotNull null
+            Triple(tIdx, (info.offset - vpStart).toFloat(), info.size.toFloat())
+        }
+        val nonSelf = visibleTrackItems.filter { it.first != fromIdx }
+        val lastBefore = nonSelf.lastOrNull { (_, topY, h) -> (topY + h / 2f) < centerY }
+        val computed = if (lastBefore != null) {
+            if (lastBefore.first < fromIdx) lastBefore.first + 1 else lastBefore.first
+        } else {
+            val firstVis = nonSelf.firstOrNull()?.first ?: fromIdx
+            if (firstVis < fromIdx) firstVis else (firstVis - 1).coerceAtLeast(0)
+        }
+        return computed.coerceIn(0, curList.lastIndex)
+    }
+
+    LaunchedEffect(plDragFromIdx, plIsSettling) {
+        val fromIdx = plDragFromIdx ?: return@LaunchedEffect
+        if (plIsSettling) return@LaunchedEffect
+        while (isActive && plDragFromIdx == fromIdx && !plIsSettling) {
+            val h = plBoxHeightPx
+            val py = plDragPointerY
+            val scrollDelta = when {
+                py < plEdgeZonePx -> -(((plEdgeZonePx - py) / plEdgeZonePx).coerceIn(0.15f, 1f) * 16f)
+                py > (h - plEdgeZonePx) -> (((py - (h - plEdgeZonePx)) / plEdgeZonePx).coerceIn(0.15f, 1f) * 16f)
+                else -> 0f
+            }
+            if (scrollDelta != 0f) {
+                val consumed = plListState.scrollBy(scrollDelta)
+                if (consumed != 0f) {
+                    val centerY = plDragFloatingY + plDragItemHeightPx / 2f
+                    val nextTarget = computePlTargetIdx(fromIdx, centerY)
+                    if (nextTarget != plDragTargetIdx) {
+                        plDragTargetIdx = nextTarget
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack)
+            .statusBarsPadding()
+            .clipToBounds()
+            .onSizeChanged {
+                plBoxWidthPx = it.width.toFloat().coerceAtLeast(1f)
+                plBoxHeightPx = it.height.toFloat().coerceAtLeast(1f)
+            }
+            .pointerInput(playlist.id, canDragReorderPl, isRtlLayout) {
+                if (!canDragReorderPl) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (plIsSettling) return@awaitEachGesture
+                    val inHandleX = if (isRtlLayout) {
+                        down.position.x >= (plBoxWidthPx - plHandleZonePx)
+                    } else {
+                        down.position.x <= plHandleZonePx
+                    }
+                    if (!inHandleX) return@awaitEachGesture
+
+                    val curList = latestKeyedPl
+                    val keyToIdx = HashMap<Any, Int>(curList.size * 2)
+                    curList.forEachIndexed { i, p -> keyToIdx[p.first] = i }
+                    val vpStart = plListState.layoutInfo.viewportStartOffset
+                    val hitInfo = plListState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                        val topY = (info.offset - vpStart).toFloat()
+                        down.position.y >= topY && down.position.y <= (topY + info.size)
+                    } ?: return@awaitEachGesture
+                    val startIdx = keyToIdx[hitInfo.key] ?: return@awaitEachGesture
+
+                    down.consume()
+                    val itemTopY = (hitInfo.offset - vpStart).toFloat()
+                    plDragItemHeightPx = hitInfo.size.toFloat().coerceAtLeast(1f)
+                    plDragGrabOffsetY = (down.position.y - itemTopY).coerceIn(0f, plDragItemHeightPx)
+                    plDragPointerY = down.position.y
+                    plDragFromIdx = startIdx
+                    plDragTargetIdx = startIdx
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    plDragFloatingY = itemTopY
+                    plScope.launch {
+                        plFloatingScaleAnim.animateTo(
+                            1.028f,
+                            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                        )
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        change.consume()
+                        plDragPointerY = change.position.y
+                        val clampedY = (change.position.y - plDragGrabOffsetY)
+                            .coerceIn(0f, (plBoxHeightPx - plDragItemHeightPx).coerceAtLeast(0f))
+                        plDragFloatingY = clampedY
+
+                        val centerY = clampedY + plDragItemHeightPx / 2f
+                        val nextTarget = computePlTargetIdx(startIdx, centerY)
+                        if (nextTarget != plDragTargetIdx) {
+                            plDragTargetIdx = nextTarget
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+
+                    val finalFrom = plDragFromIdx ?: startIdx
+                    val finalTo = plDragTargetIdx.coerceIn(0, latestKeyedPl.lastIndex.coerceAtLeast(0))
+                    plIsSettling = true
+                    val targetKey = latestKeyedPl.getOrNull(finalTo)?.first
+                    val vpNow = plListState.layoutInfo.viewportStartOffset
+                    val targetSlotInfo = if (targetKey != null) {
+                        plListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == targetKey }
+                    } else null
+                    val startSettleY = plDragFloatingY
+                    val destY = targetSlotInfo?.let { (it.offset - vpNow).toFloat() } ?: startSettleY
+
+                    plScope.launch {
+                        plFloatingYAnim.snapTo(startSettleY)
+                        launch {
+                            plFloatingScaleAnim.animateTo(
+                                1f,
+                                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                            )
+                        }
+                        plFloatingYAnim.animateTo(
+                            destY,
+                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                        )
+                        if (finalFrom != finalTo && finalFrom in latestKeyedPl.indices && finalTo in latestKeyedPl.indices) {
+                            vm.movePlaylistTrack(playlist.id, finalFrom, finalTo)
+                        }
+                        plDragFromIdx = null
+                        plDragTargetIdx = -1
+                        plIsSettling = false
+                    }
+                }
+            }
+    ) {
     LazyColumn(
-        userScrollEnabled = draggedTrackId == null,
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding(),
+        state = plListState,
+        userScrollEnabled = plDragFromIdx == null,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
         item(key = "pl_top_bar") {
@@ -2158,7 +2348,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (editOrderMode) {
-                        TextButton(onClick = { draggedTrackId = null; editOrderMode = false }) {
+                        TextButton(onClick = { plDragFromIdx = null; plDragTargetIdx = -1; plIsSettling = false; editOrderMode = false }) {
                             Text(str.t("סיום עריכה", "Done"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -2435,47 +2625,36 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 }
             }
         } else {
-            val canDragReorder = editOrderMode && isUserOwned && searchInPl.isBlank()
-            itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { _, (rowKey, track) ->
+            itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { idx, (_, track) ->
                 val isUnavailable = !isTrackPlayableNow(track, state) ||
                     track.id in state.hiddenTrackIds ||
                     SnoozeTrackHelper.isSnoozed(track.id, state.snoozedTracks)
                 if (!isUnavailable || state.settings.showUnplayableSongs) {
-                    val isBeingDragged = canDragReorder && draggedTrackId == rowKey
-                    val handleMod = if (canDragReorder) {
-                        Modifier.pointerInput(rowKey) {
-                            detectDragGestures(
-                                onDragStart = { draggedTrackId = rowKey; dragOffsetY = 0f },
-                                onDragEnd = { draggedTrackId = null; dragOffsetY = 0f },
-                                onDragCancel = { draggedTrackId = null; dragOffsetY = 0f },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragOffsetY += dragAmount.y
-                                    val steps = (dragOffsetY / rowHeightPx).roundToInt()
-                                    if (steps != 0) {
-                                        val curList = latestKeyedPl
-                                        val curIdx = curList.indexOfFirst { it.first == rowKey }
-                                        if (curIdx >= 0) {
-                                            val targetIdx = (curIdx + steps).coerceIn(0, curList.lastIndex)
-                                            if (targetIdx != curIdx) {
-                                                vm.movePlaylistTrack(playlist.id, curIdx, targetIdx)
-                                                dragOffsetY -= (targetIdx - curIdx) * rowHeightPx
-                                            }
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                    } else Modifier
+                    val activeFrom = plDragFromIdx
+                    val activeTo = plDragTargetIdx
+                    val isDraggedPlaceholder = canDragReorderPl && activeFrom == idx
+                    val rawShiftY = when {
+                        !canDragReorderPl || activeFrom == null || activeTo < 0 || isDraggedPlaceholder -> 0f
+                        activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> -plDragItemHeightPx
+                        activeFrom > activeTo && idx in activeTo until activeFrom -> plDragItemHeightPx
+                        else -> 0f
+                    }
+                    val smoothShiftY by animateFloatAsState(
+                        targetValue = rawShiftY,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "pl_swap_shift"
+                    )
+                    val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
 
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 8.dp)
-                            .zIndex(if (isBeingDragged) 10f else 0f)
                             .graphicsLayer {
-                                translationY = if (isBeingDragged) dragOffsetY else 0f
-                                scaleX = if (isBeingDragged) 1.02f else 1f
-                                scaleY = if (isBeingDragged) 1.02f else 1f
+                                translationY = appliedShiftY
+                                alpha = if (isDraggedPlaceholder) 0f else 1f
                             }
                     ) {
                         TrackRowItem(
@@ -2487,12 +2666,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             isAudioPlaying = state.isPlaying,
                             isUnavailable = isUnavailable,
                             showDownloadButton = !isLocalPlaylist && track.source != StreamSource.LOCAL && !state.settings.offlineMode,
-                            isEditOrderMode = canDragReorder,
-                            dragHandleModifier = handleMod,
-                            isBeingDragged = isBeingDragged,
-                            onRemoveFromPlaylist = if (isUserOwned) { { vm.removeTrackFromPlaylist(playlist.id, track.id) } } else null,
+                            isEditOrderMode = canDragReorderPl,
+                            dragHandleModifier = Modifier,
+                            isBeingDragged = false,
+                            onRemoveFromPlaylist = if (isUserOwned) { { if (plDragFromIdx == null) vm.removeTrackFromPlaylist(playlist.id, track.id) } } else null,
                             onKeepSmartClick = if (track.isSmartInjected) { { vm.keepSmartTrackInPlaylist(playlist.id, track) } } else null,
-                            onClick = { if (draggedTrackId == null) vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist) },
+                            onClick = { if (plDragFromIdx == null) vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist) },
                             onDownloadClick = { vm.downloadOffline(track) },
                             onMoreClick = { vm.openTrackOptions(track) },
                             isLiked = state.likedTracks.any { it.id == track.id },
@@ -2522,6 +2701,45 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    // Elevated Floating Dragged Track Card for Playlist Reorder (0 jumps, smooth spring settle!)
+    val activePlFrom = plDragFromIdx
+    val floatingPlTrack = activePlFrom?.let { keyedFiltered.getOrNull(it)?.second }
+    if (canDragReorderPl && activePlFrom != null && floatingPlTrack != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .zIndex(20f)
+                .graphicsLayer {
+                    translationY = if (plIsSettling) plFloatingYAnim.value else plDragFloatingY
+                    scaleX = plFloatingScaleAnim.value
+                    scaleY = plFloatingScaleAnim.value
+                    shadowElevation = 18f
+                }
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF233229))
+                .border(1.dp, SpotifyGreen.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+        ) {
+            TrackRowItem(
+                track = floatingPlTrack,
+                isOffline = floatingPlTrack.id in state.offlineTrackIds,
+                isDownloading = floatingPlTrack.id in state.downloadingIds,
+                downloadPct = state.downloadProgress[floatingPlTrack.id],
+                containerColor = Color.Transparent,
+                isPlayingCurrent = state.currentTrack?.id == floatingPlTrack.id,
+                isAudioPlaying = state.isPlaying,
+                showDownloadButton = false,
+                isEditOrderMode = true,
+                isBeingDragged = true,
+                onRemoveFromPlaylist = {},
+                onClick = {},
+                onDownloadClick = {},
+                onMoreClick = {}
+            )
+        }
+    }
     }
 
     // Complete Liked Songs Options Sheet
