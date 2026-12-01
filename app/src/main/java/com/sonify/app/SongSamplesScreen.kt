@@ -127,12 +127,16 @@ fun SongSamplesScreen(
         } else {
             val pagerState = rememberPagerState(pageCount = { tracks.size })
             var hasSwipedOnce by remember { mutableStateOf(false) }
+            val latestTracks by rememberUpdatedState(tracks)
 
-            LaunchedEffect(pagerState.currentPage, tracks) {
-                if (pagerState.currentPage > 0) hasSwipedOnce = true
-                tracks.getOrNull(pagerState.currentPage)?.let { trk ->
-                    vm.playSampleTrack(trk)
-                }
+            LaunchedEffect(pagerState, tracks.size) {
+                snapshotFlow { pagerState.currentPage }
+                    .collect { pageIdx ->
+                        if (pageIdx > 0) hasSwipedOnce = true
+                        latestTracks.getOrNull(pageIdx)?.let { trk ->
+                            vm.playSampleTrack(trk)
+                        }
+                    }
             }
 
             VerticalPager(
