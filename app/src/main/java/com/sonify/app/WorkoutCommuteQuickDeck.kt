@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -62,7 +63,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -304,11 +307,12 @@ private fun launchFavoriteQuickDeckPlaylist(
 @Composable
 private fun ConfigureQuickDeckDialogWindow() {
     val view = LocalView.current
-    DisposableEffect(view) {
+    SideEffect {
         val window = (view.parent as? DialogWindowProvider)?.window
         if (window != null) {
             runCatching {
                 WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
                 window.setDimAmount(0f)
                 window.setBackgroundDrawableResource(android.R.color.transparent)
                 @Suppress("DEPRECATION")
@@ -331,7 +335,6 @@ private fun ConfigureQuickDeckDialogWindow() {
                 controller.isAppearanceLightNavigationBars = false
             }
         }
-        onDispose { }
     }
 }
 
@@ -396,16 +399,80 @@ fun WorkoutCommuteQuickDeckDialog(
         onDismissRequest = { if (!isPocketLocked) onDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = !isPocketLocked,
             dismissOnClickOutside = false
         )
     ) {
         ConfigureQuickDeckDialogWindow()
 
+        val rootView = LocalView.current
+        val density = LocalDensity.current
+        val layoutDir = LocalLayoutDirection.current
+        val safeInsets = WindowInsets.safeDrawing
+
+        var boxScreenX by remember { mutableIntStateOf(0) }
+        var boxScreenY by remember { mutableIntStateOf(0) }
+        var boxWidthPx by remember { mutableIntStateOf(0) }
+        var boxHeightPx by remember { mutableIntStateOf(0) }
+
+        val (screenW, screenH) = remember(activity, boxWidthPx, boxHeightPx) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity != null) {
+                val b = activity.windowManager.currentWindowMetrics.bounds
+                b.width() to b.height()
+            } else {
+                val dm = context.resources.displayMetrics
+                dm.widthPixels to dm.heightPixels
+            }
+        }
+
+        val activitySysInsets = remember(activity, boxWidthPx, boxHeightPx) {
+            activity?.window?.decorView?.let { decor ->
+                ViewCompat.getRootWindowInsets(decor)?.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+            }
+        }
+
+        val rawTopPx = maxOf(safeInsets.getTop(density), activitySysInsets?.top ?: 0)
+        val rawBottomPx = maxOf(safeInsets.getBottom(density), activitySysInsets?.bottom ?: 0)
+        val rawLeftPx = maxOf(safeInsets.getLeft(density, layoutDir), activitySysInsets?.left ?: 0)
+        val rawRightPx = maxOf(safeInsets.getRight(density, layoutDir), activitySysInsets?.right ?: 0)
+
+        // Exact OEM-proof visible-screen clamping: handles edge-to-edge AND MIUI/HyperOS shifted Dialog windows!
+        val safeTopDp = with(density) { (rawTopPx - boxScreenY).coerceAtLeast(0).toDp() }
+        val safeBottomDp = with(density) {
+            val neededBottom = if (screenH > 0 && boxHeightPx > 0) {
+                val visibleBottomLimit = screenH - rawBottomPx
+                ((boxScreenY + boxHeightPx) - visibleBottomLimit).coerceAtLeast(0)
+            } else {
+                rawBottomPx
+            }
+            neededBottom.toDp()
+        }
+        val safeLeftDp = with(density) { (rawLeftPx - boxScreenX).coerceAtLeast(0).toDp() }
+        val safeRightDp = with(density) {
+            val neededRight = if (screenW > 0 && boxWidthPx > 0) {
+                val visibleRightLimit = screenW - rawRightPx
+                ((boxScreenX + boxWidthPx) - visibleRightLimit).coerceAtLeast(0)
+            } else {
+                rawRightPx
+            }
+            neededRight.toDp()
+        }
+
         // Solid opaque edge-to-edge background covering status bar, cutouts & gesture bar cleanly
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    val loc = IntArray(2)
+                    rootView.getLocationOnScreen(loc)
+                    boxScreenX = loc[0]
+                    boxScreenY = loc[1]
+                    boxWidthPx = coords.size.width
+                    boxHeightPx = coords.size.height
+                }
                 .background(Color(0xFF07090B))
                 .background(
                     Brush.verticalGradient(
@@ -415,45 +482,50 @@ fun WorkoutCommuteQuickDeckDialog(
                     )
                 )
         ) {
-            val fontScale = LocalDensity.current.fontScale
+            val fontScale = density.fontScale
 
-            // Measure exact SAFE usable area INSIDE status bar, camera cutout, and bottom navigation/gesture bar!
+            // Measure exact SAFE usable area INSIDE real status bar, camera cutout, and bottom navigation/gesture bar!
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding()
+                    .padding(
+                        start = if (layoutDir == LayoutDirection.Rtl) safeRightDp else safeLeftDp,
+                        end = if (layoutDir == LayoutDirection.Rtl) safeLeftDp else safeRightDp,
+                        top = safeTopDp,
+                        bottom = safeBottomDp
+                    )
             ) {
                 val availW = maxWidth
                 val availH = maxHeight
                 val isLandscapeDeck = availW > availH && availW >= 500.dp
-                val needsScrollPortrait = !isLandscapeDeck && (availH < 600.dp || fontScale > 1.15f)
-                val isCompactH = availH < 680.dp
+                val needsScrollPortrait = !isLandscapeDeck && (availH < 590.dp || fontScale > 1.15f)
+                val isCompactH = availH < 670.dp
                 val isNarrowW = availW < 365.dp
 
                 // Mathematically bounded proportional sizing so total content height NEVER exceeds availH
                 val hPad = (availW * 0.042f).coerceIn(12.dp, 24.dp)
                 val topPad = (availH * 0.012f).coerceIn(6.dp, 14.dp)
-                val bottomPad = (availH * 0.018f).coerceIn(12.dp, 22.dp)
+                val bottomPad = (availH * 0.018f).coerceIn(12.dp, 20.dp)
                 val sectionGap = (availH * 0.014f).coerceIn(6.dp, 14.dp)
 
                 val topBtnSize = if (isNarrowW) 34.dp else 38.dp
-                val artSize = if (isLandscapeDeck) 52.dp else (availH * 0.074f).coerceIn(44.dp, 64.dp)
+                val artSize = if (isLandscapeDeck) 52.dp else (availH * 0.072f).coerceIn(44.dp, 62.dp)
                 val mainBtnH = if (isLandscapeDeck) {
-                    (availH * 0.22f).coerceIn(60.dp, 88.dp)
+                    (availH * 0.22f).coerceIn(58.dp, 86.dp)
                 } else {
-                    (availH * 0.114f).coerceIn(58.dp, 98.dp)
+                    (availH * 0.112f).coerceIn(56.dp, 96.dp)
                 }
                 val playBtnH = if (isLandscapeDeck) {
-                    (availH * 0.25f).coerceIn(68.dp, 98.dp)
+                    (availH * 0.25f).coerceIn(66.dp, 96.dp)
                 } else {
-                    (availH * 0.130f).coerceIn(64.dp, 110.dp)
+                    (availH * 0.128f).coerceIn(62.dp, 108.dp)
                 }
                 val skipBtnH = if (isLandscapeDeck) {
-                    (availH * 0.16f).coerceIn(46.dp, 66.dp)
+                    (availH * 0.16f).coerceIn(46.dp, 64.dp)
                 } else {
-                    (availH * 0.080f).coerceIn(46.dp, 72.dp)
+                    (availH * 0.078f).coerceIn(46.dp, 70.dp)
                 }
-                val bottomBtnH = if (isLandscapeDeck) 46.dp else (availH * 0.070f).coerceIn(46.dp, 58.dp)
+                val bottomBtnH = if (isLandscapeDeck) 46.dp else (availH * 0.068f).coerceIn(46.dp, 56.dp)
 
                 val topBarContent: @Composable () -> Unit = {
                     Row(
@@ -962,7 +1034,7 @@ fun WorkoutCommuteQuickDeckDialog(
                 }
             }
 
-            // Pocket / Hand Accidental-Touch Lock Shield (Hold 1.2s to Unlock — covers entire opaque screen!)
+            // Pocket / Hand Accidental-Touch Lock Shield (2 quick taps within 1 second — ignores continuous pocket press!)
             AnimatedVisibility(
                 visible = isPocketLocked,
                 enter = fadeIn(tween(200)),
@@ -973,6 +1045,8 @@ fun WorkoutCommuteQuickDeckDialog(
                     isPlaying = state.isPlaying,
                     accentColor = accentColor,
                     autoDim = deckPrefs.pocketLockAutoDim,
+                    safeTopDp = safeTopDp,
+                    safeBottomDp = safeBottomDp,
                     str = str,
                     onUnlocked = { isPocketLocked = false }
                 )
@@ -1016,31 +1090,66 @@ private fun PocketLockShieldOverlay(
     isPlaying: Boolean,
     accentColor: Color,
     autoDim: Boolean,
+    safeTopDp: androidx.compose.ui.unit.Dp,
+    safeBottomDp: androidx.compose.ui.unit.Dp,
     str: AppStrings,
     onUnlocked: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var holdProgress by remember { mutableFloatStateOf(0f) }
-    var isHolding by remember { mutableStateOf(false) }
+    var tapCount by remember { mutableIntStateOf(0) }
+    var firstTapTimeMs by remember { mutableLongStateOf(0L) }
+    var windowProgress by remember { mutableFloatStateOf(0f) }
+    var rejectedLongPress by remember { mutableStateOf(false) }
+
+    // 1-second countdown window after the 1st quick tap; auto-resets if 2nd tap doesn't arrive within 1000ms
+    LaunchedEffect(tapCount, firstTapTimeMs) {
+        if (tapCount == 1 && firstTapTimeMs > 0L) {
+            val windowMs = 1000L
+            while (isActive && tapCount == 1) {
+                val elapsed = System.currentTimeMillis() - firstTapTimeMs
+                if (elapsed >= windowMs) {
+                    tapCount = 0
+                    firstTapTimeMs = 0L
+                    windowProgress = 0f
+                    break
+                }
+                windowProgress = (1f - (elapsed.toFloat() / windowMs.toFloat())).coerceIn(0f, 1f)
+                delay(16L)
+            }
+        } else {
+            windowProgress = 0f
+        }
+    }
+
+    LaunchedEffect(rejectedLongPress) {
+        if (rejectedLongPress) {
+            delay(2200L)
+            rejectedLongPress = false
+        }
+    }
 
     val smoothSweep by animateFloatAsState(
-        targetValue = holdProgress * 360f,
-        animationSpec = tween(durationMillis = 45, easing = LinearEasing),
-        label = "pocket_unlock_sweep"
+        targetValue = windowProgress * 360f,
+        animationSpec = tween(durationMillis = 36, easing = LinearEasing),
+        label = "pocket_double_tap_sweep"
     )
 
-    // Consume ALL background taps so accidental pocket/hand touches never reach controls beneath!
+    // Consume ALL background taps so accidental pocket/hand touches never reach controls beneath,
+    // and tapping outside the unlock button resets the tap counter!
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = if (autoDim) 0.94f else 0.84f))
+            .background(Color.Black.copy(alpha = if (autoDim) 0.96f else 0.88f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = {}
+                onClick = {
+                    tapCount = 0
+                    firstTapTimeMs = 0L
+                    windowProgress = 0f
+                }
             )
-            .safeDrawingPadding()
-            .padding(28.dp),
+            .padding(top = safeTopDp, bottom = safeBottomDp)
+            .padding(horizontal = 28.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1068,41 +1177,71 @@ private fun PocketLockShieldOverlay(
                 )
             }
 
-            Spacer(Modifier.height(34.dp))
+            Spacer(Modifier.height(22.dp))
 
-            // Hold-to-Unlock Circular Pad (1.2 seconds)
+            // Two tap-step indicator dots (0/2 -> 1/2 -> Unlock)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(if (tapCount >= 1) accentColor else Color.White.copy(alpha = 0.22f))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Pocket-Safe Double-Tap Circular Pad:
+            // Requires 2 quick discrete taps (< 360ms each, minimal drag) within 1 second (1000ms).
+            // Continuous pressure in a pocket (> 360ms) is automatically ignored & resets the counter!
             Box(
                 modifier = Modifier
-                    .size(144.dp)
+                    .size(152.dp)
                     .clip(CircleShape)
-                    .background(if (isHolding) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
+                    .background(if (tapCount == 1) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
                     .pointerInput(Unit) {
                         while (true) {
-                            awaitPointerEventScope {
+                            val down = awaitPointerEventScope {
                                 awaitFirstDown(requireUnconsumed = false)
                             }
-                            isHolding = true
-                            val holdJob = scope.launch {
-                                val startMs = System.currentTimeMillis()
-                                val targetMs = 1150L
-                                while (isActive && isHolding) {
-                                    val elapsed = System.currentTimeMillis() - startMs
-                                    holdProgress = (elapsed.toFloat() / targetMs.toFloat()).coerceIn(0f, 1f)
-                                    if (elapsed >= targetMs) {
-                                        isHolding = false
-                                        holdProgress = 0f
-                                        onUnlocked()
-                                        break
-                                    }
-                                    delay(30L)
-                                }
-                            }
-                            awaitPointerEventScope {
+                            val downTime = System.currentTimeMillis()
+                            val downPos = down.position
+                            val up = awaitPointerEventScope {
                                 waitForUpOrCancellation()
                             }
-                            isHolding = false
-                            holdJob.cancel()
-                            holdProgress = 0f
+                            if (up != null) {
+                                val now = System.currentTimeMillis()
+                                val pressDur = now - downTime
+                                val movedPx = (up.position - downPos).getDistance()
+                                if (pressDur in 12L..360L && movedPx < 48f) {
+                                    rejectedLongPress = false
+                                    if (tapCount == 1 && (now - firstTapTimeMs) in 55L..1000L) {
+                                        tapCount = 0
+                                        firstTapTimeMs = 0L
+                                        windowProgress = 0f
+                                        onUnlocked()
+                                    } else {
+                                        tapCount = 1
+                                        firstTapTimeMs = now
+                                        windowProgress = 1f
+                                    }
+                                } else if (pressDur > 360L) {
+                                    // Continuous pocket press detected -> reject & reset!
+                                    tapCount = 0
+                                    firstTapTimeMs = 0L
+                                    windowProgress = 0f
+                                    rejectedLongPress = true
+                                }
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -1132,27 +1271,50 @@ private fun PocketLockShieldOverlay(
                         )
                     }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                ) {
                     Icon(
-                        imageVector = if (isHolding) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        imageVector = if (tapCount == 1) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
                         contentDescription = "Unlock",
-                        tint = if (isHolding) accentColor else SpotifyWhite,
+                        tint = if (tapCount == 1) accentColor else SpotifyWhite,
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (isHolding) str.t("משחרר...", "Unlocking...") else str.t("החזק לשחרור", "Hold to Unlock"),
-                        color = SpotifyWhite,
+                        text = if (tapCount == 1) str.t("עוד לחיצה!", "Tap again!") else str.t("הקש פעמיים", "Double-Tap"),
+                        color = if (tapCount == 1) accentColor else SpotifyWhite,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = if (tapCount == 1) "1 / 2" else str.t("לשחרור", "to Unlock"),
+                        color = SpotifySubtle,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp
+                        fontSize = 11.sp
                     )
                 }
             }
 
             Spacer(Modifier.height(16.dp))
             Text(
-                text = str.t("החזק לחיצה רצופה במשך שנייה כדי לבטל נעילה", "Press and hold for 1 second to unlock"),
-                color = SpotifySubtle,
+                text = when {
+                    rejectedLongPress -> str.t(
+                        "לחיצה ממושכת נחסמה (הגנת כיס) — הקש פעמיים קצר ומהיר",
+                        "Continuous press ignored (pocket guard) — tap twice quickly"
+                    )
+                    tapCount == 1 -> str.t(
+                        "לחץ לחיצה שנייה תוך שנייה כדי לבטל נעילה",
+                        "Tap a second time within 1 second to unlock"
+                    )
+                    else -> str.t(
+                        "2 לחיצות מהירות תוך שנייה לשחרור • לחיצה רצופה בכיס נחסמת",
+                        "2 quick taps within 1 second to unlock • Continuous press ignored"
+                    )
+                },
+                color = if (rejectedLongPress) accentColor else SpotifySubtle,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
