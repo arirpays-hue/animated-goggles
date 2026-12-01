@@ -49,6 +49,7 @@ data class NowPlayingVisibilityPrefs(
     val showKaraokeStudioButton: Boolean = true,
     val showSongNotesButton: Boolean = true,
     val showAutomixQuickButton: Boolean = false,
+    val showWorkoutCommuteDeckButton: Boolean = true,
 
     // Cards below the player controls
     val showLyricsCard: Boolean = true,
@@ -62,12 +63,13 @@ data class NowPlayingVisibilityPrefs(
         showSpeedButton, showSleepTimerButton, showVideoSwitchChip, showDownloadButton,
         showQrButton, showShareButton, showAbLoopButton, showAmbientButton,
         showBookmarksButton, showKaraokeStudioButton, showSongNotesButton, showAutomixQuickButton,
+        showWorkoutCommuteDeckButton,
         showLyricsCard, showExploreArtistCard, showAboutArtistCard,
         showLiveEventsCard, showCreditsCard, showMoreAboutArtistCard
     ).count { it }
 
     companion object {
-        const val TOTAL_OPTIONS = 18
+        const val TOTAL_OPTIONS = 19
 
         fun minimalPreset() = NowPlayingVisibilityPrefs(
             showSpeedButton = false,
@@ -82,6 +84,7 @@ data class NowPlayingVisibilityPrefs(
             showKaraokeStudioButton = false,
             showSongNotesButton = false,
             showAutomixQuickButton = false,
+            showWorkoutCommuteDeckButton = false,
             showLyricsCard = true,
             showExploreArtistCard = false,
             showAboutArtistCard = true,
@@ -103,6 +106,7 @@ data class NowPlayingVisibilityPrefs(
             showKaraokeStudioButton = true,
             showSongNotesButton = true,
             showAutomixQuickButton = true,
+            showWorkoutCommuteDeckButton = true,
             showLyricsCard = true,
             showExploreArtistCard = true,
             showAboutArtistCard = true,
@@ -139,6 +143,7 @@ object NowPlayingVisibilityStore {
                 showKaraokeStudioButton = p.getBoolean("karaoke_btn", true),
                 showSongNotesButton = p.getBoolean("notes_btn", true),
                 showAutomixQuickButton = p.getBoolean("automix_btn", false),
+                showWorkoutCommuteDeckButton = p.getBoolean("workout_deck_btn", true),
                 showLyricsCard = p.getBoolean("lyrics_card", true),
                 showExploreArtistCard = p.getBoolean("explore_card", true),
                 showAboutArtistCard = p.getBoolean("about_card", true),
@@ -178,6 +183,7 @@ object NowPlayingVisibilityStore {
             .putBoolean("karaoke_btn", s.showKaraokeStudioButton)
             .putBoolean("notes_btn", s.showSongNotesButton)
             .putBoolean("automix_btn", s.showAutomixQuickButton)
+            .putBoolean("workout_deck_btn", s.showWorkoutCommuteDeckButton)
             .putBoolean("lyrics_card", s.showLyricsCard)
             .putBoolean("explore_card", s.showExploreArtistCard)
             .putBoolean("about_card", s.showAboutArtistCard)
@@ -247,6 +253,11 @@ fun NowPlayingVisibilityChecklistCard(
                 "סטודיו Automix ומעברים מהיר", "Quick Automix & Crossfade Studio",
                 "גישה מהירה ל-Crossfade, נרמול וטיימר שינה מהנגן", "Fast access to Crossfade, Automix & Sleep Timer",
                 Icons.Rounded.Tune, { it.showAutomixQuickButton }, { p, v -> p.copy(showAutomixQuickButton = v) }
+            ),
+            NowPlayingChecklistItem(
+                "מצב נהיגה ואימון מהיר (Quick-Deck)", "Workout & Commute Quick-Deck",
+                "מסך צף עם כפתורים מוגדלים, דילוג ±15s/±30s ונעילת כיס", "Oversized controls, ±15s/±30s skip & pocket touch lock",
+                Icons.Rounded.DirectionsCar, { it.showWorkoutCommuteDeckButton }, { p, v -> p.copy(showWorkoutCommuteDeckButton = v) }
             ),
             NowPlayingChecklistItem(
                 "כפתור קוד QR לשיר", "Song QR Code Button",
