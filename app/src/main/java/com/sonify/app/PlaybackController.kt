@@ -275,6 +275,8 @@ internal fun AppViewModel.refreshAiAudioProfileForTrack(track: Track) {
     applyEffectiveAudioSettings()
 
     aiEnhanceJob = viewModelScope.launch {
+        delay(750L)
+        if (_uiState.value.currentTrack?.id != track.id || !_uiState.value.aiMusicEnhanceEnabled) return@launch
         val refined = AiAudioEnhancerEngine.resolveProfileForTrack(
             track = track,
             mode = _uiState.value.aiMusicEnhanceMode,
@@ -282,7 +284,8 @@ internal fun AppViewModel.refreshAiAudioProfileForTrack(track: Track) {
             aiClient = repo.aiClient,
             dynamicAccentHex = _uiState.value.dynamicAccentColor,
             labSettings = lab,
-            learnedPref = learnedPref
+            learnedPref = learnedPref,
+            context = ctx
         )
         if (_uiState.value.currentTrack?.id == track.id && _uiState.value.aiMusicEnhanceEnabled) {
             _uiState.update { it.copy(activeAiSoundProfile = refined) }
