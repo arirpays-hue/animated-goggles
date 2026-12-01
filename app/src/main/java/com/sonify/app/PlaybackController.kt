@@ -387,19 +387,11 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): Re
     val maxH = when {
         settings.dataSaver || repo.isWeakNetwork() -> 360
         !repo.isOnWifi() -> 480
-        else -> 1080
+        else -> 720
     }
 
     data class ClientSpec(val name: String, val ver: String, val ua: String, val idHdr: String, val extra: JSONObject.() -> Unit)
     val clients = listOf(
-        ClientSpec(
-            "ANDROID_VR", "1.65.10",
-            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            "28"
-        ) {
-            put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
-            put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "he"); put("gl", "IL")
-        },
         ClientSpec(
             "IOS", "20.14.2",
             "com.google.ios.youtube/20.14.2 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)",
@@ -407,6 +399,14 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): Re
         ) {
             put("deviceMake", "Apple"); put("deviceModel", "iPhone16,2")
             put("osName", "iPhone"); put("osVersion", "18.4.0.22E240"); put("hl", "he"); put("gl", "IL")
+        },
+        ClientSpec(
+            "ANDROID_VR", "1.65.10",
+            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            "28"
+        ) {
+            put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
+            put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "he"); put("gl", "IL")
         }
     )
 
@@ -462,9 +462,9 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): Re
                 }
 
                 val bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= maxH }
-                val bestVideoOnly = bestVideoPair?.second
-                val chosenAudio = bestAudio ?: hls ?: muxedVideo ?: return@use null
-                val chosenMuxed = muxedVideo ?: hls
+                val bestVideoOnly = if (spec.name == "IOS" && !hls.isNullOrBlank()) null else bestVideoPair?.second
+                val chosenAudio = if (spec.name == "IOS" && !hls.isNullOrBlank()) hls else (bestAudio ?: hls ?: muxedVideo ?: return@use null)
+                val chosenMuxed = hls ?: muxedVideo
                 if (bestVideoOnly.isNullOrBlank() && chosenMuxed.isNullOrBlank()) return@use null
 
                 ResolvedStreams(
@@ -856,24 +856,22 @@ fun AppViewModel.playTrack(
         lyricsJob?.cancel()
         if (shouldFetchLyrics) {
             lyricsJob = viewModelScope.launch {
-                // Wait briefly for ExoPlayer to report the REAL decoded audio stream duration so
-                // synced lyrics match the exact playing audio master instead of stale/0ms search metadata!
-                val maxDurTicks = when {
-                    track.durationMs <= 0L -> 10
-                    needsAudioHeadStart -> 8
-                    else -> 4
-                }
+                // Wait for ExoPlayer's TRUE decoded audio duration (getExactDecodedDurationMs, NOT stale search metadata!)
+                // so synced lyrics match the exact playing audio master down to the millisecond!
+                val maxDurTicks = if (needsAudioHeadStart || track.durationMs <= 0L) 12 else 7
                 var ticks = 0
+                var decodedDurMs = 0L
                 while (ticks < maxDurTicks && isActive) {
                     if (_uiState.value.currentTrack?.id != track.id) return@launch
-                    val liveDur = _uiState.value.durationMs
-                    val playingReady = !_uiState.value.isResolvingStream && audioEngine.isCurrentlyPlaying()
-                    if (liveDur > 15_000L && (!needsAudioHeadStart || playingReady)) break
+                    decodedDurMs = withContext(Dispatchers.Main) { audioEngine.getExactDecodedDurationMs(track.id) }
+                    if (decodedDurMs > 15_000L) break
                     delay(180L)
                     ticks++
                 }
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
-                val actualDurMs = _uiState.value.durationMs.takeIf { it > 15_000L } ?: track.durationMs
+                val actualDurMs = decodedDurMs.takeIf { it > 15_000L }
+                    ?: _uiState.value.durationMs.takeIf { it > 15_000L }
+                    ?: track.durationMs
                 val lyricTrack = if (actualDurMs > 15_000L && actualDurMs != track.durationMs) {
                     track.copy(durationMs = actualDurMs)
                 } else track
@@ -1179,6 +1177,7 @@ fun AppViewModel.toggleVideoClipMode() {
     }
 
     activeVideoToggleJob = viewModelScope.launch {
+        InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
         _uiState.update { it.copy(isFindingVideoClip = true) }
         val matchedOfficialId = if (track.isPodcastOrAudiobook) {
             track.id
