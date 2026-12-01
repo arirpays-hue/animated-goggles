@@ -62,11 +62,18 @@ fun SongSamplesScreen(
     val tracks = feed.tracks
     var fillScreenVideo by remember { mutableStateOf(true) }
 
+    val sampleLoadMode by SampleSpeedStore.mode.collectAsState()
+    LaunchedEffect(Unit) { SampleSpeedStore.ensureLoaded(context) }
+
     val isWeakOrSaver = remember(state.isWeakNetworkActive, state.settings.dataSaver) {
         state.isWeakNetworkActive || state.settings.dataSaver || vm.repo.isWeakNetwork()
     }
-    val allowSampleVideo = remember(state.settings.dataSaver, state.settings.offlineMode, isWeakOrSaver) {
-        !state.settings.dataSaver && !state.settings.offlineMode && !isWeakOrSaver && vm.repo.isOnWifi()
+    val allowSampleVideo = remember(sampleLoadMode, state.settings.dataSaver, state.settings.offlineMode, isWeakOrSaver) {
+        sampleLoadMode == SampleLoadMode.FAST_AUDIO_AND_WIFI_VIDEO &&
+            !state.settings.dataSaver &&
+            !state.settings.offlineMode &&
+            !isWeakOrSaver &&
+            vm.repo.isOnWifi()
     }
 
     LaunchedEffect(fillScreenVideo, state.isUsingWebEngine) {
@@ -291,27 +298,40 @@ fun SongSamplesScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (!allowSampleVideo) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.Black.copy(alpha = 0.52f))
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            text = if (isWeakOrSaver) str.t("מצב טעינה מהירה", "Fast Audio Mode")
-                                            else str.t("אודיו מהיר", "Instant Audio"),
-                                            color = SpotifyWhite.copy(alpha = 0.9f),
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .clickable {
+                                        val nextMode = if (sampleLoadMode == SampleLoadMode.INSTANT_AUDIO_PREWARM) {
+                                            SampleLoadMode.FAST_AUDIO_AND_WIFI_VIDEO
+                                        } else {
+                                            SampleLoadMode.INSTANT_AUDIO_PREWARM
+                                        }
+                                        SampleSpeedStore.setMode(context, nextMode)
+                                        vm.notifyStatus(nextMode.label(isEn))
                                     }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (allowSampleVideo) Icons.Rounded.Videocam else Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = SpotifyGreen,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = when {
+                                            allowSampleVideo -> str.t("וידאו Wi-Fi", "Wi-Fi Video")
+                                            isWeakOrSaver -> str.t("טעינה מהירה", "Fast Audio")
+                                            else -> str.t("אודיו מיידי • 3x", "Instant Audio • 3x")
+                                        },
+                                        color = SpotifyWhite.copy(alpha = 0.92f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
-                            } else {
-                                Spacer(Modifier.width(1.dp))
                             }
 
                             Box(
@@ -589,16 +609,23 @@ fun SongSamplesScreen(
             IconButton(onClick = { vm.closeSamplesFeed() }) {
                 Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
             }
-            Text(
-                text = feed.title,
-                color = SpotifyWhite.copy(alpha = 0.94f),
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                textAlign = TextAlign.Center
-            )
+            val isLtrTag = remember(feed.title) {
+                feed.title.startsWith("#") && feed.title.none { it in '\u0590'..'\u05FF' }
+            }
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (isLtrTag) LayoutDirection.Ltr else LocalLayoutDirection.current
+            ) {
+                Text(
+                    text = feed.title,
+                    color = SpotifyWhite.copy(alpha = 0.94f),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    textAlign = TextAlign.Center
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (allowSampleVideo && state.isVideoMode) {
                     IconButton(onClick = { fillScreenVideo = !fillScreenVideo }) {
