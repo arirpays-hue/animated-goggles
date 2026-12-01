@@ -47,8 +47,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val s = state.settings
     val context = LocalContext.current
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
+    val deviceAudioSpec = remember(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn) {
+        DeviceAudioTuningStore.buildUiSpec(adaptiveAudioState, isEn)
+    }
     var settingsSearch by remember { mutableStateOf("") }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showReceiptStreakSheet by remember { mutableStateOf(false) }
+    var showAmbientSoundscapesSheet by remember { mutableStateOf(false) }
 
     val searchableIndex = remember {
         listOf(
@@ -64,6 +69,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("אקולייזר 10 ערוצים והתאמת אוזניות (EQ)", "10-Band Equalizer & Device Mastering (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל אוזניות bluetooth רמקול", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
             SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט וקישורי שיתוף", "Live Jam, Display Name, Chat & Share Links", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay שיתוף קישורים פתיחה אוטומטית", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
             SettingsSearchEntry("שפה, ממשק, פס עליון וסגנון עטיפות (ישן/חדש)", "Language, UI, Top Pill & Cover Style (Classic/New)", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה סגנון ישן קלאסי חיתוך", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
+            SettingsSearchEntry("התאמת ממשק למכשיר (Material You / Pixel / HyperOS / One UI)", "Device & OS Interface Adaptation (Pixel / HyperOS / One UI)", "ממשק מכשיר pixel aosp material you hyperos one ui oxygenos nothing טאבלט התאמה", SettingsSection.UI_LANGUAGE, Icons.Rounded.DevicesOther),
             SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
         )
     }
@@ -161,6 +167,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             QuickSettingsChip(Icons.Rounded.BarChart, str.t("סטטיסטיקות", "Wrapped"), Modifier.weight(1f)) { vm.setShowStatsSheet(true) }
                             QuickSettingsChip(Icons.Rounded.Devices, str.t("מכשירים ו-Jam", "Devices"), Modifier.weight(1f)) { vm.setShowDevicesSheet(true) }
                             QuickSettingsChip(Icons.Rounded.History, str.t("היסטוריה", "History"), Modifier.weight(1f)) { vm.setShowHistorySheet(true) }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            QuickSettingsChip(Icons.Rounded.ReceiptLong, str.t("קבלת האזנות ורצף", "Receipt & Streak"), Modifier.weight(1f)) { showReceiptStreakSheet = true }
+                            QuickSettingsChip(Icons.Rounded.Spa, str.t("צלילי שינה וריכוז", "Sleep Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
                         }
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
@@ -539,9 +549,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Text("${String.format("%.1f", cacheMb)} MB", color = SpotifyWhite, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.height(6.dp))
+                        val savedArtCount = remember(state.storageRefreshKey, state.offlineTrackIds.size) { OfflineArtworkStore.countSavedArtworks(context) }
+                        val savedArtMb = remember(state.storageRefreshKey, state.offlineTrackIds.size) { OfflineArtworkStore.getTotalArtworkSizeMb(context) }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("${str.t("הורדות אופליין", "Offline Audio")} (${state.offlineTrackIds.size}):", color = SpotifySubtle, fontSize = 14.sp)
                             Text("${String.format("%.1f", offlineMb)} MB", color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${str.t("תמונות עטיפה שמורות לאופליין", "Saved Offline Covers")} ($savedArtCount):", color = SpotifySubtle, fontSize = 12.5.sp)
+                            Text("${String.format("%.1f", savedArtMb)} MB", color = SpotifySubtle, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -662,7 +679,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                                Icon(deviceAudioSpec.icon, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Column {
                                     Text(str.t("פלט שמע מזוהה כרגע:", "Active Detected Output:"), color = SpotifySubtle, fontSize = 11.sp)
@@ -689,25 +706,27 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                         onClick = { showDeepHeadphoneTuning = true },
                                         shape = RoundedCornerShape(50),
                                         border = BorderStroke(1.dp, SpotifyGreen),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1.1f)
                                     ) {
                                         Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
-                                        Text(str.t("הגדרות מעמיקות לאוזניות", "Deep Headphone Tuning"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(deviceAudioSpec.openTuningButtonLabel, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     OutlinedButton(
                                         onClick = { vm.setSettingsSection(SettingsSection.EQUALIZER) },
                                         shape = RoundedCornerShape(50),
                                         border = BorderStroke(1.dp, SpotifyCard),
-                                        modifier = Modifier.weight(0.85f)
+                                        modifier = Modifier.weight(0.75f)
                                     ) {
                                         Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(str.t("שיפור שיר ו-EQ", "AI Sound & EQ"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(str.t("שיפור שיר", "AI Sound"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                     }
                                 }
                             } else {
                             Spacer(Modifier.height(6.dp))
+                            Text(deviceAudioSpec.acousticTip, color = SpotifySubtle, fontSize = 11.5.sp, lineHeight = 16.sp)
+                            Spacer(Modifier.height(8.dp))
                             Text(str.t("פרופיל יצוא שמע:", "Audio Output Profile:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
                             AudioOutputProfileMode.entries.forEach { mode ->
@@ -732,36 +751,49 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Spacer(Modifier.height(5.dp))
                             }
 
+                            val clampedBass = s.adaptiveBassDepth.coerceIn(0f, deviceAudioSpec.maxSafeBass)
+                            val clampedSpatial = s.adaptiveSpatialWidth.coerceIn(0f, deviceAudioSpec.maxSafeSpatial)
+
                             Spacer(Modifier.height(8.dp))
-                            Text("${str.t("עומק ועוצמת בס", "Bass Depth & Punch")}: ${(s.adaptiveBassDepth * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
+                            Text("${deviceAudioSpec.bassLabel}: ${(clampedBass * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
                             Slider(
-                                value = s.adaptiveBassDepth,
-                                onValueChange = { vm.updateSettings(s.copy(adaptiveBassDepth = it)) },
-                                valueRange = 0f..1f,
+                                value = clampedBass,
+                                onValueChange = { nv ->
+                                    vm.updateSettings(s.copy(adaptiveBassDepth = nv))
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, nv, s.adaptiveClarity, clampedSpatial)
+                                },
+                                valueRange = 0f..deviceAudioSpec.maxSafeBass,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
                             )
 
-                            Text("${str.t("בהירות, פירוט ושירה", "Vocal Clarity & Detail")}: ${(s.adaptiveClarity * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
+                            Text("${deviceAudioSpec.clarityLabel}: ${(s.adaptiveClarity * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
                             Slider(
                                 value = s.adaptiveClarity,
-                                onValueChange = { vm.updateSettings(s.copy(adaptiveClarity = it)) },
+                                onValueChange = { nv ->
+                                    vm.updateSettings(s.copy(adaptiveClarity = nv))
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, clampedBass, nv, clampedSpatial)
+                                },
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
                             )
 
-                            Text("${str.t("רוחב במת סטריאו (באוזניות)", "Stereo Stage Width (Headphones)")}: ${(s.adaptiveSpatialWidth * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
+                            Text("${deviceAudioSpec.spatialLabel}: ${(clampedSpatial * 100).toInt()}%", color = SpotifyWhite, fontSize = 13.sp)
                             Slider(
-                                value = s.adaptiveSpatialWidth,
-                                onValueChange = { vm.updateSettings(s.copy(adaptiveSpatialWidth = it)) },
-                                valueRange = 0f..1f,
+                                value = clampedSpatial,
+                                onValueChange = { nv ->
+                                    vm.updateSettings(s.copy(adaptiveSpatialWidth = nv))
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, clampedBass, s.adaptiveClarity, nv)
+                                },
+                                valueRange = 0f..deviceAudioSpec.maxSafeSpatial,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
                             )
 
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = {
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, clampedBass, s.adaptiveClarity, clampedSpatial)
                                     showDeepHeadphoneTuning = false
-                                    vm.notifyStatus(str.t("הגדרות האוזניות נשמרו", "Headphone tuning saved"))
+                                    vm.notifyStatus(deviceAudioSpec.savedToastLabel)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                                 shape = RoundedCornerShape(50),
@@ -769,7 +801,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             ) {
                                 Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(str.t("סיום הגדרות אוזניות (שמור וסגור)", "Finish Headphone Settings"), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                Text(deviceAudioSpec.finishButtonLabel, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Spacer(Modifier.height(6.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -786,14 +818,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        showDeepHeadphoneTuning = false
-                                        vm.setSettingsSection(SettingsSection.ROOT)
+                                        val def = DeviceAudioTuningStore.defaultPresetForDevice(adaptiveAudioState.detectedType)
+                                        vm.updateSettings(s.copy(adaptiveBassDepth = def.bassDepth, adaptiveClarity = def.clarity, adaptiveSpatialWidth = def.spatialWidth))
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, def.bassDepth, def.clarity, def.spatialWidth)
+                                        vm.notifyStatus(str.t("אופס להגדרות האופטימליות של ${deviceAudioSpec.deviceShortName}", "Reset to ${deviceAudioSpec.deviceShortName} optimal"))
                                     },
                                     shape = RoundedCornerShape(50),
                                     border = BorderStroke(1.dp, SpotifyCard),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(str.t("חזרה להגדרות", "All Settings"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(str.t("ערכים אופטימליים", "Optimal Preset"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                             }
@@ -942,6 +976,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.UI_LANGUAGE -> {
+                    DeviceInterfaceAdaptationSettingsCard(state = state, vm = vm)
+
                     SettingsSectionCard(str.t("שפה", "Language")) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             AppLanguage.entries.forEach { lang ->
@@ -1130,9 +1166,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                str.t("סיום וחזרה להגדרות", "Done • Back to Settings"),
+                                if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) deviceAudioSpec.finishButtonLabel
+                                else str.t("סיום וחזרה להגדרות", "Done • Back to Settings"),
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1150,7 +1187,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier.weight(0.85f).height(44.dp)
                         ) {
                             Icon(
-                                if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) Icons.Rounded.AutoAwesome else Icons.Rounded.Headphones,
+                                if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) Icons.Rounded.AutoAwesome else deviceAudioSpec.icon,
                                 null,
                                 tint = SpotifyGreen,
                                 modifier = Modifier.size(16.dp)
@@ -1158,7 +1195,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) str.t("שיפור השיר", "AI Sound")
-                                else str.t("אוזניות וניגון", "Headphones"),
+                                else deviceAudioSpec.deviceShortName,
                                 color = SpotifyWhite,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp,
@@ -1184,6 +1221,21 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
             },
             dismissButton = { TextButton(onClick = { showResetConfirm = false }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    if (showReceiptStreakSheet) {
+        ListeningStreakAndReceiptSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showReceiptStreakSheet = false }
+        )
+    }
+
+    if (showAmbientSoundscapesSheet) {
+        AmbientSoundscapesSheet(
+            str = str,
+            onDismiss = { showAmbientSoundscapesSheet = false }
         )
     }
 }
