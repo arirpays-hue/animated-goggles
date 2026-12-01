@@ -176,7 +176,8 @@ class StreamRepository(private val context: Context) {
                     videoId = track.id,
                     preferredKbps = q.kbps.coerceIn(48, 320),
                     needVideo = false,
-                    isBackground = true
+                    isBackground = true,
+                    forDownload = true
                 )
             }.getOrNull()
             if (resolved != null && !resolved.audioUrl.contains(".m3u8", true)) {
@@ -210,21 +211,45 @@ class StreamRepository(private val context: Context) {
             runCatching { OfflineArtworkStore.downloadArtworkForTrack(context, track) }.getOrDefault(false)
         }
 
-        // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (visionOS / Android VR / WEB_REMIX / TVHTML5 / WEB_CREATOR)
+        // Zero-Wait Path: if this track is already precached on disk, promote it directly in ~20ms!
+        val targetFile = getOfflineFile(track.id)
+        val precachedFile = getPrecachedAudioFile(track.id)
+        if (track.source == StreamSource.YOUTUBE && precachedFile.exists() && precachedFile.length() > 48_000L) {
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    targetFile.parentFile?.mkdirs()
+                    val tmp = File(targetFile.parentFile, "${targetFile.name}.part")
+                    precachedFile.copyTo(tmp, overwrite = true)
+                    if (targetFile.exists()) targetFile.delete()
+                    tmp.renameTo(targetFile)
+                }.getOrDefault(false)
+            }
+            if (copied && targetFile.exists() && targetFile.length() > 48_000L) {
+                onProgress(100)
+                artJob.await()
+                return@coroutineScope true to "Instant Disk Cache"
+            }
+        }
+
+        // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (ANDROID_VR / TVHTML5 / WEB_REMIX / WEB_CREATOR)
         val turboCfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
         if (track.source == StreamSource.YOUTUBE && track.id.length == 11 && turboCfg.turboParallelDownloads) {
+            // Free background playlist/browse pre-warm sockets immediately so this explicit download gets 100% bandwidth!
+            InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+            onProgress(1)
+
             val dlQuality = effectiveQuality(settings, forDownload = true)
             val turboResolved = runCatching {
                 InnerTubeTurboStreamEngine.resolveTrackFast(
                     context = context,
                     videoId = track.id,
                     preferredKbps = dlQuality.kbps.coerceIn(48, 320),
-                    needVideo = false
+                    needVideo = false,
+                    forDownload = true
                 )
             }.getOrNull()
 
             if (turboResolved != null && !turboResolved.audioUrl.contains(".m3u8", true)) {
-                val targetFile = getOfflineFile(track.id)
                 var lastSpeedMbps = 0f
                 val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
                     context = context,
