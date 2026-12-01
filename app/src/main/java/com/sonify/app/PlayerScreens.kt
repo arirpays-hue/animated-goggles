@@ -307,12 +307,34 @@ private object PersistentClipSurfaceKeeper {
     private var boundPlayer: WeakReference<Player>? = null
     private var attachedView: WeakReference<TextureView>? = null
     private var isStAttachedToView: Boolean = false
+    private var lastTransformView: WeakReference<TextureView>? = null
+    private var lastTransformW: Int = -1
+    private var lastTransformH: Int = -1
+    private var lastTransformRatio: Float = -1f
+    private var lastTransformZoom: Boolean = false
 
     fun applyTransform(tv: TextureView, videoAspectRatio: Float, zoomToFill: Boolean) {
-        val vw = tv.width.toFloat()
-        val vh = tv.height.toFloat()
-        if (vw <= 1f || vh <= 1f) return
+        val wInt = tv.width
+        val hInt = tv.height
+        if (wInt <= 1 || hInt <= 1) return
         val safeRatio = videoAspectRatio.coerceIn(0.56f, 2.40f)
+        // Skip redundant setTransform() calls during 80ms Compose progress ticks (eliminates GPU jitter!)
+        if (lastTransformView?.get() === tv &&
+            lastTransformW == wInt &&
+            lastTransformH == hInt &&
+            kotlin.math.abs(lastTransformRatio - safeRatio) < 0.005f &&
+            lastTransformZoom == zoomToFill
+        ) {
+            return
+        }
+        lastTransformView = WeakReference(tv)
+        lastTransformW = wInt
+        lastTransformH = hInt
+        lastTransformRatio = safeRatio
+        lastTransformZoom = zoomToFill
+
+        val vw = wInt.toFloat()
+        val vh = hInt.toFloat()
         val viewRatio = vw / vh
         val matrix = Matrix()
         if (zoomToFill) {
@@ -341,6 +363,22 @@ private object PersistentClipSurfaceKeeper {
         videoAspectRatio: Float = 16f / 9f,
         zoomToFill: Boolean = false
     ) {
+        // Fast O(1) path: if this TextureView is ALREADY bound to the live SurfaceTexture & Player,
+        // NEVER re-allocate SurfaceTextureListener or touch player track parameters on every 80ms tick!
+        val curSavedSt = savedSt
+        val curSavedSurf = savedSurface
+        if (attachedView?.get() === tv &&
+            boundPlayer?.get() === player &&
+            curSavedSt != null &&
+            tv.isAvailable &&
+            tv.surfaceTexture === curSavedSt &&
+            curSavedSurf != null &&
+            curSavedSurf.isValid
+        ) {
+            applyTransform(tv, videoAspectRatio, zoomToFill)
+            return
+        }
+
         runCatching {
             if (player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
                 player.trackSelectionParameters = player.trackSelectionParameters
@@ -469,6 +507,10 @@ private object PersistentClipSurfaceKeeper {
         boundPlayer = null
         attachedView = null
         isStAttachedToView = false
+        lastTransformView = null
+        lastTransformW = -1
+        lastTransformH = -1
+        lastTransformRatio = -1f
     }
 }
 
@@ -2468,7 +2510,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         videoAspectRatio = state.videoAspectRatio,
                                         zoomToFill = zoomFill
                                     )
-                                    PersistentClipSurfaceKeeper.applyTransform(tv, state.videoAspectRatio, zoomFill)
                                 },
                                 modifier = Modifier.fillMaxSize().clipToBounds()
                             )
