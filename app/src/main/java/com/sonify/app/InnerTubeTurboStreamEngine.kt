@@ -368,36 +368,43 @@ data class PlaylistPrewarmStatus(
 object InnerTubeTurboStreamEngine {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private val fastDispatcher = Dispatcher().apply {
+    // Dedicated API dispatcher: foreground song loads & search suggestions are NEVER queued behind downloads!
+    private val apiDispatcher = Dispatcher().apply {
+        maxRequests = 48
+        maxRequestsPerHost = 12
+    }
+
+    // Dedicated Download dispatcher: high-throughput parallel chunk transfers
+    private val downloadDispatcher = Dispatcher().apply {
         maxRequests = 64
-        maxRequestsPerHost = 16
+        maxRequestsPerHost = 24
     }
 
     private val apiHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher)
+        .dispatcher(apiDispatcher)
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(9, TimeUnit.SECONDS)
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .writeTimeout(3500, TimeUnit.MILLISECONDS)
+        .callTimeout(5500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
     private val downloadHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher)
+        .dispatcher(downloadDispatcher)
         .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
-    // Strict 1.4s throughput probe client: rejects throttled/PO-token-hung GVS streams BEFORE ExoPlayer ever sees them!
+    // Strict 1.3s throughput probe client (only used for HLS/web clients that may stall)
     private val streamProbeClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher)
-        .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-        .connectTimeout(2000, TimeUnit.MILLISECONDS)
-        .readTimeout(1400, TimeUnit.MILLISECONDS)
-        .callTimeout(1900, TimeUnit.MILLISECONDS)
+        .dispatcher(apiDispatcher)
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .connectTimeout(1800, TimeUnit.MILLISECONDS)
+        .readTimeout(1300, TimeUnit.MILLISECONDS)
+        .callTimeout(1800, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -405,9 +412,21 @@ object InnerTubeTurboStreamEngine {
     @Volatile private var activePlaylistPrewarmJob: Job? = null
     @Volatile private var activeBrowsePrewarmJob: Job? = null
 
+    // Foreground priority gate: background pre-warming automatically yields while a song is loading or downloading!
+    private val activeForegroundOps = AtomicInteger(0)
+
     // Active background (prefetch/precache) OkHttp calls — hard-aborted at socket level the instant user switches songs!
     private val activeBackgroundCalls = ConcurrentHashMap.newKeySet<Call>()
     private val backgroundGeneration = AtomicLong(0L)
+
+    fun beginForegroundOperation() {
+        activeForegroundOps.incrementAndGet()
+    }
+
+    fun endForegroundOperation() {
+        val next = activeForegroundOps.decrementAndGet()
+        if (next < 0) activeForegroundOps.set(0)
+    }
 
     // Key = "$videoId|$preferredKbps|$needVideo"
     private val hotCache = ConcurrentHashMap<String, InnerTubeResolvedStream>()
@@ -553,32 +572,43 @@ object InnerTubeTurboStreamEngine {
             }
         )
 
-        // Phase 1: Parallel Race of top 2 clients when parallelRaceMode is enabled
-        val result: InnerTubeResolvedStream? = if (cfg.parallelRaceMode && prioritized.size >= 2) {
+        // Background pre-warming NEVER races 2 clients (avoids flooding YouTube & IP throttling);
+        // it quietly uses the single fastest direct client (ANDROID_VR -> TVHTML5).
+        val result: InnerTubeResolvedStream? = if (isBackground) {
+            val bgCandidates = prioritized.filter { !it.preferHlsPlayback }.ifEmpty { prioritized }.take(2)
+            var bgHit: InnerTubeResolvedStream? = null
+            for (c in bgCandidates) {
+                currentCoroutineContext().ensureActive()
+                if (backgroundGeneration.get() != bgGen) break
+                val res = querySingleClient(c, videoId, preferredKbps, needVideo = false, isBackground = true, bgGen = bgGen, forDownload = forDownload)
+                if (res != null) {
+                    bgHit = res
+                    break
+                }
+            }
+            bgHit
+        } else if (cfg.parallelRaceMode && prioritized.size >= 2) {
+            // Phase 1: Parallel race of top 2 clients (2.8s cap)
             val firstWave = prioritized.take(2)
-            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, isBackground, bgGen, forDownload)
+            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_800L)
             if (raced != null) {
                 raced
             } else {
-                // Phase 2: Sequential fallback across remaining enabled clients
-                var fallbackHit: InnerTubeResolvedStream? = null
-                for (c in prioritized.drop(2)) {
-                    currentCoroutineContext().ensureActive()
-                    if (isBackground && backgroundGeneration.get() != bgGen) break
-                    val res = querySingleClient(c, videoId, preferredKbps, needVideo, isBackground, bgGen, forDownload = forDownload)
-                    if (res != null) {
-                        fallbackHit = res
-                        break
+                // Phase 2: Parallel race of remaining clients (2.6s cap) instead of slow sequential loop!
+                val rest = prioritized.drop(2)
+                if (rest.size >= 2) {
+                    raceClients(rest, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_600L)
+                } else {
+                    rest.firstOrNull()?.let { c ->
+                        querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
                     }
                 }
-                fallbackHit
             }
         } else {
             var seqHit: InnerTubeResolvedStream? = null
             for (c in prioritized) {
                 currentCoroutineContext().ensureActive()
-                if (isBackground && backgroundGeneration.get() != bgGen) break
-                val res = querySingleClient(c, videoId, preferredKbps, needVideo, isBackground, bgGen, forDownload = forDownload)
+                val res = querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
                 if (res != null) {
                     seqHit = res
                     break
@@ -643,7 +673,7 @@ object InnerTubeTurboStreamEngine {
         val cleanIds = videoIds
             .filter { it.length == 11 && it !in offlineIds }
             .distinct()
-            .take(80)
+            .take(30)
         if (cleanIds.isEmpty()) {
             _playlistPrewarmStatus.value = null
             return
@@ -662,14 +692,19 @@ object InnerTubeTurboStreamEngine {
 
         activePlaylistPrewarmJob = bgPrewarmScope.launch {
             val missing = cleanIds.filter { getCachedStream(it, preferredKbps, false) == null }
-            val waves = missing.chunked(3)
+            val waves = missing.chunked(2)
             for ((waveIdx, wave) in waves.withIndex()) {
                 currentCoroutineContext().ensureActive()
+                if (backgroundGeneration.get() != bgGen) break
+                // Yield completely while any foreground song load or download is active!
+                while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
+                    delay(180L)
+                }
                 if (backgroundGeneration.get() != bgGen) break
                 supervisorScope {
                     wave.map { vid ->
                         async {
-                            if (backgroundGeneration.get() != bgGen) return@async
+                            if (backgroundGeneration.get() != bgGen || activeForegroundOps.get() > 0) return@async
                             val hit = runCatching {
                                 resolveTrackFast(
                                     context = context,
@@ -692,7 +727,7 @@ object InnerTubeTurboStreamEngine {
                     }.awaitAll()
                 }
                 if (waveIdx + 1 < waves.size) {
-                    delay(55L)
+                    delay(90L)
                 }
             }
             val finalDone = cleanIds.count { getCachedStream(it, preferredKbps, false) != null }
@@ -730,13 +765,17 @@ object InnerTubeTurboStreamEngine {
         activeBrowsePrewarmJob?.cancel()
         val bgGen = backgroundGeneration.get()
         activeBrowsePrewarmJob = bgPrewarmScope.launch {
-            for ((idx, wave) in targets.chunked(3).withIndex()) {
+            for ((idx, wave) in targets.chunked(2).withIndex()) {
                 currentCoroutineContext().ensureActive()
+                if (backgroundGeneration.get() != bgGen) break
+                while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
+                    delay(180L)
+                }
                 if (backgroundGeneration.get() != bgGen) break
                 supervisorScope {
                     wave.map { vid ->
                         async {
-                            if (backgroundGeneration.get() != bgGen) return@async
+                            if (backgroundGeneration.get() != bgGen || activeForegroundOps.get() > 0) return@async
                             runCatching {
                                 resolveTrackFast(
                                     context = context,
@@ -749,7 +788,7 @@ object InnerTubeTurboStreamEngine {
                         }
                     }.awaitAll()
                 }
-                if (idx == 0 && targets.size > 3) delay(45L)
+                if (idx == 0 && targets.size > 2) delay(80L)
             }
         }
     }
@@ -877,9 +916,11 @@ object InnerTubeTurboStreamEngine {
             if (isBackground && backgroundGeneration.get() != bgGen) return@withContext false
 
             val isGoogleVideo = streamUrl.contains("googlevideo.com", ignoreCase = true)
-            var totalBytes = expectedSizeBytes
+            // Extract clen= directly from googlevideo URL when JSON contentLength is absent (0ms, zero HTTP probe!)
+            val clenFromUrl = Regex("[?&]clen=(\d+)").find(streamUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+            var totalBytes = if (expectedSizeBytes > 0L) expectedSizeBytes else clenFromUrl
             // googlevideo.com ALWAYS supports native &range=start-end — skip the extra 0-1 probe round-trip when size is known!
-            var supportsRange = isGoogleVideo && totalBytes >= 400_000L
+            var supportsRange = isGoogleVideo && totalBytes >= 200_000L
 
             if (!supportsRange) {
                 // Only probe when contentLength is missing or host is non-googlevideo
@@ -916,7 +957,7 @@ object InnerTubeTurboStreamEngine {
 
             // 2. Parallel Multi-Range Download (background precache uses gentle 2 threads; explicit offline download uses full 4/6/8!)
             val threads = if (isBackground) 2 else cfg.downloadThreads.coerceIn(2, 8)
-            if (cfg.turboParallelDownloads && supportsRange && totalBytes >= 400_000L) {
+            if (cfg.turboParallelDownloads && supportsRange && totalBytes >= 200_000L) {
                 RandomAccessFile(tmpFile, "rw").use { it.setLength(totalBytes) }
 
                 val chunkSize = (totalBytes + threads - 1) / threads
@@ -1047,13 +1088,15 @@ object InnerTubeTurboStreamEngine {
                 }
                 activeCall = newTrackedCall(downloadHttpClient, reqBuilder.build(), isBackground, bgGen) ?: return false
                 activeCall.execute().use { resp ->
+                    // Hard-abort immediately on 403/404/410 (URL expired/rejected) instead of burning retries!
+                    if (resp.code in listOf(403, 404, 410)) return false
                     if (resp.code !in listOf(200, 206)) return@use
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
-                    if (ct.contains("text/html") || ct.contains("application/json")) return@use
+                    if (ct.contains("text/html") || ct.contains("application/json")) return false
                     val body = resp.body ?: return@use
                     RandomAccessFile(tmpFile, "rw").use { raf ->
                         raf.seek(startByte)
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(128 * 1024)
                         val expectedLen = (endByte - startByte + 1L)
                         body.byteStream().use { input ->
                             while (writtenThisAttempt < expectedLen) {
@@ -1093,7 +1136,8 @@ object InnerTubeTurboStreamEngine {
         needVideo: Boolean,
         isBackground: Boolean = false,
         bgGen: Long = 0L,
-        forDownload: Boolean = false
+        forDownload: Boolean = false,
+        timeoutMs: Long = 2_800L
     ): InnerTubeResolvedStream? = supervisorScope {
         val winner = CompletableDeferred<InnerTubeResolvedStream?>()
         val raceCalls = ConcurrentHashMap.newKeySet<Call>()
@@ -1112,7 +1156,7 @@ object InnerTubeTurboStreamEngine {
             jobs.forEach { it.join() }
             if (!winner.isCompleted) winner.complete(null)
         }
-        val best = withTimeoutOrNull(3_600L) { winner.await() }
+        val best = withTimeoutOrNull(timeoutMs) { winner.await() }
         raceCalls.toList().forEach { runCatching { it.cancel() } }
         raceCalls.clear()
         jobs.forEach { it.cancel() }
@@ -1147,12 +1191,16 @@ object InnerTubeTurboStreamEngine {
                 return verifyStreamUnthrottled(sub, userAgent, depth + 1, isBackground, bgGen, raceCalls)
             }
 
-            // Ultra-fast 4KB unthrottled probe (< 1.3s): verifies non-403 live media bytes with minimal latency!
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .header("Range", "bytes=0-4095")
-                .build()
+            // Ultra-fast 2KB probe using native &range= on googlevideo.com (avoids HTTP Range header throttling!)
+            val isGvs = url.contains("googlevideo.com", ignoreCase = true) && !url.contains("range=", ignoreCase = true)
+            val reqBuilder = Request.Builder().header("User-Agent", userAgent)
+            if (isGvs) {
+                val sep = if (url.contains("?")) "&" else "?"
+                reqBuilder.url("${url}${sep}range=0-2047")
+            } else {
+                reqBuilder.url(url).header("Range", "bytes=0-2047")
+            }
+            val req = reqBuilder.build()
             val call = newTrackedCall(streamProbeClient, req, isBackground, bgGen, raceCalls) ?: return false
             val tStart = System.currentTimeMillis()
             try {
@@ -1321,10 +1369,10 @@ object InnerTubeTurboStreamEngine {
                 kotlin.math.abs(bps - targetBps) + codecBonus
             }
 
-            // Skip extra googlevideo round-trip for background pre-warming AND direct downloads on
-            // unthrottled ANDROID_VR / TVHTML5 (downloadFileTurbo immediately starts pulling bytes!)
-            val skipProbe = (isBackground || forDownload) &&
-                (client == InnerTubeClientProfile.ANDROID_VR || client == InnerTubeClientProfile.TVHTML5)
+            // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip redundant extra TLS+HTTP probe
+            // so ExoPlayer/Downloader connects on the FIRST round-trip (saves 350-1,400ms on every song)!
+            // PlaybackController's 3.0s Startup Stall Watchdog handles any rare stalled URL automatically.
+            val skipProbe = (client == InnerTubeClientProfile.ANDROID_VR || client == InnerTubeClientProfile.TVHTML5)
             val verifiedAudioObj = if (skipProbe) {
                 rankedAudios.firstOrNull { cand ->
                     val u = cand.optString("url").trim()
@@ -1362,7 +1410,9 @@ object InnerTubeTurboStreamEngine {
             failCooldownUntil.remove(client)
             val audioUrl = verifiedAudioObj.optString("url").trim()
             val bps = verifiedAudioObj.optInt("averageBitrate", verifiedAudioObj.optInt("bitrate", 128_000))
-            val contentLen = verifiedAudioObj.optString("contentLength").toLongOrNull() ?: -1L
+            val contentLen = verifiedAudioObj.optString("contentLength").toLongOrNull()
+                ?: Regex("[?&]clen=(\d+)").find(audioUrl)?.groupValues?.get(1)?.toLongOrNull()
+                ?: -1L
             val finalDurMs = verifiedAudioObj.optString("approxDurationMs").toLongOrNull() ?: durMs
 
             InnerTubeResolvedStream(
