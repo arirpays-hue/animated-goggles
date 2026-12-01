@@ -99,26 +99,27 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) {
-                TextButton(
-                    onClick = { vm.setSettingsSection(SettingsSection.EQUALIZER) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(str.t("שיפור שיר", "AI Sound"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
-                }
-            }
             if (state.settingsSection != SettingsSection.ROOT) {
-                TextButton(
-                    onClick = { vm.setSettingsSection(SettingsSection.ROOT) },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                Box(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(SpotifyGreen.copy(alpha = 0.18f))
+                        .clickable { vm.setSettingsSection(SettingsSection.ROOT) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Text(str.t("סיום", "Done"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    Text(str.t("סיום", "Done"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                 }
             }
         }
 
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 48.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (state.settingsSection) {
@@ -1095,6 +1096,75 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Icon(Icons.Rounded.Link, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("הגדר פתיחת קישורים כברירת מחדל", "Configure Open-by-Default Links"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pinned bottom finish/navigation bar for Deep Headphone / Audio / EQ menus (never get stuck!)
+        if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO || state.settingsSection == SettingsSection.EQUALIZER) {
+            Surface(
+                color = SpotifyDarkSurface,
+                tonalElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = SpotifyCard)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                vm.notifyStatus(str.t("הגדרות הסאונד נשמרו", "Sound settings saved"))
+                                vm.setSettingsSection(SettingsSection.ROOT)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1.15f).height(44.dp)
+                        ) {
+                            Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                str.t("סיום וחזרה להגדרות", "Done • Back to Settings"),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) {
+                                    vm.setSettingsSection(SettingsSection.EQUALIZER)
+                                } else {
+                                    vm.setSettingsSection(SettingsSection.PLAYBACK_AUDIO)
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
+                            modifier = Modifier.weight(0.85f).height(44.dp)
+                        ) {
+                            Icon(
+                                if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) Icons.Rounded.AutoAwesome else Icons.Rounded.Headphones,
+                                null,
+                                tint = SpotifyGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (state.settingsSection == SettingsSection.PLAYBACK_AUDIO) str.t("שיפור השיר", "AI Sound")
+                                else str.t("אוזניות וניגון", "Headphones"),
+                                color = SpotifyWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
