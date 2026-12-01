@@ -245,6 +245,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile internal var lastStableTrackId: String = ""
     @Volatile internal var lastStablePosMs: Long = 0L
+    @Volatile internal var lastLyricsTrackId: String = ""
+    @Volatile internal var lastLyricsDurationUsedMs: Long = 0L
+    @Volatile internal var midSongLyricsResyncAttemptedForTrackId: String = ""
+    @Volatile internal var midSongEmptyRetryAttemptedForTrackId: String = ""
     @Volatile internal var hasTrackPlaybackBegun: Boolean = false
     @Volatile internal var pendingJumpPosMs: Long = -1L
     @Volatile internal var pendingJumpConfirmCount: Int = 0
@@ -449,6 +453,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     shuffleEnabled = prevState.shuffleEnabled,
                     repeatMode = prevState.repeatMode
                 )
+            }
+
+            // Mid-song live lyrics catch-up & duration re-sync while the song is ALREADY playing!
+            if (track != null && !track.isPodcastOrAudiobook && prevState.samplesFeed == null &&
+                playing && !buffering && effectiveDur > 15_000L && !prevState.isLoadingLyrics
+            ) {
+                val durChangedEnough = track.id == lastLyricsTrackId &&
+                    prevState.lyrics.isNotEmpty() &&
+                    midSongLyricsResyncAttemptedForTrackId != track.id &&
+                    (lastLyricsDurationUsedMs <= 0L || abs(effectiveDur - lastLyricsDurationUsedMs) >= 2_500L)
+                if (durChangedEnough) {
+                    midSongLyricsResyncAttemptedForTrackId = track.id
+                    resyncLyricsMidPlayback(track, effectiveDur)
+                } else if (prevState.lyrics.isEmpty() && !prevState.settings.offlineMode &&
+                    track.source != StreamSource.LOCAL && pos >= 1_500L &&
+                    midSongEmptyRetryAttemptedForTrackId != track.id
+                ) {
+                    midSongEmptyRetryAttemptedForTrackId = track.id
+                    resyncLyricsMidPlayback(track, effectiveDur)
+                }
             }
 
             AbLoopManager.clearIfTrackChanged(track?.id)
