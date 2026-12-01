@@ -71,7 +71,8 @@ data class WhatsNewItem(
     val sourceLabel: String = "",
     val isExplicit: Boolean = false,
     val directTrack: Track? = null,
-    val sourceAlbumId: String = ""
+    val sourceAlbumId: String = "",
+    val hasVerifiedDate: Boolean = false
 )
 
 data class WhatsNewFeedData(
@@ -130,65 +131,68 @@ object WhatsNewMultiSourceFetcher {
                 runCatching { fetchAppleRss("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/25/songs.json", isIsraeli = false, kind = WhatsNewKind.SINGLE, followedLower = followedLower) }
                     .getOrDefault(emptyList())
             }
-            val jAppleAlbums = async {
-                runCatching { fetchAppleRss("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/20/albums.json", isIsraeli = false, kind = WhatsNewKind.ALBUM, followedLower = followedLower) }
+            val jAppleIlAlbums = async {
+                runCatching { fetchAppleRss("https://rss.marketingtools.apple.com/api/v2/il/music/most-played/20/albums.json", isIsraeli = true, kind = WhatsNewKind.ALBUM, followedLower = followedLower) }
+                    .getOrDefault(emptyList())
+            }
+            val jAppleUsAlbums = async {
+                runCatching { fetchAppleRss("https://rss.marketingtools.apple.com/api/v2/us/music/most-played/25/albums.json", isIsraeli = false, kind = WhatsNewKind.ALBUM, followedLower = followedLower) }
                     .getOrDefault(emptyList())
             }
             val jDeezerReleases = async {
                 runCatching { fetchDeezerEditorialReleases(followedLower) }.getOrDefault(emptyList())
             }
-            val jDeezerChart = async {
-                runCatching { fetchDeezerChartTracks(followedLower) }.getOrDefault(emptyList())
-            }
             val jItunesFollowed = async {
-                val targetArtists = (followedArtists.toList() + tasteArtists).distinct().take(4)
+                val targetArtists = (followedArtists.toList() + tasteArtists).distinct().take(5)
                 runCatching { fetchItunesRecentForArtists(targetArtists, followedLower, yearNow) }.getOrDefault(emptyList())
             }
             val jYtNewIl = async {
                 runCatching {
-                    repo.searchTracks("שירים חדשים ישראליים $yearNow", settings, maxResults = 12).mapIndexed { idx, t ->
+                    repo.searchTracks("שיר חדש ישראלי $yearNow", settings, maxResults = 8).map { t ->
                         WhatsNewItem(
                             id = "yt_il_${t.id}",
                             title = t.title,
                             artist = t.artist,
                             artworkUrl = t.artworkUrl,
-                            releaseDateIso = "$yearNow",
-                            releaseEpochMs = now - (idx * 36L * 3_600_000L),
+                            releaseDateIso = "",
+                            releaseEpochMs = 0L,
                             kind = WhatsNewKind.SINGLE,
                             isIsraeli = true,
                             isFromFollowedArtist = matchesArtistSet(t.artist, followedLower),
                             genreHint = "Israeli",
                             sourceLabel = "YouTube Music",
                             isExplicit = t.isExplicit,
-                            directTrack = t
+                            directTrack = t,
+                            hasVerifiedDate = false
                         )
                     }
                 }.getOrDefault(emptyList())
             }
             val jYtNewGlobal = async {
                 runCatching {
-                    repo.searchTracks("new music friday pop hip hop $yearNow", settings, maxResults = 12).mapIndexed { idx, t ->
+                    repo.searchTracks("new music friday $yearNow official", settings, maxResults = 6).map { t ->
                         WhatsNewItem(
                             id = "yt_gl_${t.id}",
                             title = t.title,
                             artist = t.artist,
                             artworkUrl = t.artworkUrl,
-                            releaseDateIso = "$yearNow",
-                            releaseEpochMs = now - ((idx + 1) * 32L * 3_600_000L),
+                            releaseDateIso = "",
+                            releaseEpochMs = 0L,
                             kind = WhatsNewKind.SINGLE,
                             isIsraeli = hasHebrew(t.title) || hasHebrew(t.artist),
                             isFromFollowedArtist = matchesArtistSet(t.artist, followedLower),
                             genreHint = "Pop / Hip-Hop",
                             sourceLabel = "YouTube Music",
                             isExplicit = t.isExplicit,
-                            directTrack = t
+                            directTrack = t,
+                            hasVerifiedDate = false
                         )
                     }
                 }.getOrDefault(emptyList())
             }
 
-            val appleCombined = jAppleIl.await() + jAppleUs.await() + jAppleAlbums.await()
-            val deezerCombined = jDeezerReleases.await() + jDeezerChart.await()
+            val appleCombined = jAppleIl.await() + jAppleUs.await() + jAppleIlAlbums.await() + jAppleUsAlbums.await()
+            val deezerCombined = jDeezerReleases.await()
             val itunesCombined = jItunesFollowed.await()
             val ytCombined = jYtNewIl.await() + jYtNewGlobal.await()
 
@@ -200,20 +204,22 @@ object WhatsNewMultiSourceFetcher {
             appleCombined + deezerCombined + itunesCombined + ytCombined
         }
 
-        // Deduplicate by normalized artist + title, preferring items with exact dates, artwork & direct playable Track
+        // Deduplicate by (kind + artist + title) so an Album & its title-track Single never overwrite each other!
         val dedupMap = LinkedHashMap<String, WhatsNewItem>()
         for (item in allItems) {
             if (!settings.allowExplicit && item.isExplicit) continue
-            val key = normalizeKey("${item.artist}_${item.title}")
-            if (key.length < 4) continue
+            val key = "${item.kind.name}_${normalizeKey("${item.artist}_${item.title}")}"
+            if (key.length < 10) continue
             val existing = dedupMap[key]
             if (existing == null) {
                 dedupMap[key] = item
             } else {
+                val preferNewDate = item.hasVerifiedDate && (!existing.hasVerifiedDate || item.releaseEpochMs > existing.releaseEpochMs)
                 val merged = existing.copy(
                     artworkUrl = existing.artworkUrl.ifBlank { item.artworkUrl },
-                    releaseDateIso = if (existing.releaseDateIso.length >= 10) existing.releaseDateIso else item.releaseDateIso,
-                    releaseEpochMs = maxOf(existing.releaseEpochMs, item.releaseEpochMs),
+                    releaseDateIso = if (preferNewDate) item.releaseDateIso else existing.releaseDateIso.ifBlank { item.releaseDateIso },
+                    releaseEpochMs = if (preferNewDate) item.releaseEpochMs else maxOf(existing.releaseEpochMs, item.releaseEpochMs),
+                    hasVerifiedDate = existing.hasVerifiedDate || item.hasVerifiedDate,
                     isIsraeli = existing.isIsraeli || item.isIsraeli,
                     isFromFollowedArtist = existing.isFromFollowedArtist || item.isFromFollowedArtist,
                     genreHint = existing.genreHint.ifBlank { item.genreHint },
@@ -224,13 +230,53 @@ object WhatsNewMultiSourceFetcher {
             }
         }
 
-        val sorted = dedupMap.values.sortedWith(
-            compareByDescending<WhatsNewItem> { it.isFromFollowedArtist }
+        val maxSingleAgeMs = 120L * 86_400_000L
+        val maxAlbumAgeMs = 210L * 86_400_000L
+        val maxFutureMs = 3L * 86_400_000L
+
+        val allValues = dedupMap.values.toList()
+        val rawAlbums = allValues.filter { it.kind == WhatsNewKind.ALBUM }
+        val rawSingles = allValues.filter { it.kind == WhatsNewKind.SINGLE }
+
+        // Strictly prioritize truly recent verified albums (last 210 days), fallback to freshest albums if fewer than 6
+        val recentAlbums = rawAlbums.filter { a ->
+            a.hasVerifiedDate && (now - a.releaseEpochMs) in -maxFutureMs..maxAlbumAgeMs
+        }
+        val finalAlbums = (if (recentAlbums.size >= 6) recentAlbums else rawAlbums)
+            .sortedWith(
+                compareByDescending<WhatsNewItem> { it.hasVerifiedDate }
+                    .thenByDescending { it.releaseEpochMs }
+                    .thenByDescending { it.isFromFollowedArtist }
+            )
+            .take(26)
+
+        // Strictly prioritize truly recent verified singles (last 120 days); unverified YT drops only supplement at the end
+        val verifiedRecentSingles = rawSingles.filter { s ->
+            s.hasVerifiedDate && (now - s.releaseEpochMs) in -maxFutureMs..maxSingleAgeMs
+        }
+        val unverifiedSingles = rawSingles.filter { !it.hasVerifiedDate }
+        val chosenSingles = (if (verifiedRecentSingles.size >= 12) {
+            verifiedRecentSingles + unverifiedSingles.take(8)
+        } else {
+            val relaxedVerified = rawSingles.filter { it.hasVerifiedDate && (now - it.releaseEpochMs) <= 365L * 86_400_000L }
+            (relaxedVerified + unverifiedSingles).distinctBy { it.id }
+        })
+            .sortedWith(
+                compareByDescending<WhatsNewItem> { it.hasVerifiedDate }
+                    .thenByDescending { it.isFromFollowedArtist && it.hasVerifiedDate }
+                    .thenByDescending { it.releaseEpochMs }
+            )
+            .take(60)
+
+        // Merge guaranteed Albums + Fresh Singles cleanly ordered by true freshness
+        val combined = (finalAlbums + chosenSingles).sortedWith(
+            compareByDescending<WhatsNewItem> { it.hasVerifiedDate }
+                .thenByDescending { it.isFromFollowedArtist && it.hasVerifiedDate }
                 .thenByDescending { it.releaseEpochMs }
-        ).take(80)
+        )
 
         WhatsNewFeedData(
-            items = sorted,
+            items = combined,
             activeSources = sourcesUsed.toList(),
             fetchedAtMs = now
         ).also {
@@ -286,7 +332,8 @@ object WhatsNewMultiSourceFetcher {
                         genreHint = genre,
                         sourceLabel = "Apple Music",
                         isExplicit = isExp,
-                        sourceAlbumId = if (kind == WhatsNewKind.ALBUM) id else ""
+                        sourceAlbumId = if (kind == WhatsNewKind.ALBUM) id else "",
+                        hasVerifiedDate = dateIso.length >= 10 && epoch > 0L
                     )
                 )
             }
@@ -326,7 +373,8 @@ object WhatsNewMultiSourceFetcher {
                         genreHint = if (recType == "ep") "EP" else if (kind == WhatsNewKind.ALBUM) "Album" else "Single",
                         sourceLabel = "Deezer",
                         isExplicit = o.optBoolean("explicit_lyrics", false),
-                        sourceAlbumId = if (kind == WhatsNewKind.ALBUM) o.optLong("id", 0L).takeIf { it > 0L }?.toString().orEmpty() else ""
+                        sourceAlbumId = if (kind == WhatsNewKind.ALBUM) o.optLong("id", 0L).takeIf { it > 0L }?.toString().orEmpty() else "",
+                        hasVerifiedDate = dateIso.length >= 10 && parseIsoDateMs(dateIso) > 0L
                     )
                 )
             }
@@ -412,7 +460,8 @@ object WhatsNewMultiSourceFetcher {
                                     isFromFollowedArtist = matchesArtistSet(artName, followedLower) || artName.contains(artistQuery, true),
                                     genreHint = o.optString("primaryGenreName"),
                                     sourceLabel = "iTunes",
-                                    isExplicit = o.optString("trackExplicitness").equals("explicit", true)
+                                    isExplicit = o.optString("trackExplicitness").equals("explicit", true),
+                                    hasVerifiedDate = dateIso.length >= 10 && parseIsoDateMs(dateIso) > 0L
                                 )
                             )
                         }
@@ -425,10 +474,10 @@ object WhatsNewMultiSourceFetcher {
 
     private fun parseIsoDateMs(raw: String): Long {
         val clean = raw.trim().take(10)
-        if (clean.length < 10) return System.currentTimeMillis() - (14L * 86_400_000L)
+        if (clean.length < 10) return 0L
         return runCatching {
             SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(clean)?.time
-        }.getOrNull() ?: (System.currentTimeMillis() - (14L * 86_400_000L))
+        }.getOrNull() ?: 0L
     }
 
     private fun hasHebrew(s: String): Boolean = s.any { it in '\u0590'..'\u05FF' }
@@ -752,13 +801,15 @@ fun WhatsNewCategoryScreen(
         }
     }
 
-    val followedDrops = remember(feedData.items) { feedData.items.filter { it.isFromFollowedArtist }.take(10) }
+    val followedDrops = remember(feedData.items) {
+        feedData.items.filter { it.isFromFollowedArtist && (it.hasVerifiedDate || it.directTrack != null) }.take(10)
+    }
     val freshAlbums = remember(filteredItems) { filteredItems.filter { it.kind == WhatsNewKind.ALBUM }.take(14) }
     val heroDrop = remember(filteredItems) { filteredItems.firstOrNull { it.artworkUrl.isNotBlank() } ?: filteredItems.firstOrNull() }
 
     val nowMs = remember { System.currentTimeMillis() }
     val thisWeekItems = remember(filteredItems) {
-        filteredItems.filter { (nowMs - it.releaseEpochMs) <= 14L * 86_400_000L }
+        filteredItems.filter { it.hasVerifiedDate && it.releaseEpochMs > 0L && (nowMs - it.releaseEpochMs) <= 21L * 86_400_000L }
     }
     val earlierItems = remember(filteredItems, thisWeekItems) {
         val weekIds = thisWeekItems.map { it.id }.toSet()
@@ -951,7 +1002,7 @@ fun WhatsNewCategoryScreen(
                                             fontWeight = FontWeight.Black
                                         )
                                     }
-                                    val dateBadge = formatRelativeReleaseDate(heroDrop.releaseDateIso, heroDrop.releaseEpochMs, isEn)
+                                    val dateBadge = formatRelativeReleaseDate(heroDrop.releaseDateIso, heroDrop.releaseEpochMs, heroDrop.hasVerifiedDate, isEn)
                                     if (dateBadge.isNotBlank()) {
                                         Text(dateBadge, color = SpotifySubtle, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
@@ -1216,7 +1267,7 @@ private fun WhatsNewReleaseCard(
     onShare: () -> Unit
 ) {
     val dateText = remember(item.releaseDateIso, item.releaseEpochMs, isEn) {
-        formatRelativeReleaseDate(item.releaseDateIso, item.releaseEpochMs, isEn)
+        formatRelativeReleaseDate(item.releaseDateIso, item.releaseEpochMs, item.hasVerifiedDate, isEn)
     }
 
     Column(
@@ -1337,13 +1388,17 @@ private fun WhatsNewReleaseCard(
     }
 }
 
-private fun formatRelativeReleaseDate(iso: String, epochMs: Long, isEn: Boolean): String {
+private fun formatRelativeReleaseDate(iso: String, epochMs: Long, hasVerifiedDate: Boolean, isEn: Boolean): String {
+    if (!hasVerifiedDate || epochMs <= 0L) {
+        return if (isEn) "Trending" else "חם עכשיו"
+    }
     val diffDays = ((System.currentTimeMillis() - epochMs) / 86_400_000L).coerceAtLeast(0L)
     return when {
         diffDays == 0L -> if (isEn) "Today" else "היום"
         diffDays == 1L -> if (isEn) "Yesterday" else "אתמול"
         diffDays in 2L..6L -> if (isEn) "${diffDays}d ago" else "לפני $diffDays ימים"
         diffDays in 7L..13L -> if (isEn) "This week" else "השבוע"
+        diffDays in 14L..30L -> if (isEn) "This month" else "החודש"
         iso.length >= 10 -> iso
         else -> if (isEn) "Recent" else "חדש"
     }
