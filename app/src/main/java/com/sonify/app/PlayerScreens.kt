@@ -1880,7 +1880,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 if (showLyricsCard) {
                     Spacer(Modifier.height(18.dp))
                     val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
-                    val syncPosMs = state.positionMs + 140L
+                    val isBluetoothOutput = adaptiveState.detectedType.name.contains("BLUETOOTH", ignoreCase = true)
+                    val syncPosMs = (state.positionMs + if (isBluetoothOutput) -120L else 50L).coerceAtLeast(0L)
                     val activeRowIdx = remember(lyricDisplayRows, syncPosMs) {
                         lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
                     }
@@ -3248,7 +3249,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     if (showFullLyrics && !state.isVideoMode) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
         val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
-        val syncPosMs = state.positionMs + 140L
+        val isBluetoothOutput = adaptiveState.detectedType.name.contains("BLUETOOTH", ignoreCase = true)
+                    val syncPosMs = (state.positionMs + if (isBluetoothOutput) -120L else 50L).coerceAtLeast(0L)
         val activeRowIdx = remember(lyricDisplayRows, syncPosMs) {
             lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
         }
