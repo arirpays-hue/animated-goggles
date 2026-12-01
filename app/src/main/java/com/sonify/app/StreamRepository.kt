@@ -3567,12 +3567,299 @@ class StreamRepository(private val context: Context) {
         else result.toList() to null
     }
 
-    // ---------- 6. Delegated 8-Source + Verified YouTube Music Original-Language Lyrics & Podcast Transcript Engine ----------
+    // ---------- 6. Delegated 8-Source + Verified YouTube Music Original-Language & Mixed-Script Lyrics Engine ----------
     suspend fun fetchSyncedLyrics(
         track: Track,
         manualOverrideQuery: String? = null,
-        offlineOnly: Boolean = false
-    ): List<LyricLine> = lyricsEngine.fetchSongLyrics(track, manualOverrideQuery, offlineOnly)
+        offlineOnly: Boolean = false,
+        settings: AppSettings? = null
+    ): List<LyricLine> = withContext(Dispatchers.IO) {
+        val raw = lyricsEngine.fetchSongLyrics(track, manualOverrideQuery, offlineOnly)
+        if (raw.isEmpty()) return@withContext raw
+        ensureOriginalNativeScripts(track, raw, offlineOnly, settings)
+    }
+
+    private fun hasNonLatinNativeScript(text: String): Boolean = text.any { ch ->
+        ch in '\u0590'..'\u05FF' || // Hebrew
+            ch in '\u0600'..'\u06FF' || // Arabic
+            ch in '\u0400'..'\u04FF' || // Cyrillic
+            ch in '\u0370'..'\u03FF' || // Greek
+            ch in '\u3040'..'\u30FF' || // Hiragana / Katakana
+            ch in '\u4E00'..'\u9FFF' || // CJK
+            ch in '\uAC00'..'\uD7AF'    // Hangul
+    }
+
+    private fun hasBilingualSlashFormat(lines: List<LyricLine>): Boolean {
+        val nonEmpty = lines.filter { it.text.trim().length >= 8 }
+        if (nonEmpty.size < 3) return false
+        val slashCount = nonEmpty.count { l ->
+            val t = l.text
+            val sep = when {
+                t.contains(" / ") -> " / "
+                t.contains(" | ") -> " | "
+                else -> null
+            }
+            if (sep == null) false
+            else {
+                val left = t.substringBefore(sep).trim()
+                val right = t.substringAfter(sep).trim()
+                left.length >= 4 && right.length >= 4 && !left.equals(right, ignoreCase = true)
+            }
+        }
+        return slashCount >= 2 && (slashCount.toFloat() / nonEmpty.size.toFloat()) >= 0.16f
+    }
+
+    private fun hasRomanizedHebrewLines(lines: List<LyricLine>): Boolean {
+        val latinLines = lines.map { it.text.trim() }.filter { it.length >= 6 && !hasNonLatinNativeScript(it) }
+        if (latinLines.size < 3) return false
+        val combined = latinLines.joinToString(" ").lowercase()
+        val markers = listOf(
+            Regex("\\bani\\s+(lo|ba|be|me|ro|yo|oh|sh|ze|zo|po|sham|rak|kol)"),
+            Regex("\\b(ahava|sheli|shelach|shelcha|otach|otcha|oti|batzel|ba'afela|halev|balev|laila|yom|achshav|tamid|rak\\s+at|eich\\s+|ech\\s+)\\b"),
+            Regex("\\b(hish'art|re'ila|ze\\s+lo|zo\\s+ahava|lo\\s+yodea|lo\\s+yodaat|kol\\s+halaila|im\\s+at|im\\s+ata|al\\s+tich)\\b"),
+            Regex("\\b[a-z]{2,5}'[a-z]{2,6}\\b")
+        )
+        var score = 0
+        for (idx in markers.indices) {
+            val hits = markers[idx].findAll(combined).count()
+            score += if (idx < 3) hits * 2 else (hits / 3)
+        }
+        return score >= 4
+    }
+
+    private fun stripInlineSlashTranslationsKeepingNative(lines: List<LyricLine>): Pair<List<LyricLine>, Boolean> {
+        var strippedPureLatinSlash = false
+        val cleaned = lines.map { line ->
+            val raw = line.text.trim()
+            val sep = when {
+                raw.contains(" / ") -> " / "
+                raw.contains(" | ") -> " | "
+                else -> null
+            } ?: return@map line
+            val left = raw.substringBefore(sep).trim()
+            val right = raw.substringAfter(sep).trim()
+            if (left.length < 3 || right.length < 3) return@map line
+
+            val leftNative = hasNonLatinNativeScript(left)
+            val rightNative = hasNonLatinNativeScript(right)
+            when {
+                leftNative && !rightNative -> line.copy(text = left)
+                rightNative && !leftNative -> line.copy(text = right)
+                else -> {
+                    // Both sides are Latin (e.g. "Michelle zo ahava re'ila / Michelle, it's a toxic love") -> keep originally sung left side
+                    strippedPureLatinSlash = true
+                    line.copy(text = left)
+                }
+            }
+        }
+        return cleaned to strippedPureLatinSlash
+    }
+
+    private suspend fun ensureOriginalNativeScripts(
+        track: Track,
+        rawLines: List<LyricLine>,
+        offlineOnly: Boolean,
+        settings: AppSettings?
+    ): List<LyricLine> {
+        val hadSlash = hasBilingualSlashFormat(rawLines)
+        val (preCleaned, hadLatinSlash) = if (hadSlash) {
+            stripInlineSlashTranslationsKeepingNative(rawLines)
+        } else {
+            rawLines to false
+        }
+
+        val needsRestore = hadLatinSlash || hasRomanizedHebrewLines(preCleaned)
+        if (!needsRestore) return preCleaned
+
+        val cacheKey = "native_script_lyr_v1_${track.id}_${preCleaned.size}"
+        val cachedNative = AiQuotaSaverStore.readDiskCache(context, cacheKey, maxAgeHours = 720L)
+        if (!cachedNative.isNullOrBlank()) {
+            val restoredFromDisk = applyIndexedLineMapping(preCleaned, cachedNative)
+            if (restoredFromDisk != null && restoredFromDisk.any { hasNonLatinNativeScript(it.text) }) {
+                return restoredFromDisk
+            }
+        }
+
+        if (offlineOnly) return preCleaned
+
+        // 1. Try YouTube Music's official native-script lyrics tab (keeps Hebrew in עברית, French in Français, English in English!)
+        if (track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+            val ytmNativeLines = runCatching { fetchYouTubeMusicOfficialNativeLyrics(track.id) }.getOrDefault(emptyList())
+            if (ytmNativeLines.size >= 4 && ytmNativeLines.any { hasNonLatinNativeScript(it) }) {
+                val aligned = alignNativeLinesToSyncedTimestamps(preCleaned, ytmNativeLines)
+                if (aligned.isNotEmpty()) return aligned
+            }
+        }
+
+        // 2. If configured AI API is available, restore every romanized language in each line to its TRUE native script!
+        if (settings != null && aiClient.hasValidConfig(settings) &&
+            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.USER_EXPLICIT_WITH_FALLBACK, AiQuotaFeature.EXPLICIT_PLAYLIST)
+        ) {
+            val aiRestored = runCatching { restoreMixedLanguageScriptsWithAi(track, rawLines, preCleaned, settings, cacheKey) }.getOrNull()
+            if (!aiRestored.isNullOrEmpty() && aiRestored.any { hasNonLatinNativeScript(it.text) }) {
+                return aiRestored
+            }
+        }
+
+        return preCleaned
+    }
+
+    private fun fetchYouTubeMusicOfficialNativeLyrics(videoId: String): List<String> {
+        val nextBody = JSONObject().apply {
+            put("videoId", videoId)
+            put("isAudioOnly", true)
+            put("context", ytMusicContext())
+        }
+        val nextReq = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .post(nextBody.toString().toRequestBody("application/json".toMediaType()))
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .build()
+
+        val lyricsBrowseId = fastProxyClient.newCall(nextReq).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val raw = resp.body?.string() ?: return emptyList()
+            Regex("\"browseId\"\\s*:\\s*\"(MPLYt[^\"]+)\"").find(raw)?.groupValues?.get(1)
+        } ?: return emptyList()
+
+        val browseRoot = fetchYtMusicBrowseJson(lyricsBrowseId) ?: return emptyList()
+        val foundTexts = mutableListOf<String>()
+        fun scanLyricsText(node: Any?) {
+            if (node == null) return
+            when (node) {
+                is JSONObject -> {
+                    if (node.has("musicDescriptionShelfRenderer")) {
+                        val desc = extractRunsText(node.optJSONObject("musicDescriptionShelfRenderer")?.optJSONObject("description"))
+                        if (desc.length >= 40) foundTexts.add(desc)
+                        return
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) scanLyricsText(node.opt(keys.next()))
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) scanLyricsText(node.opt(i))
+                }
+            }
+        }
+        scanLyricsText(browseRoot)
+        val full = foundTexts.maxByOrNull { it.length } ?: return emptyList()
+        return full.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("[") && !it.endsWith("]") }
+    }
+
+    private fun alignNativeLinesToSyncedTimestamps(
+        syncedBase: List<LyricLine>,
+        nativeLines: List<String>
+    ): List<LyricLine> {
+        if (syncedBase.isEmpty() || nativeLines.isEmpty()) return emptyList()
+        val template = syncedBase.first()
+        val hasRealTimestamps = syncedBase.last().timeMs > syncedBase.first().timeMs + 2_000L
+
+        if (nativeLines.size == syncedBase.size) {
+            return syncedBase.mapIndexed { idx, base ->
+                base.copy(text = nativeLines[idx], translatedText = null)
+            }
+        }
+        if (!hasRealTimestamps) {
+            return nativeLines.mapIndexed { idx, txt ->
+                template.copy(timeMs = idx * 3_500L, text = txt, translatedText = null)
+            }
+        }
+
+        // Proportionally map synced timeline across official native lines so every language displays in its native script
+        val firstMs = syncedBase.first().timeMs.coerceAtLeast(0L)
+        val lastMs = syncedBase.last().timeMs.coerceAtLeast(firstMs + 10_000L)
+        val span = (lastMs - firstMs).coerceAtLeast(1_000L)
+        val denom = (nativeLines.size - 1).coerceAtLeast(1)
+        return nativeLines.mapIndexed { idx, txt ->
+            val mappedTime = firstMs + (span * idx) / denom
+            template.copy(timeMs = mappedTime, text = txt, translatedText = null)
+        }
+    }
+
+    private suspend fun restoreMixedLanguageScriptsWithAi(
+        track: Track,
+        originalWithSlash: List<LyricLine>,
+        preCleaned: List<LyricLine>,
+        settings: AppSettings,
+        cacheKey: String
+    ): List<LyricLine>? {
+        val result = preCleaned.toMutableList()
+        val fullSerialized = StringBuilder()
+        val batchSize = 65
+        var offset = 0
+        var restoredAny = false
+
+        while (offset < originalWithSlash.size) {
+            val end = (offset + batchSize).coerceAtMost(originalWithSlash.size)
+            val slice = originalWithSlash.subList(offset, end)
+            val numberedInput = slice.mapIndexed { idx, l -> "$idx|${l.text.replace("\n", " ")}" }.joinToString("\n")
+
+            val prompt = """
+                You are a multilingual song lyrics script restorer for "${track.title}" by "${track.artist}".
+                Each numbered line below may contain romanized/transliterated text AND/OR an inline English translation after " / " or " | ".
+                Restore EVERY line to the EXACT originally sung words, writing EACH language in its OWN native script:
+                - Hebrew words -> Hebrew alphabet (עברית), e.g. "Michelle zo ahava re'ila / Michelle, it's a toxic love" -> "Michelle זו אהבה רעילה" or "מישל זו אהבה רעילה"
+                - French words -> French with proper accents (Français)
+                - English words -> English
+                - Arabic words -> Arabic script (العربية), Russian -> Кириллица, Japanese -> 日本語, Korean -> 한국어
+                STRICT RULES:
+                1. NEVER translate a language into another language! Keep every language as originally sung in the song, just in its proper native alphabet.
+                2. REMOVE all inline translations (after " / " or " | ").
+                3. Output ONLY lines in exact format: INDEX|RESTORED_LINE (no markdown, no explanations).
+
+                $numberedInput
+            """.trimIndent()
+
+            val (apiOut, err) = aiClient.generateText(prompt, settings, expectJson = false, maxTokens = 2600)
+            AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
+            if (apiOut.isNullOrBlank()) return null
+
+            val parsed = parseIndexedLines(apiOut, slice.size)
+            for (i in slice.indices) {
+                val restored = parsed[i]?.takeIf { it.isNotBlank() } ?: preCleaned[offset + i].text
+                result[offset + i] = result[offset + i].copy(text = restored, translatedText = null)
+                if (hasNonLatinNativeScript(restored)) restoredAny = true
+                fullSerialized.append(offset + i).append('|').append(restored).append('\n')
+            }
+            offset = end
+        }
+
+        if (restoredAny) {
+            AiQuotaSaverStore.writeDiskCache(context, cacheKey, fullSerialized.toString())
+            return result.toList()
+        }
+        return null
+    }
+
+    private fun parseIndexedLines(rawOutput: String, expectedSize: Int): Map<Int, String> {
+        val cleanedLines = rawOutput.replace("```", "").lines().map { it.trim() }.filter { it.isNotBlank() }
+        val map = mutableMapOf<Int, String>()
+        val numRegex = Regex("^(\\d+)\\s*[|:\\-]\\s*(.+)$")
+        cleanedLines.forEach { l ->
+            val m = numRegex.find(l)
+            if (m != null) {
+                val idx = m.groupValues[1].toIntOrNull()
+                val txt = m.groupValues[2].trim()
+                if (idx != null && idx in 0 until expectedSize && txt.isNotBlank()) {
+                    map[idx] = txt
+                }
+            }
+        }
+        return map
+    }
+
+    private fun applyIndexedLineMapping(base: List<LyricLine>, serialized: String): List<LyricLine>? {
+        val map = parseIndexedLines(serialized, base.size)
+        if (map.isEmpty()) return null
+        return base.mapIndexed { idx, line ->
+            val txt = map[idx]?.takeIf { it.isNotBlank() } ?: line.text
+            line.copy(text = txt, translatedText = null)
+        }
+    }
 
     suspend fun fetchPodcastTranscript(
         track: Track,
