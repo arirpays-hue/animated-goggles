@@ -14,6 +14,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -212,6 +213,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var lastPillLiked = false
     internal var lastStatsTickMs = 0L
     internal var lastPodProgressSaveMs = 0L
+    internal var lastSessionSaveMs = 0L
     internal var lastCompletedDlVersion = -1
     internal var wasBufferingPrevTick = false
 
@@ -426,6 +428,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (track != null && prevState.samplesFeed == null && !prevState.settings.privateSession &&
+                prevState.queue.isNotEmpty() && prevState.currentIndex in prevState.queue.indices &&
+                (now - lastSessionSaveMs) >= 5_000L
+            ) {
+                lastSessionSaveMs = now
+                SessionRestoreStore.saveSession(
+                    context = getApplication(),
+                    queue = prevState.queue,
+                    currentIndex = prevState.currentIndex,
+                    positionMs = pos,
+                    shuffleEnabled = prevState.shuffleEnabled,
+                    repeatMode = prevState.repeatMode
+                )
+            }
+
             AbLoopManager.clearIfTrackChanged(track?.id)
             if (prevState.samplesFeed == null && track != null && playing && !buffering) {
                 AbLoopManager.checkShouldLoopBack(track.id, pos, now)?.let { loopStartA ->
@@ -479,6 +496,67 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         audioEngine.onTrackEnded = { handleTrackEnded() }
         audioEngine.onPlaybackError = { code -> handlePlaybackError(code) }
+        // Auto-load saved audio tuning whenever the user switches to a named Bluetooth device / speaker / DAC
+        viewModelScope.launch {
+            var lastOutputKey = ""
+            audioEngine.adaptiveAudioState.collect { adaptive ->
+                val key = "${adaptive.detectedType.name}|${adaptive.deviceName.trim()}"
+                if (key == lastOutputKey) return@collect
+                lastOutputKey = key
+                val saved = DeviceAudioTuningStore.loadForDevice(getApplication(), adaptive.detectedType, adaptive.deviceName)
+                if (saved != null) {
+                    val cur = _uiState.value.settings
+                    if (cur.adaptiveAudioEnabled && (
+                            abs(cur.adaptiveBassDepth - saved.bassDepth) > 0.01f ||
+                            abs(cur.adaptiveClarity - saved.clarity) > 0.01f ||
+                            abs(cur.adaptiveSpatialWidth - saved.spatialWidth) > 0.01f
+                        )
+                    ) {
+                        updateSettings(
+                            cur.copy(
+                                adaptiveBassDepth = saved.bassDepth,
+                                adaptiveClarity = saved.clarity,
+                                adaptiveSpatialWidth = saved.spatialWidth
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Smart Auto-Offline: automatically downloads newly liked songs on Wi-Fi when battery >= 20%
+        viewModelScope.launch {
+            var prevLikedIds: Set<String>? = null
+            _uiState.collect { st ->
+                val curIds = st.likedTracks.map { it.id }.toSet()
+                val prev = prevLikedIds
+                prevLikedIds = curIds
+                if (prev != null && curIds.size > prev.size) {
+                    val app = getApplication<Application>()
+                    val ux = SonifySmartPrefsStore.ensureLoaded(app)
+                    if (ux.smartAutoOfflineOnLike && SmartAutoOfflineEngine.isSafeForAutoOffline(app, repo, st.settings)) {
+                        st.likedTracks.filter { it.id !in prev }.forEach { trk ->
+                            if (trk.source != StreamSource.LOCAL && trk.id !in st.offlineTrackIds && trk.id !in st.downloadingIds) {
+                                downloadOffline(trk)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Periodic Wi-Fi New-Releases check for followed artists (zero background battery drain)
+        viewModelScope.launch {
+            delay(9_000L)
+            val app = getApplication<Application>()
+            val ux = SonifySmartPrefsStore.ensureLoaded(app)
+            val st = _uiState.value
+            if (ux.autoCheckNewReleasesWifi && st.followedArtists.isNotEmpty() && !st.settings.offlineMode) {
+                NewReleasesAutoChecker.checkIfDueOnWifi(app, st.followedArtists, st.settings, repo, forceNow = false)
+            }
+        }
+
+        restoreLastPlaybackSessionIfEnabled()
         refreshHomeContent()
         scanLocalFilesSilently()
         pushWidgetQuickTiles()
@@ -486,6 +564,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadSavedState() {
         AiSoundLabStore.ensureLoaded(getApplication())
+        SonifySmartPrefsStore.ensureLoaded(getApplication())
         val schemaVer = prefs.getInt("schema_version", 1)
         val settings = AppStatePersistence.loadSettings(prefs)
         val aiEnhanceOn = prefs.getBoolean("ai_music_enhance_enabled", false)
@@ -703,6 +782,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (cur != null && cur.isPodcastOrAudiobook && st.positionMs > 0L) {
             savePodcastProgress(cur.id, st.positionMs, forceDisk = true)
         }
+        if (cur != null && st.samplesFeed == null && !st.settings.privateSession && st.queue.isNotEmpty() && st.currentIndex in st.queue.indices) {
+            SessionRestoreStore.saveSession(getApplication(), st.queue, st.currentIndex, st.positionMs, st.shuffleEnabled, st.repeatMode)
+        }
         samplePlayJob?.cancel()
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
@@ -720,6 +802,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val trk = st.currentTrack
         if (trk != null && trk.isPodcastOrAudiobook && st.positionMs > 0L) {
             savePodcastProgress(trk.id, st.positionMs, forceDisk = true)
+        }
+        if (trk != null && st.samplesFeed == null && !st.settings.privateSession && st.queue.isNotEmpty() && st.currentIndex in st.queue.indices) {
+            SessionRestoreStore.saveSession(getApplication(), st.queue, st.currentIndex, st.positionMs, st.shuffleEnabled, st.repeatMode)
         }
         audioEngine.onAppBackgrounded()
         if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
@@ -891,6 +976,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowRecoverSheet(show: Boolean) = _uiState.update { it.copy(showRecoverSheet = show) }
     fun setShowCodeFor(item: Pair<String, String>?) = _uiState.update { it.copy(showCodeSheetFor = item) }
     fun setEditingCoverPlaylist(id: String?) = _uiState.update { it.copy(editingCoverPlaylistId = id) }
+
+    private fun restoreLastPlaybackSessionIfEnabled() {
+        val app = getApplication<Application>()
+        val ux = SonifySmartPrefsStore.ensureLoaded(app)
+        if (!ux.sessionAutoRestore || _uiState.value.currentTrack != null) return
+        val saved = SessionRestoreStore.loadSession(app) ?: return
+        val targetTrack = saved.queue.getOrNull(saved.currentIndex) ?: return
+        _uiState.update {
+            it.copy(
+                shuffleEnabled = saved.shuffleEnabled,
+                repeatMode = saved.repeatMode
+            )
+        }
+        playTrack(
+            track = targetTrack,
+            list = saved.queue,
+            startAtMs = saved.positionMs,
+            autoPlay = false
+        )
+    }
+
+    fun reloadAllStateAfterBackupRestore() {
+        val app = getApplication<Application>()
+        SonifySmartPrefsStore.reloadFromDisk(app)
+        loadSavedState()
+        _uiState.update {
+            it.copy(
+                coverRefreshKey = it.coverRefreshKey + 1,
+                storageRefreshKey = it.storageRefreshKey + 1
+            )
+        }
+        refreshHomeContent()
+        pushWidgetQuickTiles()
+    }
+
+    fun applyEnergyFlowToQueue() {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.queue.size <= 2 || st.currentIndex !in st.queue.indices) {
+            notifyStatus(s.t("יש צורך בלפחות 3 שירים בתור לסידור עקומת אנרגיה", "Need at least 3 tracks in queue for Energy Flow"))
+            return
+        }
+        val prefix = st.queue.take(st.currentIndex + 1)
+        val upcoming = st.queue.drop(st.currentIndex + 1)
+        if (upcoming.size < 2) {
+            notifyStatus(s.t("התור הבא קצר מדי לסידור אנרגיה", "Not enough upcoming tracks for Energy Flow"))
+            return
+        }
+        val arranged = EnergyFlowOrganizer.arrangeEnergyFlow(upcoming, keepFirstTrackFixed = false)
+        _uiState.update {
+            it.copy(
+                queue = prefix + arranged,
+                statusMessage = s.t("התור סודר לפי עקומת אנרגיה (חימום ← שיא ← הרגעה)", "Queue arranged by Energy Flow (Warmup -> Peak -> Cooldown)")
+            )
+        }
+    }
 
     fun replacePlaylistTracks(playlistId: String, updatedTracks: List<Track>, statusMsg: String) {
         val currentList = _uiState.value.playlists
