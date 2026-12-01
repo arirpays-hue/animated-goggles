@@ -91,8 +91,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -848,8 +850,20 @@ private fun SpotifyAnimatedLyricLine(
     isPodcastTranscript: Boolean = false,
     onClick: () -> Unit
 ) {
-    val lineHasRtl = remember(line.text) { line.text.any { it in '\u0590'..'\u06FF' } }
-    val transHasRtl = remember(line.translatedText) { line.translatedText?.any { it in '\u0590'..'\u06FF' } ?: lineHasRtl }
+    val lineHasRtl = remember(line.text) {
+        val rtlCount = line.text.count { it in '\u0590'..'\u06FF' }
+        val ltrCount = line.text.count { it in 'A'..'Z' || it in 'a'..'z' || it in '\u00C0'..'\u024F' }
+        rtlCount > 0 && rtlCount * 2 >= ltrCount
+    }
+    val transHasRtl = remember(line.translatedText) {
+        val tr = line.translatedText
+        if (tr.isNullOrBlank()) lineHasRtl
+        else {
+            val rtlCount = tr.count { it in '\u0590'..'\u06FF' }
+            val ltrCount = tr.count { it in 'A'..'Z' || it in 'a'..'z' || it in '\u00C0'..'\u024F' }
+            rtlCount > 0 && rtlCount * 2 >= ltrCount
+        }
+    }
     val density = LocalDensity.current
 
     val lineColor by animateColorAsState(
@@ -905,7 +919,9 @@ private fun SpotifyAnimatedLyricLine(
                 fontFamily = FontFamily.SansSerif,
                 letterSpacing = (-0.3).sp,
                 lineHeight = ((if (isCurrent) activeFontSp else baseFontSp) * 1.32f * fontScale).sp,
-                fontSize = ((if (isCurrent) activeFontSp else baseFontSp) * fontScale).sp
+                fontSize = ((if (isCurrent) activeFontSp else baseFontSp) * fontScale).sp,
+                style = TextStyle(textDirection = TextDirection.Content),
+                modifier = Modifier.fillMaxWidth()
             )
             AnimatedVisibility(
                 visible = showTranslation && !line.translatedText.isNullOrBlank(),
@@ -920,6 +936,7 @@ private fun SpotifyAnimatedLyricLine(
                         fontFamily = FontFamily.SansSerif,
                         fontSize = (translationFontSp * fontScale).sp,
                         lineHeight = ((translationFontSp * 1.34f) * fontScale).sp,
+                        style = TextStyle(textDirection = TextDirection.Content),
                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
                     )
                 }
