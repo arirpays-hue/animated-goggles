@@ -59,6 +59,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -955,37 +956,53 @@ object InnerTubeTurboStreamEngine {
             if (isBackground && backgroundGeneration.get() != bgGen) return@withContext false
             if (!isBackground) onProgress(1, 0f)
 
-            // 2. Parallel Multi-Range Download (background precache uses gentle 2 threads; explicit offline download uses full 4/6/8!)
+            // 2. Parallel Multi-Range Download with Fail-Fast Sibling Cancellation
             val threads = if (isBackground) 2 else cfg.downloadThreads.coerceIn(2, 8)
+            val hardRejected = AtomicBoolean(false)
             if (cfg.turboParallelDownloads && supportsRange && totalBytes >= 200_000L) {
                 RandomAccessFile(tmpFile, "rw").use { it.setLength(totalBytes) }
 
                 val chunkSize = (totalBytes + threads - 1) / threads
                 val downloaded = AtomicLong(0L)
                 val lastReportMs = AtomicLong(0L)
+                val abortDownload = AtomicBoolean(false)
+                val chunkCalls = ConcurrentHashMap.newKeySet<Call>()
 
-                val allOk = coroutineScope {
-                    (0 until threads).map { idx ->
-                        val start = idx * chunkSize
-                        val end = minOf(totalBytes - 1, start + chunkSize - 1)
-                        async(Dispatchers.IO) {
-                            if (start > end) return@async true
-                            downloadSingleChunkWithRetry(
-                                url = streamUrl,
-                                userAgent = userAgent,
-                                tmpFile = tmpFile,
-                                startByte = start,
-                                endByte = end,
-                                totalBytes = totalBytes,
-                                downloadedCounter = downloaded,
-                                startTimeMs = startTimeMs,
-                                lastReportMs = lastReportMs,
-                                isBackground = isBackground,
-                                bgGen = bgGen,
-                                onProgress = onProgress
-                            )
-                        }
-                    }.awaitAll().all { it }
+                val allOk = try {
+                    coroutineScope {
+                        (0 until threads).map { idx ->
+                            val start = idx * chunkSize
+                            val end = minOf(totalBytes - 1, start + chunkSize - 1)
+                            async(Dispatchers.IO) {
+                                if (start > end) return@async true
+                                val ok = downloadSingleChunkWithRetry(
+                                    url = streamUrl,
+                                    userAgent = userAgent,
+                                    tmpFile = tmpFile,
+                                    startByte = start,
+                                    endByte = end,
+                                    totalBytes = totalBytes,
+                                    downloadedCounter = downloaded,
+                                    startTimeMs = startTimeMs,
+                                    lastReportMs = lastReportMs,
+                                    isBackground = isBackground,
+                                    bgGen = bgGen,
+                                    abortFlag = abortDownload,
+                                    hardRejectedFlag = hardRejected,
+                                    chunkCalls = chunkCalls,
+                                    onProgress = onProgress
+                                )
+                                if (!ok && abortDownload.compareAndSet(false, true)) {
+                                    // Immediately abort all sibling sockets instead of waiting for 8s-16s timeouts!
+                                    chunkCalls.toList().forEach { runCatching { it.cancel() } }
+                                }
+                                ok
+                            }
+                        }.awaitAll().all { it }
+                    }
+                } finally {
+                    chunkCalls.toList().forEach { runCatching { it.cancel() } }
+                    chunkCalls.clear()
                 }
 
                 if (allOk && (!isBackground || backgroundGeneration.get() == bgGen) && tmpFile.length() == totalBytes) {
@@ -1000,6 +1017,8 @@ object InnerTubeTurboStreamEngine {
                 }
                 if (tmpFile.exists()) tmpFile.delete()
                 if (isBackground && backgroundGeneration.get() != bgGen) return@withContext false
+                // If googlevideo returned 403/404/410, skip dead-URL single-stream fallback and switch clients immediately!
+                if (hardRejected.get()) return@withContext false
             }
 
             // 3. Fast 128KB-buffered single-stream fallback
@@ -1070,10 +1089,13 @@ object InnerTubeTurboStreamEngine {
         lastReportMs: AtomicLong,
         isBackground: Boolean,
         bgGen: Long,
+        abortFlag: AtomicBoolean,
+        hardRejectedFlag: AtomicBoolean,
+        chunkCalls: MutableSet<Call>,
         onProgress: (Int, Float) -> Unit
     ): Boolean {
         for (attempt in 0 until 2) {
-            if (isBackground && backgroundGeneration.get() != bgGen) return false
+            if (abortFlag.get() || (isBackground && backgroundGeneration.get() != bgGen)) return false
             var writtenThisAttempt = 0L
             var activeCall: Call? = null
             try {
@@ -1086,13 +1108,25 @@ object InnerTubeTurboStreamEngine {
                 } else {
                     reqBuilder.url(url).header("Range", "bytes=$startByte-$endByte")
                 }
-                activeCall = newTrackedCall(downloadHttpClient, reqBuilder.build(), isBackground, bgGen) ?: return false
+                activeCall = newTrackedCall(downloadHttpClient, reqBuilder.build(), isBackground, bgGen, chunkCalls) ?: return false
+                if (abortFlag.get()) {
+                    runCatching { activeCall.cancel() }
+                    return false
+                }
                 activeCall.execute().use { resp ->
-                    // Hard-abort immediately on 403/404/410 (URL expired/rejected) instead of burning retries!
-                    if (resp.code in listOf(403, 404, 410)) return false
+                    // Hard-abort ALL sibling chunks immediately on 403/404/410 (URL expired/rejected)!
+                    if (resp.code in listOf(403, 404, 410)) {
+                        hardRejectedFlag.set(true)
+                        abortFlag.set(true)
+                        return false
+                    }
                     if (resp.code !in listOf(200, 206)) return@use
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
-                    if (ct.contains("text/html") || ct.contains("application/json")) return false
+                    if (ct.contains("text/html") || ct.contains("application/json")) {
+                        hardRejectedFlag.set(true)
+                        abortFlag.set(true)
+                        return false
+                    }
                     val body = resp.body ?: return@use
                     RandomAccessFile(tmpFile, "rw").use { raf ->
                         raf.seek(startByte)
@@ -1100,7 +1134,7 @@ object InnerTubeTurboStreamEngine {
                         val expectedLen = (endByte - startByte + 1L)
                         body.byteStream().use { input ->
                             while (writtenThisAttempt < expectedLen) {
-                                if (isBackground && backgroundGeneration.get() != bgGen) return false
+                                if (abortFlag.get() || (isBackground && backgroundGeneration.get() != bgGen)) return false
                                 val toRead = minOf(buf.size.toLong(), expectedLen - writtenThisAttempt).toInt()
                                 val n = input.read(buf, 0, toRead)
                                 if (n <= 0) break
@@ -1121,9 +1155,9 @@ object InnerTubeTurboStreamEngine {
                 }
             } catch (_: Throwable) {
                 if (writtenThisAttempt > 0L) downloadedCounter.addAndGet(-writtenThisAttempt)
-                if (isBackground && backgroundGeneration.get() != bgGen) return false
+                if (abortFlag.get() || (isBackground && backgroundGeneration.get() != bgGen)) return false
             } finally {
-                activeCall?.let { releaseTrackedCall(it, isBackground) }
+                activeCall?.let { releaseTrackedCall(it, isBackground, chunkCalls) }
             }
         }
         return false
@@ -1372,7 +1406,7 @@ object InnerTubeTurboStreamEngine {
             // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip redundant extra TLS+HTTP probe
             // so ExoPlayer/Downloader connects on the FIRST round-trip (saves 350-1,400ms on every song)!
             // PlaybackController's 3.0s Startup Stall Watchdog handles any rare stalled URL automatically.
-            val skipProbe = (client == InnerTubeClientProfile.ANDROID_VR || client == InnerTubeClientProfile.TVHTML5)
+            val skipProbe = (client == InnerTubeClientProfile.ANDROID_VR) || (!forDownload && client == InnerTubeClientProfile.TVHTML5)
             val verifiedAudioObj = if (skipProbe) {
                 rankedAudios.firstOrNull { cand ->
                     val u = cand.optString("url").trim()
