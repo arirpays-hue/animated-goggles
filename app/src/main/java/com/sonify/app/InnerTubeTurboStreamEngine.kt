@@ -917,7 +917,7 @@ object InnerTubeTurboStreamEngine {
 
             val isGoogleVideo = streamUrl.contains("googlevideo.com", ignoreCase = true)
             // Extract clen= directly from googlevideo URL when JSON contentLength is absent (0ms, zero HTTP probe!)
-            val clenFromUrl = Regex("[?&]clen=(\d+)").find(streamUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+            val clenFromUrl = Regex("[?&]clen=(\\d+)").find(streamUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
             var totalBytes = if (expectedSizeBytes > 0L) expectedSizeBytes else clenFromUrl
             // googlevideo.com ALWAYS supports native &range=start-end — skip the extra 0-1 probe round-trip when size is known!
             var supportsRange = isGoogleVideo && totalBytes >= 200_000L
@@ -1411,7 +1411,7 @@ object InnerTubeTurboStreamEngine {
             val audioUrl = verifiedAudioObj.optString("url").trim()
             val bps = verifiedAudioObj.optInt("averageBitrate", verifiedAudioObj.optInt("bitrate", 128_000))
             val contentLen = verifiedAudioObj.optString("contentLength").toLongOrNull()
-                ?: Regex("[?&]clen=(\d+)").find(audioUrl)?.groupValues?.get(1)?.toLongOrNull()
+                ?: Regex("[?&]clen=(\\d+)").find(audioUrl)?.groupValues?.get(1)?.toLongOrNull()
                 ?: -1L
             val finalDurMs = verifiedAudioObj.optString("approxDurationMs").toLongOrNull() ?: durMs
 
