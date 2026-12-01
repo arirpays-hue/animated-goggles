@@ -50,7 +50,7 @@ object OfflineDownloadCoordinator {
 
     private val activeSingleJobs = ConcurrentHashMap<String, Job>()
     private var bulkJob: Job? = null
-    private val songSemaphore = Semaphore(2)
+    private val songSemaphore = Semaphore(3)
 
     @Volatile private var engineRef: OfflineDownloadEngine? = null
     @Volatile private var repoRef: StreamRepository? = null
@@ -105,17 +105,31 @@ object OfflineDownloadCoordinator {
         }
     }
 
+    fun cancelSingle(context: Context, trackId: String, isEn: Boolean = false) {
+        activeSingleJobs.remove(trackId)?.cancel()
+        _state.update { cur ->
+            cur.copy(
+                downloadingIds = cur.downloadingIds - trackId,
+                downloadProgress = cur.downloadProgress - trackId,
+                lastMessage = if (isEn) "Download cancelled" else "ההורדה בוטלה"
+            )
+        }
+        notifyOrStopIfIdle()
+    }
+
     fun enqueueSingle(context: Context, track: Track, settings: AppSettings, captured: List<CapturedMediaStream> = emptyList()) {
         if (track.source == StreamSource.LOCAL) return
         if (activeSingleJobs.containsKey(track.id) || track.id in _state.value.downloadingIds) return
 
-        val engine = getEngine(context)
+        // Free background playlist/browse pre-warm sockets at millisecond 0 so download starts immediately!
+        InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+        val repo = getRepo(context)
         startForegroundServiceSafe(context)
 
         _state.update {
             it.copy(
                 downloadingIds = it.downloadingIds + track.id,
-                downloadProgress = it.downloadProgress + (track.id to 2),
+                downloadProgress = it.downloadProgress + (track.id to 1),
                 lastMessage = if (settings.language == AppLanguage.ENGLISH) "Downloading audio \"${track.title}\"..." else "מוריד אודיו \"${track.title}\"..."
             )
         }
@@ -123,30 +137,32 @@ object OfflineDownloadCoordinator {
         val job = scope.launch {
             try {
                 songSemaphore.withPermit {
-                    serviceCallbacks?.invoke(track.title, track.artist, 5, 100, false)
-                    val nonYtResolver: (suspend () -> ResolvedStreams?)? = if (track.source != StreamSource.YOUTUBE) {
-                        { getRepo(context).resolveStreams(track, settings, forDownload = true) }
-                    } else null
-
-                    val (ok, msg) = engine.downloadAudioTrack(
+                    serviceCallbacks?.invoke(track.title, track.artist, 1, 100, false)
+                    var lastPct = -1
+                    // Route through StreamRepository.downloadTrackOffline -> Instant Disk Cache + InnerTube Turbo Multi-Range + fallback!
+                    val (ok, msg) = repo.downloadTrackOffline(
                         track = track,
                         settings = settings,
-                        nonYouTubeResolver = nonYtResolver,
                         capturedStreams = captured,
                         onProgress = { pct ->
-                            _state.update { cur -> cur.copy(downloadProgress = cur.downloadProgress + (track.id to pct)) }
-                            serviceCallbacks?.invoke(track.title, "${track.artist} • $pct%", pct, 100, false)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                _state.update { cur -> cur.copy(downloadProgress = cur.downloadProgress + (track.id to pct)) }
+                                serviceCallbacks?.invoke(track.title, "${track.artist} • $pct%", pct, 100, false)
+                            }
                         }
                     )
-                    if (ok) {
-                        // Also cache synced lyrics offline alongside the audio track!
-                        runCatching { getRepo(context).fetchSyncedLyrics(track) }
-                    }
                     _state.update { cur ->
                         cur.copy(
                             completedVersion = cur.completedVersion + 1,
                             lastMessage = msg
                         )
+                    }
+                    if (ok) {
+                        // Cache synced lyrics asynchronously in background AFTER audio completes so it NEVER delays download finish!
+                        scope.launch {
+                            runCatching { repo.fetchSyncedLyrics(track, settings = settings) }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -181,9 +197,11 @@ object OfflineDownloadCoordinator {
         }
 
         bulkJob?.cancel()
+        InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+        val repo = getRepo(context)
         startForegroundServiceSafe(context)
 
-        val concurrency = settings.downloadSpeedMode.concurrentSongs.coerceIn(1, 2)
+        val concurrency = settings.downloadSpeedMode.concurrentSongs.coerceIn(1, 3)
         val localSem = Semaphore(concurrency)
         val doneCounter = AtomicInteger(0)
         val okCounter = AtomicInteger(0)
@@ -208,24 +226,27 @@ object OfflineDownloadCoordinator {
                                 _state.update { cur ->
                                     cur.copy(
                                         downloadingIds = cur.downloadingIds + trk.id,
-                                        downloadProgress = cur.downloadProgress + (trk.id to 2)
+                                        downloadProgress = cur.downloadProgress + (trk.id to 1)
                                     )
                                 }
                                 try {
-                                    val nonYtResolver: (suspend () -> ResolvedStreams?)? = if (trk.source != StreamSource.YOUTUBE) {
-                                        { getRepo(context).resolveStreams(trk, settings, forDownload = true) }
-                                    } else null
-                                    val (ok, _) = engine.downloadAudioTrack(
+                                    var lastPct = -1
+                                    val (ok, _) = repo.downloadTrackOffline(
                                         track = trk,
                                         settings = settings,
-                                        nonYouTubeResolver = nonYtResolver,
                                         onProgress = { pct ->
-                                            _state.update { cur -> cur.copy(downloadProgress = cur.downloadProgress + (trk.id to pct)) }
+                                            if (pct != lastPct) {
+                                                lastPct = pct
+                                                _state.update { cur -> cur.copy(downloadProgress = cur.downloadProgress + (trk.id to pct)) }
+                                            }
                                         }
                                     )
                                     if (ok) {
                                         okCounter.incrementAndGet()
-                                        runCatching { getRepo(context).fetchSyncedLyrics(trk) }
+                                        // Detached background lyrics caching — never blocks the next track in the playlist!
+                                        scope.launch {
+                                            runCatching { repo.fetchSyncedLyrics(trk, settings = settings) }
+                                        }
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
