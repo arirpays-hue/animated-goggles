@@ -54,6 +54,16 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,31 +83,79 @@ import kotlin.math.abs
  * Chromium audio playback and JS timers when the Activity leaves the foreground.
  */
 /**
- * Anti-Throttle Chunked HTTP DataSource for progressive YouTube googlevideo.com streams:
- * Splits open-ended progressive reads into 1.5MB `&range=start-end` requests so every chunk
- * rides YouTube's unthrottled initial burst window (eliminating video/audio clip stuttering!).
- * Passes HLS (.m3u8) and non-googlevideo URLs straight through with zero overhead.
+ * High-Throughput Pooled OkHttp Video DataSource:
+ * - Shares a warm HTTP/2 ConnectionPool across ALL HLS segments AND progressive chunks (eliminating
+ *   per-segment TLS handshake stalls on 4G+ & Wi-Fi!).
+ * - Automatically splits open-ended progressive YouTube `googlevideo.com/videoplayback` streams into
+ *   2.5MB `&range=start-end` bursts so every chunk stays inside YouTube's unthrottled speed window.
+ * - Transparently retries transient 4G+ socket/5xx hiccups up to 2 times without stalling playback.
+ * - Reports exact byte throughput to ExoPlayer's TransferListeners so ABR bandwidth estimation works accurately.
  */
-private class YouTubeChunkedHttpDataSource(
-    private val upstream: DefaultHttpDataSource,
-    private val chunkSizeBytes: Long = 1_572_864L
+private class YouTubeOkHttpVideoDataSource(
+    private val httpClient: OkHttpClient,
+    private val userAgent: String,
+    private val cookie: String?,
+    private val chunkSizeBytes: Long = 2_621_440L
 ) : DataSource {
 
+    private val transferListeners = ArrayList<TransferListener>(2)
     private var activeOriginalSpec: DataSpec? = null
+    private var response: Response? = null
+    private var inputStream: InputStream? = null
+    private var responseHeadersMap: Map<String, List<String>> = emptyMap()
+    private var opened: Boolean = false
     private var chunkedMode: Boolean = false
     private var totalClenBytes: Long = -1L
     private var nextBytePos: Long = 0L
-    private var remainingTotalBytes: Long = 0L
-    private var currentChunkEndInclusive: Long = -1L
-    private var upstreamOpen: Boolean = false
+    private var remainingTotalBytes: Long = C.LENGTH_UNSET.toLong()
 
     override fun addTransferListener(transferListener: TransferListener) {
-        upstream.addTransferListener(transferListener)
+        if (!transferListeners.contains(transferListener)) {
+            transferListeners.add(transferListener)
+        }
+    }
+
+    private fun executeRequestWithRetry(url: String, orig: DataSpec, rangeHeader: String?): Response {
+        var lastError: IOException? = null
+        for (attempt in 0..2) {
+            try {
+                val rb = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Connection", "keep-alive")
+                if (!cookie.isNullOrBlank()) rb.header("Cookie", cookie)
+                orig.httpRequestHeaders.forEach { (k, v) ->
+                    if (!k.equals("Range", true) || rangeHeader == null) {
+                        rb.header(k, v)
+                    }
+                }
+                if (rangeHeader != null) rb.header("Range", rangeHeader)
+                val resp = httpClient.newCall(rb.build()).execute()
+                if (resp.isSuccessful || resp.code == 206) {
+                    return resp
+                }
+                val code = resp.code
+                runCatching { resp.close() }
+                if (code in listOf(408, 429, 500, 502, 503, 504) && attempt < 2) {
+                    Thread.sleep(120L * (attempt + 1))
+                    continue
+                }
+                throw IOException("HTTP $code for video stream")
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 2) {
+                    runCatching { Thread.sleep(120L * (attempt + 1)) }
+                }
+            }
+        }
+        throw lastError ?: IOException("Failed to open video stream")
     }
 
     override fun open(dataSpec: DataSpec): Long {
         close()
         activeOriginalSpec = dataSpec
+        transferListeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
+
         val rawUrl = dataSpec.uri.toString()
         val isGvsProgressive = rawUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
             !rawUrl.contains(".m3u8", ignoreCase = true) &&
@@ -114,85 +172,123 @@ private class YouTubeChunkedHttpDataSource(
             nextBytePos = dataSpec.position.coerceAtLeast(0L)
             remainingTotalBytes = (clen - nextBytePos).coerceAtLeast(0L)
             openNextChunk()
+            opened = true
+            transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
             return remainingTotalBytes
         }
 
         chunkedMode = false
-        val len = upstream.open(dataSpec)
-        upstreamOpen = true
-        return len
+        val rangeHeader = if (dataSpec.position > 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                val end = dataSpec.position + dataSpec.length - 1L
+                "bytes=${dataSpec.position}-$end"
+            } else {
+                "bytes=${dataSpec.position}-"
+            }
+        } else null
+
+        val resp = executeRequestWithRetry(rawUrl, dataSpec, rangeHeader)
+        response = resp
+        responseHeadersMap = resp.headers.toMultimap()
+        val body = resp.body ?: throw IOException("Empty video response body")
+        inputStream = body.byteStream()
+        val contentLen = body.contentLength()
+        remainingTotalBytes = when {
+            dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
+            contentLen >= 0L -> contentLen
+            else -> C.LENGTH_UNSET.toLong()
+        }
+        opened = true
+        transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
+        return remainingTotalBytes
     }
 
     private fun openNextChunk(): Boolean {
-        closeUpstreamOnly()
+        closeConnectionOnly()
         val orig = activeOriginalSpec ?: return false
         if (remainingTotalBytes <= 0L || nextBytePos >= totalClenBytes) return false
         val endByte = minOf(totalClenBytes - 1L, nextBytePos + chunkSizeBytes - 1L)
-        currentChunkEndInclusive = endByte
         val baseUrl = orig.uri.toString()
         val sep = if (baseUrl.contains("?")) "&" else "?"
-        val chunkUri = Uri.parse("${baseUrl}${sep}range=$nextBytePos-$endByte")
-        val chunkSpec = DataSpec.Builder()
-            .setUri(chunkUri)
-            .setHttpRequestHeaders(orig.httpRequestHeaders)
-            .setFlags(orig.flags)
-            .build()
-        upstream.open(chunkSpec)
-        upstreamOpen = true
+        val chunkUrl = "${baseUrl}${sep}range=$nextBytePos-$endByte"
+        val resp = executeRequestWithRetry(chunkUrl, orig, rangeHeader = null)
+        response = resp
+        responseHeadersMap = resp.headers.toMultimap()
+        val body = resp.body ?: throw IOException("Empty video chunk body")
+        inputStream = body.byteStream()
         return true
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        if (!chunkedMode) {
-            return upstream.read(buffer, offset, length)
+        if (remainingTotalBytes == 0L) return C.RESULT_END_OF_INPUT
+        val stream = inputStream ?: return C.RESULT_END_OF_INPUT
+        val toRead = if (remainingTotalBytes != C.LENGTH_UNSET.toLong()) {
+            minOf(length.toLong(), remainingTotalBytes).toInt()
+        } else length
+
+        var bytesRead = try {
+            stream.read(buffer, offset, toRead)
+        } catch (e: IOException) {
+            if (chunkedMode && remainingTotalBytes > 0L && nextBytePos < totalClenBytes && openNextChunk()) {
+                inputStream?.read(buffer, offset, toRead) ?: -1
+            } else throw e
         }
-        if (remainingTotalBytes <= 0L) return C.RESULT_END_OF_INPUT
-        val readNow = upstream.read(buffer, offset, length)
-        if (readNow != C.RESULT_END_OF_INPUT) {
-            nextBytePos += readNow
-            remainingTotalBytes = (remainingTotalBytes - readNow).coerceAtLeast(0L)
-            return readNow
-        }
-        // Current 1.5MB chunk finished -> seamlessly open the next 1.5MB burst!
-        if (remainingTotalBytes <= 0L || nextBytePos >= totalClenBytes) {
-            return C.RESULT_END_OF_INPUT
-        }
-        return if (openNextChunk()) {
-            val nextRead = upstream.read(buffer, offset, length)
-            if (nextRead != C.RESULT_END_OF_INPUT) {
-                nextBytePos += nextRead
-                remainingTotalBytes = (remainingTotalBytes - nextRead).coerceAtLeast(0L)
+
+        if (bytesRead == -1) {
+            if (!chunkedMode || remainingTotalBytes <= 0L || nextBytePos >= totalClenBytes) {
+                return C.RESULT_END_OF_INPUT
             }
-            nextRead
-        } else {
-            C.RESULT_END_OF_INPUT
+            if (!openNextChunk()) return C.RESULT_END_OF_INPUT
+            bytesRead = inputStream?.read(buffer, offset, toRead) ?: -1
+            if (bytesRead == -1) return C.RESULT_END_OF_INPUT
         }
+
+        if (chunkedMode) {
+            nextBytePos += bytesRead
+        }
+        if (remainingTotalBytes != C.LENGTH_UNSET.toLong()) {
+            remainingTotalBytes = (remainingTotalBytes - bytesRead).coerceAtLeast(0L)
+        }
+        activeOriginalSpec?.let { spec ->
+            transferListeners.forEach { it.onBytesTransferred(this, spec, true, bytesRead) }
+        }
+        return bytesRead
     }
 
-    override fun getUri(): Uri? = activeOriginalSpec?.uri ?: upstream.uri
+    override fun getUri(): Uri? = activeOriginalSpec?.uri
 
-    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+    override fun getResponseHeaders(): Map<String, List<String>> = responseHeadersMap
 
-    private fun closeUpstreamOnly() {
-        if (upstreamOpen) {
-            upstreamOpen = false
-            runCatching { upstream.close() }
-        }
+    private fun closeConnectionOnly() {
+        runCatching { inputStream?.close() }
+        inputStream = null
+        runCatching { response?.close() }
+        response = null
     }
 
     override fun close() {
-        closeUpstreamOnly()
+        closeConnectionOnly()
+        if (opened) {
+            opened = false
+            activeOriginalSpec?.let { spec ->
+                transferListeners.forEach { it.onTransferEnd(this, spec, true) }
+            }
+        }
         chunkedMode = false
         activeOriginalSpec = null
         totalClenBytes = -1L
         nextBytePos = 0L
-        remainingTotalBytes = 0L
-        currentChunkEndInclusive = -1L
+        remainingTotalBytes = C.LENGTH_UNSET.toLong()
     }
 
-    class Factory(private val upstreamFactory: DefaultHttpDataSource.Factory) : DataSource.Factory {
-        override fun createDataSource(): DataSource = YouTubeChunkedHttpDataSource(upstreamFactory.createDataSource())
+    class Factory(
+        private val httpClient: OkHttpClient,
+        private val userAgent: String,
+        private val cookie: String?
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            YouTubeOkHttpVideoDataSource(httpClient, userAgent, cookie)
     }
 }
 
@@ -797,6 +893,15 @@ class AudioEngine(private val context: Context) {
     }
     @Volatile private var cachedRemoteFactoryKey: String = ""
     @Volatile private var cachedRemoteMediaSourceFactory: DefaultMediaSourceFactory? = null
+    private val videoHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
     @Volatile private var cachedDirectVideoFactoryKey: String = ""
     @Volatile private var cachedDirectVideoMediaSourceFactory: DefaultMediaSourceFactory? = null
     @Volatile private var lastWasVideoMode: Boolean = false
@@ -1059,20 +1164,29 @@ class AudioEngine(private val context: Context) {
     }
 
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        // Balanced audio + video-clip buffer: prevents 4G+/Wi-Fi clip audio stuttering while
-        // still starting playback quickly and avoiding excessive read-ahead bandwidth saturation.
-        val minBuf = profile.minMs.coerceIn(20_000, 45_000)
-        val maxBuf = profile.maxMs.coerceIn(50_000, 110_000)
+        // Smooth audio + video-clip buffer runway + conservative ABR TrackSelector so HLS clips
+        // NEVER jump to unsustainable 1080p60 bitrates on transient 4G+ bursts!
+        val minBuf = profile.minMs.coerceIn(25_000, 50_000)
+        val maxBuf = profile.maxMs.coerceIn(60_000, 120_000)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 1_100,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                /* bufferForPlaybackMs = */ 1_400,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
             )
-            .setBackBuffer(15_000, true)
+            .setBackBuffer(18_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+        val trackSelector = DefaultTrackSelector(
+            context.applicationContext,
+            AdaptiveTrackSelection.Factory(
+                /* minDurationForQualityIncreaseMs = */ 15_000,
+                /* maxDurationForQualityDecreaseMs = */ 8_000,
+                /* minDurationToRetainAfterDiscardMs = */ 20_000,
+                /* bandwidthFraction = */ 0.65f
+            )
+        )
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -1092,6 +1206,7 @@ class AudioEngine(private val context: Context) {
             }
         }.setEnableDecoderFallback(true)
         return ExoPlayer.Builder(context.applicationContext, renderersFactory)
+            .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
@@ -1488,18 +1603,36 @@ class AudioEngine(private val context: Context) {
         val key = "$userAgent|${cookie.orEmpty()}"
         val existing = cachedDirectVideoMediaSourceFactory
         if (existing != null && cachedDirectVideoFactoryKey == key) return existing
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
-        if (!cookie.isNullOrBlank()) {
-            httpFactory.setDefaultRequestProperties(mapOf("Cookie" to cookie))
-        }
-        val created = DefaultMediaSourceFactory(YouTubeChunkedHttpDataSource.Factory(httpFactory))
+        val created = DefaultMediaSourceFactory(
+            YouTubeOkHttpVideoDataSource.Factory(videoHttpClient, userAgent, cookie)
+        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
         cachedDirectVideoFactoryKey = key
         cachedDirectVideoMediaSourceFactory = created
         return created
+    }
+
+    private fun applyVideoTrackConstraints(videoMode: Boolean, maxVideoHeight: Int) {
+        runCatching {
+            val builder = player.trackSelectionParameters.buildUpon()
+            if (videoMode) {
+                val safeH = maxVideoHeight.coerceIn(360, 720)
+                val safeW = when {
+                    safeH <= 360 -> 640
+                    safeH <= 480 -> 854
+                    else -> 1280
+                }
+                builder
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                    .setMaxVideoSize(safeW, safeH)
+                    .setMaxVideoFrameRate(30)
+                    .setPreferredVideoMimeType("video/avc")
+            } else {
+                builder
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .setMaxVideoFrameRate(Int.MAX_VALUE)
+            }
+            player.trackSelectionParameters = builder.build()
+        }
     }
 
     fun playResolved(
@@ -1507,7 +1640,8 @@ class AudioEngine(private val context: Context) {
         track: Track,
         videoMode: Boolean = false,
         startPositionMs: Long = 0L,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        maxVideoHeight: Int = 720
     ) {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
@@ -1603,6 +1737,7 @@ class AudioEngine(private val context: Context) {
             mediaSourceFactory.createMediaSource(audioItemBuilder.build())
         }
 
+        applyVideoTrackConstraints(videoMode, maxVideoHeight)
         // Replace MediaSource atomically without tearing down AudioTrack/decoder (saves 100-350ms per switch!)
         player.setMediaSource(finalSource, /* startPositionMs = */ startPositionMs.coerceAtLeast(0L))
         if (player.playbackParameters.speed != currentSettings.playbackSpeed) {
