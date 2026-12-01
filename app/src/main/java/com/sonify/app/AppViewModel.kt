@@ -237,6 +237,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile internal var isApplyingRemoteJam = false
     @Volatile internal var pendingUiSeekMs: Long = -1L
+    @Volatile internal var uiSeekOriginPosMs: Long = -1L
     @Volatile internal var uiSeekLockUntilMs: Long = 0L
     @Volatile internal var sampleUserPaused: Boolean = false
     @Volatile internal var activeSampleHookStartMs: Long = 0L
@@ -406,12 +407,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             wasBufferingPrevTick = buffering
 
             val seekGuardedPos = if (pendingUiSeekMs >= 0L && now < uiSeekLockUntilMs) {
-                if (abs(rawPos - pendingUiSeekMs) <= 2_200L) {
+                val arrived = abs(rawPos - pendingUiSeekMs) <= 450L &&
+                    (uiSeekOriginPosMs < 0L || abs(pendingUiSeekMs - uiSeekOriginPosMs) <= 450L || abs(rawPos - uiSeekOriginPosMs) > 250L)
+                if (arrived) {
                     pendingUiSeekMs = -1L
+                    uiSeekOriginPosMs = -1L
                     rawPos
                 } else pendingUiSeekMs
             } else {
                 pendingUiSeekMs = -1L
+                uiSeekOriginPosMs = -1L
                 rawPos
             }
 
