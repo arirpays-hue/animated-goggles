@@ -646,7 +646,9 @@ class AudioEngine(private val context: Context) {
     @Volatile private var desiredPlayGraceUntilMs: Long = 0L
 
     @Volatile private var pendingExoSeekMs: Long = -1L
+    @Volatile private var exoSeekOriginPosMs: Long = -1L
     @Volatile private var exoSeekLockUntilMs: Long = 0L
+    @Volatile private var activeExpectedMediaId: String = ""
 
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -778,7 +780,8 @@ class AudioEngine(private val context: Context) {
                             lastKnownDurationMs = dur
                             lastMetaTrack?.let { pushMediaSessionMetadata(it, lastMetaBitmap, dur) }
                         }
-                        if (player.isPlaying) {
+                        val curMid = player.currentMediaItem?.mediaId.orEmpty()
+                        if (player.isPlaying && (activeExpectedMediaId.isBlank() || curMid == activeExpectedMediaId)) {
                             hasAudioStartedForCurrentItem = true
                             lastFrozenPosMs = player.currentPosition.coerceAtLeast(0L)
                         }
@@ -792,7 +795,8 @@ class AudioEngine(private val context: Context) {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (webEngine.isActive()) return
                 val now = System.currentTimeMillis()
-                if (isPlaying) {
+                val curMid = player.currentMediaItem?.mediaId.orEmpty()
+                if (isPlaying && (activeExpectedMediaId.isBlank() || curMid == activeExpectedMediaId)) {
                     hasAudioStartedForCurrentItem = true
                     lastFrozenPosMs = player.currentPosition.coerceAtLeast(0L)
                     desiredPlayGraceUntilMs = 0L
@@ -1151,16 +1155,21 @@ class AudioEngine(private val context: Context) {
                     val playing = if (!rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs) true else rawPlaying
                     activeLoop = rawPlaying || buffering || playing
 
-                    if (rawPlaying && pbState == Player.STATE_READY) {
+                    val currentMid = player.currentMediaItem?.mediaId.orEmpty()
+                    val isExpectedTrackLoaded = activeExpectedMediaId.isBlank() || currentMid == activeExpectedMediaId
+                    if (rawPlaying && pbState == Player.STATE_READY && isExpectedTrackLoaded) {
                         hasAudioStartedForCurrentItem = true
                     }
 
                     val rawPos = player.currentPosition.coerceAtLeast(0L)
                     val pos = when {
-                        !hasAudioStartedForCurrentItem -> lastFrozenPosMs
+                        !isExpectedTrackLoaded || !hasAudioStartedForCurrentItem -> lastFrozenPosMs
                         pendingExoSeekMs >= 0L && now < exoSeekLockUntilMs -> {
-                            if (abs(rawPos - pendingExoSeekMs) <= 2_200L) {
+                            val arrivedAtTarget = abs(rawPos - pendingExoSeekMs) <= 450L &&
+                                (exoSeekOriginPosMs < 0L || abs(pendingExoSeekMs - exoSeekOriginPosMs) <= 450L || abs(rawPos - exoSeekOriginPosMs) > 250L)
+                            if (arrivedAtTarget) {
                                 pendingExoSeekMs = -1L
+                                exoSeekOriginPosMs = -1L
                                 lastFrozenPosMs = rawPos
                                 rawPos
                             } else {
@@ -1170,6 +1179,7 @@ class AudioEngine(private val context: Context) {
                         buffering || !rawPlaying -> lastFrozenPosMs
                         else -> {
                             pendingExoSeekMs = -1L
+                            exoSeekOriginPosMs = -1L
                             lastFrozenPosMs = rawPos
                             rawPos
                         }
@@ -1207,7 +1217,7 @@ class AudioEngine(private val context: Context) {
                         onProgressUpdate?.invoke(pos, dur, playing, buffering)
                     }
                 }
-                delay(if (activeLoop) 150L else 400L)
+                delay(if (activeLoop) 80L else 400L)
             }
         }
     }
@@ -1372,6 +1382,7 @@ class AudioEngine(private val context: Context) {
             }
         }
         lastWasVideoMode = videoMode
+        activeExpectedMediaId = track.id
         lastWebPlaying = false
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startPositionMs.coerceAtLeast(0L)
@@ -1379,7 +1390,8 @@ class AudioEngine(private val context: Context) {
         desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 2_200L else 0L
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = if (startPositionMs > 0L) startPositionMs else -1L
-        exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 2_000L else 0L
+        exoSeekOriginPosMs = -1L
+        exoSeekLockUntilMs = if (startPositionMs > 0L) System.currentTimeMillis() + 1_400L else 0L
         updateMediaSessionMetadata(track)
         val isLocalUri = resolved.audioUrl.startsWith("file:") || resolved.audioUrl.startsWith("content:")
         val baseCacheKey = PlaybackDiskManager.cacheKeyFor(track.id, resolved.audioUrl)
@@ -1555,9 +1567,10 @@ class AudioEngine(private val context: Context) {
         } else {
             val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
             val safeTarget = if (dur > 2_000L && clamped >= dur - 600L) (dur - 800L).coerceAtLeast(0L) else clamped
+            exoSeekOriginPosMs = player.currentPosition.coerceAtLeast(0L)
             lastFrozenPosMs = safeTarget
             pendingExoSeekMs = safeTarget
-            exoSeekLockUntilMs = System.currentTimeMillis() + 2_000L
+            exoSeekLockUntilMs = System.currentTimeMillis() + 900L
             player.seekTo(safeTarget)
             updateMediaSessionPlayback(isCurrentlyPlaying(), false, safeTarget, force = true)
         }
