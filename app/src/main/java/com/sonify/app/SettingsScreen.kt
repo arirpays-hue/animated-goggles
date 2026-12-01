@@ -48,7 +48,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
     val deviceAudioSpec = remember(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn) {
-        DeviceAudioTuningStore.buildUiSpec(adaptiveAudioState, isEn)
+        DeviceAudioTuningStore.buildUiSpec(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn)
     }
     var settingsSearch by remember { mutableStateOf("") }
     var showResetConfirm by remember { mutableStateOf(false) }
