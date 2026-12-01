@@ -370,25 +370,34 @@ internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: A
     return fresh
 }
 
-internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
-    val cached = resolvedVideoCache[videoId]
-    if (cached != null && (System.currentTimeMillis() - cached.second) < 25L * 60_000L && cached.first.hasVideoClip && !cached.first.isOffline) {
-        return@withContext cached.first
+internal suspend fun AppViewModel.resolveOnlineVideoStreams(
+    videoId: String,
+    attempt: Int = 0
+): ResolvedStreams? = withContext(Dispatchers.IO) {
+    val preferSafeLowRes = attempt >= 1
+    if (!preferSafeLowRes) {
+        val cached = resolvedVideoCache[videoId]
+        if (cached != null && (System.currentTimeMillis() - cached.second) < 25L * 60_000L && cached.first.hasVideoClip && !cached.first.isOffline) {
+            return@withContext cached.first
+        }
     }
 
     // Primary: Verified network-adaptive HD video + clip's own audio extractor (full ExoPlayer + 10-band DSP EQ!)
-    val hd = runCatching { repo.resolveHdVideoStreams(videoId) }.getOrNull()
+    val hd = runCatching { repo.resolveHdVideoStreams(videoId, preferLowBitrateFallback = preferSafeLowRes) }.getOrNull()
     if (hd != null && hd.hasVideoClip && !hd.isOffline) {
         resolvedVideoCache[videoId] = hd to System.currentTimeMillis()
         return@withContext hd
     }
 
     val settings = _uiState.value.settings
-    val maxH = when {
+    val baseMaxH = when {
         settings.dataSaver || repo.isWeakNetwork() -> 360
         !repo.isOnWifi() -> 480
         else -> 720
     }
+    val maxH = if (preferSafeLowRes) {
+        if (repo.isOnWifi()) minOf(baseMaxH, 480) else 360
+    } else baseMaxH
 
     data class ClientSpec(val name: String, val ver: String, val ua: String, val idHdr: String, val extra: JSONObject.() -> Unit)
     val clients = listOf(
@@ -456,12 +465,18 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): Re
                             if (kbps >= bestAudioKbps) { bestAudioKbps = kbps; bestAudio = u }
                         } else if (mime.startsWith("video/mp4")) {
                             val h = f.optInt("height", 360)
-                            if (h in 360..maxH) videoCandidates.add(h to u)
+                            val fps = f.optInt("fps", 30)
+                            val isAvc1 = mime.contains("avc1")
+                            val isHeavyAv1 = mime.contains("av01")
+                            if (h in 360..maxH && !isHeavyAv1) {
+                                val rank = (if (isAvc1) 20000 else 0) + (if (fps <= 35) 5000 else 0) + h
+                                videoCandidates.add(rank to u)
+                            }
                         }
                     }
                 }
 
-                val bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= maxH }
+                val bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull()?.let { (rk, u) -> (rk % 5000) to u }
                 val bestVideoOnly = if (spec.name == "IOS" && !hls.isNullOrBlank()) null else bestVideoPair?.second
                 val chosenAudio = if (spec.name == "IOS" && !hls.isNullOrBlank()) hls else (bestAudio ?: hls ?: muxedVideo ?: return@use null)
                 val chosenMuxed = hls ?: muxedVideo
@@ -486,8 +501,9 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(videoId: String): Re
 
 internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentIndex: Int) {
     prefetchJob?.cancel()
-    val settings = _uiState.value.settings
-    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT) return
+    val st0 = _uiState.value
+    val settings = st0.settings
+    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || st0.isVideoMode || st0.isFindingVideoClip) return
 
     val next1 = queue.getOrNull(currentIndex + 1)
     val next2 = queue.getOrNull(currentIndex + 2)
@@ -507,9 +523,9 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
             delay(250L)
             playWait++
         }
-        if (!isActive) return@launch
+        if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
         delay(350L)
-        if (!isActive) return@launch
+        if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
 
         val offlineSet = _uiState.value.offlineTrackIds
         fun isAlreadyOffline(t: Track): Boolean =
@@ -539,7 +555,7 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
             delay(450L)
             waited++
         }
-        if (!isActive) return@launch
+        if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
 
         if (next1 != null && next1.source == StreamSource.YOUTUBE && !isAlreadyOffline(next1)) {
             val cachedFull = if (settings.gaplessPlayback && !settings.dataSaver) {
@@ -555,7 +571,7 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
 
         if (next2 != null && next2.source == StreamSource.YOUTUBE && !isAlreadyOffline(next2) && repo.isOnWifi() && settings.gaplessPlayback && !settings.dataSaver) {
             delay(1200L)
-            if (!isActive) return@launch
+            if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
             val cached2 = runCatching { repo.precacheTrackAudio(next2, settings) }.getOrDefault(false)
             if (!cached2) {
                 val res2 = resolveFastWithCache(next2, settings, attempt = 0)
@@ -959,7 +975,7 @@ internal fun AppViewModel.resolveAndStartTrack(
         val resolved = try {
             // When forceVideo == true, ALWAYS resolve the clip's own video+audio stream (never the offline/audio-only track!)
             if (forceVideo && track.source == StreamSource.YOUTUBE && !settings.offlineMode) {
-                resolveOnlineVideoStreams(targetVideoId)
+                resolveOnlineVideoStreams(targetVideoId, attempt = attempt)
             } else {
                 resolveFastWithCache(track, settings, attempt = attempt)
             }
@@ -982,7 +998,11 @@ internal fun AppViewModel.resolveAndStartTrack(
 
         val allowVideo = forceVideo && !settings.offlineMode && resolved.hasVideoClip
         val effectiveTrack = if (allowVideo) track.copy(id = targetVideoId) else track
-        audioEngine.playResolved(resolved, effectiveTrack, videoMode = allowVideo, startPositionMs = startAtMs, autoPlay = autoPlay)
+        val vidCapH = if (allowVideo) {
+            val baseH = repo.recommendedMaxVideoHeight(settings)
+            if (attempt >= 1) if (repo.isOnWifi()) minOf(baseH, 480) else 360 else baseH
+        } else 720
+        audioEngine.playResolved(resolved, effectiveTrack, videoMode = allowVideo, startPositionMs = startAtMs, autoPlay = autoPlay, maxVideoHeight = vidCapH)
         _uiState.update {
             it.copy(
                 isUsingWebEngine = false,
@@ -1183,6 +1203,7 @@ fun AppViewModel.toggleVideoClipMode() {
     }
 
     activeVideoToggleJob = viewModelScope.launch {
+        prefetchJob?.cancel()
         InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
         _uiState.update { it.copy(isFindingVideoClip = true) }
         val matchedOfficialId = if (track.isPodcastOrAudiobook) {
@@ -1223,7 +1244,8 @@ fun AppViewModel.toggleVideoClipMode() {
         retryAttemptForCurrent = 0
         resetPositionStabilizer(track.id, pos)
         if (nativeVideo != null && nativeVideo.hasVideoClip) {
-            audioEngine.playResolved(nativeVideo, clipTrack, videoMode = true, startPositionMs = pos, autoPlay = true)
+            val vidCapH = repo.recommendedMaxVideoHeight(afterResolve.settings)
+            audioEngine.playResolved(nativeVideo, clipTrack, videoMode = true, startPositionMs = pos, autoPlay = true, maxVideoHeight = vidCapH)
             _uiState.update {
                 it.copy(
                     isVideoMode = true,
