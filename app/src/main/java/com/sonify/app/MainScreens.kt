@@ -123,7 +123,8 @@ fun ArtworkImage(
     targetSizePx: Int = 280
 ) {
     val context = LocalContext.current
-    val candidates = remember(url, trackId, targetSizePx) {
+    val offlineArtVer by OfflineArtworkStore.version.collectAsState()
+    val candidates = remember(url, trackId, targetSizePx, offlineArtVer) {
         val raw = url.trim().let {
             when {
                 it.startsWith("//") -> "https:$it"
@@ -133,8 +134,15 @@ fun ArtworkImage(
         }
         val ytIdFromUrl = Regex("/vi/([A-Za-z0-9_-]{11})/").find(raw)?.groupValues?.get(1).orEmpty()
         val resolvedYtId = trackId.takeIf { it.length == 11 } ?: ytIdFromUrl
+        val offlineLookupId = trackId.ifBlank { resolvedYtId }
+        val localSavedArtUri = if (offlineLookupId.isNotBlank()) {
+            OfflineArtworkStore.getLocalArtworkUri(context, offlineLookupId)
+        } else null
 
         buildList {
+            if (!localSavedArtUri.isNullOrBlank()) {
+                add(localSavedArtUri)
+            }
             if (raw.isNotBlank()) {
                 val preferred = if (targetSizePx <= 200) {
                     raw.replace("/maxresdefault.jpg", "/hqdefault.jpg")
@@ -154,7 +162,7 @@ fun ArtworkImage(
         }.distinct().filter { it.isNotBlank() }
     }
 
-    var attemptIdx by remember(url, trackId) { mutableIntStateOf(0) }
+    var attemptIdx by remember(url, trackId, offlineArtVer) { mutableIntStateOf(0) }
     val activeUrl = candidates.getOrNull(attemptIdx).orEmpty()
 
     if (activeUrl.isBlank()) {
@@ -1984,6 +1992,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showFolderPickerInSheet by remember { mutableStateOf(false) }
     var editOrderMode by remember(playlist.id) { mutableStateOf(false) }
     var showProCoverStudio by remember(playlist.id) { mutableStateOf(false) }
+    var showSmartToolsSheet by remember(playlist.id) { mutableStateOf(false) }
     var expandPlDesc by remember(playlist.id) { mutableStateOf(false) }
 
     val rowHeightPx = remember(density) { with(density) { 68.dp.toPx() } }
@@ -2469,6 +2478,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 } else {
                     OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
                     OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; editOrderMode = !editOrderMode }
+                    OptionSheetRow(Icons.Rounded.FilterNone, str.t("נקה כפילויות ומיון חכם לפלייליסט", "Remove Duplicates & Smart Sort"), tint = SpotifyGreen) { showPlOptions = false; showSmartToolsSheet = true }
                     OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("סטודיו עטיפות Pro (12 סגנונות + חיתוך אמן 100%)", "Cover Studio Pro (12 Styles + Precision Cutout)"), tint = SpotifyGreen) { showPlOptions = false; showProCoverStudio = true }
                     OptionSheetRow(Icons.Rounded.Palette, str.t("עורך עטיפות AI קלאסי", "Classic AI Cover Studio")) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
                     if (state.folders.isNotEmpty()) {
@@ -2513,6 +2523,17 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showProCoverStudio = false }
+        )
+    }
+
+    if (showSmartToolsSheet && isUserOwned) {
+        PlaylistSmartToolsSheet(
+            playlist = playlist,
+            str = str,
+            onApplyUpdatedTracks = { newTracks, msg ->
+                vm.replacePlaylistTracks(playlist.id, newTracks, msg)
+            },
+            onDismiss = { showSmartToolsSheet = false }
         )
     }
 }
