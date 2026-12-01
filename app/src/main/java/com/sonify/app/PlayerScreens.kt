@@ -2355,7 +2355,7 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
     val adaptiveState by vm.audioEngine.adaptiveAudioState.collectAsState()
     val deviceUiProfile = rememberDeviceUiProfile()
     val deviceAudioSpec = remember(adaptiveState.detectedType, adaptiveState.deviceName, isEn) {
-        DeviceAudioTuningStore.buildUiSpec(adaptiveState, isEn)
+        DeviceAudioTuningStore.buildUiSpec(adaptiveState.detectedType, adaptiveState.deviceName, isEn)
     }
     val devices = remember(isEn, adaptiveState.deviceName) { vm.audioEngine.getOutputDevices(isEn) }
     var volumeFrac by remember { mutableFloatStateOf(vm.audioEngine.getSystemVolumeFraction()) }
