@@ -55,6 +55,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showReceiptStreakSheet by remember { mutableStateOf(false) }
     var showAmbientSoundscapesSheet by remember { mutableStateOf(false) }
     var showAutomixStudioSheet by remember { mutableStateOf(false) }
+    var quickDeckLaunchMode by remember { mutableStateOf<QuickDeckMode?>(null) }
 
     val searchableIndex = remember {
         listOf(
@@ -72,6 +73,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("שפה, ממשק, פס עליון וסגנון עטיפות (ישן/חדש)", "Language, UI, Top Pill & Cover Style (Classic/New)", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה סגנון ישן קלאסי חיתוך", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
             SettingsSearchEntry("התאמת ממשק למכשיר (Material You / Pixel / HyperOS / One UI)", "Device & OS Interface Adaptation (Pixel / HyperOS / One UI)", "ממשק מכשיר pixel aosp material you hyperos one ui oxygenos nothing טאבלט התאמה", SettingsSection.UI_LANGUAGE, Icons.Rounded.DevicesOther),
             SettingsSearchEntry("רשימת סימון למסך השיר (הסתר/הצג כפתורים וכרטיסים)", "Now Playing Screen Checklist (Show/Hide Optional Controls)", "רשימת סימון מסך שיר נגן הסתר הצג צלילי רקע לופ קריוקי דירוג כוכבים הערות סימניות כרטיסים מינימליסטי", SettingsSection.UI_LANGUAGE, Icons.Rounded.Checklist),
+            SettingsSearchEntry("מצב נהיגה ואימון מהיר (Quick-Deck, נעילת כיס, ±15s/±30s)", "Workout & Commute Quick-Deck (Pocket Lock, ±15s/±30s)", "נהיגה אימון כושר נסיעה quick deck כיס נעילה לחיצות שגויות כפתורים גדולים 15 30 דילוג workout commute car", SettingsSection.UI_LANGUAGE, Icons.Rounded.DirectionsCar),
             SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
         )
     }
@@ -174,6 +176,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             QuickSettingsChip(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt"), Modifier.weight(1f)) { showReceiptStreakSheet = true }
                             QuickSettingsChip(Icons.Rounded.Spa, str.t("צלילי שינה", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
                             QuickSettingsChip(Icons.Rounded.Tune, str.t("Automix", "Automix"), Modifier.weight(1f)) { showAutomixStudioSheet = true }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            QuickSettingsChip(Icons.Rounded.FitnessCenter, str.t("מצב אימון מהיר", "Workout Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.WORKOUT }
+                            QuickSettingsChip(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה מהיר", "Drive Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
                         }
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
@@ -979,6 +985,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.UI_LANGUAGE -> {
+                    WorkoutCommuteSettingsCard(
+                        state = state,
+                        vm = vm,
+                        onOpenQuickDeck = { mode -> quickDeckLaunchMode = mode },
+                        onOpenAutomix = { showAutomixStudioSheet = true }
+                    )
+
                     NowPlayingVisibilityChecklistCard(state = state, vm = vm)
 
                     DeviceInterfaceAdaptationSettingsCard(state = state, vm = vm)
@@ -1249,6 +1262,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showAutomixStudioSheet = false }
+        )
+    }
+
+    quickDeckLaunchMode?.let { launchMode ->
+        WorkoutCommuteQuickDeckDialog(
+            state = state,
+            vm = vm,
+            initialMode = launchMode,
+            onDismiss = { quickDeckLaunchMode = null }
         )
     }
 }
