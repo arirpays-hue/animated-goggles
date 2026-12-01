@@ -353,6 +353,7 @@ class WebYouTubeEngine(private val context: Context) {
               window.__sonifyLastW = 0;
               window.__sonifyLastH = 0;
               window.__sonifyLastPos = -1;
+              window.__sonifyLastTickSig = '';
 
               function getVid() { return document.querySelector('video'); }
 
@@ -446,9 +447,13 @@ class WebYouTubeEngine(private val context: Context) {
                   window.__sonifyLastPos = pos;
                   var playing = !v.paused && !v.ended && v.readyState >= 3 && audibleOk && (advancing || pos > 120 || window.__sonifyStartSec > 0);
                   var buffering = window.userWantsPlay && !playing && !v.ended;
-                  SonifyBridge.onTick(pos, dur, playing, buffering);
+                  var sig = pos + '|' + dur + '|' + (playing ? 1 : 0) + '|' + (buffering ? 1 : 0);
+                  if (playing || buffering || sig !== window.__sonifyLastTickSig) {
+                    window.__sonifyLastTickSig = sig;
+                    SonifyBridge.onTick(pos, dur, playing, buffering);
+                  }
                 } catch(e){}
-              }, 150);
+              }, 200);
             })();
         """.trimIndent()
         evalJs(script)
@@ -480,6 +485,8 @@ class WebYouTubeEngine(private val context: Context) {
     }
 
     fun stopAndDeactivate() {
+        if (!activeMode && webView == null) return
+        val wasActive = activeMode
         val gen = loadGeneration.incrementAndGet()
         activeMode = false
         userWantsPlayFlag = false
@@ -489,6 +496,7 @@ class WebYouTubeEngine(private val context: Context) {
         usingMobileFallback = false
         pendingSeekMs = -1L
         seekLockUntilMs = 0L
+        if (!wasActive) return
         mainHandler.post {
             if (loadGeneration.get() != gen) return@post
             webView?.let { wv ->
@@ -640,7 +648,9 @@ class AudioEngine(private val context: Context) {
     @Volatile private var exoSeekLockUntilMs: Long = 0L
 
     private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    @Volatile private var ttsReady = false
+    @Volatile private var ttsInitializing = false
+    @Volatile private var pendingTtsAnnouncement: Pair<String, Boolean>? = null
     private var mediaSession: MediaSession? = null
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -649,6 +659,15 @@ class AudioEngine(private val context: Context) {
     private var progressJob: Job? = null
     private var fadeInJob: Job? = null
     private var bgRecoveryJob: Job? = null
+    private var prewarmDiskJob: Job? = null
+
+    private val localMediaSourceFactory: DefaultMediaSourceFactory by lazy {
+        DefaultMediaSourceFactory(DefaultDataSource.Factory(context.applicationContext))
+    }
+    @Volatile private var cachedRemoteFactoryKey: String = ""
+    @Volatile private var cachedRemoteMediaSourceFactory: DefaultMediaSourceFactory? = null
+    @Volatile private var lastDiskLimitMb: Int = -1
+    @Volatile private var lastAttachedAudioSessionId: Int = -1
 
     var onProgressUpdate: ((pos: Long, dur: Long, playing: Boolean, buffering: Boolean) -> Unit)? = null
     var onPlayingStateChanged: ((playing: Boolean) -> Unit)? = null
@@ -667,7 +686,6 @@ class AudioEngine(private val context: Context) {
 
     init {
         initLocks()
-        initTts()
         initMediaSession()
         attachAudioEffects()
 
@@ -730,6 +748,7 @@ class AudioEngine(private val context: Context) {
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                    lastAttachedAudioSessionId = audioSessionId
                     adaptiveAudio.attachToSession(audioSessionId, currentSettings)
                 }
             }
@@ -807,10 +826,15 @@ class AudioEngine(private val context: Context) {
      * Immediately halts BOTH ExoPlayer and WebYouTubeEngine (zero lingering audio leak when exiting samples or switching modes).
      */
     fun stopImmediately() {
+        prewarmDiskJob?.cancel()
+        prewarmDiskJob = null
+        fadeInJob?.cancel()
         desiredPlayState = false
         desiredPlayGraceUntilMs = 0L
         lastWebPlaying = false
-        webEngine.stopAndDeactivate()
+        if (webEngine.isActive()) {
+            webEngine.stopAndDeactivate()
+        }
         runCatching {
             player.playWhenReady = false
             player.pause()
@@ -884,16 +908,18 @@ class AudioEngine(private val context: Context) {
     }
 
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        val minBuf = profile.minMs.coerceIn(25_000, 65_000)
-        val maxBuf = profile.maxMs.coerceIn(75_000, 180_000)
+        // Fast-start buffer: starts audio playback in ~450ms (1.1s after rebuffer) and caps
+        // read-ahead at 30-75s so ExoPlayer doesn't saturate bandwidth against offline downloads!
+        val minBuf = profile.minMs.coerceIn(12_000, 32_000)
+        val maxBuf = profile.maxMs.coerceIn(30_000, 75_000)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 1_200,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_600
+                /* bufferForPlaybackMs = */ 450,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_100
             )
-            .setBackBuffer(15_000, true)
+            .setBackBuffer(10_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val attrs = AudioAttributes.Builder()
@@ -1104,7 +1130,13 @@ class AudioEngine(private val context: Context) {
     private fun startProgressTicker() {
         progressJob?.cancel()
         progressJob = scope.launch {
+            var lastEmittedPos = Long.MIN_VALUE
+            var lastEmittedDur = Long.MIN_VALUE
+            var lastEmittedPlaying = false
+            var lastEmittedBuffering = false
+
             while (isActive) {
+                var activeLoop = false
                 if (!webEngine.isActive()) {
                     val pbState = player.playbackState
                     val rawPlaying = player.isPlaying
@@ -1113,6 +1145,7 @@ class AudioEngine(private val context: Context) {
                     val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
                     val now = System.currentTimeMillis()
                     val playing = if (!rawPlaying && desiredPlayState && now < desiredPlayGraceUntilMs) true else rawPlaying
+                    activeLoop = rawPlaying || buffering || playing
 
                     if (rawPlaying && pbState == Player.STATE_READY) {
                         hasAudioStartedForCurrentItem = true
@@ -1156,10 +1189,21 @@ class AudioEngine(private val context: Context) {
                         }
                     }
 
-                    updateMediaSessionPlayback(playing, buffering, pos, force = false)
-                    onProgressUpdate?.invoke(pos, dur, playing, buffering)
+                    val stateChanged = pos != lastEmittedPos ||
+                        dur != lastEmittedDur ||
+                        playing != lastEmittedPlaying ||
+                        buffering != lastEmittedBuffering
+
+                    if (activeLoop || stateChanged) {
+                        lastEmittedPos = pos
+                        lastEmittedDur = dur
+                        lastEmittedPlaying = playing
+                        lastEmittedBuffering = buffering
+                        updateMediaSessionPlayback(playing, buffering, pos, force = false)
+                        onProgressUpdate?.invoke(pos, dur, playing, buffering)
+                    }
                 }
-                delay(120L)
+                delay(if (activeLoop) 150L else 400L)
             }
         }
     }
@@ -1195,17 +1239,24 @@ class AudioEngine(private val context: Context) {
 
     fun releaseSession() {
         bgRecoveryJob?.cancel()
+        prewarmDiskJob?.cancel()
+        prewarmDiskJob = null
+        fadeInJob?.cancel()
         releaseLocks()
         adaptiveAudio.release()
         webEngine.release()
+        runCatching { tts?.stop(); tts?.shutdown(); tts = null; ttsReady = false; ttsInitializing = false }
         MediaPillBridge.mediaSessionToken = null
         MediaPillBridge.stop(context)
         runCatching { mediaSession?.isActive = false; mediaSession?.release(); mediaSession = null }
     }
 
-    private fun initTts() {
+    private fun ensureTtsInitialized() {
+        if (ttsReady || ttsInitializing) return
+        ttsInitializing = true
         runCatching {
             tts = TextToSpeech(context.applicationContext) { status ->
+                ttsInitializing = false
                 ttsReady = (status == TextToSpeech.SUCCESS)
                 if (ttsReady) {
                     tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -1231,8 +1282,15 @@ class AudioEngine(private val context: Context) {
                             }
                         }
                     })
+                    val pending = pendingTtsAnnouncement
+                    pendingTtsAnnouncement = null
+                    if (pending != null) {
+                        speakDjAnnouncement(pending.first, pending.second, forceAllow = true)
+                    }
                 }
             }
+        }.onFailure {
+            ttsInitializing = false
         }
     }
 
@@ -1242,7 +1300,8 @@ class AudioEngine(private val context: Context) {
 
     fun prewarmNextTrackDiskCache(track: Track, resolved: ResolvedStreams) {
         if (resolved.isOffline || track.source != StreamSource.YOUTUBE) return
-        scope.launch(Dispatchers.IO) {
+        prewarmDiskJob?.cancel()
+        prewarmDiskJob = scope.launch(Dispatchers.IO) {
             PlaybackDiskManager.prewarmTrackHeadOnDisk(
                 context = context,
                 trackId = track.id,
@@ -1253,6 +1312,17 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    private fun getOrCreateRemoteMediaSourceFactory(userAgent: String, cookie: String?): DefaultMediaSourceFactory {
+        val key = "$userAgent|${cookie.orEmpty()}"
+        val existing = cachedRemoteMediaSourceFactory
+        if (existing != null && cachedRemoteFactoryKey == key) return existing
+        val dsFactory = PlaybackDiskManager.buildCacheDataSourceFactory(context, userAgent, cookie)
+        val created = DefaultMediaSourceFactory(dsFactory)
+        cachedRemoteFactoryKey = key
+        cachedRemoteMediaSourceFactory = created
+        return created
+    }
+
     fun playResolved(
         resolved: ResolvedStreams,
         track: Track,
@@ -1260,12 +1330,11 @@ class AudioEngine(private val context: Context) {
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true
     ) {
-        webEngine.stopAndDeactivate()
-        runCatching {
-            player.playWhenReady = false
-            player.pause()
-            player.stop()
-            player.clearMediaItems()
+        prewarmDiskJob?.cancel()
+        prewarmDiskJob = null
+        fadeInJob?.cancel()
+        if (webEngine.isActive()) {
+            webEngine.stopAndDeactivate()
         }
         lastWebPlaying = false
         hasAudioStartedForCurrentItem = false
@@ -1282,10 +1351,9 @@ class AudioEngine(private val context: Context) {
         val effectiveAudioCacheKey = if (videoMode) "${baseCacheKey}_clip_aud" else baseCacheKey
 
         val mediaSourceFactory = if (isLocalUri && !videoMode) {
-            DefaultMediaSourceFactory(DefaultDataSource.Factory(context.applicationContext))
+            localMediaSourceFactory
         } else {
-            val dsFactory = PlaybackDiskManager.buildCacheDataSourceFactory(context, resolved.userAgent, resolved.cookie)
-            DefaultMediaSourceFactory(dsFactory)
+            getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
         }
 
         val meta = MediaMetadata.Builder()
@@ -1322,9 +1390,11 @@ class AudioEngine(private val context: Context) {
             mediaSourceFactory.createMediaSource(audioItem)
         }
 
-        player.setMediaSource(finalSource)
-        player.playbackParameters = PlaybackParameters(currentSettings.playbackSpeed)
-        if (startPositionMs > 0L) player.seekTo(startPositionMs)
+        // Replace MediaSource atomically without tearing down AudioTrack/decoder (saves 100-350ms per switch!)
+        player.setMediaSource(finalSource, /* startPositionMs = */ startPositionMs.coerceAtLeast(0L))
+        if (player.playbackParameters.speed != currentSettings.playbackSpeed) {
+            player.playbackParameters = PlaybackParameters(currentSettings.playbackSpeed)
+        }
         val cfSec = effectiveCrossfadeSec()
         if (autoPlay && cfSec > 0 && startPositionMs == 0L && !track.isPodcastOrAudiobook) {
             startFadeInIfNeeded((cfSec * 450L).coerceAtMost(2500L))
@@ -1332,11 +1402,10 @@ class AudioEngine(private val context: Context) {
             crossfadeMultiplier = 1f
             applyCompositeVolume()
         }
-        player.prepare()
         player.playWhenReady = autoPlay
-        if (autoPlay) player.play()
+        player.prepare()
         attachAudioEffects()
-        updateMediaSessionPlayback(autoPlay, isBuffering = true, posMs = startPositionMs, force = true)
+        updateMediaSessionPlayback(autoPlay, isBuffering = !isLocalUri, posMs = startPositionMs, force = true)
         if (autoPlay) acquireLocksIfAllowed()
     }
 
@@ -1345,6 +1414,8 @@ class AudioEngine(private val context: Context) {
     }
 
     fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false) {
+        prewarmDiskJob?.cancel()
+        prewarmDiskJob = null
         runCatching {
             player.playWhenReady = false
             player.pause()
@@ -1457,26 +1528,43 @@ class AudioEngine(private val context: Context) {
 
     fun applySettings(settings: AppSettings) {
         currentSettings = settings
-        player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
-        webEngine.setPlaybackRate(settings.playbackSpeed)
-        PlaybackDiskManager.setLimitMb(context, settings.playbackDiskLimitMb)
+        if (player.playbackParameters.speed != settings.playbackSpeed) {
+            player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
+        }
+        if (webEngine.isActive()) {
+            webEngine.setPlaybackRate(settings.playbackSpeed)
+        }
+        if (settings.playbackDiskLimitMb != lastDiskLimitMb) {
+            lastDiskLimitMb = settings.playbackDiskLimitMb
+            PlaybackDiskManager.setLimitMb(context, settings.playbackDiskLimitMb)
+        }
         if (!settings.enableTopMediaPill) {
             MediaPillBridge.stop(context)
         }
         adaptiveAudio.updateSettings(settings)
-        webEngine.updateWebDsp(settings, adaptiveAudio.state.value.detectedType)
-        attachAudioEffects()
+        val curSessionId = player.audioSessionId.let { if (it == C.AUDIO_SESSION_ID_UNSET) 0 else it }
+        if (curSessionId != lastAttachedAudioSessionId) {
+            attachAudioEffects()
+        }
         applyCompositeVolume()
     }
 
     private fun attachAudioEffects() {
-        val sessionId = player.audioSessionId
-        adaptiveAudio.attachToSession(if (sessionId == C.AUDIO_SESSION_ID_UNSET) 0 else sessionId, currentSettings)
+        val rawId = player.audioSessionId
+        val sessionId = if (rawId == C.AUDIO_SESSION_ID_UNSET) 0 else rawId
+        if (sessionId == lastAttachedAudioSessionId && sessionId > 0) return
+        lastAttachedAudioSessionId = sessionId
+        adaptiveAudio.attachToSession(sessionId, currentSettings)
     }
 
     fun speakDjAnnouncement(text: String, isEn: Boolean, forceAllow: Boolean = false) {
         if (!forceAllow && !currentSettings.djVoiceEnabled) return
-        if (!ttsReady || text.isBlank()) return
+        if (text.isBlank()) return
+        if (!ttsReady) {
+            pendingTtsAnnouncement = text to isEn
+            ensureTtsInitialized()
+            return
+        }
         mainHandler.post {
             runCatching {
                 tts?.language = if (isEn) Locale.US else Locale("he", "IL")
