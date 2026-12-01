@@ -74,6 +74,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("התאמת ממשק למכשיר (Material You / Pixel / HyperOS / One UI)", "Device & OS Interface Adaptation (Pixel / HyperOS / One UI)", "ממשק מכשיר pixel aosp material you hyperos one ui oxygenos nothing טאבלט התאמה", SettingsSection.UI_LANGUAGE, Icons.Rounded.DevicesOther),
             SettingsSearchEntry("רשימת סימון למסך השיר (הסתר/הצג כפתורים וכרטיסים)", "Now Playing Screen Checklist (Show/Hide Optional Controls)", "רשימת סימון מסך שיר נגן הסתר הצג צלילי רקע לופ קריוקי דירוג כוכבים הערות סימניות כרטיסים מינימליסטי", SettingsSection.UI_LANGUAGE, Icons.Rounded.Checklist),
             SettingsSearchEntry("מצב נהיגה ואימון מהיר (Quick-Deck, נעילת כיס, ±15s/±30s)", "Workout & Commute Quick-Deck (Pocket Lock, ±15s/±30s)", "נהיגה אימון כושר נסיעה quick deck כיס נעילה לחיצות שגויות כפתורים גדולים 15 30 דילוג workout commute car", SettingsSection.UI_LANGUAGE, Icons.Rounded.DirectionsCar),
+            SettingsSearchEntry("גיבוי ושחזור מלא בקובץ JSON + שחזור סשן אוטומטי", "Full 1-Click Backup & Restore (JSON) + Session Restore", "גיבוי שחזור json backup restore סשן session אוטומטי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Backup),
+            SettingsSearchEntry("עיצוב כפתור לייק (לב/+), מחוות החלקה וביצועים (60fps)", "Like Button Style, Swipe Actions & Performance Profile", "לייק לב favorite swipe החלקה מחוות ביצועים אנימציות סוללה 60fps אופליין חכם", SettingsSection.UI_LANGUAGE, Icons.Rounded.Favorite),
+            SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety),
             SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
         )
     }
@@ -200,6 +203,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Share Links"), s.jamUserDisplayName.ifBlank { str.t("שם תצוגה, צ'אט ופתיחת קישורים", "Display name, chat & deep links") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
                         SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill"), "${s.playlistCoverStyle.label(isEn)} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
                         SettingsNavTile(Icons.Rounded.Lock, str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile"), privacySummary, isEn) { vm.setSettingsSection(SettingsSection.PRIVACY_TASTE) }
+
+                        AppDiagnosticsSettingsCard(state = state, vm = vm)
 
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(
@@ -452,6 +457,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.STORAGE_OFFLINE -> {
+                    FullBackupRestoreSettingsCard(
+                        state = state,
+                        vm = vm,
+                        onReloadAllStores = { vm.reloadAllStateAfterBackupRestore() }
+                    )
+
+                    AppDiagnosticsSettingsCard(state = state, vm = vm)
+
                     SettingsSectionCard(str.t("שיטת הורדת אודיו (בחר את המהירה ביותר ברשת שלך)", "Audio Download Method (Pick Fastest for Your Network)")) {
                         DownloadMethod.entries.forEach { method ->
                             val selected = s.downloadMethod == method
@@ -769,7 +782,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 value = clampedBass,
                                 onValueChange = { nv ->
                                     vm.updateSettings(s.copy(adaptiveBassDepth = nv))
-                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, nv, s.adaptiveClarity, clampedSpatial)
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, nv, s.adaptiveClarity, clampedSpatial)
                                 },
                                 valueRange = 0f..deviceAudioSpec.maxSafeBass,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
@@ -780,7 +793,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 value = s.adaptiveClarity,
                                 onValueChange = { nv ->
                                     vm.updateSettings(s.copy(adaptiveClarity = nv))
-                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, clampedBass, nv, clampedSpatial)
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, clampedBass, nv, clampedSpatial)
                                 },
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
@@ -791,7 +804,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 value = clampedSpatial,
                                 onValueChange = { nv ->
                                     vm.updateSettings(s.copy(adaptiveSpatialWidth = nv))
-                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, clampedBass, s.adaptiveClarity, nv)
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, clampedBass, s.adaptiveClarity, nv)
                                 },
                                 valueRange = 0f..deviceAudioSpec.maxSafeSpatial,
                                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
@@ -800,7 +813,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = {
-                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, clampedBass, s.adaptiveClarity, clampedSpatial)
+                                    DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, clampedBass, s.adaptiveClarity, clampedSpatial)
                                     showDeepHeadphoneTuning = false
                                     vm.notifyStatus(deviceAudioSpec.savedToastLabel)
                                 },
@@ -829,7 +842,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                     onClick = {
                                         val def = DeviceAudioTuningStore.defaultPresetForDevice(adaptiveAudioState.detectedType)
                                         vm.updateSettings(s.copy(adaptiveBassDepth = def.bassDepth, adaptiveClarity = def.clarity, adaptiveSpatialWidth = def.spatialWidth))
-                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, def.bassDepth, def.clarity, def.spatialWidth)
+                                        DeviceAudioTuningStore.saveForDevice(context, adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, def.bassDepth, def.clarity, def.spatialWidth)
                                         vm.notifyStatus(str.t("אופס להגדרות האופטימליות של ${deviceAudioSpec.deviceShortName}", "Reset to ${deviceAudioSpec.deviceShortName} optimal"))
                                     },
                                     shape = RoundedCornerShape(50),
@@ -837,6 +850,41 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(str.t("ערכים אופטימליים", "Optimal Preset"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            var savedProfilesTick by remember { mutableIntStateOf(0) }
+                            val savedNamedProfiles = remember(savedProfilesTick, adaptiveAudioState.deviceName) {
+                                DeviceAudioTuningStore.listSavedNamedDeviceProfiles(context)
+                            }
+                            if (savedNamedProfiles.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    str.t("פרופילי Bluetooth / מכשירים שמורים לפי שם (${savedNamedProfiles.size}):", "Saved Per-Device Named Profiles (${savedNamedProfiles.size}):"),
+                                    color = SpotifySubtle,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(savedNamedProfiles, key = { it.first }) { (key, label) ->
+                                        InputChip(
+                                            selected = adaptiveAudioState.deviceName.equals(label, ignoreCase = true),
+                                            onClick = {},
+                                            label = { Text(label, fontSize = 11.5.sp) },
+                                            trailingIcon = {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    "Delete Profile",
+                                                    modifier = Modifier.size(15.dp).clickable {
+                                                        DeviceAudioTuningStore.deleteSavedProfile(context, key)
+                                                        savedProfilesTick++
+                                                        vm.notifyStatus(str.t("נמחק פרופיל שמור: $label", "Deleted profile: $label"))
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             }
@@ -985,6 +1033,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.UI_LANGUAGE -> {
+                    SonifySmartUxSettingsCard(state = state, vm = vm)
+
                     WorkoutCommuteSettingsCard(
                         state = state,
                         vm = vm,
