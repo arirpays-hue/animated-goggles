@@ -982,6 +982,179 @@ class StreamRepository(private val context: Context) {
     }
 
     // ---------- 1D. Real Artist Photo + Full Now Playing / Podcast Extras ----------
+    private fun artworkIdentityKey(url: String): String {
+        val trimmed = url.trim().lowercase()
+        if (trimmed.isBlank()) return ""
+        return trimmed.substringBefore("=w").substringBefore("=s").substringBefore("?")
+    }
+
+    private fun isLikelyVideoOrSongCoverUrl(url: String, forbiddenCoverUrls: Set<String> = emptySet()): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.isBlank()) return true
+        // Never use a YouTube video frame (i.ytimg.com/vi/...) as an artist profile portrait!
+        if (lower.contains("ytimg.com/vi/") || lower.contains("ytimg.com/vi_webp/")) return true
+        if (forbiddenCoverUrls.isNotEmpty()) {
+            val key = artworkIdentityKey(lower)
+            if (key.isNotBlank() && forbiddenCoverUrls.any { artworkIdentityKey(it) == key }) return true
+        }
+        return false
+    }
+
+    private fun upgradeArtistPortraitUrl(url: String): String {
+        val norm = normalizeThumbUrl(url)
+        if (norm.isBlank()) return ""
+        if (norm.contains("googleusercontent.com") || norm.contains("ggpht.com")) {
+            return when {
+                Regex("=w\\d+-h\\d+").containsMatchIn(norm) ->
+                    norm.replace(Regex("=w\\d+-h\\d+.*"), "=w1080-h1080-p-l95-rj")
+                Regex("=s\\d+").containsMatchIn(norm) ->
+                    norm.replace(Regex("=s\\d+.*"), "=s1080-c-k-c0x00ffffff-no-rj")
+                else -> norm
+            }
+        }
+        return norm
+    }
+
+    /**
+     * Fetches a clean, text-free 1000x1000 studio artist portrait from Deezer's public artist API
+     * (never returns a song/single cover or a YouTube channel promo banner!).
+     */
+    private fun fetchDeezerArtistPortraitUrl(artistName: String): String {
+        val clean = artistName.trim()
+        if (clean.length < 2) return ""
+        return runCatching {
+            val enc = URLEncoder.encode(clean, "UTF-8")
+            val req = Request.Builder()
+                .url("https://api.deezer.com/search/artist?q=$enc&limit=5")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .build()
+            fastProxyClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val data = JSONObject(resp.body?.string() ?: return@use "").optJSONArray("data") ?: return@use ""
+                val targetTokens = tokenizeMatchText(clean)
+                for (i in 0 until data.length()) {
+                    val item = data.optJSONObject(i) ?: continue
+                    val candName = item.optString("name").trim()
+                    val exactMatch = candName.equals(clean, ignoreCase = true)
+                    val candTokens = tokenizeMatchText(candName)
+                    val tokenMatch = targetTokens.isNotEmpty() && candTokens.isNotEmpty() && (
+                        targetTokens.all { t -> candTokens.any { c -> c == t } } ||
+                            candTokens.all { c -> targetTokens.any { t -> t == c } }
+                        )
+                    if (!exactMatch && !tokenMatch) continue
+                    val pic = item.optString("picture_xl")
+                        .ifBlank { item.optString("picture_big") }
+                        .ifBlank { item.optString("picture_medium") }
+                        .trim()
+                    if (pic.startsWith("http") && !pic.contains("images/artist//", true)) {
+                        return@use pic
+                    }
+                }
+                ""
+            }
+        }.getOrDefault("")
+    }
+
+    /**
+     * Fetches the TRUE circular YouTube Channel Avatar (never the channel banner / latest single promo!)
+     * from YouTube WEB browse metadata.
+     */
+    private fun fetchYouTubeChannelAvatarUrl(channelId: String): String {
+        if (!channelId.startsWith("UC")) return ""
+        return runCatching {
+            val bodyJson = JSONObject().apply {
+                put("browseId", channelId)
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20260401.01.00")
+                        put("hl", "he")
+                        put("gl", "IL")
+                    })
+                })
+            }
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .build()
+            fastProxyClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val root = JSONObject(resp.body?.string() ?: return@use "")
+                val metaAvatar = root.optJSONObject("metadata")
+                    ?.optJSONObject("channelMetadataRenderer")
+                    ?.optJSONObject("avatar")
+                val fromMeta = extractBestThumbnailUrl(metaAvatar)
+                if (fromMeta.isNotBlank() && !isLikelyVideoOrSongCoverUrl(fromMeta)) {
+                    return@use upgradeArtistPortraitUrl(fromMeta)
+                }
+                val header = root.optJSONObject("header")
+                val c4Avatar = header?.optJSONObject("c4TabbedHeaderRenderer")?.optJSONObject("avatar")
+                val fromC4 = extractBestThumbnailUrl(c4Avatar)
+                if (fromC4.isNotBlank() && !isLikelyVideoOrSongCoverUrl(fromC4)) {
+                    return@use upgradeArtistPortraitUrl(fromC4)
+                }
+                val sources = header?.optJSONObject("pageHeaderRenderer")
+                    ?.optJSONObject("content")
+                    ?.optJSONObject("pageHeaderViewModel")
+                    ?.optJSONObject("image")
+                    ?.optJSONObject("decoratedAvatarViewModel")
+                    ?.optJSONObject("avatar")
+                    ?.optJSONObject("avatarViewModel")
+                    ?.optJSONObject("image")
+                    ?.optJSONArray("sources")
+                if (sources != null && sources.length() > 0) {
+                    val lastUrl = sources.optJSONObject(sources.length() - 1)?.optString("url").orEmpty()
+                    if (lastUrl.isNotBlank() && !isLikelyVideoOrSongCoverUrl(lastUrl)) {
+                        return@use upgradeArtistPortraitUrl(lastUrl)
+                    }
+                }
+                ""
+            }
+        }.getOrDefault("")
+    }
+
+    /**
+     * Resolves a verified, clean artist portrait photo that NEVER displays a song cover or a
+     * YouTube channel promotional banner of the artist's latest single!
+     */
+    private fun resolveCleanArtistPortrait(
+        artistName: String,
+        channelId: String,
+        ytmForegroundAvatar: String = "",
+        ytmSearchAvatar: String = "",
+        ytmHeaderBanner: String = "",
+        forbiddenCoverUrls: Set<String> = emptySet()
+    ): String {
+        // 1. Clean studio artist portrait from Deezer (zero promo text, zero song covers!)
+        val deezer = fetchDeezerArtistPortraitUrl(artistName)
+        if (deezer.isNotBlank()) return deezer
+
+        // 2. YouTube Music header foreground avatar (explicit portrait, NOT the wide promo banner)
+        if (ytmForegroundAvatar.isNotBlank() && !isLikelyVideoOrSongCoverUrl(ytmForegroundAvatar, forbiddenCoverUrls)) {
+            return upgradeArtistPortraitUrl(ytmForegroundAvatar)
+        }
+
+        // 3. YouTube WEB channel profile picture (the true circular channel avatar, NOT the channel banner!)
+        if (channelId.startsWith("UC")) {
+            val ytChannelAvatar = fetchYouTubeChannelAvatarUrl(channelId)
+            if (ytChannelAvatar.isNotBlank() && !isLikelyVideoOrSongCoverUrl(ytChannelAvatar, forbiddenCoverUrls)) {
+                return ytChannelAvatar
+            }
+        }
+
+        // 4. YouTube Music artist search item avatar (upgraded to crisp 1080px portrait)
+        if (ytmSearchAvatar.isNotBlank() && !isLikelyVideoOrSongCoverUrl(ytmSearchAvatar, forbiddenCoverUrls)) {
+            return upgradeArtistPortraitUrl(ytmSearchAvatar)
+        }
+
+        // 5. Last resort: YouTube Music header thumbnail ONLY if it doesn't match any song/release cover
+        if (ytmHeaderBanner.isNotBlank() && !isLikelyVideoOrSongCoverUrl(ytmHeaderBanner, forbiddenCoverUrls)) {
+            return upgradeWideBannerUrl(ytmHeaderBanner)
+        }
+        return ""
+    }
+
     suspend fun fetchArtistPhotoUrl(artistName: String): String = withContext(Dispatchers.IO) {
         val clean = lyricsEngine.cleanArtist(artistName).ifBlank { artistName.trim() }
         if (clean.isBlank() || clean.equals("YouTube", true) || clean.equals("אמן", true) || clean.contains("unknown", true)) return@withContext ""
@@ -989,15 +1162,23 @@ class StreamRepository(private val context: Context) {
         artistPhotoCache[key]?.takeIf { it.isNotBlank() }?.let { return@withContext it }
 
         val ch = findYtMusicArtistChannel(clean)
-        var url = ch?.artworkUrl.orEmpty()
+        var fgAvatar = ""
+        var headerBanner = ""
         if (ch != null && ch.browseId.startsWith("UC")) {
             val root = runCatching { fetchYtMusicBrowseJson(ch.browseId) }.getOrNull()
             val header = root?.optJSONObject("header")
-            val immersive = header?.optJSONObject("musicImmersiveHeaderRenderer")
-                ?: header?.optJSONObject("musicVisualHeaderRenderer")
-            val raw = extractBestThumbnailUrl(immersive)
-            if (raw.isNotBlank()) url = upgradeWideBannerUrl(raw)
+            val visual = header?.optJSONObject("musicVisualHeaderRenderer")
+            val immersive = header?.optJSONObject("musicImmersiveHeaderRenderer") ?: visual
+            fgAvatar = extractBestThumbnailUrl(visual?.optJSONObject("foregroundThumbnail"))
+            headerBanner = extractBestThumbnailUrl(immersive?.optJSONObject("thumbnail"))
         }
+        val url = resolveCleanArtistPortrait(
+            artistName = ch?.name?.takeIf { it.isNotBlank() } ?: clean,
+            channelId = ch?.browseId.orEmpty(),
+            ytmForegroundAvatar = fgAvatar,
+            ytmSearchAvatar = ch?.artworkUrl.orEmpty(),
+            ytmHeaderBanner = headerBanner
+        )
         if (url.isNotBlank()) artistPhotoCache[key] = url
         url
     }
@@ -1019,16 +1200,17 @@ class StreamRepository(private val context: Context) {
                     val ch = artistInfoCache[mainArtist.lowercase()] ?: findYtMusicArtistChannel(mainArtist)?.also {
                         artistInfoCache[mainArtist.lowercase()] = it
                     }
-                    var photo = ch?.artworkUrl.orEmpty()
                     var bio = ""
                     var subs = ch?.subscribers.orEmpty()
+                    var fgAvatar = ""
+                    var headerBanner = ""
                     val topList = mutableListOf<Track>()
                     if (ch != null && ch.browseId.startsWith("UC")) {
                         val root = fetchYtMusicBrowseJson(ch.browseId)
                         if (root != null) {
                             val header = root.optJSONObject("header")
-                            val imm = header?.optJSONObject("musicImmersiveHeaderRenderer")
-                                ?: header?.optJSONObject("musicVisualHeaderRenderer")
+                            val visual = header?.optJSONObject("musicVisualHeaderRenderer")
+                            val imm = header?.optJSONObject("musicImmersiveHeaderRenderer") ?: visual
                             if (imm != null) {
                                 bio = extractRunsText(imm.optJSONObject("description"))
                                 val subBtn = imm.optJSONObject("subscriptionButton")?.optJSONObject("subscribeButtonRenderer")
@@ -1036,12 +1218,22 @@ class StreamRepository(private val context: Context) {
                                     .ifBlank { extractRunsText(subBtn?.optJSONObject("shortSubscriberCountText")) }
                                     .ifBlank { extractRunsText(subBtn?.optJSONObject("subscriberCountText")) }
                                 if (subTxt.isNotBlank()) subs = subTxt
-                                val raw = extractBestThumbnailUrl(imm)
-                                if (raw.isNotBlank()) photo = upgradeWideBannerUrl(raw)
+                                fgAvatar = extractBestThumbnailUrl(visual?.optJSONObject("foregroundThumbnail"))
+                                headerBanner = extractBestThumbnailUrl(imm.optJSONObject("thumbnail"))
                             }
                             extractYtMusicSongs(root, topList, 10, fallbackArtist = mainArtist)
                         }
                     }
+                    val forbiddenCovers = (listOf(track.artworkUrl) + topList.map { it.artworkUrl }).filter { it.isNotBlank() }.toSet()
+                    val photo = artistPhotoCache[mainArtist.lowercase()]?.takeIf { !isLikelyVideoOrSongCoverUrl(it, forbiddenCovers) }
+                        ?: resolveCleanArtistPortrait(
+                            artistName = ch?.name?.takeIf { it.isNotBlank() } ?: mainArtist,
+                            channelId = ch?.browseId.orEmpty(),
+                            ytmForegroundAvatar = fgAvatar,
+                            ytmSearchAvatar = ch?.artworkUrl.orEmpty(),
+                            ytmHeaderBanner = headerBanner,
+                            forbiddenCoverUrls = forbiddenCovers
+                        )
                     if (photo.isNotBlank()) artistPhotoCache[mainArtist.lowercase()] = photo
                     Quad(photo, bio, subs, topList.firstOrNull { it.id != track.id })
                 }.getOrDefault(Quad("", "", "", null))
@@ -1209,7 +1401,8 @@ class StreamRepository(private val context: Context) {
             findYtMusicArtistChannel(cleanName)
         }
 
-        var bannerUrl = ""
+        var headerBannerCandidate = ""
+        var headerFgAvatar = ""
         var avatarUrl = foundArtist?.artworkUrl.orEmpty()
         var subscribersLabel = foundArtist?.subscribers.orEmpty()
         var bio = ""
@@ -1223,8 +1416,8 @@ class StreamRepository(private val context: Context) {
             val root = runCatching { fetchYtMusicBrowseJson(foundArtist.browseId) }.getOrNull()
             if (root != null) {
                 val header = root.optJSONObject("header")
-                val immersive = header?.optJSONObject("musicImmersiveHeaderRenderer")
-                    ?: header?.optJSONObject("musicVisualHeaderRenderer")
+                val visual = header?.optJSONObject("musicVisualHeaderRenderer")
+                val immersive = header?.optJSONObject("musicImmersiveHeaderRenderer") ?: visual
                 if (immersive != null) {
                     val desc = extractRunsText(immersive.optJSONObject("description"))
                     if (desc.isNotBlank()) bio = desc
@@ -1235,11 +1428,8 @@ class StreamRepository(private val context: Context) {
                         .ifBlank { extractRunsText(subBtn?.optJSONObject("subscriberCountText")) }
                     if (subTxt.isNotBlank()) subscribersLabel = subTxt
 
-                    val raw = extractBestThumbnailUrl(immersive)
-                    if (raw.isNotBlank()) {
-                        bannerUrl = upgradeWideBannerUrl(raw)
-                        if (avatarUrl.isBlank()) avatarUrl = raw
-                    }
+                    headerFgAvatar = extractBestThumbnailUrl(visual?.optJSONObject("foregroundThumbnail"))
+                    headerBannerCandidate = extractBestThumbnailUrl(immersive.optJSONObject("thumbnail"))
                 }
 
                 val sectionContents = root.optJSONObject("contents")
@@ -1323,15 +1513,29 @@ class StreamRepository(private val context: Context) {
             compareByDescending<ArtistRelease> { it.year }.thenByDescending { it.isSingle }
         ).firstOrNull()
 
-        val fallbackArt = avatarUrl.ifBlank { topTracks.firstOrNull()?.artworkUrl.orEmpty() }
-        val finalBanner = bannerUrl.ifBlank { fallbackArt }
-        if (finalBanner.isNotBlank()) artistPhotoCache[cleanName.lowercase()] = finalBanner
+        val releaseCovers = buildSet {
+            latestRelease?.artworkUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            singles.forEach { if (it.artworkUrl.isNotBlank()) add(it.artworkUrl) }
+            albums.forEach { if (it.artworkUrl.isNotBlank()) add(it.artworkUrl) }
+            topTracks.take(10).forEach { if (it.artworkUrl.isNotBlank()) add(it.artworkUrl) }
+        }
+        val cleanPortrait = resolveCleanArtistPortrait(
+            artistName = foundArtist?.name?.takeIf { it.isNotBlank() } ?: cleanName,
+            channelId = foundArtist?.browseId.orEmpty(),
+            ytmForegroundAvatar = headerFgAvatar,
+            ytmSearchAvatar = avatarUrl,
+            ytmHeaderBanner = headerBannerCandidate,
+            forbiddenCoverUrls = releaseCovers
+        )
+        val finalPortrait = cleanPortrait.ifBlank { avatarUrl.takeIf { !isLikelyVideoOrSongCoverUrl(it, releaseCovers) }.orEmpty() }
+            .ifBlank { headerBannerCandidate }
+        if (finalPortrait.isNotBlank()) artistPhotoCache[cleanName.lowercase()] = finalPortrait
 
         ArtistProfileDetails(
             artistName = foundArtist?.name?.takeIf { it.isNotBlank() } ?: cleanName,
             browseId = foundArtist?.browseId.orEmpty(),
-            bannerUrl = finalBanner,
-            avatarUrl = fallbackArt,
+            bannerUrl = finalPortrait,
+            avatarUrl = finalPortrait,
             subscribersLabel = subscribersLabel,
             bio = bio,
             topTracks = topTracks.distinctBy { it.id }.take(35),
@@ -2451,13 +2655,14 @@ class StreamRepository(private val context: Context) {
             settings.dataSaver -> 360
             isWeakNetwork() -> 360
             !isOnWifi() -> 480
-            else -> 1080
+            else -> 720
         }
     }
 
     /**
-     * Resolves verified video + clip audio matched to the current network speed (1080p on Wi-Fi, 480p on Cellular, 360p on Weak signal)
-     * so clips play smoothly without stalling while keeping full 10-band DSP EQ!
+     * Resolves smooth, unthrottled video + clip audio:
+     * Prioritizes Apple IOS ABR HLS (.m3u8) FIRST (5-second unthrottled segments + automatic bitrate adaptation on 4G+/Wi-Fi),
+     * falling back to hardware-decoded H.264 (avc1) on ANDROID_VR (720p Wi-Fi / 480p Cellular / 360p Weak)!
      */
     suspend fun resolveHdVideoStreams(videoId: String): ResolvedStreams? = withContext(Dispatchers.IO) {
         val maxH = recommendedMaxVideoHeight()
@@ -2466,7 +2671,7 @@ class StreamRepository(private val context: Context) {
             maxH <= 480 -> AudioQuality.HIGH
             else -> AudioQuality.VERY_HIGH
         }
-        val innerTubeClients = listOf("ANDROID_VR" to false, "IOS" to true)
+        val innerTubeClients = listOf("IOS" to true, "ANDROID_VR" to false)
         for ((cType, preferHls) in innerTubeClients) {
             val res = runCatching {
                 fetchInnerTubeClient(
@@ -2899,7 +3104,13 @@ class StreamRepository(private val context: Context) {
                         audioCandidates.add(AudioCandidate(kbps = kbps, isOpus = isOpus, isAac = isAac, url = u))
                     } else if (mime.startsWith("video/mp4")) {
                         val h = f.optInt("height", 360)
-                        if (h in 360..maxVideoHeight) videoCandidates.add(h to u)
+                        // Strongly prefer hardware-decoded H.264 (avc1) over software AV1/VP9 to prevent choppy playback!
+                        val isAvc1 = mime.contains("avc1")
+                        val isHeavyAv1 = mime.contains("av01")
+                        if (h in 360..maxVideoHeight && !isHeavyAv1) {
+                            val rankHeight = if (isAvc1) h + 10000 else h
+                            videoCandidates.add(rankHeight to u)
+                        }
                     }
                 }
             }
@@ -2930,27 +3141,33 @@ class StreamRepository(private val context: Context) {
                 bestVideoPair = null
                 finalVideoUrl = null
             } else if (verifyVideo) {
-                // Probe video URLs before handing to ExoPlayer so 403 streams NEVER cause black screens!
-                bestVideoPair = videoCandidates.sortedByDescending { it.first }
-                    .filter { it.first <= maxVideoHeight }
-                    .take(2)
-                    .firstOrNull { (_, vUrl) ->
-                        if (abortFlag?.get() == true) return null
-                        verifyMediaStreamDeep(vUrl, ua, strictAudioOnly = false)
-                    }
-                finalVideoUrl = if (bestVideoPair != null) {
-                    muxedVideoUrl ?: hls
+                // For IOS / HLS clients, prefer verified ABR HLS (.m3u8) FIRST (zero YouTube throttle + adaptive 4G+ smoothness!)
+                val verifiedHls = if (preferHls && !hls.isNullOrBlank() && verifyMediaStreamDeep(hls, ua, strictAudioOnly = false)) hls else null
+                if (verifiedHls != null) {
+                    bestVideoPair = null
+                    finalVideoUrl = verifiedHls
                 } else {
-                    listOfNotNull(hls, muxedVideoUrl)
-                        .distinct()
-                        .firstOrNull { u ->
+                    // Fallback: probe hardware-decoded H.264 (avc1) video streams before handing to ExoPlayer
+                    bestVideoPair = videoCandidates.sortedByDescending { it.first }
+                        .take(3)
+                        .firstOrNull { (_, vUrl) ->
                             if (abortFlag?.get() == true) return null
-                            verifyMediaStreamDeep(u, ua, strictAudioOnly = false)
-                        }
+                            verifyMediaStreamDeep(vUrl, ua, strictAudioOnly = false)
+                        }?.let { (rk, u) -> (rk % 10000) to u }
+                    finalVideoUrl = if (bestVideoPair != null) {
+                        hls ?: muxedVideoUrl
+                    } else {
+                        listOfNotNull(hls, muxedVideoUrl)
+                            .distinct()
+                            .firstOrNull { u ->
+                                if (abortFlag?.get() == true) return null
+                                verifyMediaStreamDeep(u, ua, strictAudioOnly = false)
+                            }
+                    }
                 }
             } else {
-                bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull { it.first <= maxVideoHeight }
-                finalVideoUrl = muxedVideoUrl ?: hls
+                bestVideoPair = videoCandidates.sortedBy { it.first }.lastOrNull()?.let { (rk, u) -> (rk % 10000) to u }
+                finalVideoUrl = hls ?: muxedVideoUrl
             }
 
             val chosenCand = audioCandidates.firstOrNull { it.url == verifiedAudio }
