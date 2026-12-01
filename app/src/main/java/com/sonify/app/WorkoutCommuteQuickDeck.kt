@@ -300,7 +300,11 @@ fun WorkoutCommuteQuickDeckDialog(
     val str = state.strings
     val isEn = str.isEn
     val deckPrefs by WorkoutCommuteStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { WorkoutCommuteStore.ensureLoaded(context) }
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        WorkoutCommuteStore.ensureLoaded(context)
+        SonifySmartPrefsStore.ensureLoaded(context)
+    }
 
     var activeMode by remember(initialMode) { mutableStateOf(initialMode ?: deckPrefs.defaultMode) }
     var isPocketLocked by remember { mutableStateOf(false) }
@@ -518,7 +522,7 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        imageVector = SonifySmartPrefsStore.likeIconVector(isLiked, smartUx.likeIconStyle),
                                         contentDescription = "Like",
                                         tint = if (isLiked) accentColor else SpotifyWhite,
                                         modifier = Modifier.size(26.dp)
@@ -748,6 +752,12 @@ fun WorkoutCommuteQuickDeckDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        IconButton(
+                            onClick = { vm.applyEnergyFlowToQueue() },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Rounded.Bolt, str.t("סדר תור לפי עקומת אנרגיה", "Energy Flow Queue"), tint = accentColor, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
                             onClick = { showPlaylistPickerFor = activeMode },
