@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -736,10 +737,24 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showQueueTunerSheet by remember { mutableStateOf(false) }
     var showAbLoopSheet by remember { mutableStateOf(false) }
     var showAmbientSheet by remember { mutableStateOf(false) }
+    var showKaraokeSheet by remember { mutableStateOf(false) }
+    var showSongNotesSheet by remember { mutableStateOf(false) }
+    var showAutomixSheet by remember { mutableStateOf(false) }
+
+    val npVis by NowPlayingVisibilityStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        NowPlayingVisibilityStore.ensureLoaded(context)
+        SongNotesAndRatingStore.ensureLoaded(context)
+    }
     val abLoopState by AbLoopManager.state.collectAsState()
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
+    val karaokePreset by SingAlongKaraokeStateHolder.activePreset.collectAsState()
+    val allSongNotes by SongNotesAndRatingStore.all.collectAsState()
+    val trackRatingNote = allSongNotes[track.id]
     val isAbLoopActive = abLoopState.trackId == track.id && abLoopState.isReady
     val isAmbientActive = ambientState.activeType != AmbientSoundscapeType.OFF
+    val isKaraokeActive = karaokePreset != SingAlongPreset.OFF
+    val hasSongRatingOrNote = (trackRatingNote?.rating ?: 0) > 0 || !trackRatingNote?.note.isNullOrBlank()
 
     // Click-to-expand states for Podcast Bio, Episode Description & Artist Bio
     var expandPodcastBio by remember(track.id) { mutableStateOf(false) }
@@ -861,11 +876,15 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
                 Row {
                     if (!isPodcast) {
-                        IconButton(onClick = { showSpeedSheet = true }) {
-                            Text("${state.settings.playbackSpeed}x", color = if (state.settings.playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (npVis.showSpeedButton) {
+                            IconButton(onClick = { showSpeedSheet = true }) {
+                                Text("${state.settings.playbackSpeed}x", color = if (state.settings.playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                        IconButton(onClick = { showSleepSheet = true }) {
-                            Icon(Icons.Rounded.Bedtime, str.sleepTimer, tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack) SpotifyGreen else SpotifyWhite)
+                        if (npVis.showSleepTimerButton) {
+                            IconButton(onClick = { showSleepSheet = true }) {
+                                Icon(Icons.Rounded.Bedtime, str.sleepTimer, tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack) SpotifyGreen else SpotifyWhite)
+                            }
                         }
                     }
                     IconButton(onClick = { vm.openTrackOptions(track) }) { Icon(Icons.Rounded.MoreVert, "More", tint = SpotifyWhite) }
@@ -942,7 +961,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     )
                 }
 
-                if (canSwitchVideo) {
+                if (canSwitchVideo && (npVis.showVideoSwitchChip || state.isVideoMode)) {
                     Row(
                         modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
                             .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.82f))
@@ -1037,7 +1056,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         )
                     }
                 }
-                if (!isLocalTrack) {
+                if (!isLocalTrack && npVis.showDownloadButton) {
                     SpotifyDownloadRingButton(
                         isOffline = isOffline,
                         isDownloading = isDownloading,
@@ -1172,40 +1191,91 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         modifier = Modifier.widthIn(max = 155.dp)
                     )
                 }
-                Row {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (isPodcast) {
-                        IconButton(onClick = { vm.cycleShuffleMode() }) {
+                        IconButton(onClick = { vm.cycleShuffleMode() }, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Rounded.Shuffle, str.shuffle, tint = if (state.shuffleEnabled) SpotifyGreen else SpotifyWhite.copy(alpha = 0.75f), modifier = Modifier.size(21.dp))
                         }
                     }
-                    if (!isLocalTrack) {
-                        IconButton(onClick = { vm.setShowCodeFor(track.title to SonifyShareLinks.trackUrl(track, state.positionMs)) }) {
-                            Icon(Icons.Rounded.QrCode2, "Code", tint = SpotifyWhite.copy(alpha = 0.85f))
+                    if (!isLocalTrack && npVis.showQrButton) {
+                        IconButton(onClick = { vm.setShowCodeFor(track.title to SonifyShareLinks.trackUrl(track, state.positionMs)) }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Rounded.QrCode2, "Code", tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                         }
+                    }
+                    if (!isLocalTrack && npVis.showShareButton) {
                         IconButton(onClick = {
                             val shareLink = SonifyShareLinks.trackUrl(track, state.positionMs)
                             val shareText = "${track.title} - ${track.artist}\n$shareLink"
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, shareText)
                             }, str.t("שתף", "Share")))
-                        }) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite.copy(alpha = 0.85f)) }
+                        }, modifier = Modifier.size(40.dp)) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(21.dp)) }
                     }
-                    IconButton(onClick = { showAbLoopSheet = true }) {
-                        Icon(
-                            Icons.Rounded.RepeatOn,
-                            str.t("לופ A-B", "A-B Loop"),
-                            tint = if (isAbLoopActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f)
-                        )
+                    if (npVis.showAbLoopButton) {
+                        IconButton(onClick = { showAbLoopSheet = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Rounded.RepeatOn,
+                                str.t("לופ A-B", "A-B Loop"),
+                                tint = if (isAbLoopActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = { showAmbientSheet = true }) {
-                        Icon(
-                            Icons.Rounded.Spa,
-                            str.t("צלילי רקע", "Soundscapes"),
-                            tint = if (isAmbientActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f)
-                        )
+                    if (npVis.showAmbientButton) {
+                        IconButton(onClick = { showAmbientSheet = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Rounded.Spa,
+                                str.t("צלילי רקע", "Soundscapes"),
+                                tint = if (isAmbientActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = { showBookmarksSheet = true }) { Icon(Icons.Rounded.BookmarkAdd, str.t("סימניות רגעים", "Moment Bookmarks"), tint = SpotifyWhite.copy(alpha = 0.85f)) }
-                    IconButton(onClick = { showQueueSheet = true }) { Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f)) }
+                    if (!isPodcast && npVis.showKaraokeStudioButton) {
+                        IconButton(onClick = { showKaraokeSheet = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Rounded.Mic,
+                                str.t("קריוקי ומיקסר שירה", "Sing-Along & Karaoke"),
+                                tint = if (isKaraokeActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    if (npVis.showSongNotesButton) {
+                        IconButton(onClick = { showSongNotesSheet = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Rounded.Star,
+                                str.t("דירוג והערות", "Rating & Notes"),
+                                tint = if (hasSongRatingOrNote) Color(0xFFFFC107) else SpotifyWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    if (npVis.showAutomixQuickButton) {
+                        IconButton(onClick = { showAutomixSheet = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                str.t("מעברים ו-Automix", "Automix Studio"),
+                                tint = if (state.settings.crossfadeSeconds > 0 || state.settings.automixEnabled) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    if (npVis.showBookmarksButton) {
+                        IconButton(onClick = { showBookmarksSheet = true }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Rounded.BookmarkAdd, str.t("סימניות רגעים", "Moment Bookmarks"), tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
+                        }
+                    }
+                    IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.QueueMusic, str.queue, tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+                    }
                 }
             }
             if (isPodcast) {
@@ -1479,7 +1549,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
             } else {
                 // 1. Synced Lyrics Card with WCAG Contrast Engine + Share Quote Card PNG + 1:1 Progress Sync
-                val showLyricsCard = !state.isVideoMode && (!isLocalTrack || state.isLoadingLyrics || lyricDisplayRows.isNotEmpty())
+                val showLyricsCard = npVis.showLyricsCard && !state.isVideoMode && (!isLocalTrack || state.isLoadingLyrics || lyricDisplayRows.isNotEmpty())
                 if (showLyricsCard) {
                     Spacer(Modifier.height(18.dp))
                     val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
@@ -1599,7 +1669,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(16.dp))
 
                 // 2. Explore Artist & Vertical Song Samples Feed
-                if (!state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
+                if (npVis.showExploreArtistCard && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -1639,7 +1709,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 // 3. About the Artist Card (Hidden for local recordings & unknown artists)
-                if (!isLocalTrack && !isUnknownArtist) {
+                if (npVis.showAboutArtistCard && !isLocalTrack && !isUnknownArtist) {
                     Card(
                         modifier = Modifier.fillMaxWidth().animateContentSize(),
                         shape = RoundedCornerShape(16.dp),
@@ -1736,7 +1806,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 // 4. Live Events Visual Card
-                if (!state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
+                if (npVis.showLiveEventsCard && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Spacer(Modifier.height(14.dp))
                     Card(
                         modifier = Modifier.fillMaxWidth().spotifyPressClickable {
@@ -1788,9 +1858,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
-
                 // 5. Credits & Live Adaptive Audio Profile Card
+                if (npVis.showCreditsCard) {
+                Spacer(Modifier.height(14.dp))
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1861,8 +1931,10 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
+                }
+
                 // 6. More About Artist (Related Interviews & Podcast Episodes)
-                if (!extras?.artistEpisodes.isNullOrEmpty() && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
+                if (npVis.showMoreAboutArtistCard && !extras?.artistEpisodes.isNullOrEmpty() && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Spacer(Modifier.height(14.dp))
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2341,6 +2413,33 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         AmbientSoundscapesSheet(
             str = str,
             onDismiss = { showAmbientSheet = false }
+        )
+    }
+
+    if (showKaraokeSheet) {
+        SingAlongKaraokeSheet(
+            track = track,
+            str = str,
+            vm = vm,
+            onOpenFullLyrics = { showFullLyrics = true },
+            onDismiss = { showKaraokeSheet = false }
+        )
+    }
+
+    if (showSongNotesSheet) {
+        SongNotesAndRatingSheet(
+            track = track,
+            state = state,
+            vm = vm,
+            onDismiss = { showSongNotesSheet = false }
+        )
+    }
+
+    if (showAutomixSheet) {
+        AutomixTransitionStudioSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showAutomixSheet = false }
         )
     }
 }
