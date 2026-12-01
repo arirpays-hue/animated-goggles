@@ -647,6 +647,28 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
+    // Auto pre-stream top visible Home songs in background so tapping any recommended song starts in ~0ms!
+    LaunchedEffect(state.trendingSongs, state.communityTasteTracks, state.settings.offlineMode, state.settings.dataSaver) {
+        if (!state.settings.offlineMode && !state.settings.dataSaver && state.settings.streamSource == StreamSource.YOUTUBE) {
+            val homeCandidates = (state.trendingSongs.take(6) + state.communityTasteTracks.take(4))
+                .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+                .map { it.id }
+                .distinct()
+            if (homeCandidates.isNotEmpty()) {
+                delay(450L)
+                val prefKbps = vm.repo.effectiveQuality(state.settings, forDownload = false).kbps.coerceIn(48, 320)
+                InnerTubeTurboStreamEngine.prewarmBrowseTracks(
+                    context = context,
+                    videoIds = homeCandidates,
+                    preferredKbps = prefKbps,
+                    offlineIds = state.offlineTrackIds,
+                    maxTracks = 8,
+                    dataSaver = state.settings.dataSaver
+                )
+            }
+        }
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding(),
@@ -1330,9 +1352,10 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
         }
 
         isFetchingLive = true
-        delay(170)
+        delay(120)
         val (sugs, trks, arts) = coroutineScope {
-            val sJob = async { fetchLiveYouTubeSuggestions(q) }
+            val sJob1 = async { InnerTubeTurboStreamEngine.fetchFastSearchSuggestions(q) }
+            val sJob2 = async { fetchLiveYouTubeSuggestions(q) }
             val tJob = async {
                 runCatching {
                     vm.repo.searchTracks(
@@ -1348,13 +1371,43 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 if (state.searchMode == SearchMode.SONGS) runCatching { vm.repo.searchArtists(q, maxResults = 3) }.getOrDefault(emptyList())
                 else emptyList()
             }
-            Triple(sJob.await(), tJob.await(), aJob.await())
+            val mergedSugs = (sJob1.await() + sJob2.await()).distinctBy { it.lowercase() }.take(7)
+            Triple(mergedSugs, tJob.await(), aJob.await())
         }
         if (state.searchQuery.trim() == q && !state.hasSearched) {
             liveSuggestions = sugs
             instantTracks = trks
             instantArtists = arts
             isFetchingLive = false
+            // Auto pre-stream live search suggestion songs via InnerTube Turbo for instant 0ms play!
+            if (trks.isNotEmpty() && !state.settings.dataSaver && state.settings.streamSource == StreamSource.YOUTUBE) {
+                val prefKbps = vm.repo.effectiveQuality(state.settings, forDownload = false).kbps.coerceIn(48, 320)
+                InnerTubeTurboStreamEngine.prewarmBrowseTracks(
+                    context = context,
+                    videoIds = trks.map { it.id },
+                    preferredKbps = prefKbps,
+                    offlineIds = state.offlineTrackIds,
+                    maxTracks = 6,
+                    dataSaver = state.settings.dataSaver
+                )
+            }
+        }
+    }
+
+    // Auto pre-stream full search results as soon as they load!
+    LaunchedEffect(state.searchResults, state.hasSearched, state.settings.offlineMode, state.settings.dataSaver) {
+        if (state.hasSearched && state.searchResults.isNotEmpty() && !state.settings.offlineMode &&
+            !state.settings.dataSaver && state.settings.streamSource == StreamSource.YOUTUBE
+        ) {
+            val prefKbps = vm.repo.effectiveQuality(state.settings, forDownload = false).kbps.coerceIn(48, 320)
+            InnerTubeTurboStreamEngine.prewarmBrowseTracks(
+                context = context,
+                videoIds = state.searchResults.map { it.id },
+                preferredKbps = prefKbps,
+                offlineIds = state.offlineTrackIds,
+                maxTracks = 10,
+                dataSaver = state.settings.dataSaver
+            )
         }
     }
 
@@ -1839,6 +1892,23 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     var showAllPopular by remember(displayName) { mutableStateOf(false) }
     var expandArtistBio by remember(displayName) { mutableStateOf(false) }
 
+    // Auto pre-stream top artist tracks via InnerTube Turbo for instant 0ms start!
+    LaunchedEffect(displayName, tracks, state.settings.offlineMode, state.settings.dataSaver) {
+        if (tracks.isNotEmpty() && !state.settings.offlineMode && !state.settings.dataSaver &&
+            state.settings.streamSource == StreamSource.YOUTUBE
+        ) {
+            val prefKbps = vm.repo.effectiveQuality(state.settings, forDownload = false).kbps.coerceIn(48, 320)
+            InnerTubeTurboStreamEngine.prewarmBrowseTracks(
+                context = context,
+                videoIds = tracks.map { it.id },
+                preferredKbps = prefKbps,
+                offlineIds = state.offlineTrackIds,
+                maxTracks = 8,
+                dataSaver = state.settings.dataSaver
+            )
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(SpotifyBlack),
         contentPadding = PaddingValues(bottom = 165.dp)
@@ -2132,6 +2202,30 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
     val plScope = rememberCoroutineScope()
     val plListState = rememberLazyListState()
+    val prewarmStatus by InnerTubeTurboStreamEngine.playlistPrewarmStatus.collectAsState()
+
+    // Automatically pre-stream the ENTIRE opened playlist via InnerTube Turbo so every track starts in ~0ms!
+    LaunchedEffect(playlist.id, playlist.tracks.size, state.settings.offlineMode, state.settings.dataSaver) {
+        if (!state.settings.offlineMode && !state.settings.dataSaver &&
+            playlist.id != "virtual_local" && playlist.tracks.isNotEmpty() &&
+            state.settings.streamSource == StreamSource.YOUTUBE
+        ) {
+            val ytIds = playlist.tracks
+                .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+                .map { it.id }
+            if (ytIds.isNotEmpty()) {
+                val prefKbps = vm.repo.effectiveQuality(state.settings, forDownload = false).kbps.coerceIn(48, 320)
+                InnerTubeTurboStreamEngine.prewarmPlaylistTracks(
+                    context = context,
+                    playlistId = playlist.id,
+                    videoIds = ytIds,
+                    preferredKbps = prefKbps,
+                    offlineIds = state.offlineTrackIds,
+                    dataSaver = state.settings.dataSaver
+                )
+            }
+        }
+    }
 
     val visibleByOffline = remember(playlist.tracks, state.settings.offlineMode, state.settings.showUnplayableSongs, state.offlineTrackIds) {
         filterTracksForOfflineSetting(playlist.tracks, state)
@@ -2401,6 +2495,46 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 Text(playlist.name, color = SpotifyWhite, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
                 Text("${playlist.creator} • ${playlist.countLabel(str)}", color = SpotifySubtle, fontSize = 13.sp)
+                val activePlWarm = prewarmStatus?.takeIf { it.playlistId == playlist.id && it.totalCount > 0 && !state.settings.offlineMode && !isLocalPlaylist }
+                if (activePlWarm != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(SpotifyGreen.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (activePlWarm.isRunning) {
+                            CircularProgressIndicator(
+                                color = SpotifyGreen,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = str.t(
+                                    "מכין הזרמה מהירה לפלייליסט (${activePlWarm.readyCount}/${activePlWarm.totalCount})",
+                                    "Pre-streaming playlist (${activePlWarm.readyCount}/${activePlWarm.totalCount})"
+                                ),
+                                color = SpotifyGreen,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = str.t(
+                                    "פלייליסט מוכן להזרמה מיידית (${activePlWarm.readyCount}/${activePlWarm.totalCount})",
+                                    "Playlist ready for instant play (${activePlWarm.readyCount}/${activePlWarm.totalCount})"
+                                ),
+                                color = SpotifyGreen,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
                 if (playlist.description.isNotBlank()) {
                     Column(
                         modifier = Modifier
