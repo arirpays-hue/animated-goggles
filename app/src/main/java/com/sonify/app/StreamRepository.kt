@@ -162,6 +162,7 @@ class StreamRepository(private val context: Context) {
 
     suspend fun precacheTrackAudio(track: Track, settings: AppSettings): Boolean {
         if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE) return false
+        if (getOfflineFile(track.id).let { it.exists() && it.length() > 4096L }) return true
         val targetFile = getPrecachedAudioFile(track.id)
         if (targetFile.exists() && targetFile.length() > 48_000L) {
             targetFile.setLastModified(System.currentTimeMillis())
@@ -225,6 +226,7 @@ class StreamRepository(private val context: Context) {
                 }.getOrDefault(false)
             }
             if (copied && targetFile.exists() && targetFile.length() > 48_000L) {
+                InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
                 onProgress(100)
                 artJob.await()
                 return@coroutineScope true to "Instant Disk Cache"
@@ -262,6 +264,7 @@ class StreamRepository(private val context: Context) {
                     onProgress(pct)
                 }
                 if (ok && targetFile.exists() && targetFile.length() > 16_384L) {
+                    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
                     artJob.await()
                     val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
                     return@coroutineScope true to "Turbo ${turboResolved.sourceClient.displayName}$spdTxt"
@@ -272,6 +275,7 @@ class StreamRepository(private val context: Context) {
         // Seamless fallback to existing multi-method download engine (yt-dlp / HLS / proxy / captured streams)
         val audioResult = downloadEngine.downloadAudioTrack(track, settings, nonYt, capturedStreams, onProgress)
         if (audioResult.first) {
+            InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
             artJob.await()
         } else {
             artJob.cancel()
