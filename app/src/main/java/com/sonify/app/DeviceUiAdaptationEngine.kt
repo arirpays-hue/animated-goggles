@@ -360,21 +360,55 @@ object DeviceAudioTuningStore {
         }
     }
 
+    private fun namedKeyFor(type: DetectedAudioOutputType, deviceName: String): String? {
+        val clean = deviceName.trim()
+        if (clean.isBlank()) return null
+        val low = clean.lowercase()
+        // Ignore generic system labels so named headsets/cars/speakers get dedicated profiles
+        if (low in setOf("phone speaker", "רמקול המכשיר", "bluetooth", "אוזניות bluetooth", "wired headphones", "אוזניות חוטיות")) {
+            return null
+        }
+        val slug = low.replace(Regex("[^a-z0-9\u0590-\u05FF]+"), "_").trim('_').take(36)
+        return if (slug.length >= 2) "tuning_named_${type.name}_$slug" else null
+    }
+
     fun saveForDevice(context: Context, type: DetectedAudioOutputType, bass: Float, clarity: Float, spatial: Float) {
+        saveForDevice(context, type, "", bass, clarity, spatial)
+    }
+
+    fun saveForDevice(
+        context: Context,
+        type: DetectedAudioOutputType,
+        deviceName: String,
+        bass: Float,
+        clarity: Float,
+        spatial: Float
+    ) {
         val o = JSONObject().apply {
             put("b", bass.toDouble())
             put("c", clarity.toDouble())
             put("s", spatial.toDouble())
+            if (deviceName.isNotBlank()) put("n", deviceName.trim())
+            put("t", type.name)
         }
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString("tuning_${type.name}", o.toString())
-            .apply()
+        val ed = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+        val namedKey = namedKeyFor(type, deviceName)
+        if (namedKey != null) {
+            ed.putString(namedKey, o.toString())
+        }
+        ed.putString("tuning_${type.name}", o.toString())
+        ed.apply()
     }
 
-    fun loadForDevice(context: Context, type: DetectedAudioOutputType): SavedDeviceAudioTuning? {
-        val raw = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString("tuning_${type.name}", null) ?: return null
+    fun loadForDevice(context: Context, type: DetectedAudioOutputType): SavedDeviceAudioTuning? =
+        loadForDevice(context, type, "")
+
+    fun loadForDevice(context: Context, type: DetectedAudioOutputType, deviceName: String): SavedDeviceAudioTuning? {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val namedKey = namedKeyFor(type, deviceName)
+        val raw = (if (namedKey != null) prefs.getString(namedKey, null) else null)
+            ?: prefs.getString("tuning_${type.name}", null)
+            ?: return null
         return runCatching {
             val o = JSONObject(raw)
             SavedDeviceAudioTuning(
@@ -383,6 +417,25 @@ object DeviceAudioTuningStore {
                 spatialWidth = o.optDouble("s", 0.45).toFloat().coerceIn(0f, 1f)
             )
         }.getOrNull()
+    }
+
+    fun listSavedNamedDeviceProfiles(context: Context): List<Pair<String, String>> {
+        val all = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).all
+        return all.entries
+            .filter { it.key.startsWith("tuning_named_") && it.value is String }
+            .mapNotNull { (k, v) ->
+                runCatching {
+                    val o = JSONObject(v as String)
+                    val label = o.optString("n").ifBlank { k.removePrefix("tuning_named_") }
+                    k to label
+                }.getOrNull()
+            }
+            .sortedBy { it.second.lowercase() }
+    }
+
+    fun deleteSavedProfile(context: Context, key: String) {
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().remove(key).apply()
     }
 
     fun defaultPresetForDevice(type: DetectedAudioOutputType): SavedDeviceAudioTuning = when (type) {
