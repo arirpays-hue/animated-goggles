@@ -1,5 +1,8 @@
 package com.sonify.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -37,7 +40,8 @@ private data class SettingsSearchEntry(
     val titleEn: String,
     val keywords: String,
     val section: SettingsSection,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val isDeveloperSupportEmail: Boolean = false
 )
 
 @Composable
@@ -59,6 +63,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     val searchableIndex = remember {
         listOf(
+            SettingsSearchEntry(
+                titleHe = "נתקלתם בבעיות? דברו עם המפתח",
+                titleEn = "Having issues? Talk to the developer",
+                keywords = "בעיות תקלה באג מפתח תמיכה מייל אימייל דואל צור קשר graphicsar21 support bug email contact developer feedback",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.Email,
+                isDeveloperSupportEmail = true
+            ),
             SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune),
             SettingsSearchEntry("איתור חכם של קליפים רשמיים דרך API", "API-Powered Official Music Video Finder", "קליפ רשמי וידאו api itunes ai official clip music video", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
@@ -199,9 +211,18 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 )
                             }
                             outcome.results.forEach { hit ->
-                                SettingsNavTile(hit.icon, if (isEn) hit.titleEn else hit.titleHe, "", isEn) {
+                                SettingsNavTile(
+                                    hit.icon,
+                                    if (isEn) hit.titleEn else hit.titleHe,
+                                    if (hit.isDeveloperSupportEmail) "graphicsar21@gmail.com" else "",
+                                    isEn
+                                ) {
                                     settingsSearch = ""
-                                    vm.setSettingsSection(hit.section)
+                                    if (hit.isDeveloperSupportEmail) {
+                                        openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
+                                    } else {
+                                        vm.setSettingsSection(hit.section)
+                                    }
                                 }
                             }
                         }
@@ -239,6 +260,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsNavTile(Icons.Rounded.Groups, str.t("Jam חי, צ'אט וקישורים", "Live Jam, Chat & Share Links"), s.jamUserDisplayName.ifBlank { str.t("שם תצוגה, צ'אט ופתיחת קישורים", "Display name, chat & deep links") }, isEn) { vm.setSettingsSection(SettingsSection.JAM_SOCIAL) }
                         SettingsNavTile(Icons.Rounded.Translate, str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill"), "${s.playlistCoverStyle.label(isEn)} • ${if (s.enableTopMediaPill) str.t("פס עליון פעיל", "Top Pill ON") else str.t("פס עליון כבוי", "Top Pill OFF")}", isEn) { vm.setSettingsSection(SettingsSection.UI_LANGUAGE) }
                         SettingsNavTile(Icons.Rounded.Lock, str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile"), privacySummary, isEn) { vm.setSettingsSection(SettingsSection.PRIVACY_TASTE) }
+                        SettingsNavTile(
+                            Icons.Rounded.Email,
+                            str.t("נתקלתם בבעיות? דברו עם המפתח", "Having issues? Talk to the developer"),
+                            "graphicsar21@gmail.com",
+                            isEn
+                        ) {
+                            openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
+                        }
 
                         AppDiagnosticsSettingsCard(state = state, vm = vm)
 
@@ -1446,4 +1475,59 @@ private fun QualityRow(title: String, options: List<AudioQuality>, current: Audi
             }
         }
     }
+}
+
+private fun openDeveloperSupportEmail(
+    context: Context,
+    isEn: Boolean,
+    onFeedback: (String) -> Unit
+) {
+    val devEmail = "graphicsar21@gmail.com"
+    val subject = if (isEn) "Sonify Support / Bug Report" else "פנייה למפתח Sonify / דיווח על בעיה"
+    val deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+    val body = if (isEn) {
+        "Hi developer,\n\nDescribe the issue here:\n\n---\nApp: Sonify v12.2\nDevice: $deviceInfo\n"
+    } else {
+        "היי,\n\nתיאור הבעיה:\n\n---\nאפליקציה: Sonify v12.2\nמכשיר: $deviceInfo\n"
+    }
+
+    val mailtoUri = Uri.parse(
+        "mailto:$devEmail?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}"
+    )
+    val sendToIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    val openedDirect = runCatching {
+        context.startActivity(sendToIntent)
+        true
+    }.getOrDefault(false)
+    if (openedDirect) return
+
+    val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "message/rfc822"
+        putExtra(Intent.EXTRA_EMAIL, arrayOf(devEmail))
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    val openedChooser = runCatching {
+        val chooser = Intent.createChooser(
+            fallbackIntent,
+            if (isEn) "Send email to developer" else "שלח מייל למפתח"
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+        true
+    }.getOrDefault(false)
+    if (openedChooser) return
+
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Developer Email", devEmail))
+    }
+    onFeedback(
+        if (isEn) "No email app found — copied $devEmail to clipboard"
+        else "לא נמצאה אפליקציית מייל — הכתובת $devEmail הועתקה ללוח"
+    )
 }
