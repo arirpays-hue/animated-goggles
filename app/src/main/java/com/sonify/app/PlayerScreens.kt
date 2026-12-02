@@ -2039,22 +2039,34 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = contrastPalette.cardBackground)) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(str.syncedLyrics, color = contrastPalette.headerText, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, fontFamily = FontFamily.SansSerif)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = str.syncedLyrics,
+                                    color = contrastPalette.headerText,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.5.sp,
+                                    fontFamily = FontFamily.SansSerif,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(if (powerPrefs.showLyricsOffsetButton) 5.dp else 6.dp)
+                                ) {
                                     if (state.lyrics.isNotEmpty()) {
                                         Box(
                                             modifier = Modifier.clip(RoundedCornerShape(50))
                                                 .background(if (state.showTranslatedLyrics) contrastPalette.activeLine else contrastPalette.pillBackground)
                                                 .clickable { vm.toggleTranslateLyrics() }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                .padding(horizontal = if (powerPrefs.showLyricsOffsetButton) 8.dp else 10.dp, vertical = 5.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 if (state.isTranslatingLyrics) {
                                                     CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 1.8.dp, modifier = Modifier.size(12.dp))
-                                                    Spacer(Modifier.width(5.dp))
-                                                } else {
-                                                    Icon(Icons.Rounded.Translate, null, tint = if (state.showTranslatedLyrics) contrastPalette.cardBackground else contrastPalette.pillText, modifier = Modifier.size(14.dp))
                                                     Spacer(Modifier.width(4.dp))
+                                                } else {
+                                                    Icon(Icons.Rounded.Translate, null, tint = if (state.showTranslatedLyrics) contrastPalette.cardBackground else contrastPalette.pillText, modifier = Modifier.size(13.dp))
+                                                    Spacer(Modifier.width(3.dp))
                                                 }
                                                 Text(
                                                     text = when {
@@ -2063,34 +2075,38 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                                         else -> str.translateLyrics
                                                     },
                                                     color = if (state.showTranslatedLyrics) contrastPalette.cardBackground else contrastPalette.pillText,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
+                                        val btnSz = if (powerPrefs.showLyricsOffsetButton) 28.dp else 30.dp
+                                        if (powerPrefs.showLyricsOffsetButton) {
+                                            Box(
+                                                modifier = Modifier.size(btnSz).clip(CircleShape)
+                                                    .background(if (showInlineOffsetBar || userLyricsOffsetMs != 0L) SpotifyGreen.copy(alpha = 0.28f) else contrastPalette.pillBackground)
+                                                    .clickable { showInlineOffsetBar = !showInlineOffsetBar },
+                                                contentAlignment = Alignment.Center
+                                            ) { Icon(Icons.Rounded.Timer, "Sync Offset", tint = contrastPalette.pillText, modifier = Modifier.size(14.dp)) }
+                                        }
                                         Box(
-                                            modifier = Modifier.size(30.dp).clip(CircleShape)
-                                                .background(if (showInlineOffsetBar || userLyricsOffsetMs != 0L) SpotifyGreen.copy(alpha = 0.28f) else contrastPalette.pillBackground)
-                                                .clickable { showInlineOffsetBar = !showInlineOffsetBar },
-                                            contentAlignment = Alignment.Center
-                                        ) { Icon(Icons.Rounded.Timer, "Sync Offset", tint = contrastPalette.pillText, modifier = Modifier.size(15.dp)) }
-                                        Box(
-                                            modifier = Modifier.size(30.dp).clip(CircleShape).background(contrastPalette.pillBackground)
+                                            modifier = Modifier.size(btnSz).clip(CircleShape).background(contrastPalette.pillBackground)
                                                 .clickable { showLyricsCardShare = true },
                                             contentAlignment = Alignment.Center
-                                        ) { Icon(Icons.Rounded.Share, "Share Card", tint = contrastPalette.pillText, modifier = Modifier.size(15.dp)) }
+                                        ) { Icon(Icons.Rounded.Share, "Share Card", tint = contrastPalette.pillText, modifier = Modifier.size(14.dp)) }
                                         Box(
-                                            modifier = Modifier.size(30.dp).clip(CircleShape).background(contrastPalette.pillBackground)
+                                            modifier = Modifier.size(btnSz).clip(CircleShape).background(contrastPalette.pillBackground)
                                                 .clickable { showFullLyrics = true },
                                             contentAlignment = Alignment.Center
-                                        ) { Icon(Icons.Rounded.OpenInFull, str.fullScreen, tint = contrastPalette.pillText, modifier = Modifier.size(15.dp)) }
+                                        ) { Icon(Icons.Rounded.OpenInFull, str.fullScreen, tint = contrastPalette.pillText, modifier = Modifier.size(14.dp)) }
                                     }
                                 }
                             }
 
                             Spacer(Modifier.height(10.dp))
 
-                            if (showInlineOffsetBar && state.lyrics.isNotEmpty()) {
+                            if (powerPrefs.showLyricsOffsetButton && showInlineOffsetBar && state.lyrics.isNotEmpty()) {
                                 LyricsQuickOffsetBar(trackId = track.id, palette = contrastPalette, isEn = str.isEn)
                                 Spacer(Modifier.height(8.dp))
                             }
@@ -3499,7 +3515,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
                 Spacer(Modifier.height(10.dp))
 
-                if (!isPodcast && state.lyrics.isNotEmpty()) {
+                if (!isPodcast && state.lyrics.isNotEmpty() && (powerPrefs.showLyricsOffsetButton || userFullOffsetMs != 0L)) {
                     LyricsQuickOffsetBar(trackId = track.id, palette = contrastPalette, isEn = str.isEn)
                     Spacer(Modifier.height(8.dp))
                 }
