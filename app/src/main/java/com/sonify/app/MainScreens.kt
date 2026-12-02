@@ -141,7 +141,9 @@ fun ArtworkImage(
 ) {
     val context = LocalContext.current
     val offlineArtVer by OfflineArtworkStore.version.collectAsState()
-    val candidates = remember(url, trackId, targetSizePx, offlineArtVer) {
+    val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
+    val effectiveSizePx = targetSizePx.coerceAtMost(turboPolicy.maxArtworkSizePx).coerceIn(96, 720)
+    val candidates = remember(url, trackId, effectiveSizePx, offlineArtVer, turboPolicy.preferLightYoutubeThumbs) {
         val raw = url.trim().let {
             when {
                 it.startsWith("//") -> "https:$it"
@@ -161,8 +163,10 @@ fun ArtworkImage(
                 add(localSavedArtUri)
             }
             if (raw.isNotBlank()) {
-                val preferred = if (targetSizePx <= 200) {
+                val preferred = if (effectiveSizePx <= 200 || turboPolicy.preferLightYoutubeThumbs) {
                     raw.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+                        .replace(Regex("=w\\d+-h\\d+"), "=w${effectiveSizePx}-h${effectiveSizePx}")
+                        .replace(Regex("=s\\d+"), "=s${effectiveSizePx}")
                 } else {
                     upgradeArtworkUrlGlobal(raw)
                 }
@@ -192,8 +196,11 @@ fun ArtworkImage(
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(context)
             .data(activeUrl)
-            .size(targetSizePx.coerceIn(96, 720))
-            .crossfade(160)
+            .size(effectiveSizePx)
+            .apply {
+                if (turboPolicy.useRgb565Bitmaps) bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                if (turboPolicy.disableImageCrossfade) crossfade(false) else crossfade(140)
+            }
             .build(),
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
