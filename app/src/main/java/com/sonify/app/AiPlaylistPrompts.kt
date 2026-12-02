@@ -26,7 +26,7 @@ object AiPlaylistPrompts {
     private val allowedStyleTags = setOf(
         "MIX", "CHILL", "HITS", "NIGHT", "ROCK", "POP",
         "INDIE", "FOCUS", "GYM", "DRIVE", "VIBE", "DEEP",
-        "RAP", "LIVE", "IL", "OST", "NEW", "MOOD"
+        "RAP", "LIVE", "IL", "OST", "NEW", "MOOD", "EDM"
     )
 
     fun buildHomeShelfPrompt(
@@ -55,7 +55,7 @@ object AiPlaylistPrompts {
                - GOOD English examples: "Late Night Drive", "Indie Chill", "Alt Rock Mix", "Deep Focus", "Night Vibes", "Energy Hits".
             4. Subtitle must be 1 short natural phrase (max 6 words), e.g. "מבוסס על האמנים שלך" or "שירים בסגנון שאתה אוהב".
             5. searchQuery MUST be simple and broad (2 to 4 words: main artist name + genre or 2 similar artists) so YouTube Music returns 15+ songs — NEVER combine unrelated words like "alternative rock clubs".
-            6. styleTag MUST be ONE short English word (3–6 uppercase letters) from: MIX, CHILL, HITS, NIGHT, ROCK, POP, INDIE, FOCUS, GYM, DRIVE, VIBE, RAP, IL, OST, MOOD.
+            6. styleTag MUST be ONE short English word (3–6 uppercase letters) from: MIX, CHILL, HITS, NIGHT, ROCK, POP, INDIE, FOCUS, GYM, DRIVE, VIBE, RAP, IL, OST, MOOD, EDM.
 
             Design ONE fresh shelf with 3 distinct playlist cards tailored to the user's taste.
             Return ONLY valid JSON:
@@ -113,11 +113,14 @@ object AiPlaylistPrompts {
 
     fun sanitizeTitle(raw: String, fallback: String): String {
         var cleaned = raw
+            .replace(Regex("[\\r\\n]+"), " ")
             .replace("\"", "")
-            .replace("'", "")
+            .replace("“", "")
+            .replace("”", "")
+            .trim('\'', '’', ' ')
             .replace(Regex("^(?:AI\\s*[•\\-:]\\s*|פלייליסט\\s+)", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s+"), " ")
-            .trim()
+            .trim('\'', '’', ' ')
 
         if (cleaned.isBlank() || bannedTitlePhrases.any { cleaned.contains(it, ignoreCase = true) }) {
             return fallback
@@ -131,7 +134,13 @@ object AiPlaylistPrompts {
     }
 
     fun sanitizeSubtitle(raw: String, fallback: String): String {
-        val cleaned = raw.replace("\"", "").replace(Regex("\\s+"), " ").trim()
+        val cleaned = raw
+            .replace(Regex("[\\r\\n]+"), " ")
+            .replace("\"", "")
+            .replace("“", "")
+            .replace("”", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         if (cleaned.isBlank() || bannedTitlePhrases.any { cleaned.contains(it, ignoreCase = true) }) {
             return fallback
         }
@@ -143,14 +152,16 @@ object AiPlaylistPrompts {
         if (firstWord in allowedStyleTags) return firstWord
         return when {
             firstWord.startsWith("IND") -> "INDIE"
-            firstWord.startsWith("MED") || firstWord.startsWith("ISR") || firstWord.startsWith("MIZ") -> "IL"
+            firstWord.startsWith("MED") || firstWord.startsWith("ISR") || firstWord.startsWith("MIZ") || firstWord.startsWith("HEB") -> "IL"
             firstWord.startsWith("ROC") || firstWord.startsWith("ALT") -> "ROCK"
-            firstWord.startsWith("CHI") || firstWord.startsWith("LOF") -> "CHILL"
+            firstWord.startsWith("CHI") || firstWord.startsWith("LOF") || firstWord.startsWith("SLE") || firstWord.startsWith("CAL") || firstWord.startsWith("ACO") -> "CHILL"
             firstWord.startsWith("WOR") || firstWord.startsWith("ENE") -> "GYM"
             firstWord.startsWith("NIG") || firstWord.startsWith("DAR") -> "NIGHT"
             firstWord.startsWith("HIP") || firstWord.startsWith("RAP") -> "RAP"
             firstWord.startsWith("FOC") || firstWord.startsWith("STU") -> "FOCUS"
             firstWord.startsWith("DRI") -> "DRIVE"
+            firstWord.startsWith("ELE") || firstWord.startsWith("DAN") || firstWord.startsWith("SYN") -> "EDM"
+            firstWord.startsWith("PAR") || firstWord.startsWith("CLU") -> "HITS"
             firstWord.length in 2..6 -> firstWord
             else -> "MIX"
         }
