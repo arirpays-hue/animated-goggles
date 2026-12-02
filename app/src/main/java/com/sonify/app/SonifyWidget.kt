@@ -8,18 +8,22 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.*
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.LruCache
 import android.view.View
 import android.widget.RemoteViews
 import androidx.palette.graphics.Palette
 
 object WidgetActionBridge {
+    private const val PREF_NAME = "sonify_widget_state_v1"
+
     var onPrev: (() -> Unit)? = null
     var onPlayPause: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
     var onLike: (() -> Unit)? = null
 
     private val artCache = LruCache<String, Bitmap>(12)
+    @Volatile private var prefsLoaded: Boolean = false
     @Volatile private var lastTitle: String = "Sonify"
     @Volatile private var lastArtist: String = "לחץ להפעלה"
     @Volatile private var lastArtworkUrl: String = ""
@@ -27,9 +31,36 @@ object WidgetActionBridge {
     @Volatile private var lastLiked: Boolean = false
     @Volatile private var lastAccentColor: Int = Color.parseColor("#6E655B")
     @Volatile private var quickTiles: List<WidgetQuickTile> = emptyList()
+    @Volatile private var lastRenderedSignature: String = ""
+    @Volatile private var lastToggleBroadcastMs: Long = 0L
+
+    private fun ensureStateLoaded(context: Context) {
+        if (prefsLoaded) return
+        synchronized(this) {
+            if (prefsLoaded) return
+            runCatching {
+                val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                lastTitle = p.getString("title", "Sonify")?.ifBlank { "Sonify" } ?: "Sonify"
+                lastArtist = p.getString("artist", "לחץ להפעלה")?.ifBlank { "לחץ להפעלה" } ?: "לחץ להפעלה"
+                lastAccentColor = p.getInt("accent", Color.parseColor("#6E655B"))
+            }
+            prefsLoaded = true
+        }
+    }
+
+    private fun persistLightweightState(context: Context) {
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("title", lastTitle)
+                .putString("artist", lastArtist)
+                .putInt("accent", lastAccentColor)
+                .apply()
+        }
+    }
 
     fun setArtworkBitmap(url: String, bitmap: Bitmap) {
-        if (url.isBlank()) return
+        if (url.isBlank() || bitmap.isRecycled) return
         artCache.put(url, bitmap)
         runCatching {
             val palette = Palette.from(bitmap).generate()
@@ -40,11 +71,13 @@ object WidgetActionBridge {
             )
             // Soft warm Spotify-style widget surface tone
             lastAccentColor = blendColors(rawColor, Color.parseColor("#2A2622"), 0.24f)
+            // Force next updateWidget to pick up newly loaded artwork & extracted accent color
+            lastRenderedSignature = ""
         }
     }
 
     fun setTileBitmap(url: String, bitmap: Bitmap) {
-        if (url.isNotBlank()) artCache.put(url, bitmap)
+        if (url.isNotBlank() && !bitmap.isRecycled) artCache.put(url, bitmap)
     }
 
     fun updateQuickTiles(context: Context, tiles: List<WidgetQuickTile>) {
@@ -61,21 +94,40 @@ object WidgetActionBridge {
         isLiked: Boolean,
         @Suppress("UNUSED_PARAMETER") permille: Int
     ) {
-        lastTitle = title.ifBlank { "Sonify" }
-        lastArtist = artist.ifBlank { "Sonify" }
+        val nextTitle = title.ifBlank { "Sonify" }
+        val nextArtist = artist.ifBlank { "Sonify" }
+        val hasArt = artworkUrl.isNotBlank() && (artCache.get(artworkUrl)?.isRecycled == false)
+        val sig = "$nextTitle|$nextArtist|$artworkUrl|$isPlaying|$isLiked|$lastAccentColor|$hasArt"
+        if (sig == lastRenderedSignature) return
+
+        lastTitle = nextTitle
+        lastArtist = nextArtist
         lastArtworkUrl = artworkUrl
         lastPlaying = isPlaying
         lastLiked = isLiked
+        lastRenderedSignature = sig
+        prefsLoaded = true
+        persistLightweightState(context)
         refreshAllWidgets(context)
     }
 
+    internal fun shouldAllowToggleBroadcast(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastToggleBroadcastMs < 250L) return false
+        lastToggleBroadcastMs = now
+        return true
+    }
+
     fun refreshAllWidgets(context: Context) {
-        val manager = AppWidgetManager.getInstance(context)
-        val ids = manager.getAppWidgetIds(ComponentName(context, SonifyWidget::class.java))
-        if (ids.isEmpty()) return
-        ids.forEach { id ->
-            val opts = manager.getAppWidgetOptions(id)
-            updateSingleWidget(context, manager, id, opts)
+        runCatching {
+            val appCtx = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appCtx)
+            val ids = manager.getAppWidgetIds(ComponentName(appCtx, SonifyWidget::class.java))
+            if (ids.isEmpty()) return
+            ids.forEach { id ->
+                val opts = manager.getAppWidgetOptions(id)
+                updateSingleWidget(appCtx, manager, id, opts)
+            }
         }
     }
 
@@ -85,17 +137,18 @@ object WidgetActionBridge {
         widgetId: Int,
         options: Bundle
     ) {
+        ensureStateLoaded(context)
         val minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 72)
         val isExpanded = minHeightDp >= 122
 
         val views = RemoteViews(context.packageName, R.layout.sonify_widget)
 
-        // 1. Dynamic Spotify-style rounded card background (with darker translucent bottom shelf when expanded)
+        // 1. Dynamic Spotify-style rounded card background (sized safely to stay well below Binder IPC limit!)
         val bgBmp = renderWidgetCardBackground(
             baseColor = lastAccentColor,
-            widthPx = 920,
-            heightPx = if (isExpanded) 440 else 210,
-            cornerPx = 56f,
+            widthPx = 480,
+            heightPx = if (isExpanded) 230 else 110,
+            cornerPx = 28f,
             withBottomShelf = isExpanded
         )
         views.setImageViewBitmap(R.id.widget_bg_image, bgBmp)
@@ -110,10 +163,10 @@ object WidgetActionBridge {
         views.setViewVisibility(R.id.widget_shelf, if (isExpanded) View.VISIBLE else View.GONE)
 
         // 4. Crisp Vector-Rendered Controls (Big white circular Play/Pause, Prev, Next, Logo)
-        val logoBmp = renderWavesLogo(sizePx = 72, circleColor = Color.WHITE, waveColor = lastAccentColor)
-        val playCircleBmp = renderPlayPauseCircle(sizePx = 128, isPlaying = lastPlaying, iconColor = lastAccentColor)
-        val prevBmp = renderSkipIcon(sizePx = 96, isNext = false, tint = Color.parseColor("#E6FFFFFF"))
-        val nextBmp = renderSkipIcon(sizePx = 96, isNext = true, tint = Color.WHITE)
+        val logoBmp = renderWavesLogo(sizePx = 64, circleColor = Color.WHITE, waveColor = lastAccentColor)
+        val playCircleBmp = renderPlayPauseCircle(sizePx = 112, isPlaying = lastPlaying, iconColor = lastAccentColor)
+        val prevBmp = renderSkipIcon(sizePx = 84, isNext = false, tint = Color.parseColor("#E6FFFFFF"))
+        val nextBmp = renderSkipIcon(sizePx = 84, isNext = true, tint = Color.WHITE)
 
         views.setImageViewBitmap(R.id.widget_logo_btn, logoBmp)
         views.setImageViewBitmap(R.id.widget_play_compact, playCircleBmp)
@@ -122,12 +175,12 @@ object WidgetActionBridge {
         views.setImageViewBitmap(R.id.widget_play_expanded, playCircleBmp)
         views.setImageViewBitmap(R.id.widget_next_expanded, nextBmp)
 
-        // 5. Rounded Album Artwork
-        val artRaw = artCache.get(lastArtworkUrl)
+        // 5. Rounded Album Artwork (guarded against recycled Bitmaps!)
+        val artRaw = lastArtworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
         val artBmp = if (artRaw != null) {
-            renderRoundedSquareBitmap(artRaw, sizePx = 192, cornerPx = 28f)
+            renderRoundedSquareBitmap(artRaw, sizePx = 160, cornerPx = 22f)
         } else {
-            renderPlaceholderTile(sizePx = 192, cornerPx = 28f, bgStart = Color.parseColor("#1DB954"), bgEnd = Color.parseColor("#0D5C2B"), isHeart = false)
+            renderPlaceholderTile(sizePx = 160, cornerPx = 22f, bgStart = Color.parseColor("#1DB954"), bgEnd = Color.parseColor("#0D5C2B"), isHeart = false)
         }
         views.setImageViewBitmap(R.id.widget_artwork, artBmp)
 
@@ -162,8 +215,8 @@ object WidgetActionBridge {
                 // Rightmost tile (index 4) is always Liked Songs purple gradient with white heart!
                 if (i == 4) {
                     val likedTileBmp = renderPlaceholderTile(
-                        sizePx = 144,
-                        cornerPx = 22f,
+                        sizePx = 120,
+                        cornerPx = 18f,
                         bgStart = Color.parseColor("#4F33F5"),
                         bgEnd = Color.parseColor("#9DA8F8"),
                         isHeart = true
@@ -181,13 +234,13 @@ object WidgetActionBridge {
                     views.setOnClickPendingIntent(viewId, likedIntent)
                 } else {
                     val tile = tiles.getOrNull(i)
-                    val tileRaw = tile?.artworkUrl?.takeIf { it.isNotBlank() }?.let { artCache.get(it) }
+                    val tileRaw = tile?.artworkUrl?.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
                     val tileBmp = when {
-                        tileRaw != null -> renderRoundedSquareBitmap(tileRaw, 144, 22f)
-                        i == 1 -> renderWavesTile(144, 22f)
+                        tileRaw != null -> renderRoundedSquareBitmap(tileRaw, 120, 18f)
+                        i == 1 -> renderWavesTile(120, 18f)
                         else -> renderPlaceholderTile(
-                            sizePx = 144,
-                            cornerPx = 22f,
+                            sizePx = 120,
+                            cornerPx = 18f,
                             bgStart = Color.parseColor(listOf("#1E3264", "#1DB954", "#8D67AB", "#B02897")[i % 4]),
                             bgEnd = Color.parseColor("#181818"),
                             isHeart = false
@@ -214,7 +267,7 @@ object WidgetActionBridge {
             }
         }
 
-        manager.updateAppWidget(widgetId, views)
+        runCatching { manager.updateAppWidget(widgetId, views) }
     }
 
     private fun broadcastPi(context: Context, reqCode: Int, action: String): PendingIntent {
@@ -421,13 +474,26 @@ class SonifyWidget : AppWidgetProvider() {
         WidgetActionBridge.updateSingleWidget(context, appWidgetManager, appWidgetId, newOptions)
     }
 
+    private fun wakeAppIfDead(context: Context) {
+        runCatching {
+            val openIntent = Intent(context.applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            context.applicationContext.startActivity(openIntent)
+        }
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         when (intent.action) {
-            ACTION_PREV -> WidgetActionBridge.onPrev?.invoke()
-            ACTION_PLAY_PAUSE -> WidgetActionBridge.onPlayPause?.invoke()
-            ACTION_NEXT -> WidgetActionBridge.onNext?.invoke()
-            ACTION_LIKE -> WidgetActionBridge.onLike?.invoke()
+            ACTION_PREV -> WidgetActionBridge.onPrev?.invoke() ?: wakeAppIfDead(context)
+            ACTION_PLAY_PAUSE -> {
+                if (WidgetActionBridge.shouldAllowToggleBroadcast()) {
+                    WidgetActionBridge.onPlayPause?.invoke() ?: wakeAppIfDead(context)
+                }
+            }
+            ACTION_NEXT -> WidgetActionBridge.onNext?.invoke() ?: wakeAppIfDead(context)
+            ACTION_LIKE -> WidgetActionBridge.onLike?.invoke() ?: wakeAppIfDead(context)
         }
     }
-}
+} 
