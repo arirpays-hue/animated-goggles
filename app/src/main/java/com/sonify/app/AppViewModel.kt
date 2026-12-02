@@ -558,6 +558,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         audioEngine.onTrackEnded = { handleTrackEnded() }
+        audioEngine.onSleepEndOfTrackTriggered = {
+            _uiState.update {
+                it.copy(
+                    sleepEndOfTrack = false,
+                    isPlaying = false,
+                    statusMessage = it.strings.t("טיימר השינה עצר את ההשמעה בסיום השיר", "Sleep timer stopped playback at end of track")
+                )
+            }
+        }
         audioEngine.onPlaybackError = { code -> handlePlaybackError(code) }
         // Auto-load saved audio tuning whenever the user switches to a named Bluetooth device / speaker / DAC
         viewModelScope.launch {
@@ -680,7 +689,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val settings = AppStatePersistence.loadSettings(prefs)
         val aiEnhanceOn = prefs.getBoolean("ai_music_enhance_enabled", false)
         val aiEnhanceMode = runCatching {
-            AiSoundEnhanceMode.valueOf(prefs.getString("ai_music_enhance_mode", AiSoundEnhanceMode.AUTO_GENRE.name)!!)
+            AiSoundEnhanceMode.valueOf(prefs.getString("ai_music_enhance_mode", AiSoundEnhanceMode.AUTO_GENRE.name) ?: AiSoundEnhanceMode.AUTO_GENRE.name)
         }.getOrDefault(AiSoundEnhanceMode.AUTO_GENRE)
         val aiEnhanceStrength = prefs.getFloat("ai_music_enhance_strength", 0.65f).coerceIn(0.25f, 1.0f)
         val snoozed = SnoozeTrackHelper.decode(prefs.getString("snoozed_tracks", "{}") ?: "{}")
