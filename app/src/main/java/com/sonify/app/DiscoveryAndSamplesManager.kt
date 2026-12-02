@@ -87,14 +87,15 @@ fun AppViewModel.loadRealLiveEvents(city: String, forceRefresh: Boolean = false)
     liveEventsJob?.cancel()
     liveEventsJob = viewModelScope.launch {
         val cur = _uiState.value
-        val favArtists = (
-            cur.followedArtists.toList() +
-            cur.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
-            cur.likedTracks.map { it.artist } +
-            cur.recentTracks.map { it.artist }
-        )
-            .map { repo.lyricsEngine.cleanArtist(it) }
-            .filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }
+        val favArtists = PersonalTasteAiEngine.computeRankedTasteArtists(
+            context = getApplication(),
+            likedTracks = cur.likedTracks,
+            recentTracks = cur.recentTracks,
+            followedArtists = cur.followedArtists,
+            stats = cur.stats,
+            excludedArtists = cur.excludedArtistsFromTaste
+        ).map { repo.lyricsEngine.cleanArtist(it.name) }
+            .filter { it.length >= 2 }
             .distinct()
             .take(10)
 
