@@ -715,53 +715,56 @@ object InnerTubeTurboStreamEngine {
         _playlistPrewarmStatus.value = PlaylistPrewarmStatus(playlistId, alreadyReady, cleanIds.size, isRunning = true)
 
         activePlaylistPrewarmJob = bgPrewarmScope.launch {
-            val missing = cleanIds.filter { getCachedStream(it, preferredKbps, false) == null }
-            val waves = missing.chunked(turboPol.maxPrewarmWaveSize.coerceIn(1, 2))
-            for ((waveIdx, wave) in waves.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                if (backgroundGeneration.get() != bgGen) break
-                // Yield completely while any foreground song load or download is active!
-                while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
-                    delay(180L)
-                }
-                if (backgroundGeneration.get() != bgGen) break
-                supervisorScope {
-                    wave.map { vid ->
-                        async {
-                            if (backgroundGeneration.get() != bgGen || activeForegroundOps.get() > 0) return@async
-                            val hit = runCatching {
-                                resolveTrackFast(
-                                    context = context,
-                                    videoId = vid,
-                                    preferredKbps = preferredKbps,
-                                    needVideo = false,
-                                    isBackground = true
-                                )
-                            }.getOrNull()
-                            if (hit != null) {
-                                val doneNow = readyCounter.incrementAndGet().coerceAtMost(cleanIds.size)
-                                _playlistPrewarmStatus.value = PlaylistPrewarmStatus(
-                                    playlistId = playlistId,
-                                    readyCount = doneNow,
-                                    totalCount = cleanIds.size,
-                                    isRunning = doneNow < cleanIds.size
-                                )
+            try {
+                val missing = cleanIds.filter { getCachedStream(it, preferredKbps, false) == null }
+                val waves = missing.chunked(turboPol.maxPrewarmWaveSize.coerceIn(1, 2))
+                for ((waveIdx, wave) in waves.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    if (backgroundGeneration.get() != bgGen) break
+                    // Yield completely while any foreground song load or download is active!
+                    while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
+                        delay(180L)
+                    }
+                    if (backgroundGeneration.get() != bgGen) break
+                    supervisorScope {
+                        wave.map { vid ->
+                            async {
+                                if (backgroundGeneration.get() != bgGen || activeForegroundOps.get() > 0) return@async
+                                val hit = runCatching {
+                                    resolveTrackFast(
+                                        context = context,
+                                        videoId = vid,
+                                        preferredKbps = preferredKbps,
+                                        needVideo = false,
+                                        isBackground = true
+                                    )
+                                }.getOrNull()
+                                if (hit != null) {
+                                    val doneNow = readyCounter.incrementAndGet().coerceAtMost(cleanIds.size)
+                                    _playlistPrewarmStatus.value = PlaylistPrewarmStatus(
+                                        playlistId = playlistId,
+                                        readyCount = doneNow,
+                                        totalCount = cleanIds.size,
+                                        isRunning = doneNow < cleanIds.size
+                                    )
+                                }
                             }
-                        }
-                    }.awaitAll()
+                        }.awaitAll()
+                    }
+                    if (waveIdx + 1 < waves.size) {
+                        delay(90L)
+                    }
                 }
-                if (waveIdx + 1 < waves.size) {
-                    delay(90L)
+            } finally {
+                val finalDone = cleanIds.count { getCachedStream(it, preferredKbps, false) != null }
+                if (_playlistPrewarmStatus.value?.playlistId == playlistId) {
+                    _playlistPrewarmStatus.value = PlaylistPrewarmStatus(
+                        playlistId = playlistId,
+                        readyCount = finalDone,
+                        totalCount = cleanIds.size,
+                        isRunning = false
+                    )
                 }
-            }
-            val finalDone = cleanIds.count { getCachedStream(it, preferredKbps, false) != null }
-            if (_playlistPrewarmStatus.value?.playlistId == playlistId) {
-                _playlistPrewarmStatus.value = PlaylistPrewarmStatus(
-                    playlistId = playlistId,
-                    readyCount = finalDone,
-                    totalCount = cleanIds.size,
-                    isRunning = false
-                )
             }
         }
     }
