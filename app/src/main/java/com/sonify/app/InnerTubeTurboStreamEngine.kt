@@ -51,6 +51,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -62,6 +63,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 enum class InnerTubeClientCategory(val titleHe: String, val titleEn: String) {
     NATIVE("לקוחות מערכת (Native clients)", "Native clients"),
@@ -391,11 +393,15 @@ object InnerTubeTurboStreamEngine {
         .retryOnConnectionFailure(true)
         .build()
 
+    // HTTP/1.1 gives each parallel range chunk its own independent TCP stream on 4G+/Wi-Fi
+    // (avoiding HTTP/2 single-socket throttling) + strict 14s callTimeout kills stalled stragglers!
     private val downloadHttpClient = OkHttpClient.Builder()
         .dispatcher(downloadDispatcher)
+        .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(14, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -897,6 +903,16 @@ object InnerTubeTurboStreamEngine {
      * Splits the file into N concurrent HTTP Range chunks (4 / 6 / 8) and writes them in parallel
      * into a temporary file, bypassing single-connection throttling for 4x-8x faster downloads!
      */
+    private fun sanitizePlaybackUrlForRange(url: String): String {
+        return url
+            .replace(Regex("[?&]range=[^&]*"), "")
+            .replace(Regex("[?&]rn=[^&]*"), "")
+            .replace(Regex("[?&]rbuf=[^&]*"), "")
+            .replace("&&", "&")
+            .replace("?&", "?")
+            .trimEnd('&', '?')
+    }
+
     suspend fun downloadFileTurbo(
         context: Context,
         streamUrl: String,
@@ -904,6 +920,7 @@ object InnerTubeTurboStreamEngine {
         expectedSizeBytes: Long = -1L,
         userAgent: String = InnerTubeClientProfile.ANDROID_VR.userAgent,
         isBackground: Boolean = false,
+        maxThreadsOverride: Int = 0,
         onProgress: (percent: Int, speedMbps: Float) -> Unit = { _, _ -> }
     ): Boolean = withContext(Dispatchers.IO) {
         val cfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
@@ -956,8 +973,12 @@ object InnerTubeTurboStreamEngine {
             if (isBackground && backgroundGeneration.get() != bgGen) return@withContext false
             if (!isBackground) onProgress(1, 0f)
 
-            // 2. Parallel Multi-Range Download with Fail-Fast Sibling Cancellation
-            val threads = if (isBackground) 2 else cfg.downloadThreads.coerceIn(2, 8)
+            // 2. Parallel Multi-Range Download with Adaptive Anti-Throttle Concurrency + CDN Redirect Handling
+            val cleanBaseUrl = if (isGoogleVideo) sanitizePlaybackUrlForRange(streamUrl) else streamUrl
+            val configuredMax = if (maxThreadsOverride > 0) maxThreadsOverride.coerceIn(2, 6) else cfg.downloadThreads.coerceIn(2, 6)
+            val idealBySize = (totalBytes / 750_000L).toInt().coerceIn(2, configuredMax)
+            val threads = if (isBackground) 2 else minOf(configuredMax, idealBySize)
+            val sharedUrlRef = AtomicReference(cleanBaseUrl)
             val hardRejected = AtomicBoolean(false)
             if (cfg.turboParallelDownloads && supportsRange && totalBytes >= 200_000L) {
                 RandomAccessFile(tmpFile, "rw").use { it.setLength(totalBytes) }
@@ -976,7 +997,7 @@ object InnerTubeTurboStreamEngine {
                             async(Dispatchers.IO) {
                                 if (start > end) return@async true
                                 val ok = downloadSingleChunkWithRetry(
-                                    url = streamUrl,
+                                    urlRef = sharedUrlRef,
                                     userAgent = userAgent,
                                     tmpFile = tmpFile,
                                     startByte = start,
@@ -993,7 +1014,7 @@ object InnerTubeTurboStreamEngine {
                                     onProgress = onProgress
                                 )
                                 if (!ok && abortDownload.compareAndSet(false, true)) {
-                                    // Immediately abort all sibling sockets instead of waiting for 8s-16s timeouts!
+                                    // Immediately abort all sibling sockets instead of waiting for timeouts!
                                     chunkCalls.toList().forEach { runCatching { it.cancel() } }
                                 }
                                 ok
@@ -1023,7 +1044,7 @@ object InnerTubeTurboStreamEngine {
 
             // 3. Fast 128KB-buffered single-stream fallback
             val singleReq = Request.Builder()
-                .url(streamUrl)
+                .url(sharedUrlRef.get())
                 .header("User-Agent", userAgent)
                 .build()
             val singleCall = newTrackedCall(downloadHttpClient, singleReq, isBackground, bgGen) ?: return@withContext false
@@ -1078,7 +1099,7 @@ object InnerTubeTurboStreamEngine {
     }
 
     private fun downloadSingleChunkWithRetry(
-        url: String,
+        urlRef: AtomicReference<String>,
         userAgent: String,
         tmpFile: File,
         startByte: Long,
@@ -1094,19 +1115,20 @@ object InnerTubeTurboStreamEngine {
         chunkCalls: MutableSet<Call>,
         onProgress: (Int, Float) -> Unit
     ): Boolean {
-        for (attempt in 0 until 2) {
+        for (attempt in 0 until 3) {
             if (abortFlag.get() || (isBackground && backgroundGeneration.get() != bgGen)) return false
+            val activeUrl = urlRef.get()
             var writtenThisAttempt = 0L
             var activeCall: Call? = null
             try {
-                val useYtRangeParam = url.contains("googlevideo.com", ignoreCase = true) && !url.contains("range=", ignoreCase = true)
+                val useYtRangeParam = activeUrl.contains("googlevideo.com", ignoreCase = true) && !activeUrl.contains("range=", ignoreCase = true)
                 val reqBuilder = Request.Builder()
                     .header("User-Agent", userAgent)
                 if (useYtRangeParam) {
-                    val sep = if (url.contains("?")) "&" else "?"
-                    reqBuilder.url("${url}${sep}range=$startByte-$endByte")
+                    val sep = if (activeUrl.contains("?")) "&" else "?"
+                    reqBuilder.url("${activeUrl}${sep}range=$startByte-$endByte")
                 } else {
-                    reqBuilder.url(url).header("Range", "bytes=$startByte-$endByte")
+                    reqBuilder.url(activeUrl).header("Range", "bytes=$startByte-$endByte")
                 }
                 activeCall = newTrackedCall(downloadHttpClient, reqBuilder.build(), isBackground, bgGen, chunkCalls) ?: return false
                 if (abortFlag.get()) {
@@ -1122,12 +1144,23 @@ object InnerTubeTurboStreamEngine {
                     }
                     if (resp.code !in listOf(200, 206)) return@use
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
-                    if (ct.contains("text/html") || ct.contains("application/json")) {
+                    if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("yt-ump")) {
                         hardRejectedFlag.set(true)
                         abortFlag.set(true)
                         return false
                     }
                     val body = resp.body ?: return@use
+                    // Handle YouTube googlevideo text/plain edge-node redirect (very common on 4G+ carriers!)
+                    if (ct.contains("text/plain")) {
+                        val redirectUrl = body.string().trim()
+                        if (redirectUrl.startsWith("https://")) {
+                            urlRef.set(sanitizePlaybackUrlForRange(redirectUrl))
+                            return@use
+                        }
+                        hardRejectedFlag.set(true)
+                        abortFlag.set(true)
+                        return false
+                    }
                     RandomAccessFile(tmpFile, "rw").use { raf ->
                         raf.seek(startByte)
                         val buf = ByteArray(128 * 1024)
@@ -1406,7 +1439,7 @@ object InnerTubeTurboStreamEngine {
             // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip redundant extra TLS+HTTP probe
             // so ExoPlayer/Downloader connects on the FIRST round-trip (saves 350-1,400ms on every song)!
             // PlaybackController's 3.0s Startup Stall Watchdog handles any rare stalled URL automatically.
-            val skipProbe = (client == InnerTubeClientProfile.ANDROID_VR) || (!forDownload && client == InnerTubeClientProfile.TVHTML5)
+            val skipProbe = forDownload || (client == InnerTubeClientProfile.ANDROID_VR) || (client == InnerTubeClientProfile.TVHTML5)
             val verifiedAudioObj = if (skipProbe) {
                 rankedAudios.firstOrNull { cand ->
                     val u = cand.optString("url").trim()
