@@ -80,6 +80,7 @@ data class SonifyAudioLabPrefs(
     val shakeToSkipEnabled: Boolean = false,
     val shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,
     val autoResumeOnBluetoothConnect: Boolean = false,
+    val pauseOnHeadsetDisconnectToSpeaker: Boolean = true,
     val sponsorBlockAutoSkipEnabled: Boolean = false,
     val podcastAutoSkipIntroSec: Int = 0
 ) {
@@ -137,6 +138,7 @@ object SonifyAudioLabStore {
                 shakeToSkipEnabled = p.getBoolean("shake_skip", false),
                 shakeSensitivity = ShakeSensitivity.fromCode(p.getString("shake_sens", ShakeSensitivity.MEDIUM.code)),
                 autoResumeOnBluetoothConnect = p.getBoolean("bt_auto_resume", false),
+                pauseOnHeadsetDisconnectToSpeaker = p.getBoolean("pause_on_bt_disconnect", true),
                 sponsorBlockAutoSkipEnabled = p.getBoolean("sb_auto_skip", false),
                 podcastAutoSkipIntroSec = p.getInt("pod_intro_skip", 0).let { if (it in listOf(0, 10, 15, 30, 45)) it else 0 }
             )
@@ -166,6 +168,7 @@ object SonifyAudioLabStore {
             .putBoolean("shake_skip", next.shakeToSkipEnabled)
             .putString("shake_sens", next.shakeSensitivity.code)
             .putBoolean("bt_auto_resume", next.autoResumeOnBluetoothConnect)
+            .putBoolean("pause_on_bt_disconnect", next.pauseOnHeadsetDisconnectToSpeaker)
             .putBoolean("sb_auto_skip", next.sponsorBlockAutoSkipEnabled)
             .putInt("pod_intro_skip", next.podcastAutoSkipIntroSec)
             .apply()
@@ -481,6 +484,14 @@ fun AudioLabAndAutomationSettingsCard(
                         subtitle = str.t("מחדש את השיר אוטומטית כשמתחברות אוזניות או דיבורית רכב", "Automatically resumes playback when headphones or car audio connect"),
                         checked = lab.autoResumeOnBluetoothConnect
                     ) { v -> SonifyAudioLabStore.update(context) { it.copy(autoResumeOnBluetoothConnect = v) } }
+
+                    HorizontalDivider(color = SpotifyDarkSurface)
+
+                    AudioLabSwitchRow(
+                        title = str.t("השהה אוטומטית בניתוק אוזניות לרמקול", "Auto-Pause When Switching to Speaker"),
+                        subtitle = str.t("עוצר את ההשמעה מיד כשהאוזניות מתנתקות כדי למנוע השמעה פתאומית ברמקול", "Pauses automatically when disconnecting headphones so audio doesn't blast on speaker"),
+                        checked = lab.pauseOnHeadsetDisconnectToSpeaker
+                    ) { v -> SonifyAudioLabStore.update(context) { it.copy(pauseOnHeadsetDisconnectToSpeaker = v) } }
 
                     HorizontalDivider(color = SpotifyDarkSurface)
 
