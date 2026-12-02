@@ -50,13 +50,17 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1085,6 +1089,20 @@ class AudioEngine(private val context: Context) {
         releaseLocks()
     }
 
+    /**
+     * Zero-teardown audio silence during cold Audio -> Audio track switches:
+     * immediately mutes/pauses the old song WITHOUT destroying AudioTrack/decoder or releasing WifiLock!
+     */
+    fun pauseForTrackSwitch() {
+        prewarmDiskJob?.cancel()
+        prewarmDiskJob = null
+        fadeInJob?.cancel()
+        runCatching {
+            player.playWhenReady = false
+            player.pause()
+        }
+    }
+
     fun isCurrentlyPlaying(): Boolean {
         val now = System.currentTimeMillis()
         if (desiredPlayState && now < desiredPlayGraceUntilMs) return true
@@ -1163,12 +1181,27 @@ class AudioEngine(private val context: Context) {
             .getOrDefault(AudioBufferProfile.HIGH_STABILITY)
     }
 
-    private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
-        // Smooth audio + video-clip buffer runway + conservative ABR TrackSelector so HLS clips
-        // NEVER jump to unsustainable 1080p60 bitrates on transient 4G+ bursts!
-        val minBuf = profile.minMs.coerceIn(25_000, 50_000)
-        val maxBuf = profile.maxMs.coerceIn(60_000, 120_000)
-        val loadControl = DefaultLoadControl.Builder()
+    /**
+     * Dynamic Audio/Video LoadControl (version-safe across all Media3 1.x releases & R8):
+     * - Audio-only mode: ultra-fast 550ms initial buffer / 1,800ms rebuffer for instant song start.
+     * - Video-clip mode: generous 1,400ms initial buffer / 3,000ms rebuffer to prevent 4G/weak-signal clip stutters.
+     * Both delegates share one DefaultAllocator and receive mirrored lifecycle calls so state stays 100% synced.
+     */
+    private fun createAdaptiveAudioVideoLoadControl(minBuf: Int, maxBuf: Int): LoadControl {
+        val sharedAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+        val audioLoadControl = DefaultLoadControl.Builder()
+            .setAllocator(sharedAllocator)
+            .setBufferDurationsMs(
+                /* minBufferMs = */ minBuf,
+                /* maxBufferMs = */ maxBuf,
+                /* bufferForPlaybackMs = */ 550,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_800
+            )
+            .setBackBuffer(18_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val videoLoadControl = DefaultLoadControl.Builder()
+            .setAllocator(sharedAllocator)
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
@@ -1178,6 +1211,44 @@ class AudioEngine(private val context: Context) {
             .setBackBuffer(18_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+
+        return runCatching {
+            Proxy.newProxyInstance(
+                LoadControl::class.java.classLoader,
+                arrayOf(LoadControl::class.java)
+            ) { proxy, method, rawArgs ->
+                val args = rawArgs ?: emptyArray()
+                if (method.declaringClass == Any::class.java) {
+                    when (method.name) {
+                        "equals" -> proxy === args.firstOrNull()
+                        "hashCode" -> System.identityHashCode(proxy)
+                        "toString" -> "SonifyAdaptiveLoadControl(videoMode=$lastWasVideoMode)"
+                        else -> method.invoke(audioLoadControl, *args)
+                    }
+                } else {
+                    try {
+                        if (method.returnType == Void.TYPE) {
+                            method.invoke(audioLoadControl, *args)
+                            method.invoke(videoLoadControl, *args)
+                            null
+                        } else {
+                            val active = if (lastWasVideoMode) videoLoadControl else audioLoadControl
+                            method.invoke(active, *args)
+                        }
+                    } catch (e: InvocationTargetException) {
+                        throw e.targetException ?: e
+                    }
+                }
+            } as LoadControl
+        }.getOrElse { audioLoadControl }
+    }
+
+    private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
+        // Smooth audio + video-clip buffer runway + conservative ABR TrackSelector so HLS clips
+        // NEVER jump to unsustainable 1080p60 bitrates on transient 4G+ bursts!
+        val minBuf = profile.minMs.coerceIn(25_000, 50_000)
+        val maxBuf = profile.maxMs.coerceIn(60_000, 120_000)
+        val loadControl = createAdaptiveAudioVideoLoadControl(minBuf, maxBuf)
         val trackSelector = DefaultTrackSelector(
             context.applicationContext,
             AdaptiveTrackSelection.Factory(
@@ -1730,16 +1801,20 @@ class AudioEngine(private val context: Context) {
                 directFactory.createMediaSource(clipAudioItem)
             }
         } else {
-            val mediaSourceFactory = if (isLocalUri) {
-                localMediaSourceFactory
-            } else {
-                getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
+            val isDirectGvsAudio = !isLocalUri &&
+                resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
+                !resolved.audioUrl.contains(".m3u8", ignoreCase = true) &&
+                !PlaybackDiskManager.isTrackWarmedOnDisk(context, track.id)
+            val mediaSourceFactory = when {
+                isLocalUri -> localMediaSourceFactory
+                isDirectGvsAudio -> getOrCreateDirectVideoMediaSourceFactory(resolved.userAgent, resolved.cookie)
+                else -> getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
             }
             val audioItemBuilder = MediaItem.Builder()
                 .setUri(resolved.audioUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(meta)
-            if (!isLocalUri) audioItemBuilder.setCustomCacheKey(baseCacheKey)
+            if (!isLocalUri && !isDirectGvsAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
             mediaSourceFactory.createMediaSource(audioItemBuilder.build())
         }
 
@@ -2011,4 +2086,3 @@ class AudioEngine(private val context: Context) {
             context.startActivity(intent)
         }
     }
-}
