@@ -1168,9 +1168,13 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showWorkoutCommuteDeck by remember { mutableStateOf(false) }
 
     val npVis by NowPlayingVisibilityStore.prefs.collectAsState()
+    val powerPrefs by SonifyPowerPrefsStore.prefs.collectAsState()
+    var showClipQualitySheet by remember { mutableStateOf(false) }
+    var showInlineOffsetBar by remember(track.id) { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         NowPlayingVisibilityStore.ensureLoaded(context)
         SongNotesAndRatingStore.ensureLoaded(context)
+        SonifyPowerPrefsStore.ensureLoaded(context)
     }
     val abLoopState by AbLoopManager.state.collectAsState()
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
@@ -1199,13 +1203,17 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var fsControlsTick by remember { mutableIntStateOf(0) }
     var fsSkipFeedback by remember { mutableStateOf<String?>(null) }
 
-    // Keep screen awake & manage landscape orientation cleanly when watching fullscreen video
-    DisposableEffect(isFullscreenVideo) {
-        if (isFullscreenVideo) {
+    // Keep screen awake during fullscreen OR inline video clips (when enabled) & manage landscape orientation
+    val shouldKeepScreenOn = isFullscreenVideo || (state.isVideoMode && !state.settings.offlineMode && powerPrefs.keepScreenOnInlineVideo)
+    DisposableEffect(isFullscreenVideo, shouldKeepScreenOn) {
+        if (shouldKeepScreenOn) {
             activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (isFullscreenVideo) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
@@ -2001,7 +2009,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(18.dp))
                     val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
                     val isBluetoothOutput = adaptiveState.detectedType.name.contains("BLUETOOTH", ignoreCase = true)
-                    val syncPosMs = (state.positionMs + if (isBluetoothOutput) -120L else 50L).coerceAtLeast(0L)
+                    val userLyricsOffsetMs = powerPrefs.trackLyricsOffsets[track.id] ?: powerPrefs.defaultLyricsOffsetMs
+                    val syncPosMs = (state.positionMs + userLyricsOffsetMs + if (isBluetoothOutput) -120L else 50L).coerceAtLeast(0L)
                     val activeRowIdx = remember(lyricDisplayRows, syncPosMs) {
                         lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
                     }
@@ -2060,6 +2069,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                             }
                                         }
                                         Box(
+                                            modifier = Modifier.size(30.dp).clip(CircleShape)
+                                                .background(if (showInlineOffsetBar || userLyricsOffsetMs != 0L) SpotifyGreen.copy(alpha = 0.28f) else contrastPalette.pillBackground)
+                                                .clickable { showInlineOffsetBar = !showInlineOffsetBar },
+                                            contentAlignment = Alignment.Center
+                                        ) { Icon(Icons.Rounded.Timer, "Sync Offset", tint = contrastPalette.pillText, modifier = Modifier.size(15.dp)) }
+                                        Box(
                                             modifier = Modifier.size(30.dp).clip(CircleShape).background(contrastPalette.pillBackground)
                                                 .clickable { showLyricsCardShare = true },
                                             contentAlignment = Alignment.Center
@@ -2074,6 +2089,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             }
 
                             Spacer(Modifier.height(10.dp))
+
+                            if (showInlineOffsetBar && state.lyrics.isNotEmpty()) {
+                                LyricsQuickOffsetBar(trackId = track.id, palette = contrastPalette, isEn = str.isEn)
+                                Spacer(Modifier.height(8.dp))
+                            }
 
                             state.lyricsTranslateError?.let { err ->
                                 LyricsTranslateErrorBanner(
@@ -2552,6 +2572,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         )
                                     }
                                 }
+                                if (powerPrefs.showLiveClipBadge) {
+                                    LiveClipStreamBadge(
+                                        isUsingWebEngine = state.isUsingWebEngine,
+                                        codecLabel = state.resolvedStreams?.codecLabel.orEmpty(),
+                                        onClick = { showClipQualitySheet = true },
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+                                    )
+                                }
                                 IconButton(
                                     onClick = { showFsControls = true; fsControlsTick++; isFullscreenVideo = true },
                                     modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.78f))
@@ -2669,6 +2697,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                     Icon(Icons.Rounded.Headphones, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(5.dp))
                                     Text(str.switchToAudio, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+
+                                if (powerPrefs.showLiveClipBadge) {
+                                    LiveClipStreamBadge(
+                                        isUsingWebEngine = state.isUsingWebEngine,
+                                        codecLabel = state.resolvedStreams?.codecLabel.orEmpty(),
+                                        onClick = { showClipQualitySheet = true; fsControlsTick++ }
+                                    )
                                 }
 
                                 if (!state.isUsingWebEngine) {
@@ -3380,7 +3416,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
         val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
         val isBluetoothOutput = adaptiveState.detectedType.name.contains("BLUETOOTH", ignoreCase = true)
-                    val syncPosMs = (state.positionMs + if (isBluetoothOutput) -120L else 50L).coerceAtLeast(0L)
+        val userFullOffsetMs = powerPrefs.trackLyricsOffsets[track.id] ?: powerPrefs.defaultLyricsOffsetMs
+        val syncPosMs = (state.positionMs + userFullOffsetMs + if (isBluetoothOutput) -120L else 50L).coerceAtLeast(0L)
         val activeRowIdx = remember(lyricDisplayRows, syncPosMs) {
             lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
         }
@@ -3461,6 +3498,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 Spacer(Modifier.height(10.dp))
+
+                if (!isPodcast && state.lyrics.isNotEmpty()) {
+                    LyricsQuickOffsetBar(trackId = track.id, palette = contrastPalette, isEn = str.isEn)
+                    Spacer(Modifier.height(8.dp))
+                }
 
                 state.lyricsTranslateError?.let { err ->
                     LyricsTranslateErrorBanner(
@@ -3573,6 +3615,15 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showAutomixSheet = false }
+        )
+    }
+
+    if (showClipQualitySheet) {
+        ClipStreamQuickSwitchSheet(
+            track = track,
+            state = state,
+            vm = vm,
+            onDismiss = { showClipQualitySheet = false }
         )
     }
 
