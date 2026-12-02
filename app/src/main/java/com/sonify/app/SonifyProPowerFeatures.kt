@@ -337,12 +337,15 @@ object OfflineIntegrityScanner {
         var freedBytes = 0L
 
         fun dirBytes(f: File): Long = if (f.isDirectory) f.listFiles()?.sumOf { dirBytes(it) } ?: 0L else f.length()
+        val hasActiveDownloads = OfflineDownloadCoordinator.state.value.downloadingIds.isNotEmpty()
+        val activeCutoffMs = System.currentTimeMillis() - 2L * 60_000L
 
         if (offlineDir.exists()) {
             offlineDir.listFiles()?.forEach { f ->
                 val n = f.name
+                val isTemp = n.endsWith(".tmp") || n.endsWith(".part") || n.endsWith(".wvtmp") || n.startsWith("hls_seg_")
                 when {
-                    n.endsWith(".tmp") || n.endsWith(".part") || n.endsWith(".wvtmp") || n.startsWith("hls_seg_") -> {
+                    isTemp && (!hasActiveDownloads || f.lastModified() < activeCutoffMs) -> {
                         freedBytes += dirBytes(f)
                         if (f.deleteRecursively()) tempRemoved++
                     }
@@ -360,7 +363,8 @@ object OfflineIntegrityScanner {
         if (precacheDir.exists()) {
             precacheDir.listFiles()?.forEach { f ->
                 val n = f.name
-                if (n.endsWith(".tmp") || n.endsWith(".part") || n.startsWith("hls_seg_") || (f.isFile && f.length() < 16_384L)) {
+                val isStale = !hasActiveDownloads || f.lastModified() < activeCutoffMs
+                if (isStale && (n.endsWith(".tmp") || n.endsWith(".part") || n.startsWith("hls_seg_") || (f.isFile && f.length() < 16_384L))) {
                     freedBytes += dirBytes(f)
                     if (f.deleteRecursively()) tempRemoved++
                 }
@@ -819,6 +823,7 @@ fun DownloadDiagnosticsAndIntegrityCard(state: UiState, vm: AppViewModel) {
                         isScanning = true
                         scope.launch {
                             val rep = OfflineIntegrityScanner.scanAndRepair(context)
+                            vm.refreshOfflineStorageState()
                             lastReport = rep
                             isScanning = false
                             vm.notifyStatus(
