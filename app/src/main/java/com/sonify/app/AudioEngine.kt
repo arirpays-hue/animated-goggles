@@ -468,7 +468,7 @@ class WebYouTubeEngine(private val context: Context) {
                 wv.resumeTimers()
                 return@post
             }
-            val shouldKeepPlaying = activeMode && (isPlayingNow || userWantsPlayFlag)
+            val shouldKeepPlaying = activeMode && userWantsPlayFlag
             (wv.parent as? ViewGroup)?.removeView(wv)
             container.removeAllViews()
             container.addView(wv, bleedParams)
@@ -518,17 +518,17 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
-    fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String) {
+    fun loadVideo(videoId: String, startAtMs: Long, @Suppress("UNUSED_PARAMETER") title: String, @Suppress("UNUSED_PARAMETER") artist: String, autoPlay: Boolean = true) {
         loadGeneration.incrementAndGet()
         activeMode = true
-        userWantsPlayFlag = true
+        userWantsPlayFlag = autoPlay
         activeVideoId = videoId
         initialStartMs = startAtMs.coerceAtLeast(0L)
         currentPosMs = initialStartMs
         hasActuallyStarted = false
         pendingSeekMs = if (startAtMs > 0L) startAtMs else -1L
         seekLockUntilMs = if (startAtMs > 0L) System.currentTimeMillis() + 2_400L else 0L
-        isBufferingNow = true
+        isBufferingNow = autoPlay
         val startSec = (startAtMs / 1000.0).coerceAtLeast(0.0)
         mobileStartSec = startSec
 
@@ -573,7 +573,7 @@ class WebYouTubeEngine(private val context: Context) {
               } catch(e) {}
 
               window.__sonifyGen = $gen;
-              window.userWantsPlay = true;
+              window.userWantsPlay = ${if (userWantsPlayFlag) "true" else "false"};
               window.__sonifyStartSec = $startSec;
               window.__sonifyAppliedStart = false;
               window.__sonifyRate = $rate;
@@ -662,6 +662,8 @@ class WebYouTubeEngine(private val context: Context) {
                     if (v.paused && !v.ended) {
                       forceUnmuteAndPlay(v);
                     }
+                  } else if (!v.paused) {
+                    try { v.pause(); } catch(e) {}
                   }
                   if (v.ended && !window.__sonifyEndedFired) {
                     window.__sonifyEndedFired = true;
@@ -710,7 +712,13 @@ class WebYouTubeEngine(private val context: Context) {
     fun pause() {
         userWantsPlayFlag = false
         isPlayingNow = false
-        evalJs("if(typeof sonifyPause==='function'){sonifyPause();}else if(ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo();}catch(e){}}")
+        isBufferingNow = false
+        evalJs(
+            "window.userWantsPlay=false;" +
+                "if(typeof sonifyPause==='function'){try{sonifyPause();}catch(e){}}" +
+                "if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo();}catch(e){}}" +
+                "var vids=document.querySelectorAll&&document.querySelectorAll('video');if(vids){for(var i=0;i<vids.length;i++){try{vids[i].pause();}catch(e){}}}"
+        )
     }
 
     fun stopAndDeactivate() {
@@ -874,6 +882,8 @@ class AudioEngine(private val context: Context) {
 
     @Volatile private var desiredPlayState: Boolean = false
     @Volatile private var desiredPlayGraceUntilMs: Long = 0L
+    @Volatile private var userPausedAtMs: Long = 0L
+    @Volatile private var lastMediaToggleEventMs: Long = 0L
 
     @Volatile private var pendingExoSeekMs: Long = -1L
     @Volatile private var exoSeekOriginPosMs: Long = -1L
@@ -1045,6 +1055,16 @@ class AudioEngine(private val context: Context) {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (webEngine.isActive()) return
                 val now = System.currentTimeMillis()
+                // Guard against OEM / Bluetooth / AudioFocus glitches that unexpectedly restart playback right after user pressed Pause!
+                if (isPlaying && !desiredPlayState && !isFadingOutToPause && userPausedAtMs > 0L) {
+                    runCatching {
+                        player.playWhenReady = false
+                        player.pause()
+                    }
+                    updateMediaSessionPlayback(false, false, lastFrozenPosMs, force = true)
+                    onPlayingStateChanged?.invoke(false)
+                    return
+                }
                 val curMid = player.currentMediaItem?.mediaId.orEmpty()
                 if (isPlaying && (activeExpectedMediaId.isBlank() || curMid == activeExpectedMediaId)) {
                     hasAudioStartedForCurrentItem = true
@@ -1093,6 +1113,7 @@ class AudioEngine(private val context: Context) {
         pauseFadeMultiplier = 1f
         crossfadeMultiplier = 1f
         desiredPlayState = false
+        userPausedAtMs = System.currentTimeMillis()
         desiredPlayGraceUntilMs = 0L
         lastWebPlaying = false
         if (webEngine.isActive()) {
@@ -1120,6 +1141,8 @@ class AudioEngine(private val context: Context) {
             player.pause()
         }
     }
+
+    fun isPlaybackDesired(): Boolean = desiredPlayState
 
     fun isCurrentlyPlaying(): Boolean {
         if (isFadingOutToPause) return false
@@ -1323,6 +1346,11 @@ class AudioEngine(private val context: Context) {
                         onMediaPause?.invoke() ?: setPlaying(false)
                     }
                 }
+                override fun onStop() {
+                    mainHandler.post {
+                        onMediaPause?.invoke() ?: setPlaying(false)
+                    }
+                }
                 override fun onSkipToNext() { mainHandler.post { onMediaNext?.invoke() } }
                 override fun onSkipToPrevious() { mainHandler.post { onMediaPrevious?.invoke() } }
                 override fun onSeekTo(pos: Long) {
@@ -1337,28 +1365,42 @@ class AudioEngine(private val context: Context) {
                         @Suppress("DEPRECATION")
                         mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                     }
-                    if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
-                        when (keyEvent.keyCode) {
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                mainHandler.post { onMediaPlay?.invoke() ?: setPlaying(true) }
-                                return true
+                    if (keyEvent != null) {
+                        val isHandledCode = keyEvent.keyCode in setOf(
+                            KeyEvent.KEYCODE_MEDIA_PLAY,
+                            KeyEvent.KEYCODE_MEDIA_PAUSE,
+                            KeyEvent.KEYCODE_MEDIA_STOP,
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                            KeyEvent.KEYCODE_HEADSETHOOK,
+                            KeyEvent.KEYCODE_MEDIA_NEXT,
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        )
+                        if (isHandledCode) {
+                            // Consume BOTH ACTION_DOWN & ACTION_UP so Android/OEM super.onMediaButtonEvent NEVER re-fires Play on ACTION_UP!
+                            if (keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                                when (keyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                        mainHandler.post { onMediaPlay?.invoke() ?: setPlaying(true) }
+                                    }
+                                    KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                        mainHandler.post { onMediaPause?.invoke() ?: setPlaying(false) }
+                                    }
+                                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                                        val nowMs = SystemClock.elapsedRealtime()
+                                        if (nowMs - lastMediaToggleEventMs >= 200L) {
+                                            lastMediaToggleEventMs = nowMs
+                                            mainHandler.post { onMediaPlayPause?.invoke() ?: togglePlayPause() }
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                                        mainHandler.post { onMediaNext?.invoke() }
+                                    }
+                                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                                        mainHandler.post { onMediaPrevious?.invoke() }
+                                    }
+                                }
                             }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                                mainHandler.post { onMediaPause?.invoke() ?: setPlaying(false) }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
-                                mainHandler.post { onMediaPlayPause?.invoke() ?: togglePlayPause() }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                                mainHandler.post { onMediaNext?.invoke() }
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                                mainHandler.post { onMediaPrevious?.invoke() }
-                                return true
-                            }
+                            return true
                         }
                     }
                     return super.onMediaButtonEvent(mediaButtonIntent)
@@ -1417,6 +1459,7 @@ class AudioEngine(private val context: Context) {
             if (isPlaying || lastMetaTrack != null) mediaSession?.isActive = true
             val actions = PlaybackState.ACTION_PLAY or
                 PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_STOP or
                 PlaybackState.ACTION_PLAY_PAUSE or
                 PlaybackState.ACTION_SKIP_TO_NEXT or
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS or
@@ -1770,6 +1813,7 @@ class AudioEngine(private val context: Context) {
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startPositionMs.coerceAtLeast(0L)
         desiredPlayState = autoPlay
+        userPausedAtMs = if (autoPlay) 0L else System.currentTimeMillis()
         desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 2_200L else 0L
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = if (startPositionMs > 0L) startPositionMs else -1L
@@ -1873,9 +1917,10 @@ class AudioEngine(private val context: Context) {
         playResolved(resolved, track, videoMode = toVideo, startPositionMs = startPositionMs, autoPlay = true)
     }
 
-    fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false) {
+    fun playViaWebEngine(videoId: String, startAtMs: Long, title: String, artist: String, objectFitCover: Boolean = false, autoPlay: Boolean = true) {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
+        bgRecoveryJob?.cancel()
         runCatching {
             player.playWhenReady = false
             player.pause()
@@ -1884,18 +1929,19 @@ class AudioEngine(private val context: Context) {
         }
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startAtMs.coerceAtLeast(0L)
-        desiredPlayState = true
-        desiredPlayGraceUntilMs = System.currentTimeMillis() + 3_200L
-        lastWebPlaying = true
+        desiredPlayState = autoPlay
+        userPausedAtMs = if (autoPlay) 0L else System.currentTimeMillis()
+        desiredPlayGraceUntilMs = if (autoPlay) System.currentTimeMillis() + 3_200L else 0L
+        lastWebPlaying = autoPlay
         crossfadeTriggeredForMediaId = ""
         pendingExoSeekMs = -1L
         crossfadeMultiplier = 1f
         webEngine.setVideoObjectFitCover(objectFitCover)
         webEngine.setPlaybackRate(currentSettings.playbackSpeed)
         applyCompositeVolume()
-        updateMediaSessionPlayback(isPlaying = true, isBuffering = true, posMs = startAtMs, force = true)
-        webEngine.loadVideo(videoId, startAtMs, title, artist)
-        acquireLocksIfAllowed()
+        updateMediaSessionPlayback(isPlaying = autoPlay, isBuffering = autoPlay, posMs = startAtMs, force = true)
+        webEngine.loadVideo(videoId, startAtMs, title, artist, autoPlay = autoPlay)
+        if (autoPlay) acquireLocksIfAllowed() else releaseLocks()
     }
 
     fun setMuted(muted: Boolean) {
@@ -1909,7 +1955,10 @@ class AudioEngine(private val context: Context) {
 
     fun setPlaying(playing: Boolean, onNeedRetry: () -> Unit = {}) {
         desiredPlayState = playing
+        userPausedAtMs = if (playing) 0L else System.currentTimeMillis()
         desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_800L else 0L
+        bgRecoveryJob?.cancel()
+        if (!playing) fadeInJob?.cancel()
         pauseFadeJob?.cancel()
         pauseFadeJob = null
         isFadingOutToPause = false
@@ -1983,17 +2032,23 @@ class AudioEngine(private val context: Context) {
                 pauseFadeJob = scope.launch {
                     try {
                         for (step in 4 downTo 1) {
+                            if (desiredPlayState) break
                             pauseFadeMultiplier = (step / 5f).coerceIn(0.08f, 1f)
                             applyCompositeVolume()
                             delay(24L)
                         }
-                        player.playWhenReady = false
-                        player.pause()
                     } finally {
+                        // Guarantee ExoPlayer is ALWAYS paused if user still wants Pause, even if coroutine was cancelled mid-fade!
+                        if (!desiredPlayState) {
+                            runCatching {
+                                player.playWhenReady = false
+                                player.pause()
+                            }
+                            releaseLocks()
+                        }
                         isFadingOutToPause = false
                         pauseFadeMultiplier = 1f
                         applyCompositeVolume()
-                        releaseLocks()
                     }
                 }
             } else {
@@ -2014,6 +2069,12 @@ class AudioEngine(private val context: Context) {
             pauseFadeJob?.cancel()
             pauseFadeJob = null
             isFadingOutToPause = false
+            if (!desiredPlayState) {
+                runCatching {
+                    player.playWhenReady = false
+                    player.pause()
+                }
+            }
             pauseFadeMultiplier = 1f
             applyCompositeVolume()
         }
