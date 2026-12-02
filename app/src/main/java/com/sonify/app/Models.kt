@@ -8,23 +8,36 @@ import java.io.File
 import java.util.UUID
 
 fun upgradeArtworkUrlGlobal(url: String): String {
-    if (url.isBlank()) return ""
-    if (url.startsWith("/") || url.startsWith("file://") || url.startsWith("content://")) return url
-    if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return ""
+    val normalized = when {
+        trimmed.startsWith("//") -> "https:$trimmed"
+        trimmed.startsWith("http://") -> trimmed.replaceFirst("http://", "https://")
+        else -> trimmed
+    }
+    if (normalized.startsWith("/") || normalized.startsWith("file://") || normalized.startsWith("content://")) {
+        return normalized
+    }
+    if (normalized.contains("googleusercontent.com") || normalized.contains("ggpht.com")) {
         return when {
-            Regex("=w\\d+-h\\d+").containsMatchIn(url) ->
-                url.replace(Regex("=w\\d+-h\\d+.*"), "=w1080-h1080-l95-rj")
-            Regex("=s\\d+").containsMatchIn(url) ->
-                url.replace(Regex("=s\\d+.*"), "=s1080-c-k-c0x00ffffff-no-rj")
-            else -> url
+            Regex("=w\\d+-h\\d+").containsMatchIn(normalized) ->
+                normalized.replace(Regex("=w\\d+-h\\d+.*"), "=w1080-h1080-l95-rj")
+            Regex("=s\\d+").containsMatchIn(normalized) ->
+                normalized.replace(Regex("=s\\d+.*"), "=s1080-c-k-c0x00ffffff-no-rj")
+            else -> normalized
         }
     }
-    if (url.contains("i.ytimg.com/vi/")) {
-        val clean = url.substringBefore("?")
-        val vid = clean.substringAfter("i.ytimg.com/vi/").substringBefore("/")
+    val ytMarker = when {
+        normalized.contains("i.ytimg.com/vi/") -> "i.ytimg.com/vi/"
+        normalized.contains("i.ytimg.com/vi_webp/") -> "i.ytimg.com/vi_webp/"
+        else -> null
+    }
+    if (ytMarker != null) {
+        val clean = normalized.substringBefore("?")
+        val vid = clean.substringAfter(ytMarker).substringBefore("/")
         if (vid.length == 11) return "https://i.ytimg.com/vi/$vid/maxresdefault.jpg"
     }
-    return url
+    return normalized
 }
 
 enum class MainTab { HOME, SEARCH, LIBRARY }
@@ -259,10 +272,18 @@ data class Track(
     val addedAt: Long = System.currentTimeMillis()
 ) {
     val isPodcastOrAudiobook: Boolean
-        get() = isPodcast || isAudiobook || durationMs >= 15L * 60_000L ||
-            title.contains("פודקאסט") || title.contains("פרק ") ||
-            title.contains("podcast", true) || title.contains("episode", true) ||
-            title.contains("interview", true) || title.contains("ראיון")
+        get() {
+            if (isPodcast || isAudiobook || durationMs >= 15L * 60_000L) return true
+            if (title.contains("פודקאסט") || title.contains("podcast", ignoreCase = true)) return true
+            // Guard against short songs like "The Next Episode" or soundtrack titles being misclassified as podcasts
+            val longEnoughForTalk = durationMs == 0L || durationMs >= 7L * 60_000L
+            return longEnoughForTalk && (
+                title.contains("פרק ") ||
+                    title.contains("episode", ignoreCase = true) ||
+                    title.contains("interview", ignoreCase = true) ||
+                    title.contains("ראיון")
+                )
+        }
 }
 
 data class RemotePlaylist(
@@ -531,12 +552,13 @@ object BlendTasteCodec {
 
     fun decodeTaste(raw: String): FriendTasteProfile? {
         val cleaned = raw.trim()
-        val b64 = when {
-            cleaned.contains("sonify:blend:", true) -> cleaned.substringAfter("sonify:blend:").substringBefore(" ").substringBefore("\n").trim()
-            cleaned.contains("sonify://blend/", true) -> cleaned.substringAfter("sonify://blend/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
-            cleaned.contains("/blend/", true) -> cleaned.substringAfter("/blend/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
+        val rawB64 = when {
+            cleaned.contains("sonify:blend:", true) -> cleaned.substringAfter("sonify:blend:").substringBefore(" ").substringBefore("\n")
+            cleaned.contains("sonify://blend/", true) -> cleaned.substringAfter("sonify://blend/").substringBefore("?").substringBefore(" ").substringBefore("\n")
+            cleaned.contains("/blend/", true) -> cleaned.substringAfter("/blend/").substringBefore("?").substringBefore(" ").substringBefore("\n")
             else -> return null
         }
+        val b64 = rawB64.trim().trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
         return runCatching {
             val json = JSONObject(String(Base64.decode(b64, Base64.URL_SAFE), Charsets.UTF_8))
             val name = json.optString("n", "חבר")
@@ -562,12 +584,13 @@ object BlendTasteCodec {
 
     fun decodeSharedPlaylist(raw: String): SharedPlaylistToken? {
         val cleaned = raw.trim()
-        val b64 = when {
-            cleaned.contains("sonify:plshare:", true) -> cleaned.substringAfter("sonify:plshare:").substringBefore(" ").substringBefore("\n").trim()
-            cleaned.contains("sonify://plshare/", true) -> cleaned.substringAfter("sonify://plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
-            cleaned.contains("/plshare/", true) -> cleaned.substringAfter("/plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n").trim()
+        val rawB64 = when {
+            cleaned.contains("sonify:plshare:", true) -> cleaned.substringAfter("sonify:plshare:").substringBefore(" ").substringBefore("\n")
+            cleaned.contains("sonify://plshare/", true) -> cleaned.substringAfter("sonify://plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n")
+            cleaned.contains("/plshare/", true) -> cleaned.substringAfter("/plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n")
             else -> return null
         }
+        val b64 = rawB64.trim().trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
         return runCatching {
             val json = JSONObject(String(Base64.decode(b64, Base64.URL_SAFE), Charsets.UTF_8))
             val name = json.optString("n", "פלייליסט משותף")
@@ -590,8 +613,19 @@ object SonifyShareLinks {
         return "sonify://track/${track.id}$q"
     }
 
+    private fun isRealRemotePlaylistId(id: String): Boolean {
+        val clean = id.trim()
+        return clean.startsWith("PL") ||
+            clean.startsWith("OLAK") ||
+            clean.startsWith("RDCLAK") ||
+            clean.startsWith("VL") ||
+            clean.startsWith("UU") ||
+            clean.startsWith("LL") ||
+            clean.startsWith("MPREb_")
+    }
+
     fun playlistUrl(pl: Playlist): String {
-        return if (pl.isRemote && !pl.id.startsWith("virtual_")) {
+        return if (pl.isRemote && isRealRemotePlaylistId(pl.id)) {
             "sonify://playlist/${pl.id}"
         } else {
             val token = BlendTasteCodec.encodeSharedPlaylist(pl).removePrefix("sonify:plshare:")
@@ -620,7 +654,8 @@ object SonifyShareLinks {
 
     fun extractFirstLinkFromSharedText(rawText: String): String {
         val m = Regex("(sonify://[^\\s]+|https?://[^\\s]+|sonify:[a-zA-Z0-9_:\\-+=/?.&]+)").find(rawText)
-        return m?.value?.trim() ?: rawText.trim()
+        val raw = m?.value?.trim() ?: rawText.trim()
+        return raw.trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
     }
 }
 
