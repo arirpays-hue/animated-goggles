@@ -12,20 +12,20 @@ import java.util.UUID
 object AppStatePersistence {
 
     fun loadSettings(prefs: SharedPreferences): AppSettings {
-        val lang = runCatching { AppLanguage.valueOf(prefs.getString("lang", AppLanguage.HEBREW.name)!!) }.getOrDefault(AppLanguage.HEBREW)
-        val coverStyle = runCatching { PlaylistCoverStyleMode.valueOf(prefs.getString("playlist_cover_style", PlaylistCoverStyleMode.SPOTIFY_CLEAN.name)!!) }.getOrDefault(PlaylistCoverStyleMode.SPOTIFY_CLEAN)
-        val source = runCatching { StreamSource.valueOf(prefs.getString("stream_source", StreamSource.YOUTUBE.name)!!) }.getOrDefault(StreamSource.YOUTUBE)
-        val ytMode = runCatching { YouTubeEngineMode.valueOf(prefs.getString("yt_engine_mode", YouTubeEngineMode.AUTO.name)!!) }.getOrDefault(YouTubeEngineMode.AUTO)
-        val wifiQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("wifi_q", AudioQuality.VERY_HIGH.name)!!) }.getOrDefault(AudioQuality.VERY_HIGH))
-        val cellQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("cell_q", AudioQuality.HIGH.name)!!) }.getOrDefault(AudioQuality.HIGH))
-        val dlQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("dl_q", AudioQuality.HIGH.name)!!) }.getOrDefault(AudioQuality.HIGH))
-        val dlMethod = runCatching { DownloadMethod.valueOf(prefs.getString("dl_method", DownloadMethod.AUTO_SMART.name)!!) }.getOrDefault(DownloadMethod.AUTO_SMART)
-        val normLvl = runCatching { NormalizationLevel.valueOf(prefs.getString("norm_lvl", NormalizationLevel.NORMAL.name)!!) }.getOrDefault(NormalizationLevel.NORMAL)
-        val dlSpeed = runCatching { DownloadSpeedMode.valueOf(prefs.getString("dl_speed", DownloadSpeedMode.TURBO.name)!!) }.getOrDefault(DownloadSpeedMode.TURBO)
-        val bufProf = runCatching { AudioBufferProfile.valueOf(prefs.getString("buffer_profile", AudioBufferProfile.HIGH_STABILITY.name)!!) }.getOrDefault(AudioBufferProfile.HIGH_STABILITY)
-        val lyricsLang = runCatching { LyricsLanguage.valueOf(prefs.getString("lyrics_lang", LyricsLanguage.HEBREW.name)!!) }.getOrDefault(LyricsLanguage.HEBREW)
-        val aiProvider = runCatching { AiProvider.valueOf(prefs.getString("ai_provider", AiProvider.GEMINI.name)!!) }.getOrDefault(AiProvider.GEMINI)
-        val outputProfile = runCatching { AudioOutputProfileMode.valueOf(prefs.getString("audio_output_profile", AudioOutputProfileMode.AUTO.name)!!) }.getOrDefault(AudioOutputProfileMode.AUTO)
+        val lang = runCatching { AppLanguage.valueOf(prefs.getString("lang", AppLanguage.HEBREW.name) ?: AppLanguage.HEBREW.name) }.getOrDefault(AppLanguage.HEBREW)
+        val coverStyle = runCatching { PlaylistCoverStyleMode.valueOf(prefs.getString("playlist_cover_style", PlaylistCoverStyleMode.SPOTIFY_CLEAN.name) ?: PlaylistCoverStyleMode.SPOTIFY_CLEAN.name) }.getOrDefault(PlaylistCoverStyleMode.SPOTIFY_CLEAN)
+        val source = runCatching { StreamSource.valueOf(prefs.getString("stream_source", StreamSource.YOUTUBE.name) ?: StreamSource.YOUTUBE.name) }.getOrDefault(StreamSource.YOUTUBE)
+        val ytMode = runCatching { YouTubeEngineMode.valueOf(prefs.getString("yt_engine_mode", YouTubeEngineMode.AUTO.name) ?: YouTubeEngineMode.AUTO.name) }.getOrDefault(YouTubeEngineMode.AUTO)
+        val wifiQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("wifi_q", AudioQuality.VERY_HIGH.name) ?: AudioQuality.VERY_HIGH.name) }.getOrDefault(AudioQuality.VERY_HIGH))
+        val cellQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("cell_q", AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name) }.getOrDefault(AudioQuality.HIGH))
+        val dlQ = source.clampQuality(runCatching { AudioQuality.valueOf(prefs.getString("dl_q", AudioQuality.HIGH.name) ?: AudioQuality.HIGH.name) }.getOrDefault(AudioQuality.HIGH))
+        val dlMethod = runCatching { DownloadMethod.valueOf(prefs.getString("dl_method", DownloadMethod.AUTO_SMART.name) ?: DownloadMethod.AUTO_SMART.name) }.getOrDefault(DownloadMethod.AUTO_SMART)
+        val normLvl = runCatching { NormalizationLevel.valueOf(prefs.getString("norm_lvl", NormalizationLevel.NORMAL.name) ?: NormalizationLevel.NORMAL.name) }.getOrDefault(NormalizationLevel.NORMAL)
+        val dlSpeed = runCatching { DownloadSpeedMode.valueOf(prefs.getString("dl_speed", DownloadSpeedMode.TURBO.name) ?: DownloadSpeedMode.TURBO.name) }.getOrDefault(DownloadSpeedMode.TURBO)
+        val bufProf = runCatching { AudioBufferProfile.valueOf(prefs.getString("buffer_profile", AudioBufferProfile.HIGH_STABILITY.name) ?: AudioBufferProfile.HIGH_STABILITY.name) }.getOrDefault(AudioBufferProfile.HIGH_STABILITY)
+        val lyricsLang = runCatching { LyricsLanguage.valueOf(prefs.getString("lyrics_lang", LyricsLanguage.HEBREW.name) ?: LyricsLanguage.HEBREW.name) }.getOrDefault(LyricsLanguage.HEBREW)
+        val aiProvider = runCatching { AiProvider.valueOf(prefs.getString("ai_provider", AiProvider.GEMINI.name) ?: AiProvider.GEMINI.name) }.getOrDefault(AiProvider.GEMINI)
+        val outputProfile = runCatching { AudioOutputProfileMode.valueOf(prefs.getString("audio_output_profile", AudioOutputProfileMode.AUTO.name) ?: AudioOutputProfileMode.AUTO.name) }.getOrDefault(AudioOutputProfileMode.AUTO)
         val diskLimitMb = prefs.getInt("playback_disk_limit_mb", PlaybackDiskManager.DEFAULT_LIMIT_MB)
             .coerceIn(PlaybackDiskManager.MIN_LIMIT_MB, PlaybackDiskManager.MAX_LIMIT_MB)
 
@@ -61,20 +61,20 @@ object AppStatePersistence {
             normalizationLevel = normLvl,
             gaplessPlayback = prefs.getBoolean("gapless", true),
             automixEnabled = prefs.getBoolean("automix", false),
-            crossfadeSeconds = prefs.getInt("crossfade", 0),
+            crossfadeSeconds = prefs.getInt("crossfade", 0).coerceIn(0, 12),
             monoAudio = prefs.getBoolean("mono_audio", false),
-            audioBalance = prefs.getFloat("audio_balance", 0f),
+            audioBalance = prefs.getFloat("audio_balance", 0f).coerceIn(-1f, 1f),
             autoplayEnabled = prefs.getBoolean("autoplay", true),
-            playbackSpeed = prefs.getFloat("playback_speed", 1.0f),
+            playbackSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 3.5f),
             audioOnlyPodcasts = prefs.getBoolean("audio_only_pod", true),
             eqEnabled = prefs.getBoolean("eq_enabled", false),
             eqPresetIndex = prefs.getInt("eq_preset", 0),
             eqBands = eqBands,
             adaptiveAudioEnabled = prefs.getBoolean("adaptive_audio_enabled", true),
             audioOutputProfile = outputProfile,
-            adaptiveBassDepth = prefs.getFloat("adaptive_bass_depth", 0.62f),
-            adaptiveClarity = prefs.getFloat("adaptive_clarity", 0.58f),
-            adaptiveSpatialWidth = prefs.getFloat("adaptive_spatial_width", 0.38f),
+            adaptiveBassDepth = prefs.getFloat("adaptive_bass_depth", 0.62f).coerceIn(0f, 1f),
+            adaptiveClarity = prefs.getFloat("adaptive_clarity", 0.58f).coerceIn(0f, 1f),
+            adaptiveSpatialWidth = prefs.getFloat("adaptive_spatial_width", 0.38f).coerceIn(0f, 1f),
             canvasEnabled = prefs.getBoolean("canvas", true),
             autoVideoOnWifi = prefs.getBoolean("auto_video", false),
             dataSaver = prefs.getBoolean("data_saver", false),
@@ -98,7 +98,7 @@ object AppStatePersistence {
             jamLiveSyncEnabled = prefs.getBoolean("jam_live_sync", true),
             jamSyncServerUrl = prefs.getString("jam_server_url", "https://ntfy.sh") ?: "https://ntfy.sh",
             jamUserDisplayName = prefs.getString("jam_display_name", "") ?: "",
-            jamSyncToleranceSec = prefs.getInt("jam_tolerance_sec", 3),
+            jamSyncToleranceSec = prefs.getInt("jam_tolerance_sec", 3).coerceIn(1, 8),
             lyricsTargetLanguage = lyricsLang,
             autoTranslateLyrics = prefs.getBoolean("auto_translate_lyrics", false)
         )
@@ -329,9 +329,11 @@ object AppStatePersistence {
         buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                if (id.isBlank()) continue
                 add(
                     Track(
-                        id = o.optString("id"),
+                        id = id,
                         title = o.optString("title"),
                         artist = o.optString("artist"),
                         album = o.optString("album"),
@@ -355,7 +357,9 @@ object AppStatePersistence {
         put("covStk", p.customCoverSticker); put("covMode", p.coverMode); put("artCov", p.artistCoverUrl)
         put("renCov", p.renderedCoverPath); put("covStyle", p.coverStyleId)
         put("blend", p.isBlend); put("match", p.blendMatchPercent ?: -1)
+        put("rem", p.isRemote)
         put("pub", p.isPublic); put("col", p.isCollaborative); put("pin", p.isPinned)
+        put("collabs", JSONArray().apply { p.collaborators.forEach { put(it) } })
         put("excl", p.excludeFromTaste); put("mix", p.isMixedMode); put("folder", p.folderId ?: "")
         put("seed", p.aiSeedPrompt); put("tag", p.aiStyleTag); put("created", p.createdAt)
         put("tracks", encodeTracks(p.tracks.filterNot { it.isSmartInjected }))
@@ -364,8 +368,13 @@ object AppStatePersistence {
     fun decodePlaylistObj(o: JSONObject): Playlist {
         val m = o.optInt("match", -1); val bg = o.optLong("bgHex", -1L)
         val trks = decodeTracks(o.optString("tracks", "[]"))
+        val collabArr = o.optJSONArray("collabs")
+        val collabs = if (collabArr != null) {
+            List(collabArr.length()) { collabArr.optString(it) }.filter { it.isNotBlank() }
+        } else emptyList()
         return Playlist(
-            id = o.optString("id"), name = o.optString("name"), creator = o.optString("creator", "שלך"),
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+            name = o.optString("name"), creator = o.optString("creator", "שלך"),
             description = o.optString("desc"), coverUrl = o.optString("cover").ifBlank { trks.firstOrNull()?.artworkUrl ?: "" },
             customCoverBgHex = if (bg != -1L) bg else null, customCoverText = o.optString("covTxt"),
             customCoverSticker = o.optString("covStk"), coverMode = o.optString("covMode", "AUTO"),
@@ -373,8 +382,12 @@ object AppStatePersistence {
             renderedCoverPath = o.optString("renCov", ""),
             coverStyleId = o.optString("covStyle", SpotifyCoverStyle.SPOTIFY_CLEAN.id),
             tracks = trks, isBlend = o.optBoolean("blend"),
-            blendMatchPercent = if (m >= 0) m else null, isPublic = o.optBoolean("pub", true),
-            isCollaborative = o.optBoolean("col"), isPinned = o.optBoolean("pin"),
+            blendMatchPercent = if (m >= 0) m else null,
+            isRemote = o.optBoolean("rem", false),
+            isPublic = o.optBoolean("pub", true),
+            isCollaborative = o.optBoolean("col"),
+            collaborators = collabs,
+            isPinned = o.optBoolean("pin"),
             excludeFromTaste = o.optBoolean("excl"), isMixedMode = o.optBoolean("mix"),
             folderId = o.optString("folder").takeIf { it.isNotBlank() }, aiSeedPrompt = o.optString("seed"),
             aiStyleTag = o.optString("tag"), createdAt = o.optLong("created", System.currentTimeMillis())
