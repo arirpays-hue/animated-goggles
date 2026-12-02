@@ -203,6 +203,16 @@ object OfflineDownloadCoordinator {
             return
         }
 
+        if (!SmartChargingBatteryGate.isAllowedNow(context)) {
+            _state.update {
+                it.copy(
+                    lastMessage = if (isEn) "Bulk download paused by Battery / Charging guard (check Storage settings)"
+                    else "הורדת פלייליסט הושהתה ע״י הגנת סוללה/טעינה (ניתן לשנות בהגדרות אחסון)"
+                )
+            }
+            return
+        }
+
         bulkJob?.cancel()
         InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
         val repo = getRepo(context)
