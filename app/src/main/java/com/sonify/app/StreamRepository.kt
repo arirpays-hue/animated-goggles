@@ -725,15 +725,24 @@ class StreamRepository(private val context: Context) {
     ): List<Track> = withContext(Dispatchers.IO) {
         if (settings.offlineMode || settings.streamSource != StreamSource.YOUTUBE) return@withContext emptyList()
 
-        val knownIds = (likedTracks.map { it.id } + recentTracks.take(16).map { it.id } + hiddenTrackIds).toSet()
+        val likedIdSet = likedTracks.map { it.id }.toSet()
+        val skippedIds = PersonalTasteAiEngine.getFrequentlySkippedTrackIds(context, likedIdSet)
+        val demotedArtists = PersonalTasteAiEngine.getDemotedArtistsToAvoid(context, followedArtists)
+        val knownIds = (likedIdSet + recentTracks.take(16).map { it.id } + hiddenTrackIds + skippedIds).toSet()
         val topArtists = computeWeightedTasteArtists(likedTracks, recentTracks, followedArtists, stats, excludedArtists)
 
-        val seedTracks = (
-            likedTracks.filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !it.isPodcastOrAudiobook } +
-                recentTracks.filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !it.isPodcastOrAudiobook }
-            )
-            .distinctBy { it.artist.lowercase().trim() }
-            .take(3)
+        // Seed ONLY from truly loved / repeatedly listened tracks (never quick-skipped or 1-time casual plays!)
+        val seedTracks = PersonalTasteAiEngine.pickBestRadioSeedTracks(
+            context = context,
+            likedTracks = likedTracks,
+            recentTracks = recentTracks,
+            stats = stats,
+            limit = 3
+        ).ifEmpty {
+            likedTracks.filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !it.isPodcastOrAudiobook }
+                .distinctBy { it.artist.lowercase().trim() }
+                .take(3)
+        }
 
         if (seedTracks.isEmpty() && topArtists.isEmpty()) return@withContext emptyList()
 
@@ -772,6 +781,7 @@ class StreamRepository(private val context: Context) {
                 if (t.id in knownIds) return@forEachIndexed
                 if (!isLikelySingleSong(t) || t.isPodcastOrAudiobook) return@forEachIndexed
                 if (excludedArtists.any { ex -> t.artist.contains(ex, true) }) return@forEachIndexed
+                if (demotedArtists.any { da -> t.artist.contains(da, true) }) return@forEachIndexed
                 if (!settings.allowExplicit && t.isExplicit) return@forEachIndexed
                 if (!seenInBucket.add(t.id)) return@forEachIndexed
 
@@ -927,8 +937,9 @@ class StreamRepository(private val context: Context) {
         val likedStr = likedSample.joinToString(", ") { "${it.artist} - ${it.title}" }
         val prompt = """
             You are an expert music recommender.
-            User's favorite artists: ${topArtists.joinToString(", ")}.
+            User's true core favorite artists (weighted by repeat listens & likes, quick-skips excluded): ${topArtists.joinToString(", ")}.
             Recent liked songs: $likedStr.
+            Artists user often skips (AVOID): ${PersonalTasteAiEngine.getDemotedArtistsToAvoid(context).joinToString(", ").ifBlank { "none" }}.
             Below is a pool of real songs that YouTube Music listeners with similar taste love.
             Pick the best $targetCount indices that match this user's vibe and taste with good variety.
             Return ONLY JSON: {"indices": [0, 3, 5, ...]}
@@ -3366,20 +3377,14 @@ class StreamRepository(private val context: Context) {
         stats: ListeningStats,
         excludedArtists: Set<String>
     ): List<String> {
-        val scores = LinkedHashMap<String, Int>()
-        fun addScore(rawArtist: String, pts: Int) {
-            val clean = lyricsEngine.cleanArtist(rawArtist)
-            if (clean.length < 2 || clean.equals("YouTube", true) || clean.equals("אמן", true) || clean.contains("unknown", true) || clean == "אמן לא ידוע") return
-            if (excludedArtists.any { ex -> clean.contains(ex, true) }) return
-            scores[clean] = (scores[clean] ?: 0) + pts
-        }
-        followedArtists.forEach { addScore(it, 14) }
-        likedTracks.take(40).forEachIndexed { idx, t -> addScore(t.artist, if (idx < 10) 10 else 6) }
-        stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(20).forEach { (a, count) ->
-            addScore(a, (count * 3).coerceAtMost(30))
-        }
-        recentTracks.take(25).forEach { addScore(it.artist, 4) }
-        return scores.entries.sortedByDescending { it.value }.map { it.key }
+        return PersonalTasteAiEngine.computeRankedTasteArtists(
+            context = context,
+            likedTracks = likedTracks,
+            recentTracks = recentTracks,
+            followedArtists = followedArtists,
+            stats = stats,
+            excludedArtists = excludedArtists
+        ).map { it.name }
     }
 
     suspend fun buildSmartAiHomeBatch(
