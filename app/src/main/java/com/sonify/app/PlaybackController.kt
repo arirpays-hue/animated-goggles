@@ -22,6 +22,7 @@ private var activeVideoToggleJob: Job? = null
 private var activeStartupStallWatchdogJob: Job? = null
 private var activeArtworkHeadStartJob: Job? = null
 private var activeSponsorBlockJob: Job? = null
+private var activeErrorRetryJob: Job? = null
 
 /**
  * True Fisher-Yates Non-Repeating Shuffle & Strict Playlist Lock Engine:
@@ -688,6 +689,7 @@ fun AppViewModel.playTrack(
     activeStartupStallWatchdogJob?.cancel()
     activeArtworkHeadStartJob?.cancel()
     activeSponsorBlockJob?.cancel()
+    activeErrorRetryJob?.cancel()
     prefetchJob?.cancel()
     lyricsJob?.cancel()
     extrasJob?.cancel()
@@ -1126,6 +1128,7 @@ internal fun AppViewModel.handleStreamStutterRecovery() {
 
     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, state.resolvedStreams?.codecLabel)
     resolvedStreamCache.remove(track.id)
+    SonifyStabilityEventLog.record("STUTTER_HEAL", "Switched source for ${track.title} after buffer stall", countsAsHeal = true)
     val resumePos = state.positionMs
     retryAttemptForCurrent = (retryAttemptForCurrent + 1).coerceAtMost(4)
     _uiState.update { it.copy(isWeakNetworkActive = true) }
@@ -1162,14 +1165,18 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
             return
         }
 
+        val isNetworkErr = code.contains("NETWORK", true) || code.contains("TIMEOUT", true) || code.contains("IO_", true)
+        if (isNetworkErr) hadNetworkPlaybackFailure = true
         // In Video Mode, if native ExoPlayer clip stream fails after 2 tries, immediately hand off BOTH video+audio to WebView clip!
         val maxRetries = if (state.isVideoMode) 2 else 5
         if (retryAttemptForCurrent < maxRetries) {
             retryAttemptForCurrent++
             val resumePos = state.positionMs
-            val backoffMs = if (code.contains("NETWORK", true) || code.contains("TIMEOUT", true)) 900L else 200L
+            val backoffMs = if (isNetworkErr) 900L else 220L
+            SonifyStabilityEventLog.record("RETRY", "${track.title} ($code) try #$retryAttemptForCurrent")
             _uiState.update { it.copy(isResolvingStream = true, isWeakNetworkActive = repo.isWeakNetwork()) }
-            viewModelScope.launch {
+            activeErrorRetryJob?.cancel()
+            activeErrorRetryJob = viewModelScope.launch {
                 delay(backoffMs)
                 if (_uiState.value.currentTrack?.id == track.id) {
                     resolveAndStartTrack(
@@ -1182,12 +1189,13 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
                 }
             }
         } else if (state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+            SonifyStabilityEventLog.record("WEB_FALLBACK", "Switched ${track.title} to WebView fallback", countsAsHeal = true)
             activateWebFallback(track, startAtMs = state.positionMs, videoIdOverride = if (state.isVideoMode) clipId else null)
         } else {
-            _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+            handleFinalUnplayableTrack(track, code)
         }
     } else {
-        _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+        handleFinalUnplayableTrack(track, code)
     }
 }
 
@@ -1199,6 +1207,7 @@ fun AppViewModel.toggleVideoClipMode() {
     activeResolveTrackJob?.cancel()
     activeVideoToggleJob?.cancel()
     activeStartupStallWatchdogJob?.cancel()
+    activeErrorRetryJob?.cancel()
 
     if (state.isVideoMode) {
         val pos = state.positionMs
@@ -1561,6 +1570,11 @@ internal fun AppViewModel.handleTrackEnded() {
         prefs.edit().putString("podcast_progress_map", AppStatePersistence.encodePodcastProgress(updated)).apply()
         _uiState.update { it.copy(podcastProgressMap = updated) }
     }
+    if (SmartSleepByTracksManager.onTrackEndedShouldStop()) {
+        setPlayingExplicit(false)
+        _uiState.update { it.copy(statusMessage = it.strings.t("טיימר שינה לפי שירים הסתיים • ההשמעה נעצרה", "Track-count sleep timer finished • Paused")) }
+        return
+    }
     if (state.repeatMode == RepeatMode.ONE) {
         seekTo(0L)
         if (state.isUsingWebEngine) audioEngine.webEngine.play() else audioEngine.player.play()
@@ -1650,6 +1664,69 @@ fun AppViewModel.removeFromQueue(index: Int) {
 
 fun AppViewModel.addToQueue(track: Track) {
     _uiState.update { it.copy(queue = it.queue + track, statusMessage = it.strings.t("נוסף לתור ההשמעה", "Added to queue")) }
+}
+
+fun AppViewModel.playNextInQueue(track: Track) {
+    val st = _uiState.value
+    if (st.queue.isEmpty() || st.currentIndex !in st.queue.indices) {
+        playTrack(track, listOf(track))
+        return
+    }
+    val mutable = st.queue.toMutableList()
+    val insertPos = (st.currentIndex + 1).coerceIn(0, mutable.size)
+    mutable.add(insertPos, track)
+    _uiState.update {
+        it.copy(
+            queue = mutable,
+            statusMessage = it.strings.t("יתנגן הבא: ${track.title}", "Playing next: ${track.title}")
+        )
+    }
+}
+
+fun AppViewModel.forceReloadCurrentStreamAtPosition(silent: Boolean = false) {
+    val st = _uiState.value
+    val track = st.currentTrack ?: return
+    val pos = st.positionMs.coerceAtLeast(0L)
+    resolvedStreamCache.remove(track.id)
+    resolvedVideoCache.remove(track.id)
+    st.activeVideoClipId?.let { resolvedVideoCache.remove(it) }
+    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, st.resolvedStreams?.codecLabel)
+    retryAttemptForCurrent = 0
+    hadNetworkPlaybackFailure = false
+    if (!silent) {
+        SonifyStabilityEventLog.record("RELOAD", "Manual fresh reload for ${track.title}")
+        _uiState.update { it.copy(isResolvingStream = true, statusMessage = it.strings.t("מרענן זרם שמע מחדש...", "Reloading fresh stream...")) }
+    } else {
+        _uiState.update { it.copy(isResolvingStream = true) }
+    }
+    resolveAndStartTrack(
+        track = track,
+        attempt = 0,
+        forceVideo = st.isVideoMode,
+        startAtMs = pos,
+        autoPlay = true,
+        videoIdOverride = if (st.isVideoMode) (st.activeVideoClipId ?: track.id) else null
+    )
+}
+
+internal fun AppViewModel.handleFinalUnplayableTrack(track: Track, code: String) {
+    val st = _uiState.value
+    val stab = SonifyStabilityStore.ensureLoaded(getApplication())
+    SonifyStabilityEventLog.record("ERROR", "${track.title} failed ($code)")
+    if (stab.autoSkipUnplayableOnError && st.queue.size > 1 && consecutiveAutoSkipCount < 3) {
+        consecutiveAutoSkipCount++
+        SonifyStabilityEventLog.record("AUTO_SKIP", "Skipped unplayable track ${track.title} (#$consecutiveAutoSkipCount)", countsAsHeal = true)
+        _uiState.update {
+            it.copy(
+                isResolvingStream = false,
+                isPlayerBuffering = false,
+                statusMessage = it.strings.t("שיר לא זמין ($code) • מדלג אוטומטית לבא", "Track unavailable ($code) • Auto-skipping")
+            )
+        }
+        skipNext()
+    } else {
+        _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = "Error ($code)") }
+    }
 }
 
 // ---------- Multi-Provider AI Lyrics Translation & Manual Retry ----------
@@ -1759,6 +1836,7 @@ internal fun AppViewModel.resyncLyricsMidPlayback(track: Track, realDurationMs: 
 
 // ---------- Sleep Timer ----------
 fun AppViewModel.setSleepTimer(minutes: Int) {
+    SmartSleepByTracksManager.clear()
     audioEngine.startSleepTimer(minutes) { left -> _uiState.update { it.copy(sleepMinutesLeft = left, sleepEndOfTrack = false) } }
     val s = _uiState.value.strings
     _uiState.update {
@@ -1771,6 +1849,21 @@ fun AppViewModel.setSleepTimer(minutes: Int) {
 }
 
 fun AppViewModel.setSleepEndOfTrack() {
+    SmartSleepByTracksManager.clear()
     audioEngine.setSleepEndOfTrack(true)
     _uiState.update { it.copy(sleepMinutesLeft = null, sleepEndOfTrack = true, statusMessage = it.strings.t("ייעצר בסיום השיר הנוכחי", "Stops at end of track")) }
+}
+
+fun AppViewModel.setSleepAfterSongs(songCount: Int) {
+    audioEngine.startSleepTimer(0) {}
+    audioEngine.setSleepEndOfTrack(false)
+    SmartSleepByTracksManager.setTrackCount(songCount.takeIf { it > 0 })
+    _uiState.update {
+        it.copy(
+            sleepMinutesLeft = null,
+            sleepEndOfTrack = false,
+            statusMessage = if (songCount > 0) it.strings.t("ייעצר אחרי $songCount שירים", "Stops after $songCount songs")
+            else it.strings.t("טיימר השינה בוטל", "Sleep timer off")
+        )
+    }
 }
