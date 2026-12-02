@@ -202,6 +202,7 @@ class StreamRepository(private val context: Context) {
         track: Track,
         settings: AppSettings,
         capturedStreams: List<CapturedMediaStream> = emptyList(),
+        maxThreadsOverride: Int = 0,
         onProgress: (Int) -> Unit = {}
     ): Pair<Boolean, String> = coroutineScope {
         val nonYt: (suspend () -> ResolvedStreams?)? = if (track.source != StreamSource.YOUTUBE) {
@@ -236,6 +237,7 @@ class StreamRepository(private val context: Context) {
         }
 
         // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (with 2nd-client retry before ever touching yt-dlp!)
+        var turboTriedDirect = false
         val turboCfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
         if (track.source == StreamSource.YOUTUBE && track.id.length == 11 && turboCfg.turboParallelDownloads) {
             InnerTubeTurboStreamEngine.beginForegroundOperation()
@@ -259,13 +261,15 @@ class StreamRepository(private val context: Context) {
                     }.getOrNull() ?: break
 
                     if (!turboResolved.audioUrl.contains(".m3u8", true)) {
+                        turboTriedDirect = true
                         var lastSpeedMbps = 0f
                         val ok = InnerTubeTurboStreamEngine.downloadFileTurbo(
                             context = context,
                             streamUrl = turboResolved.audioUrl,
                             targetFile = targetFile,
                             expectedSizeBytes = turboResolved.contentLengthBytes,
-                            userAgent = turboResolved.sourceClient.userAgent
+                            userAgent = turboResolved.sourceClient.userAgent,
+                            maxThreadsOverride = maxThreadsOverride
                         ) { pct, speed ->
                             lastSpeedMbps = speed
                             onProgress(pct)
@@ -288,8 +292,15 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        // Seamless fallback to existing multi-method download engine (yt-dlp / HLS / proxy / captured streams)
-        val audioResult = downloadEngine.downloadAudioTrack(track, settings, nonYt, capturedStreams, onProgress)
+        // Seamless fallback to existing multi-method download engine (skips repeating failed direct client!)
+        val audioResult = downloadEngine.downloadAudioTrack(
+            track = track,
+            settings = settings,
+            nonYouTubeResolver = nonYt,
+            capturedStreams = capturedStreams,
+            onProgress = onProgress,
+            skipFastDirectSteps = turboTriedDirect
+        )
         if (audioResult.first) {
             InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
             launchArtworkNonBlocking()
