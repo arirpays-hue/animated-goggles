@@ -17,10 +17,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -74,22 +76,23 @@ class OfflineDownloadEngine(private val context: Context) {
         .build()
 
     private val proxyClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(7, TimeUnit.SECONDS)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(3500, TimeUnit.MILLISECONDS)
+        .callTimeout(4500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
-    // Balanced concurrency pool: fast on single downloads, crash-proof under heavy bulk queues
+    // Independent HTTP/1.1 sockets + tight timeouts so a throttled CDN edge never stalls a download for 45s!
     private val downloadClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 10
+            maxRequests = 36
+            maxRequestsPerHost = 12
         })
-        .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
@@ -263,7 +266,8 @@ class OfflineDownloadEngine(private val context: Context) {
         settings: AppSettings,
         nonYouTubeResolver: (suspend () -> ResolvedStreams?)? = null,
         capturedStreams: List<CapturedMediaStream> = emptyList(),
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        skipFastDirectSteps: Boolean = false
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val isEn = settings.language == AppLanguage.ENGLISH
         if (settings.offlineMode) {
@@ -354,7 +358,8 @@ class OfflineDownloadEngine(private val context: Context) {
                             parallel = parallel,
                             capturedStreams = capturedStreams,
                             target = target,
-                            onProgress = reportRealProgress
+                            onProgress = reportRealProgress,
+                            skipFastDirectSteps = skipFastDirectSteps
                         )
 
                         for (step in plan) {
@@ -399,7 +404,8 @@ class OfflineDownloadEngine(private val context: Context) {
         parallel: Int,
         capturedStreams: List<CapturedMediaStream>,
         target: File,
-        onProgress: (Int) -> Unit
+        onProgress: (Int) -> Unit,
+        skipFastDirectSteps: Boolean = false
     ): List<suspend () -> Boolean> {
         val hlsTurboStep: suspend () -> Boolean = {
             val ios = runCatching { fetchPureInnerTubeAudio(videoId, "IOS", quality, preferHls = true) }.getOrNull()
@@ -460,12 +466,16 @@ class OfflineDownloadEngine(private val context: Context) {
         }
 
         return when (method) {
-            DownloadMethod.AUTO_SMART -> listOf(microBurstStep, hlsTurboStep, capturedStep, ytDlpStep, proxyStep)
+            DownloadMethod.AUTO_SMART -> if (skipFastDirectSteps) {
+                listOf(hlsTurboStep, capturedStep, ytDlpStep, proxyStep)
+            } else {
+                listOf(microBurstStep, hlsTurboStep, capturedStep, ytDlpStep, proxyStep)
+            }
             DownloadMethod.HLS_TURBO -> listOf(hlsTurboStep, microBurstStep, ytDlpStep)
-            DownloadMethod.MICRO_BURST -> listOf(microBurstStep, hlsTurboStep, ytDlpStep)
-            DownloadMethod.INNERTUBE_DIRECT -> listOf(directStreamStep, microBurstStep, hlsTurboStep, ytDlpStep)
+            DownloadMethod.MICRO_BURST -> if (skipFastDirectSteps) listOf(hlsTurboStep, ytDlpStep) else listOf(microBurstStep, hlsTurboStep, ytDlpStep)
+            DownloadMethod.INNERTUBE_DIRECT -> if (skipFastDirectSteps) listOf(directStreamStep, hlsTurboStep, ytDlpStep) else listOf(directStreamStep, microBurstStep, hlsTurboStep, ytDlpStep)
             DownloadMethod.YTDLP_ENGINE -> listOf(ytDlpStep, microBurstStep, hlsTurboStep)
-            DownloadMethod.PROXY_FAST -> listOf(proxyStep, microBurstStep, hlsTurboStep, ytDlpStep)
+            DownloadMethod.PROXY_FAST -> listOf(proxyStep, hlsTurboStep, microBurstStep, ytDlpStep)
         }
     }
 
@@ -777,26 +787,37 @@ class OfflineDownloadEngine(private val context: Context) {
             val segments = playlistText.lines().map { it.trim() }.filter { it.startsWith("http") }
             if (segments.isEmpty()) return false
 
-            var completed = 0
-            val workers = parallel.coerceIn(2, 8)
-            val copyBuf = ByteArray(16 * 1024)
+            val workers = parallel.coerceIn(3, 6)
+            val windowSem = Semaphore(workers)
+            val doneCounter = AtomicInteger(0)
+            val hlsAborted = AtomicBoolean(false)
+            val activeCalls = ConcurrentHashMap.newKeySet<Call>()
 
-            FileOutputStream(tmp).use { out ->
-                for ((batchIndex, batch) in segments.chunked(workers).withIndex()) {
-                    val segFiles = coroutineScope {
-                        batch.mapIndexed { localIdx, segUrl ->
-                            async(Dispatchers.IO) {
-                                val segFile = File(segDir, "s_${batchIndex}_$localIdx.part")
+            val segFiles: List<File?> = try {
+                coroutineScope {
+                    segments.mapIndexed { idx, segUrl ->
+                        async(Dispatchers.IO) {
+                            windowSem.withPermit {
+                                if (hlsAborted.get()) return@withPermit null
+                                val segFile = File(segDir, "s_$idx.part")
                                 var ok = false
-                                for (attempt in 0..2) {
-                                    ok = runCatching {
-                                        downloadClient.newCall(buildMediaRequest(segUrl, userAgent, cookie, emptyMap(), false)).execute().use { r ->
+                                for (attempt in 0..1) {
+                                    if (hlsAborted.get()) break
+                                    val call = downloadClient.newCall(buildMediaRequest(segUrl, userAgent, cookie, emptyMap(), false))
+                                    activeCalls.add(call)
+                                    ok = try {
+                                        call.execute().use { r ->
+                                            if (r.code in listOf(403, 404, 410)) {
+                                                hlsAborted.set(true)
+                                                return@use false
+                                            }
                                             if (!r.isSuccessful) return@use false
                                             val input = r.body?.byteStream() ?: return@use false
                                             var bytesCount = 0L
                                             FileOutputStream(segFile).use { sfos ->
-                                                val localBuf = ByteArray(16 * 1024)
+                                                val localBuf = ByteArray(64 * 1024)
                                                 while (true) {
+                                                    if (hlsAborted.get()) return@use false
                                                     val n = input.read(localBuf)
                                                     if (n <= 0) break
                                                     sfos.write(localBuf, 0, n)
@@ -805,30 +826,51 @@ class OfflineDownloadEngine(private val context: Context) {
                                             }
                                             bytesCount > 0L
                                         }
-                                    }.getOrDefault(false)
+                                    } catch (_: Throwable) {
+                                        false
+                                    } finally {
+                                        activeCalls.remove(call)
+                                    }
                                     if (ok) break
                                     segFile.delete()
-                                    delay(200L * (attempt + 1))
+                                    if (hlsAborted.get()) break
+                                    delay(140L * (attempt + 1))
                                 }
-                                if (ok) segFile else null
-                            }
-                        }.awaitAll()
-                    }
-                    for (sf in segFiles) {
-                        if (sf == null || !sf.exists() || sf.length() <= 0L) {
-                            return false
-                        }
-                        FileInputStream(sf).use { fis ->
-                            while (true) {
-                                val n = fis.read(copyBuf)
-                                if (n <= 0) break
-                                out.write(copyBuf, 0, n)
+                                if (ok) {
+                                    val doneNow = doneCounter.incrementAndGet()
+                                    onProgress((doneNow * 96 / segments.size).coerceIn(5, 96))
+                                    segFile
+                                } else {
+                                    if (hlsAborted.compareAndSet(false, true)) {
+                                        activeCalls.toList().forEach { runCatching { it.cancel() } }
+                                    }
+                                    null
+                                }
                             }
                         }
-                        sf.delete()
-                        completed++
+                    }.awaitAll()
+                }
+            } finally {
+                activeCalls.toList().forEach { runCatching { it.cancel() } }
+                activeCalls.clear()
+            }
+
+            if (hlsAborted.get() || segFiles.any { it == null || !it.exists() || it.length() <= 0L }) {
+                return false
+            }
+
+            val copyBuf = ByteArray(64 * 1024)
+            FileOutputStream(tmp).use { out ->
+                for (sf in segFiles) {
+                    val file = sf ?: return false
+                    FileInputStream(file).use { fis ->
+                        while (true) {
+                            val n = fis.read(copyBuf)
+                            if (n <= 0) break
+                            out.write(copyBuf, 0, n)
+                        }
                     }
-                    onProgress((completed * 98 / segments.size).coerceIn(5, 98))
+                    file.delete()
                 }
             }
             if (tmp.exists() && tmp.length() > 20_480) {
@@ -917,18 +959,21 @@ class OfflineDownloadEngine(private val context: Context) {
             val totalWritten = AtomicLong(0L)
             val lastProgressMs = AtomicLong(0L)
             val aborted = AtomicBoolean(false)
+            val mbCalls = ConcurrentHashMap.newKeySet<Call>()
 
             RandomAccessFile(tmp, "rw").use { it.setLength(clen) }
 
             suspend fun streamRangeToDisk(start: Long, end: Long): Boolean {
                 var activeUrl = baseUrl
-                for (attempt in 0..1) {
+                for (attempt in 0..2) {
                     if (aborted.get()) return false
                     val sep = if (activeUrl.contains("?")) "&" else "?"
                     val req = buildMediaRequest("$activeUrl${sep}range=$start-$end", userAgent, cookie, extraHeaders, isWebOrigin)
                     var writtenThisAttempt = 0L
-                    val result = runCatching {
-                        downloadClient.newCall(req).execute().use { resp ->
+                    val call = downloadClient.newCall(req)
+                    mbCalls.add(call)
+                    val result = try {
+                        call.execute().use { resp ->
                             if (resp.code in listOf(403, 404, 410)) {
                                 aborted.set(true)
                                 return@use -1
@@ -971,17 +1016,33 @@ class OfflineDownloadEngine(private val context: Context) {
                             }
                             if (pos >= end) 1 else -1
                         }
-                    }.getOrDefault(-1)
+                    } catch (_: Throwable) {
+                        -1
+                    } finally {
+                        mbCalls.remove(call)
+                    }
                     if (result == 1) return true
                     if (writtenThisAttempt > 0) totalWritten.addAndGet(-writtenThisAttempt)
-                    if (aborted.get()) return false
-                    delay(180L * (attempt + 1))
+                    if (result == 2) continue
+                    if (aborted.get()) {
+                        mbCalls.toList().forEach { runCatching { it.cancel() } }
+                        return false
+                    }
+                    delay(150L * (attempt + 1))
+                }
+                if (aborted.compareAndSet(false, true)) {
+                    mbCalls.toList().forEach { runCatching { it.cancel() } }
                 }
                 return false
             }
 
-            val allOk = coroutineScope {
-                ranges.map { (s, e) -> async(Dispatchers.IO) { streamRangeToDisk(s, e) } }.awaitAll().all { it }
+            val allOk = try {
+                coroutineScope {
+                    ranges.map { (s, e) -> async(Dispatchers.IO) { streamRangeToDisk(s, e) } }.awaitAll().all { it }
+                }
+            } finally {
+                mbCalls.toList().forEach { runCatching { it.cancel() } }
+                mbCalls.clear()
             }
             if (!allOk || aborted.get()) {
                 return false
