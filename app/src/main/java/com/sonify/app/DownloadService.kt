@@ -103,7 +103,7 @@ object OfflineDownloadCoordinator {
             serviceCallbacks?.invoke("Sonify", "", 0, 0, true)
             appCtxRef?.let { ctx ->
                 runCatching {
-                    ctx.startService(Intent(ctx, DownloadService::class.java).apply { action = DownloadService.ACTION_STOP })
+                    ctx.stopService(Intent(ctx, DownloadService::class.java))
                 }
             }
         }
@@ -348,6 +348,7 @@ class DownloadService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var lastNotifUpdateMs = 0L
+    @Volatile private var hasEnteredForeground = false
 
     override fun onCreate() {
         super.onCreate()
@@ -378,27 +379,35 @@ class DownloadService : Service() {
         }
     }
 
+    private fun promoteForegroundSafely() {
+        if (hasEnteredForeground) return
+        val notif = buildNotification("Sonify", "מוריד אודיו לאופליין...", 0, 100)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            hasEnteredForeground = true
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
+                promoteForegroundSafely()
                 OfflineDownloadCoordinator.cancelAll(this)
                 stopSelfClean()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
+                promoteForegroundSafely()
                 stopSelfClean()
                 return START_NOT_STICKY
             }
             else -> {
                 acquireLocks()
-                val notif = buildNotification("Sonify", "מוריד אודיו לאופליין...", 0, 100)
-                runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                    } else {
-                        startForeground(NOTIF_ID, notif)
-                    }
-                }
+                promoteForegroundSafely()
             }
         }
         return START_STICKY
@@ -420,6 +429,7 @@ class DownloadService : Service() {
 
     private fun stopSelfClean() {
         releaseLocks()
+        hasEnteredForeground = false
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
             else @Suppress("DEPRECATION") stopForeground(true)
