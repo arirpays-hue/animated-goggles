@@ -5,17 +5,24 @@ package com.sonify.app
 import android.content.Context
 import android.util.Base64
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -23,15 +30,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -40,9 +52,11 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
@@ -53,6 +67,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -150,6 +165,48 @@ data class LyricsProviderProbeResult(
     val latencyMs: Long,
     val lineCount: Int = 0
 )
+
+/**
+ * Tracks the active winning lyrics provider per track (shown as a badge in NowPlaying)
+ * and per-track excluded providers for 1-tap "Try Next Provider" cycling!
+ */
+object ActiveLyricsSourceStore {
+    private val _sourceByTrack = MutableStateFlow<Map<String, LyricsSourceProvider>>(emptyMap())
+    val sourceByTrack: StateFlow<Map<String, LyricsSourceProvider>> = _sourceByTrack.asStateFlow()
+
+    private val excludedByTrack = ConcurrentHashMap<String, MutableSet<LyricsSourceProvider>>()
+
+    fun record(trackId: String, provider: LyricsSourceProvider?) {
+        if (trackId.isBlank()) return
+        val cur = _sourceByTrack.value.toMutableMap()
+        if (provider == null) cur.remove(trackId) else cur[trackId] = provider
+        if (cur.size > 60) {
+            cur.keys.firstOrNull { it != trackId }?.let { cur.remove(it) }
+        }
+        _sourceByTrack.value = cur
+    }
+
+    fun activeProviderFor(trackId: String): LyricsSourceProvider? = _sourceByTrack.value[trackId]
+
+    fun excludeCurrentAndGetSet(trackId: String, enabledCount: Int): Set<LyricsSourceProvider> {
+        val curProv = _sourceByTrack.value[trackId]
+        val set = excludedByTrack.getOrPut(trackId) { ConcurrentHashMap.newKeySet() }
+        if (curProv != null) set.add(curProv)
+        if (enabledCount > 1 && set.size >= enabledCount) {
+            set.clear()
+        }
+        return set.toSet()
+    }
+
+    fun clearExclusions(trackId: String) {
+        if (trackId.isNotBlank()) excludedByTrack.remove(trackId)
+    }
+
+    fun clearAll() {
+        excludedByTrack.clear()
+        _sourceByTrack.value = emptyMap()
+    }
+}
 
 /**
  * Persistent user-controlled priority order & enable switches for all Lyrics Providers.
@@ -253,7 +310,7 @@ object LyricsProviderPrefsStore {
 /**
  * Multi-Provider Synced Lyrics API Client implementing:
  * - Better Lyrics (lyrics-api.boidu.dev / api.betterlyrics.org + unison.betterlyrics.org, TTML & LRC)
- * - KuGou (krcs.kugou.com search + base64 LRC download)
+ * - KuGou (krcs.kugou.com search with title/artist verification + base64 LRC download)
  * - Paxsenix (iTunes track lookup + lyrics.paxsenix.org/apple-music/lyrics JSON/TTML/LRC)
  * - LyricsPlus (5 KPOE serverless mirrors /v2/lyrics/get)
  */
@@ -262,14 +319,14 @@ object LyricsProviderApiFetcher {
     private val http = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(10, 3, TimeUnit.MINUTES))
-        .connectTimeout(3500, TimeUnit.MILLISECONDS)
-        .readTimeout(4500, TimeUnit.MILLISECONDS)
-        .callTimeout(6000, TimeUnit.MILLISECONDS)
+        .connectTimeout(4000, TimeUnit.MILLISECONDS)
+        .readTimeout(5500, TimeUnit.MILLISECONDS)
+        .callTimeout(7000, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 
-    private const val UA = "SonifyAndroid/12.2 (https://sonify.app)"
+    private const val UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val lyricsPlusMirrors = listOf(
         "https://lyricsplus.prjktla.workers.dev",
@@ -331,7 +388,7 @@ object LyricsProviderApiFetcher {
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string()?.trim().orEmpty()
                     if (body.length < 20) return@use null
-                    parseBetterLyricsBody(body, expectedDurMs, isUnison)
+                    parseBetterLyricsBody(body, isUnison)
                 }
             }.getOrNull()
             if (parsed != null && parsed.lines.size >= 2) {
@@ -343,16 +400,16 @@ object LyricsProviderApiFetcher {
 
     private fun parseBetterLyricsBody(
         body: String,
-        expectedDurMs: Long,
         isVideoIdExact: Boolean
     ): ExternalLyricsFetchResult? {
+        // NOTE: Only report durationMs if server actually supplied one (never echo expectedDurMs!)
         if (body.startsWith("<")) {
             val lines = parseTtmlLyrics(body)
             if (lines.size >= 2) {
                 return ExternalLyricsFetchResult(
                     provider = LyricsSourceProvider.BETTER_LYRICS,
                     lines = lines,
-                    durationMs = expectedDurMs,
+                    durationMs = 0L,
                     isSynced = hasTimedLines(lines),
                     isVideoIdExact = isVideoIdExact
                 )
@@ -361,6 +418,8 @@ object LyricsProviderApiFetcher {
         }
 
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val reportedDurMs = extractReportedDurationMs(root)
+
         val ttml = root.optString("ttml").ifBlank { root.optJSONObject("data")?.optString("ttml").orEmpty() }
         if (ttml.contains("<p", ignoreCase = true)) {
             val lines = parseTtmlLyrics(ttml)
@@ -368,7 +427,7 @@ object LyricsProviderApiFetcher {
                 return ExternalLyricsFetchResult(
                     provider = LyricsSourceProvider.BETTER_LYRICS,
                     lines = lines,
-                    durationMs = expectedDurMs,
+                    durationMs = reportedDurMs,
                     isSynced = hasTimedLines(lines),
                     isVideoIdExact = isVideoIdExact
                 )
@@ -389,7 +448,7 @@ object LyricsProviderApiFetcher {
                 return ExternalLyricsFetchResult(
                     provider = LyricsSourceProvider.BETTER_LYRICS,
                     lines = lines,
-                    durationMs = expectedDurMs,
+                    durationMs = reportedDurMs,
                     isSynced = hasTimedLines(lines),
                     isVideoIdExact = isVideoIdExact
                 )
@@ -401,7 +460,7 @@ object LyricsProviderApiFetcher {
                 return ExternalLyricsFetchResult(
                     provider = LyricsSourceProvider.BETTER_LYRICS,
                     lines = lines,
-                    durationMs = expectedDurMs,
+                    durationMs = reportedDurMs,
                     isSynced = true,
                     isVideoIdExact = isVideoIdExact
                 )
@@ -415,7 +474,7 @@ object LyricsProviderApiFetcher {
                 return ExternalLyricsFetchResult(
                     provider = LyricsSourceProvider.BETTER_LYRICS,
                     lines = lines,
-                    durationMs = expectedDurMs,
+                    durationMs = reportedDurMs,
                     isSynced = hasTimedLines(lines),
                     isVideoIdExact = isVideoIdExact
                 )
@@ -425,14 +484,16 @@ object LyricsProviderApiFetcher {
     }
 
     // ------------------------------------------------------------------
-    // 2. KUGOU (krcs.kugou.com search + base64 LRC download)
+    // 2. KUGOU (krcs.kugou.com search with title/artist match + base64 LRC)
     // ------------------------------------------------------------------
     fun fetchKuGouLyrics(
         title: String,
         artist: String,
         expectedDurMs: Long
     ): ExternalLyricsFetchResult? {
-        val keyword = listOf(artist.trim(), title.trim()).filter { it.isNotBlank() }.joinToString(" - ")
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val keyword = listOf(cleanArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" - ")
         if (keyword.length < 2) return null
         val encKw = URLEncoder.encode(keyword, "UTF-8")
         val durParam = if (expectedDurMs > 10_000L) "&duration=$expectedDurMs" else ""
@@ -445,6 +506,8 @@ object LyricsProviderApiFetcher {
         var bestId = ""
         var bestAccessKey = ""
         var bestDurMs = 0L
+        val wantTitleLow = cleanTitle.lowercase()
+        val wantArtistLow = cleanArtist.lowercase()
 
         for (sUrl in searchUrls) {
             val found = runCatching {
@@ -462,11 +525,26 @@ object LyricsProviderApiFetcher {
                         val id = c.optString("id").trim()
                         val key = c.optString("accesskey").trim()
                         if (id.isBlank() || key.isBlank()) continue
+
+                        // Verify song title / artist match to avoid completely wrong songs on Hebrew/rare tracks!
+                        val candSong = c.optString("song").trim().lowercase()
+                        val candSinger = c.optString("singer").trim().lowercase()
+                        if (wantTitleLow.isNotBlank() && candSong.isNotBlank()) {
+                            val titleMatched = candSong.contains(wantTitleLow) ||
+                                wantTitleLow.contains(candSong) ||
+                                tokenOverlapRatio(wantTitleLow, candSong) >= 0.45f
+                            if (!titleMatched) continue
+                        }
+
                         val candDur = c.optLong("duration", 0L)
                         val durDiff = if (expectedDurMs > 10_000L && candDur > 10_000L) abs(expectedDurMs - candDur) else 0L
-                        if (expectedDurMs > 15_000L && candDur > 15_000L && durDiff > 12_000L) continue
+                        if (expectedDurMs > 15_000L && candDur > 15_000L && durDiff > 10_000L) continue
+
                         val apiScore = c.optInt("score", 50)
-                        val rankScore = apiScore - (durDiff / 250L).toInt()
+                        val artistBonus = if (wantArtistLow.isNotBlank() && candSinger.isNotBlank() &&
+                            (candSinger.contains(wantArtistLow) || wantArtistLow.contains(candSinger) || tokenOverlapRatio(wantArtistLow, candSinger) >= 0.4f)
+                        ) 35 else 0
+                        val rankScore = apiScore + artistBonus - (durDiff / 250L).toInt()
                         if (rankScore > bestScore) {
                             bestScore = rankScore
                             bestId = id
@@ -500,7 +578,7 @@ object LyricsProviderApiFetcher {
                 ExternalLyricsFetchResult(
                     provider = LyricsSourceProvider.KUGOU,
                     lines = lines,
-                    durationMs = bestDurMs.takeIf { it > 10_000L } ?: expectedDurMs,
+                    durationMs = bestDurMs.takeIf { it > 10_000L } ?: 0L,
                     isSynced = true
                 )
             }
@@ -547,7 +625,7 @@ object LyricsProviderApiFetcher {
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string()?.trim().orEmpty()
                     if (body.length < 20) return@use null
-                    parsePaxsenixBody(body, appleDurMs.takeIf { it > 10_000L } ?: expectedDurMs)
+                    parsePaxsenixBody(body, appleDurMs.takeIf { it > 10_000L } ?: 0L)
                 }
             }.getOrNull()
             if (res != null && res.lines.size >= 2) return res
@@ -690,7 +768,7 @@ object LyricsProviderApiFetcher {
                     ExternalLyricsFetchResult(
                         provider = LyricsSourceProvider.LYRICS_PLUS,
                         lines = lines,
-                        durationMs = metaDur.takeIf { it > 10_000L } ?: expectedDurMs,
+                        durationMs = metaDur.takeIf { it > 10_000L } ?: 0L,
                         isSynced = hasTimedLines(lines)
                     )
                 }
@@ -733,9 +811,17 @@ object LyricsProviderApiFetcher {
                             }
                             LyricsSourceProvider.SIMP_MUSIC -> {
                                 val req = Request.Builder()
-                                    .url("https://api-lyrics.simpmusic.org/v1/dQw4w9WgXcQ")
-                                    .header("User-Agent", UA).build()
-                                http.newCall(req).execute().use { r -> if (r.isSuccessful) 20 else 0 }
+                                    .url("https://api-lyrics.simpmusic.org/v1/$sampleVideoId")
+                                    .header("User-Agent", UA)
+                                    .header("Accept", "application/json")
+                                    .build()
+                                http.newCall(req).execute().use { r ->
+                                    if (!r.isSuccessful) 0
+                                    else {
+                                        val body = r.body?.string().orEmpty()
+                                        if (body.length > 30) 20 else 0
+                                    }
+                                }
                             }
                             LyricsSourceProvider.NETEASE -> {
                                 val req = Request.Builder()
@@ -758,6 +844,14 @@ object LyricsProviderApiFetcher {
     // ------------------------------------------------------------------
     // Shared TTML, JSON Timed Array & LRC Parsers
     // ------------------------------------------------------------------
+    private fun extractReportedDurationMs(root: JSONObject): Long {
+        val rawSec = root.optDouble("duration", -1.0)
+        if (rawSec > 15.0) return (rawSec * 1000.0).toLong()
+        val rawMs = root.optLong("durationMs", -1L)
+        if (rawMs > 15_000L) return rawMs
+        return 0L
+    }
+
     fun parseTtmlLyrics(ttml: String): List<LyricLine> {
         val out = mutableListOf<LyricLine>()
         val pRegex = Regex("<p\\b([^>]*)>(.*?)</p>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -926,7 +1020,6 @@ fun LyricsProvidersPrioritySettingsCard(
 ) {
     val context = LocalContext.current
     val str = state.strings
-    val isEn = str.isEn
     val cfg by LyricsProviderPrefsStore.settings.collectAsState()
     var showPriorityDialog by remember { mutableStateOf(false) }
 
@@ -1022,11 +1115,11 @@ fun LyricsProvidersPrioritySettingsCard(
 }
 
 /**
- * Dedicated Priority & Drag-to-Reorder Dialog for Lyrics Providers ("עדיפות לספק מילות השיר"):
- * - Drag handle (`=`) to reorder providers smoothly up/down + quick Up/Down buttons
- * - Enable/disable switch per provider
- * - Live Speed & Availability probe for all 8 providers
- * - Auto-clears lyrics cache on reorder so new priority takes effect immediately!
+ * Smooth 60fps Zero-Stuck Priority & Drag-to-Reorder Dialog ("עדיפות לספק מילות השיר"):
+ * - Stationary outer Box captures drags on the `=` handle via PointerEventPass.Initial
+ *   so LazyColumn scrolling NEVER fights the drag and list mutation NEVER cancels the gesture mid-flight!
+ * - Neighbor items smoothly spring into place; the dragged item floats cleanly and settles atomically on drop.
+ * - Automatically refreshes the currently playing song's lyrics whenever order/toggles change.
  */
 @Composable
 fun LyricsProviderPriorityDialog(
@@ -1039,24 +1132,92 @@ fun LyricsProviderPriorityDialog(
     val isEn = str.isEn
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     val cfg by LyricsProviderPrefsStore.settings.collectAsState()
     val probeMap by LyricsProviderApiFetcher.lastProbeResults.collectAsState()
     var isProbing by remember { mutableStateOf(false) }
 
-    var draggingProvider by remember { mutableStateOf<LyricsSourceProvider?>(null) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowStepPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val orderList = cfg.providerOrder
+    val latestOrderList by rememberUpdatedState(orderList)
+
+    var dragFromIdx by remember { mutableStateOf<Int?>(null) }
+    var dragTargetIdx by remember { mutableIntStateOf(-1) }
+    var isSettlingDrop by remember { mutableStateOf(false) }
+    var dragItemHeightPx by remember { mutableFloatStateOf(with(density) { 68.dp.toPx() }) }
+    var dragPointerY by remember { mutableFloatStateOf(0f) }
+    var dragGrabOffsetY by remember { mutableFloatStateOf(0f) }
+    var boxWidthPx by remember { mutableFloatStateOf(1f) }
+    var boxHeightPx by remember { mutableFloatStateOf(1f) }
+    var dragFloatingY by remember { mutableFloatStateOf(0f) }
+    val floatingYAnim = remember { Animatable(0f) }
+    val floatingScaleAnim = remember { Animatable(1f) }
+
+    val handleZonePx = remember(density) { with(density) { 60.dp.toPx() } }
+    val edgeScrollZonePx = remember(density) { with(density) { 52.dp.toPx() } }
+    val itemSpacingPx = remember(density) { with(density) { 8.dp.toPx() } }
+
+    fun computeTargetIdx(fromIdx: Int, centerY: Float): Int {
+        val curList = latestOrderList
+        if (curList.size <= 1) return 0
+        val vpStart = listState.layoutInfo.viewportStartOffset
+        val visibleItems = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+            val idx = info.index
+            if (idx in curList.indices) Triple(idx, (info.offset - vpStart).toFloat(), info.size.toFloat()) else null
+        }
+        val nonSelf = visibleItems.filter { it.first != fromIdx }
+        val lastBefore = nonSelf.lastOrNull { (_, topY, h) -> (topY + h / 2f) < centerY }
+        val computed = if (lastBefore != null) {
+            if (lastBefore.first < fromIdx) lastBefore.first + 1 else lastBefore.first
+        } else {
+            val firstVis = nonSelf.firstOrNull()?.first ?: fromIdx
+            if (firstVis < fromIdx) firstVis else (firstVis - 1).coerceAtLeast(0)
+        }
+        return computed.coerceIn(0, curList.lastIndex)
+    }
+
+    // Smooth edge auto-scroll when dragging near top/bottom
+    LaunchedEffect(dragFromIdx, isSettlingDrop) {
+        val fromIdx = dragFromIdx ?: return@LaunchedEffect
+        if (isSettlingDrop) return@LaunchedEffect
+        while (isActive && dragFromIdx == fromIdx && !isSettlingDrop) {
+            val h = boxHeightPx
+            val py = dragPointerY
+            val scrollDelta = when {
+                py < edgeScrollZonePx -> -(((edgeScrollZonePx - py) / edgeScrollZonePx).coerceIn(0.15f, 1f) * 14f)
+                py > (h - edgeScrollZonePx) -> (((py - (h - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0.15f, 1f) * 14f)
+                else -> 0f
+            }
+            if (scrollDelta != 0f) {
+                val consumed = listState.scrollBy(scrollDelta)
+                if (consumed != 0f) {
+                    val centerY = dragFloatingY + dragItemHeightPx / 2f
+                    val nextTarget = computeTargetIdx(fromIdx, centerY)
+                    if (nextTarget != dragTargetIdx) {
+                        dragTargetIdx = nextTarget
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            dragFromIdx = null
+            dragTargetIdx = -1
+            isSettlingDrop = false
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Card(
             modifier = Modifier
                 .fillMaxWidth(0.93f)
-                .heightIn(max = 680.dp),
+                .heightIn(max = 690.dp),
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
         ) {
@@ -1070,8 +1231,8 @@ fun LyricsProviderPriorityDialog(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = str.t(
-                        "גרור כדי לסדר מחדש ספקים לפי העדפה. מיקום גבוה יותר -> עדיפות גבוהה יותר",
-                        "Drag to reorder providers by preference. Higher position -> higher priority."
+                        "גרור באמצעות ≡ כדי לסדר מחדש ספקים לפי העדפה. מיקום גבוה יותר = עדיפות גבוהה יותר.",
+                        "Drag the ≡ handle to reorder providers. Higher position = higher priority."
                     ),
                     color = SpotifySubtle,
                     fontSize = 12.5.sp,
@@ -1080,165 +1241,206 @@ fun LyricsProviderPriorityDialog(
 
                 Spacer(Modifier.height(14.dp))
 
-                Column(
+                Box(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val orderList = cfg.providerOrder
-                    orderList.forEachIndexed { idx, provider ->
-                        val enabled = cfg.isEnabled(provider)
-                        val isDragged = draggingProvider == provider
-                        val probe = probeMap[provider]
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .zIndex(if (isDragged) 10f else 0f)
-                                .graphicsLayer {
-                                    translationY = if (isDragged) dragOffsetY else 0f
-                                    scaleX = if (isDragged) 1.025f else 1f
-                                    scaleY = if (isDragged) 1.025f else 1f
-                                    shadowElevation = if (isDragged) 14f else 0f
+                        .heightIn(max = 460.dp)
+                        .clipToBounds()
+                        .onSizeChanged {
+                            boxWidthPx = it.width.toFloat().coerceAtLeast(1f)
+                            boxHeightPx = it.height.toFloat().coerceAtLeast(1f)
+                        }
+                        .pointerInput(isRtlLayout) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (isSettlingDrop) return@awaitEachGesture
+                                val inHandleX = if (isRtlLayout) {
+                                    down.position.x >= (boxWidthPx - handleZonePx)
+                                } else {
+                                    down.position.x <= handleZonePx
                                 }
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    when {
-                                        isDragged -> Color(0xFF23382C)
-                                        enabled -> SpotifyCard
-                                        else -> Color(0xFF161616)
-                                    }
-                                )
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Drag handle (`=`)
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .pointerInput(provider) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                draggingProvider = provider
-                                                dragOffsetY = 0f
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            },
-                                            onDragEnd = {
-                                                draggingProvider = null
-                                                dragOffsetY = 0f
-                                                vm.repo.clearLyricsCache()
-                                            },
-                                            onDragCancel = {
-                                                draggingProvider = null
-                                                dragOffsetY = 0f
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragOffsetY += dragAmount.y
-                                                val curIdx = LyricsProviderPrefsStore.settings.value.providerOrder.indexOf(provider)
-                                                if (curIdx >= 0) {
-                                                    if (dragOffsetY > rowStepPx * 0.6f && curIdx < orderList.lastIndex) {
-                                                        LyricsProviderPrefsStore.moveProvider(context, curIdx, curIdx + 1)
-                                                        dragOffsetY -= rowStepPx
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragOffsetY < -rowStepPx * 0.6f && curIdx > 0) {
-                                                        LyricsProviderPrefsStore.moveProvider(context, curIdx, curIdx - 1)
-                                                        dragOffsetY += rowStepPx
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.DragHandle,
-                                    contentDescription = "Reorder",
-                                    tint = if (isDragged) SpotifyGreen else SpotifySubtle,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                                if (!inHandleX) return@awaitEachGesture
 
-                            Spacer(Modifier.width(4.dp))
+                                val vpStart = listState.layoutInfo.viewportStartOffset
+                                val hitInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    val topY = (info.offset - vpStart).toFloat()
+                                    down.position.y >= topY && down.position.y <= (topY + info.size)
+                                } ?: return@awaitEachGesture
 
-                            // Quick Up / Down arrows for effortless tap reordering too
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = "Up",
-                                    tint = if (idx > 0) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable(enabled = idx > 0) {
-                                            LyricsProviderPrefsStore.moveProviderByDelta(context, provider, -1)
-                                            vm.repo.clearLyricsCache()
-                                        }
-                                )
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Down",
-                                    tint = if (idx < orderList.lastIndex) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable(enabled = idx < orderList.lastIndex) {
-                                            LyricsProviderPrefsStore.moveProviderByDelta(context, provider, +1)
-                                            vm.repo.clearLyricsCache()
-                                        }
-                                )
-                            }
+                                val curList = latestOrderList
+                                val startIdx = hitInfo.index
+                                if (startIdx !in curList.indices) return@awaitEachGesture
 
-                            Spacer(Modifier.width(8.dp))
-
-                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "${idx + 1}. ${provider.displayName}",
-                                        color = if (enabled) SpotifyWhite else SpotifySubtle,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                down.consume()
+                                val itemTopY = (hitInfo.offset - vpStart).toFloat()
+                                dragItemHeightPx = hitInfo.size.toFloat().coerceAtLeast(1f)
+                                dragGrabOffsetY = (down.position.y - itemTopY).coerceIn(0f, dragItemHeightPx)
+                                dragPointerY = down.position.y
+                                dragFromIdx = startIdx
+                                dragTargetIdx = startIdx
+                                dragFloatingY = itemTopY
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                scope.launch {
+                                    floatingScaleAnim.animateTo(
+                                        1.028f,
+                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
                                     )
-                                    if (probe != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(if (probe.ok) SpotifyGreen.copy(alpha = 0.2f) else Color(0xFF4A2222))
-                                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(
-                                                text = if (probe.ok) "${probe.latencyMs}ms" else str.t("לא זמין", "Down"),
-                                                color = if (probe.ok) SpotifyGreen else Color(0xFFFF8A80),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold
+                                }
+
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        change.consume()
+                                        break
+                                    }
+                                    change.consume()
+                                    dragPointerY = change.position.y
+                                    val clampedY = (change.position.y - dragGrabOffsetY)
+                                        .coerceIn(0f, (boxHeightPx - dragItemHeightPx).coerceAtLeast(0f))
+                                    dragFloatingY = clampedY
+
+                                    val centerY = clampedY + dragItemHeightPx / 2f
+                                    val nextTarget = computeTargetIdx(startIdx, centerY)
+                                    if (nextTarget != dragTargetIdx) {
+                                        dragTargetIdx = nextTarget
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+
+                                val finalFrom = dragFromIdx ?: startIdx
+                                val finalTo = dragTargetIdx.coerceIn(0, latestOrderList.lastIndex.coerceAtLeast(0))
+                                isSettlingDrop = true
+                                val vpNow = listState.layoutInfo.viewportStartOffset
+                                val targetSlotInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == finalTo }
+                                val startSettleY = dragFloatingY
+                                val destY = targetSlotInfo?.let { (it.offset - vpNow).toFloat() } ?: startSettleY
+
+                                scope.launch {
+                                    try {
+                                        floatingYAnim.snapTo(startSettleY)
+                                        launch {
+                                            floatingScaleAnim.animateTo(
+                                                1f,
+                                                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
                                             )
                                         }
+                                        floatingYAnim.animateTo(
+                                            destY,
+                                            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                                        )
+                                        if (finalFrom != finalTo && finalFrom in latestOrderList.indices && finalTo in latestOrderList.indices) {
+                                            LyricsProviderPrefsStore.moveProvider(context, finalFrom, finalTo)
+                                            vm.reloadLyricsAfterProviderChange()
+                                        }
+                                    } finally {
+                                        dragFromIdx = null
+                                        dragTargetIdx = -1
+                                        isSettlingDrop = false
                                     }
                                 }
-                                Text(
-                                    text = provider.desc(isEn),
-                                    color = SpotifySubtle,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            }
+                        }
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        userScrollEnabled = dragFromIdx == null,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(orderList, key = { _, p -> p.name }) { idx, provider ->
+                            val activeFrom = dragFromIdx
+                            val activeTo = dragTargetIdx
+                            val isPlaceholder = activeFrom == idx
+                            val stepPx = dragItemHeightPx + itemSpacingPx
+
+                            val rawShiftY = when {
+                                activeFrom == null || activeTo < 0 || isPlaceholder -> 0f
+                                activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> -stepPx
+                                activeFrom > activeTo && idx in activeTo until activeFrom -> stepPx
+                                else -> 0f
+                            }
+                            val smoothShiftY by animateFloatAsState(
+                                targetValue = rawShiftY,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "prov_swap_shift"
+                            )
+                            val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
+
+                            val displayNumber = when {
+                                activeFrom == null || activeTo < 0 -> idx + 1
+                                activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> idx
+                                activeFrom > activeTo && idx in activeTo until activeFrom -> idx + 2
+                                else -> idx + 1
                             }
 
-                            Switch(
-                                checked = enabled,
-                                onCheckedChange = { checked ->
-                                    val ok = LyricsProviderPrefsStore.toggleProvider(context, provider, checked)
-                                    if (!ok) {
-                                        vm.notifyStatus(str.t("חובה להשאיר לפחות ספק מילים אחד פעיל", "Keep at least one lyrics provider enabled"))
-                                    } else {
-                                        vm.repo.clearLyricsCache()
+                            LyricsProviderPriorityRow(
+                                provider = provider,
+                                displayNumber = displayNumber,
+                                enabled = cfg.isEnabled(provider),
+                                probe = probeMap[provider],
+                                canMoveUp = idx > 0 && activeFrom == null,
+                                canMoveDown = idx < orderList.lastIndex && activeFrom == null,
+                                isFloatingCard = false,
+                                isEn = isEn,
+                                str = str,
+                                onMoveUp = {
+                                    LyricsProviderPrefsStore.moveProviderByDelta(context, provider, -1)
+                                    vm.reloadLyricsAfterProviderChange()
+                                },
+                                onMoveDown = {
+                                    LyricsProviderPrefsStore.moveProviderByDelta(context, provider, +1)
+                                    vm.reloadLyricsAfterProviderChange()
+                                },
+                                onToggle = { checked ->
+                                    if (activeFrom == null) {
+                                        val ok = LyricsProviderPrefsStore.toggleProvider(context, provider, checked)
+                                        if (!ok) {
+                                            vm.notifyStatus(str.t("חובה להשאיר לפחות ספק מילים אחד פעיל", "Keep at least one lyrics provider enabled"))
+                                        } else {
+                                            vm.reloadLyricsAfterProviderChange()
+                                        }
                                     }
                                 },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                                modifier = Modifier.graphicsLayer {
+                                    translationY = appliedShiftY
+                                    alpha = if (isPlaceholder) 0f else 1f
+                                }
                             )
                         }
+                    }
+
+                    // Elevated Floating Dragged Provider Card (zero overlap, 60fps smooth settle!)
+                    val activeFrom = dragFromIdx
+                    val floatingProvider = activeFrom?.let { orderList.getOrNull(it) }
+                    if (activeFrom != null && floatingProvider != null) {
+                        val previewNum = (if (dragTargetIdx >= 0) dragTargetIdx else activeFrom) + 1
+                        LyricsProviderPriorityRow(
+                            provider = floatingProvider,
+                            displayNumber = previewNum,
+                            enabled = cfg.isEnabled(floatingProvider),
+                            probe = probeMap[floatingProvider],
+                            canMoveUp = false,
+                            canMoveDown = false,
+                            isFloatingCard = true,
+                            isEn = isEn,
+                            str = str,
+                            onMoveUp = {},
+                            onMoveDown = {},
+                            onToggle = {},
+                            modifier = Modifier
+                                .zIndex(20f)
+                                .graphicsLayer {
+                                    translationY = if (isSettlingDrop) floatingYAnim.value else dragFloatingY
+                                    scaleX = floatingScaleAnim.value
+                                    scaleY = floatingScaleAnim.value
+                                    shadowElevation = 18f
+                                }
+                        )
                     }
                 }
 
@@ -1285,7 +1487,7 @@ fun LyricsProviderPriorityDialog(
                         TextButton(
                             onClick = {
                                 LyricsProviderPrefsStore.resetDefaults(context)
-                                vm.repo.clearLyricsCache()
+                                vm.reloadLyricsAfterProviderChange()
                                 vm.notifyStatus(str.t("סדר הספקים אופס לברירת מחדל", "Lyrics provider order reset"))
                             }
                         ) {
@@ -1298,5 +1500,114 @@ fun LyricsProviderPriorityDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LyricsProviderPriorityRow(
+    provider: LyricsSourceProvider,
+    displayNumber: Int,
+    enabled: Boolean,
+    probe: LyricsProviderProbeResult?,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    isFloatingCard: Boolean,
+    isEn: Boolean,
+    str: AppStrings,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                when {
+                    isFloatingCard -> Color(0xFF23382C)
+                    enabled -> SpotifyCard
+                    else -> Color(0xFF161616)
+                }
+            )
+            .then(
+                if (isFloatingCard) Modifier.border(1.dp, SpotifyGreen.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
+                else Modifier
+            )
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Rounded.DragHandle,
+                contentDescription = "Reorder",
+                tint = if (isFloatingCard) SpotifyGreen else SpotifySubtle,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Spacer(Modifier.width(4.dp))
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Rounded.KeyboardArrowUp,
+                contentDescription = "Up",
+                tint = if (canMoveUp) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable(enabled = canMoveUp, onClick = onMoveUp)
+            )
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = "Down",
+                tint = if (canMoveDown) SpotifyWhite else SpotifySubtle.copy(alpha = 0.25f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable(enabled = canMoveDown, onClick = onMoveDown)
+            )
+        }
+
+        Spacer(Modifier.width(8.dp))
+
+        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "$displayNumber. ${provider.displayName}",
+                    color = if (isFloatingCard) SpotifyGreen else if (enabled) SpotifyWhite else SpotifySubtle,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (probe != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (probe.ok) SpotifyGreen.copy(alpha = 0.2f) else Color(0xFF4A2222))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = if (probe.ok) "${probe.latencyMs}ms" else str.t("לא זמין", "Down"),
+                            color = if (probe.ok) SpotifyGreen else Color(0xFFFF8A80),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Text(
+                text = provider.desc(isEn),
+                color = SpotifySubtle,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Switch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+        )
     }
 }
