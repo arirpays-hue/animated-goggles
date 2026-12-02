@@ -78,6 +78,10 @@ object OfflineDownloadCoordinator {
         }
     }
 
+    fun bindRepository(repo: StreamRepository) {
+        repoRef = repo
+    }
+
     private fun getRepo(context: Context): StreamRepository {
         return repoRef ?: synchronized(this) {
             repoRef ?: StreamRepository(context.applicationContext).also { repoRef = it }
@@ -140,10 +144,13 @@ object OfflineDownloadCoordinator {
                     serviceCallbacks?.invoke(track.title, track.artist, 1, 100, false)
                     var lastPct = -1
                     // Route through StreamRepository.downloadTrackOffline -> Instant Disk Cache + InnerTube Turbo Multi-Range + fallback!
+                    val activeCount = _state.value.downloadingIds.size
+                    val adaptiveThreads = if (activeCount >= 2) 3 else 4
                     val (ok, msg) = repo.downloadTrackOffline(
                         track = track,
                         settings = settings,
                         capturedStreams = captured,
+                        maxThreadsOverride = adaptiveThreads,
                         onProgress = { pct ->
                             if (pct != lastPct) {
                                 lastPct = pct
@@ -202,6 +209,12 @@ object OfflineDownloadCoordinator {
         startForegroundServiceSafe(context)
 
         val concurrency = settings.downloadSpeedMode.concurrentSongs.coerceIn(1, 3)
+        // Balance per-song sockets so concurrent playlist downloads NEVER exceed ~6-8 total YouTube sockets!
+        val threadsPerSong = when {
+            concurrency >= 3 -> 2
+            concurrency == 2 -> 3
+            else -> 4
+        }
         val localSem = Semaphore(concurrency)
         val doneCounter = AtomicInteger(0)
         val okCounter = AtomicInteger(0)
@@ -234,6 +247,7 @@ object OfflineDownloadCoordinator {
                                     val (ok, _) = repo.downloadTrackOffline(
                                         track = trk,
                                         settings = settings,
+                                        maxThreadsOverride = threadsPerSong,
                                         onProgress = { pct ->
                                             if (pct != lastPct) {
                                                 lastPct = pct
