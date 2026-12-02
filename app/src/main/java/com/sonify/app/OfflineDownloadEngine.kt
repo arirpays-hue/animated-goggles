@@ -142,12 +142,12 @@ class OfflineDownloadEngine(private val context: Context) {
         runCatching {
             val cutoff = System.currentTimeMillis() - 10L * 60_000L
             offlineDir.listFiles()?.forEach { f ->
-                if ((f.name.endsWith(".tmp") || f.name.endsWith(".wvtmp") || f.name.startsWith("hls_seg_")) && f.lastModified() < cutoff) {
+                if ((f.name.endsWith(".tmp") || f.name.endsWith(".part") || f.name.endsWith(".wvtmp") || f.name.startsWith("hls_seg_")) && f.lastModified() < cutoff) {
                     f.deleteRecursively()
                 }
             }
             streamPrecacheDir.listFiles()?.forEach { f ->
-                if ((f.name.endsWith(".tmp") || f.name.startsWith("hls_seg_")) && f.lastModified() < cutoff) {
+                if ((f.name.endsWith(".tmp") || f.name.endsWith(".part") || f.name.startsWith("hls_seg_")) && f.lastModified() < cutoff) {
                     f.deleteRecursively()
                 }
             }
