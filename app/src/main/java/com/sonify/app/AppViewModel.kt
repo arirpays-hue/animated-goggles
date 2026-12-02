@@ -26,9 +26,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-val AppStrings.episodes: String get() = t("פרקים", "episodes")
-val AppStrings.books: String get() = t("ספרים", "books")
-
 internal data class SampleReturnSnapshot(
     val track: Track,
     val queue: List<Track>,
