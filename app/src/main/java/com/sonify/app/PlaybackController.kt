@@ -194,6 +194,33 @@ fun AppViewModel.toggleSnoozeTrack(track: Track) {
     }
 }
 
+/**
+ * Called ONCE per song session when active listening crosses the Taste AI threshold (e.g. 30s).
+ * Prevents quick-skipped songs from polluting recentTracks, play counts, or taste recommendations,
+ * and strictly honors Private Session & Playlist `excludeFromTaste`.
+ */
+internal fun AppViewModel.commitQualifiedTrackListen(track: Track) {
+    val st = _uiState.value
+    if (st.settings.privateSession || st.samplesFeed != null) return
+    if (activePlaylistContext?.excludeFromTaste == true) return
+
+    val updatedRecent = (listOf(track) + st.recentTracks.filterNot { it.id == track.id }).take(30)
+    val tCounts = st.stats.trackPlayCounts.toMutableMap()
+    tCounts[track.id] = (tCounts[track.id] ?: 0) + 1
+    val aCounts = st.stats.artistPlayCounts.toMutableMap()
+    if (track.source != StreamSource.LOCAL && !track.artist.contains("unknown", true) && track.artist != "אמן לא ידוע") {
+        aCounts[track.artist] = (aCounts[track.artist] ?: 0) + 1
+    }
+    val updatedStats = st.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts)
+    _uiState.update { it.copy(recentTracks = updatedRecent, stats = updatedStats) }
+    viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            prefs.edit().putString("recent_tracks", AppStatePersistence.encodeTracks(updatedRecent)).apply()
+            AppStatePersistence.saveStats(prefs, updatedStats)
+        }
+    }
+}
+
 fun AppViewModel.clearAllSnoozedTracks() {
     prefs.edit().putString("snoozed_tracks", "{}").apply()
     _uiState.update {
@@ -760,25 +787,29 @@ fun AppViewModel.playTrack(
         ShuffleDeckManager.onTrackStarted(track.id, finalQueue, recordInHistory = true)
     }
 
-    val updatedRecent = if (!isSamplePreview && !state.settings.privateSession) {
+    // Start live Personal Taste AI session (finalizes previous track as quick-skip or completed listen!).
+    // Songs are NO LONGER counted into recentTracks / playCounts at 0:00 — they only count after genuine listening!
+    val excludedByPlaylist = activePlaylistContext?.excludeFromTaste == true
+    PersonalTasteAiEngine.onTrackSessionStarted(
+        context = getApplication(),
+        track = track,
+        durationMs = track.durationMs,
+        excludedFromTaste = excludedByPlaylist,
+        isPrivateSession = state.settings.privateSession,
+        isSamplePreview = isSamplePreview
+    )
+
+    // Podcasts/Audiobooks still appear immediately in recentTracks so resume progress tiles work right away
+    val updatedRecent = if (!isSamplePreview && !state.settings.privateSession && track.isPodcastOrAudiobook) {
         (listOf(track) + state.recentTracks.filterNot { it.id == track.id }).take(30)
     } else state.recentTracks
 
-    val updatedStats = if (!isSamplePreview && !state.settings.privateSession) {
-        val tCounts = state.stats.trackPlayCounts.toMutableMap()
-        tCounts[track.id] = (tCounts[track.id] ?: 0) + 1
-        val aCounts = state.stats.artistPlayCounts.toMutableMap()
-        if (track.source != StreamSource.LOCAL && !track.artist.contains("unknown", true) && track.artist != "אמן לא ידוע") {
-            aCounts[track.artist] = (aCounts[track.artist] ?: 0) + 1
-        }
-        state.stats.copy(trackPlayCounts = tCounts, artistPlayCounts = aCounts)
-    } else state.stats
+    val updatedStats = state.stats
 
-    if (!isSamplePreview && !state.settings.privateSession) {
+    if (!isSamplePreview && !state.settings.privateSession && track.isPodcastOrAudiobook) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 prefs.edit().putString("recent_tracks", AppStatePersistence.encodeTracks(updatedRecent)).apply()
-                AppStatePersistence.saveStats(prefs, updatedStats)
             }
         }
     }
@@ -1565,6 +1596,7 @@ internal fun AppViewModel.handleTrackEnded() {
         audioEngine.setPlaying(true) { playSampleTrack(trk) }
         return
     }
+    PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = true)
     val finished = state.currentTrack
     if (finished != null && finished.isPodcastOrAudiobook) {
         val updated = state.podcastProgressMap.toMutableMap().apply { remove(finished.id) }
