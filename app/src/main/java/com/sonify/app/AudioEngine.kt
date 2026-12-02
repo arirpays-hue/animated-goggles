@@ -477,7 +477,7 @@ class WebYouTubeEngine(private val context: Context) {
             if (shouldKeepPlaying) {
                 val resumeJs = "window.userWantsPlay=true;window.bgProtectUntil=Date.now()+4000;" +
                     "if(typeof sonifyPlay==='function'){sonifyPlay();}" +
-                    "else if(ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}"
+                    "else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}"
                 evalJs(resumeJs)
                 mainHandler.postDelayed({
                     if (activeMode && userWantsPlayFlag) evalJs(resumeJs)
@@ -512,7 +512,7 @@ class WebYouTubeEngine(private val context: Context) {
                     "window.userWantsPlay=true;" +
                         "window.bgProtectUntil=Date.now()+4500;" +
                         "if(typeof sonifyPlay==='function'){sonifyPlay();}" +
-                        "else if(ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}"
+                        "else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}"
                 )
             }
         }
@@ -691,7 +691,7 @@ class WebYouTubeEngine(private val context: Context) {
     }
 
     private fun injectPlayerControllerJs() {
-        evalJs("if(ytPlayer){try{ytPlayer.setPlaybackRate($currentRate);ytPlayer.setVolume(${(currentVolume * 100).toInt()});}catch(e){}}")
+        evalJs("if(typeof ytPlayer!=='undefined'&&ytPlayer){try{ytPlayer.setPlaybackRate($currentRate);ytPlayer.setVolume(${(currentVolume * 100).toInt()});}catch(e){}}")
     }
 
     fun play() {
@@ -705,7 +705,7 @@ class WebYouTubeEngine(private val context: Context) {
                     wv.resumeTimers()
                 }
             }
-            evalJs("if(typeof sonifyPlay==='function'){sonifyPlay();}else if(ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}")
+            evalJs("if(typeof sonifyPlay==='function'){sonifyPlay();}else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.playVideo){try{ytPlayer.unMute();ytPlayer.playVideo();}catch(e){}}")
         }
     }
 
@@ -742,8 +742,9 @@ class WebYouTubeEngine(private val context: Context) {
                 evalJs(
                     "window.userWantsPlay=false;" +
                         "if(window.__sonifyMobileTimer){clearInterval(window.__sonifyMobileTimer);window.__sonifyMobileTimer=null;}" +
+                        YouTubeChromeShield.buildCleanupShieldJs() +
                         "if(typeof sonifyPause==='function'){try{sonifyPause();}catch(e){}}" +
-                        "if(ytPlayer){try{ytPlayer.mute();ytPlayer.pauseVideo();ytPlayer.stopVideo();}catch(e){}}" +
+                        "if(typeof ytPlayer!=='undefined'&&ytPlayer){try{ytPlayer.mute();ytPlayer.pauseVideo();ytPlayer.stopVideo();}catch(e){}}" +
                         "var vids=document.querySelectorAll&&document.querySelectorAll('video');if(vids){for(var i=0;i<vids.length;i++){try{vids[i].muted=true;vids[i].pause();}catch(e){}}}"
                 )
             }
@@ -758,18 +759,18 @@ class WebYouTubeEngine(private val context: Context) {
         pendingSeekMs = safeMs
         seekLockUntilMs = System.currentTimeMillis() + 2_200L
         val sec = safeMs / 1000.0
-        evalJs("if(typeof sonifySeek==='function'){sonifySeek($sec);}else if(ytPlayer&&ytPlayer.seekTo){ytPlayer.seekTo($sec,true);}")
+        evalJs("if(typeof sonifySeek==='function'){sonifySeek($sec);}else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.seekTo){ytPlayer.seekTo($sec,true);}")
     }
 
     fun setPlaybackRate(rate: Float) {
         currentRate = rate
-        evalJs("if(typeof sonifySetRate==='function'){sonifySetRate($rate);}else if(ytPlayer&&ytPlayer.setPlaybackRate){ytPlayer.setPlaybackRate($rate);}")
+        evalJs("if(typeof sonifySetRate==='function'){sonifySetRate($rate);}else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.setPlaybackRate){ytPlayer.setPlaybackRate($rate);}")
     }
 
     fun setVolume(vol: Float) {
         currentVolume = vol.coerceIn(0f, 1f)
         val pct = (currentVolume * 100).toInt()
-        evalJs("if(typeof sonifySetVol==='function'){sonifySetVol($currentVolume);}else if(ytPlayer&&ytPlayer.setVolume){ytPlayer.setVolume($pct);}")
+        evalJs("if(typeof sonifySetVol==='function'){sonifySetVol($currentVolume);}else if(typeof ytPlayer!=='undefined'&&ytPlayer&&ytPlayer.setVolume){ytPlayer.setVolume($pct);}")
     }
 
     private fun evalJs(script: String) {
