@@ -105,6 +105,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -1711,7 +1713,14 @@ private fun DeviceMoviePlayerContent(
     val currentVideo = videos.getOrElse(currentIdx) { videos.first() }
 
     val moviePlayer = remember {
-        ExoPlayer.Builder(context.applicationContext).build()
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context.applicationContext)
+            .setAudioAttributes(attrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
     }
 
     var isPlaying by remember { mutableStateOf(true) }
