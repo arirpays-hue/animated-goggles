@@ -232,6 +232,14 @@ class StreamRepository(private val context: Context) {
                 InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
                 onProgress(100)
                 launchArtworkNonBlocking()
+                DownloadTelemetryStore.record(
+                    context = context,
+                    trackTitle = track.title,
+                    sourceEngine = "Instant Disk Cache",
+                    sizeMb = targetFile.length() / (1024f * 1024f),
+                    speedMbps = 0f,
+                    success = true
+                )
                 return@coroutineScope true to "Instant Disk Cache"
             }
         }
@@ -278,6 +286,14 @@ class StreamRepository(private val context: Context) {
                             InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
                             // Download artwork asynchronously AFTER audio finishes so cover CDN NEVER slows or blocks audio!
                             launchArtworkNonBlocking()
+                            DownloadTelemetryStore.record(
+                                context = context,
+                                trackTitle = track.title,
+                                sourceEngine = "Turbo ${turboResolved.sourceClient.displayName}",
+                                sizeMb = targetFile.length() / (1024f * 1024f),
+                                speedMbps = lastSpeedMbps,
+                                success = true
+                            )
                             val spdTxt = if (lastSpeedMbps >= 0.2f) " • ${String.format("%.1f", lastSpeedMbps)} MB/s" else ""
                             return@coroutineScope true to "Turbo ${turboResolved.sourceClient.displayName}$spdTxt"
                         }
@@ -300,6 +316,14 @@ class StreamRepository(private val context: Context) {
             capturedStreams = capturedStreams,
             onProgress = onProgress,
             skipFastDirectSteps = turboTriedDirect
+        )
+        DownloadTelemetryStore.record(
+            context = context,
+            trackTitle = track.title,
+            sourceEngine = if (audioResult.first) "Fallback Engine (${settings.downloadMethod.name})" else audioResult.second.take(36),
+            sizeMb = if (targetFile.exists()) targetFile.length() / (1024f * 1024f) else 0f,
+            speedMbps = 0f,
+            success = audioResult.first
         )
         if (audioResult.first) {
             InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id)
@@ -2662,11 +2686,13 @@ class StreamRepository(private val context: Context) {
     }
 
     fun recommendedMaxVideoHeight(settings: AppSettings = AppSettings()): Int {
+        val power = SonifyPowerPrefsStore.ensureLoaded(context)
         return when {
             settings.dataSaver -> 360
+            power.weakSignalProfileEnabled -> if (isOnWifi()) minOf(power.wifiMaxVideoHeight, 480) else 360
             isWeakNetwork() -> 360
-            !isOnWifi() -> 480
-            else -> 720
+            !isOnWifi() -> power.cellularMaxVideoHeight.coerceIn(360, 480)
+            else -> power.wifiMaxVideoHeight.coerceIn(360, 720)
         }
     }
 
@@ -2677,9 +2703,10 @@ class StreamRepository(private val context: Context) {
      */
     suspend fun resolveHdVideoStreams(
         videoId: String,
-        preferLowBitrateFallback: Boolean = false
+        preferLowBitrateFallback: Boolean = false,
+        maxHeightOverride: Int = 0
     ): ResolvedStreams? = withContext(Dispatchers.IO) {
-        val baseMaxH = recommendedMaxVideoHeight()
+        val baseMaxH = if (maxHeightOverride in 360..720) maxHeightOverride else recommendedMaxVideoHeight()
         val maxH = if (preferLowBitrateFallback) {
             if (isOnWifi()) minOf(baseMaxH, 480) else 360
         } else baseMaxH
