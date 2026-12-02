@@ -2710,11 +2710,13 @@ private fun DeviceMoviePlayerContent(
                                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                                             )
                                         }
-                                        if (loopPointAMs != null) {
-                                            val abLabel = if (loopPointBMs != null) {
-                                                "A-B ${fmtVideoDuration(loopPointAMs!!)}–${fmtVideoDuration(loopPointBMs!!)} ✕"
+                                        val curLoopA = loopPointAMs
+                                        val curLoopB = loopPointBMs
+                                        if (curLoopA != null) {
+                                            val abLabel = if (curLoopB != null) {
+                                                "A-B ${fmtVideoDuration(curLoopA)}–${fmtVideoDuration(curLoopB)} ✕"
                                             } else {
-                                                "A: ${fmtVideoDuration(loopPointAMs!!)} (${str.t("הגדר B", "Set B")})"
+                                                "A: ${fmtVideoDuration(curLoopA)} (${str.t("הגדר B", "Set B")})"
                                             }
                                             Text(
                                                 abLabel,
@@ -3025,8 +3027,10 @@ private fun DeviceMoviePlayerContent(
             onSelectResizeMode = { resizeModeIdx = it },
             onToggleRepeat = { repeatCurrentVideo = !repeatCurrentVideo },
             onSetLoopA = {
-                loopPointAMs = moviePlayer.currentPosition.coerceAtLeast(0L)
-                if (loopPointBMs != null && loopPointBMs!! <= loopPointAMs!!) loopPointBMs = null
+                val newA = moviePlayer.currentPosition.coerceAtLeast(0L)
+                loopPointAMs = newA
+                val curB = loopPointBMs
+                if (curB != null && curB <= newA) loopPointBMs = null
             },
             onSetLoopB = {
                 val cur = moviePlayer.currentPosition.coerceAtLeast(0L)
