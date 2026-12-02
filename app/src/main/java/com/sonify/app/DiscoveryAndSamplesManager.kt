@@ -42,8 +42,12 @@ internal fun AppViewModel.recordRecentPlaylistProgress(playlist: Playlist, track
         lastPlayedAt = System.currentTimeMillis()
     )
     val updated = (listOf(entry) + curList.filterNot { it.playlistId == playlist.id }).take(10)
-    prefs.edit().putString("recent_playlists", AppStatePersistence.encodeRecentPlaylists(updated)).apply()
     _uiState.update { it.copy(recentPlaylists = updated) }
+    viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            prefs.edit().putString("recent_playlists", AppStatePersistence.encodeRecentPlaylists(updated)).apply()
+        }
+    }
 }
 
 fun AppViewModel.openRecentPlaylistEntry(entry: RecentPlaylistEntry) {
