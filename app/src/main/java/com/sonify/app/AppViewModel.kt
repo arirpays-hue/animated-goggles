@@ -318,6 +318,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyAudioLabStore.ensureLoaded(getApplication())
         SonifyStabilityStore.ensureLoaded(getApplication())
         PersonalTasteAiEngine.ensureLoaded(getApplication())
+        OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
             viewModelScope.launch(Dispatchers.Main) {
@@ -1387,6 +1388,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 storageRefreshKey = it.storageRefreshKey + 1,
                 coverRefreshKey = it.coverRefreshKey + 1,
                 statusMessage = it.strings.t("המטמון נוקה (ההורדות נשמרו)", "Cache cleared (downloads kept)")
+            )
+        }
+    }
+
+    fun refreshOfflineStorageState() {
+        val freshOffIds = repo.getOfflineTrackIds()
+        _uiState.update { st ->
+            val refreshedOpen = if (st.openedPlaylist?.id == "virtual_offline") {
+                st.openedPlaylist.copy(tracks = collectAllOfflineTracks(st.copy(offlineTrackIds = freshOffIds)))
+            } else st.openedPlaylist
+            st.copy(
+                offlineTrackIds = freshOffIds,
+                openedPlaylist = refreshedOpen,
+                storageRefreshKey = st.storageRefreshKey + 1
             )
         }
     }
