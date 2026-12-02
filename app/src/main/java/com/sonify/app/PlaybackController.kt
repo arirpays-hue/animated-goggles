@@ -903,8 +903,7 @@ fun AppViewModel.playTrack(
         // Go straight to clip's own video+audio stream without starting a conflicting audio-only stream first
         toggleVideoClipMode()
     } else if (useWebDirect) {
-        audioEngine.playViaWebEngine(track.id, effectiveStartMs, track.title, track.artist, objectFitCover = isSamplePreview)
-        if (!autoPlay) audioEngine.setPlaying(false)
+        audioEngine.playViaWebEngine(track.id, effectiveStartMs, track.title, track.artist, objectFitCover = isSamplePreview, autoPlay = autoPlay)
     } else if (cachedStream != null) {
         audioEngine.playResolved(cachedStream, track, videoMode = false, startPositionMs = effectiveStartMs, autoPlay = autoPlay)
         if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
@@ -913,6 +912,7 @@ fun AppViewModel.playTrack(
                 delay(2_800L)
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
+                    audioEngine.isPlaybackDesired() &&
                     !st.isUsingWebEngine &&
                     !st.isVideoMode &&
                     st.samplesFeed == null &&
@@ -1044,8 +1044,7 @@ internal fun AppViewModel.activateWebFallback(
             isPlayerBuffering = autoPlay
         )
     }
-    audioEngine.playViaWebEngine(targetVideoId, startAtMs, track.title, track.artist, objectFitCover = forSampleVideo)
-    if (!autoPlay) audioEngine.setPlaying(false)
+    audioEngine.playViaWebEngine(targetVideoId, startAtMs, track.title, track.artist, objectFitCover = forSampleVideo, autoPlay = autoPlay)
 }
 
 internal fun AppViewModel.resolveAndStartTrack(
@@ -1077,10 +1076,11 @@ internal fun AppViewModel.resolveAndStartTrack(
         val curState = _uiState.value
         if (curState.currentTrack?.id != track.id) return@launch
         if (!forceVideo && curState.isVideoMode) return@launch
+        val effectiveAutoPlay = autoPlay && (audioEngine.isPlaybackDesired() || curState.isResolvingStream)
 
         if (resolved == null) {
             if (track.source == StreamSource.YOUTUBE && settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY && !settings.offlineMode) {
-                activateWebFallback(track, startAtMs, autoPlay, videoIdOverride = if (forceVideo) targetVideoId else null)
+                activateWebFallback(track, startAtMs, effectiveAutoPlay, videoIdOverride = if (forceVideo) targetVideoId else null)
             } else {
                 _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false, statusMessage = it.strings.t("לא נמצא זרם זמין", "No stream available")) }
             }
@@ -1093,7 +1093,7 @@ internal fun AppViewModel.resolveAndStartTrack(
             val baseH = repo.recommendedMaxVideoHeight(settings)
             if (attempt >= 1) if (repo.isOnWifi()) minOf(baseH, 480) else 360 else baseH
         } else 720
-        audioEngine.playResolved(resolved, effectiveTrack, videoMode = allowVideo, startPositionMs = startAtMs, autoPlay = autoPlay, maxVideoHeight = vidCapH)
+        audioEngine.playResolved(resolved, effectiveTrack, videoMode = allowVideo, startPositionMs = startAtMs, autoPlay = effectiveAutoPlay, maxVideoHeight = vidCapH)
         _uiState.update {
             it.copy(
                 isUsingWebEngine = false,
@@ -1113,6 +1113,7 @@ internal fun AppViewModel.resolveAndStartTrack(
                 delay(3_000L)
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
+                    audioEngine.isPlaybackDesired() &&
                     !st.isUsingWebEngine &&
                     !st.isVideoMode &&
                     st.samplesFeed == null &&
@@ -1139,6 +1140,7 @@ internal fun AppViewModel.resolveAndStartTrack(
 internal fun AppViewModel.handleStreamStutterRecovery() {
     val state = _uiState.value
     val track = state.currentTrack ?: return
+    if (!audioEngine.isPlaybackDesired()) return
     if (track.source != StreamSource.YOUTUBE || state.settings.offlineMode || state.isResolvingStream) return
 
     if (state.isVideoMode) {
@@ -1436,8 +1438,16 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
     if (state.samplesFeed != null) {
         sampleUserPaused = !willPlay
     }
-    if (!willPlay && current != null && current.isPodcastOrAudiobook && state.positionMs > 0L) {
-        savePodcastProgress(current.id, state.positionMs, forceDisk = true)
+    if (!willPlay) {
+        // Cancel any in-flight startup watchdog, error retry, stream resolution, or video clip switch
+        // so NOTHING can auto-resume playback behind the user's back after Pause!
+        activeStartupStallWatchdogJob?.cancel()
+        activeErrorRetryJob?.cancel()
+        if (state.isResolvingStream) activeResolveTrackJob?.cancel()
+        if (state.isFindingVideoClip) activeVideoToggleJob?.cancel()
+        if (current != null && current.isPodcastOrAudiobook && state.positionMs > 0L) {
+            savePodcastProgress(current.id, state.positionMs, forceDisk = true)
+        }
     }
     audioEngine.setPlaying(
         playing = willPlay,
@@ -1461,7 +1471,14 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
             }
         }
     )
-    _uiState.update { it.copy(isPlaying = willPlay) }
+    _uiState.update {
+        it.copy(
+            isPlaying = willPlay,
+            isResolvingStream = if (!willPlay) false else it.isResolvingStream,
+            isPlayerBuffering = if (!willPlay) false else it.isPlayerBuffering,
+            isFindingVideoClip = if (!willPlay) false else it.isFindingVideoClip
+        )
+    }
     audioEngine.forceRefreshMediaSessionState(playingOverride = willPlay)
     if (current != null && state.samplesFeed == null) {
         syncTopMediaPill(current, willPlay, force = true)
@@ -1472,8 +1489,9 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
 }
 
 fun AppViewModel.togglePlayPause() {
-    val actualPlaying = audioEngine.isCurrentlyPlaying()
-    setPlayingExplicit(!actualPlaying)
+    val st = _uiState.value
+    val currentlyActive = audioEngine.isCurrentlyPlaying() || st.isResolvingStream || st.isFindingVideoClip
+    setPlayingExplicit(!currentlyActive)
 }
 
 fun AppViewModel.seekTo(ms: Long) {
@@ -1609,8 +1627,18 @@ internal fun AppViewModel.handleTrackEnded() {
         return
     }
     if (state.repeatMode == RepeatMode.ONE) {
+        if (finished != null) {
+            PersonalTasteAiEngine.onTrackSessionStarted(
+                context = getApplication(),
+                track = finished,
+                durationMs = state.durationMs.coerceAtLeast(finished.durationMs),
+                excludedFromTaste = activePlaylistContext?.excludeFromTaste == true,
+                isPrivateSession = state.settings.privateSession,
+                isSamplePreview = false
+            )
+        }
         seekTo(0L)
-        if (state.isUsingWebEngine) audioEngine.webEngine.play() else audioEngine.player.play()
+        setPlayingExplicit(true)
     } else {
         skipNext(announceDjIfEnabled = true)
     }
