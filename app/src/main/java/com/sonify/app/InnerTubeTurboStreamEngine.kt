@@ -488,6 +488,22 @@ object InnerTubeTurboStreamEngine {
     }
 
     /**
+     * Removes expired entries from hotCache without evicting active fresh tracks (used by RAM Relief).
+     */
+    fun pruneExpiredCache(): Int {
+        var removed = 0
+        val it = hotCache.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (!e.value.isFresh()) {
+                it.remove()
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /**
      * Evicts a stalled track from hotCache and temporarily cools down the offending client
      * so the next retry immediately uses a healthy unthrottled client!
      */
@@ -677,10 +693,11 @@ object InnerTubeTurboStreamEngine {
             _playlistPrewarmStatus.value = null
             return
         }
+        val turboPol = LowEndDeviceTurboBooster.ensureLoaded(context)
         val cleanIds = videoIds
             .filter { it.length == 11 && it !in offlineIds }
             .distinct()
-            .take(30)
+            .take(turboPol.maxPlaylistPrewarmCount.coerceIn(6, 30))
         if (cleanIds.isEmpty()) {
             _playlistPrewarmStatus.value = null
             return
@@ -699,7 +716,7 @@ object InnerTubeTurboStreamEngine {
 
         activePlaylistPrewarmJob = bgPrewarmScope.launch {
             val missing = cleanIds.filter { getCachedStream(it, preferredKbps, false) == null }
-            val waves = missing.chunked(2)
+            val waves = missing.chunked(turboPol.maxPrewarmWaveSize.coerceIn(1, 2))
             for ((waveIdx, wave) in waves.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 if (backgroundGeneration.get() != bgGen) break
@@ -763,10 +780,12 @@ object InnerTubeTurboStreamEngine {
     ) {
         val cfg = InnerTubeStreamPrefsStore.ensureLoaded(context)
         if (!cfg.autoPrewarmSearchAndBrowse || dataSaver) return
+        val turboPol = LowEndDeviceTurboBooster.ensureLoaded(context)
+        val cappedMax = minOf(maxTracks, turboPol.maxBrowsePrewarmCount).coerceAtLeast(2)
         val targets = videoIds
             .filter { it.length == 11 && it !in offlineIds && getCachedStream(it, preferredKbps, false) == null }
             .distinct()
-            .take(maxTracks)
+            .take(cappedMax)
         if (targets.isEmpty()) return
 
         activeBrowsePrewarmJob?.cancel()
@@ -975,7 +994,8 @@ object InnerTubeTurboStreamEngine {
 
             // 2. Parallel Multi-Range Download with Adaptive Anti-Throttle Concurrency + CDN Redirect Handling
             val cleanBaseUrl = if (isGoogleVideo) sanitizePlaybackUrlForRange(streamUrl) else streamUrl
-            val configuredMax = if (maxThreadsOverride > 0) maxThreadsOverride.coerceIn(2, 6) else cfg.downloadThreads.coerceIn(2, 6)
+            val turboMaxThr = LowEndDeviceTurboBooster.ensureLoaded(context).maxDownloadThreads.coerceIn(2, 6)
+            val configuredMax = minOf(turboMaxThr, if (maxThreadsOverride > 0) maxThreadsOverride.coerceIn(2, 6) else cfg.downloadThreads.coerceIn(2, 6))
             val idealBySize = (totalBytes / 750_000L).toInt().coerceIn(2, configuredMax)
             val threads = if (isBackground) 2 else minOf(configuredMax, idealBySize)
             val sharedUrlRef = AtomicReference(cleanBaseUrl)
