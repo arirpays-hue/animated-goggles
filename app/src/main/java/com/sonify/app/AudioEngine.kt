@@ -859,6 +859,7 @@ class AudioEngine(private val context: Context) {
     @Volatile private var isDuckingForDj: Boolean = false
     @Volatile private var sleepFadeMultiplier: Float = 1f
     @Volatile private var crossfadeMultiplier: Float = 1f
+    @Volatile private var pauseFadeMultiplier: Float = 1f
     @Volatile private var crossfadeTriggeredForMediaId: String = ""
     @Volatile private var lastSessionStatePushMs: Long = 0L
     @Volatile private var lastMetaTrack: Track? = null
@@ -889,6 +890,7 @@ class AudioEngine(private val context: Context) {
     private var sleepTimerJob: Job? = null
     private var progressJob: Job? = null
     private var fadeInJob: Job? = null
+    private var pauseFadeJob: Job? = null
     private var bgRecoveryJob: Job? = null
     private var prewarmDiskJob: Job? = null
 
@@ -1074,6 +1076,8 @@ class AudioEngine(private val context: Context) {
         prewarmDiskJob?.cancel()
         prewarmDiskJob = null
         fadeInJob?.cancel()
+        pauseFadeJob?.cancel()
+        pauseFadeMultiplier = 1f
         desiredPlayState = false
         desiredPlayGraceUntilMs = 0L
         lastWebPlaying = false
@@ -1432,8 +1436,8 @@ class AudioEngine(private val context: Context) {
         val dspHeadroom = if (currentSettings.eqEnabled || currentSettings.adaptiveAudioEnabled) 0.90f else 1.0f
         val baseTarget = when {
             isMuted -> 0f
-            isDuckingForDj -> (0.24f * sleepFadeMultiplier).coerceIn(0.05f, 1f)
-            else -> (sleepFadeMultiplier * crossfadeMultiplier).coerceIn(0f, 1f)
+            isDuckingForDj -> (0.24f * sleepFadeMultiplier * pauseFadeMultiplier).coerceIn(0.04f, 1f)
+            else -> (sleepFadeMultiplier * crossfadeMultiplier * pauseFadeMultiplier).coerceIn(0f, 1f)
         }
         player.volume = (baseTarget * dspHeadroom).coerceIn(0f, 1f)
         webEngine.setVolume(baseTarget)
@@ -1825,9 +1829,9 @@ class AudioEngine(private val context: Context) {
         applyVideoTrackConstraints(videoMode, maxVideoHeight)
         // Replace MediaSource atomically without tearing down AudioTrack/decoder (saves 100-350ms per switch!)
         player.setMediaSource(finalSource, /* startPositionMs = */ startPositionMs.coerceAtLeast(0L))
-        if (player.playbackParameters.speed != currentSettings.playbackSpeed) {
-            player.playbackParameters = PlaybackParameters(currentSettings.playbackSpeed)
-        }
+        pauseFadeJob?.cancel()
+        pauseFadeMultiplier = 1f
+        applyAudioLabNow()
         val cfSec = effectiveCrossfadeSec()
         if (autoPlay && cfSec > 0 && startPositionMs == 0L && !track.isPodcastOrAudiobook) {
             startFadeInIfNeeded((cfSec * 450L).coerceAtMost(2500L))
@@ -1883,8 +1887,12 @@ class AudioEngine(private val context: Context) {
     fun setPlaying(playing: Boolean, onNeedRetry: () -> Unit = {}) {
         desiredPlayState = playing
         desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_800L else 0L
+        pauseFadeJob?.cancel()
+        pauseFadeJob = null
 
         if (webEngine.isActive()) {
+            pauseFadeMultiplier = 1f
+            applyCompositeVolume()
             if (playing) {
                 webEngine.play()
                 acquireLocksIfAllowed()
@@ -1897,6 +1905,7 @@ class AudioEngine(private val context: Context) {
             return
         }
 
+        val useSmoothFade = SonifyAudioLabStore.ensureLoaded(context).smoothPauseFadeEnabled
         if (playing) {
             runCatching { mediaSession?.isActive = true }
             when {
@@ -1920,14 +1929,49 @@ class AudioEngine(private val context: Context) {
                     player.play()
                 }
             }
+            if (useSmoothFade) {
+                pauseFadeMultiplier = 0.15f
+                applyCompositeVolume()
+                pauseFadeJob = scope.launch {
+                    val steps = 6
+                    for (i in 1..steps) {
+                        pauseFadeMultiplier = (0.15f + (0.85f * i / steps)).coerceIn(0.15f, 1f)
+                        applyCompositeVolume()
+                        delay(24L)
+                    }
+                    pauseFadeMultiplier = 1f
+                    applyCompositeVolume()
+                }
+            } else {
+                pauseFadeMultiplier = 1f
+                applyCompositeVolume()
+            }
             attachAudioEffects()
             acquireLocksIfAllowed()
             updateMediaSessionPlayback(true, false, if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs, force = true)
         } else {
-            player.playWhenReady = false
-            player.pause()
-            releaseLocks()
-            updateMediaSessionPlayback(false, false, if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs, force = true)
+            val posSnap = if (hasAudioStartedForCurrentItem) player.currentPosition.coerceAtLeast(0L) else lastFrozenPosMs
+            if (useSmoothFade && player.isPlaying) {
+                pauseFadeJob = scope.launch {
+                    for (step in 4 downTo 1) {
+                        pauseFadeMultiplier = (step / 5f).coerceIn(0.08f, 1f)
+                        applyCompositeVolume()
+                        delay(26L)
+                    }
+                    player.playWhenReady = false
+                    player.pause()
+                    pauseFadeMultiplier = 1f
+                    applyCompositeVolume()
+                    releaseLocks()
+                }
+            } else {
+                player.playWhenReady = false
+                player.pause()
+                pauseFadeMultiplier = 1f
+                applyCompositeVolume()
+                releaseLocks()
+            }
+            updateMediaSessionPlayback(false, false, posSnap, force = true)
         }
     }
 
@@ -1960,11 +2004,24 @@ class AudioEngine(private val context: Context) {
         seekTo(target)
     }
 
+    fun applyAudioLabNow() {
+        val lab = SonifyAudioLabStore.ensureLoaded(context)
+        val spd = currentSettings.playbackSpeed.coerceIn(0.5f, 3.5f)
+        val pitch = lab.pitchMultiplier
+        runCatching {
+            if (player.skipSilenceEnabled != lab.skipSilenceEnabled) {
+                player.skipSilenceEnabled = lab.skipSilenceEnabled
+            }
+            val cur = player.playbackParameters
+            if (kotlin.math.abs(cur.speed - spd) > 0.005f || kotlin.math.abs(cur.pitch - pitch) > 0.005f) {
+                player.playbackParameters = PlaybackParameters(spd, pitch)
+            }
+        }
+    }
+
     fun applySettings(settings: AppSettings) {
         currentSettings = settings
-        if (player.playbackParameters.speed != settings.playbackSpeed) {
-            player.playbackParameters = PlaybackParameters(settings.playbackSpeed)
-        }
+        applyAudioLabNow()
         if (webEngine.isActive()) {
             webEngine.setPlaybackRate(settings.playbackSpeed)
         }
