@@ -63,6 +63,8 @@ object YouTubeChromeShield {
 
     fun shouldBlockRequest(url: String): Boolean {
         if (url.isBlank()) return false
+        // Never block actual media playback streams on googlevideo.com
+        if (url.contains("googlevideo.com/videoplayback", ignoreCase = true)) return false
         return blockedUrlPatterns.any { url.contains(it, ignoreCase = true) }
     }
 
@@ -70,7 +72,7 @@ object YouTubeChromeShield {
         WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
 
     fun buildSetObjectFitJs(cover: Boolean): String {
-        val fit = if (cover) "cover" else "cover"
+        val fit = if (cover) "cover" else "contain"
         return """
             (function() {
               window.__sonifyObjectFit = '$fit';
@@ -80,12 +82,17 @@ object YouTubeChromeShield {
         """.trimIndent()
     }
 
+    fun buildCleanupShieldJs(): String =
+        "if(window.__sonifyShieldDebounce){clearTimeout(window.__sonifyShieldDebounce);window.__sonifyShieldDebounce=null;}" +
+            "if(window.__sonifyShieldPoller){clearInterval(window.__sonifyShieldPoller);window.__sonifyShieldPoller=null;}" +
+            "if(window.__sonifyShieldObserver){try{window.__sonifyShieldObserver.disconnect();}catch(e){}window.__sonifyShieldObserver=null;}"
+
     /**
-     * Complete CSS + MutationObserver script injected into m.youtube.com so ONLY the raw <video>
-     * frames render full-bleed on a pure #000 dark canvas — zero white right-edge strip, zero chrome.
+     * Complete CSS + throttled MutationObserver script injected into m.youtube.com so ONLY the raw <video>
+     * frames render full-bleed on a pure #000 dark canvas — zero white right-edge strip, zero chrome, low CPU.
      */
     fun buildCleanChromeCssAndObserverJs(objectFitCover: Boolean = false): String {
-        val fit = if (objectFitCover) "cover" else "cover"
+        val fit = if (objectFitCover) "cover" else "contain"
         return """
             (function() {
               window.__sonifyObjectFit = '$fit';
@@ -128,65 +135,79 @@ object YouTubeChromeShield {
               }
 
               function scrubDom() {
-                if (document.documentElement) {
-                  document.documentElement.style.setProperty('background', '#000', 'important');
-                  document.documentElement.style.setProperty('background-color', '#000', 'important');
-                  document.documentElement.style.setProperty('overflow', 'hidden', 'important');
-                  document.documentElement.setAttribute('dir', 'ltr');
-                  document.documentElement.setAttribute('dark', 'true');
-                }
-                if (document.body) {
-                  document.body.style.setProperty('background', '#000', 'important');
-                  document.body.style.setProperty('background-color', '#000', 'important');
-                  document.body.style.setProperty('overflow', 'hidden', 'important');
-                  document.body.style.setProperty('margin', '0', 'important');
-                  document.body.style.setProperty('padding', '0', 'important');
-                }
+                if (window.__sonifyScrubbing) return;
+                window.__sonifyScrubbing = true;
+                try {
+                  if (document.documentElement) {
+                    document.documentElement.style.setProperty('background', '#000', 'important');
+                    document.documentElement.style.setProperty('background-color', '#000', 'important');
+                    document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+                    if (document.documentElement.getAttribute('dir') !== 'ltr') document.documentElement.setAttribute('dir', 'ltr');
+                    if (document.documentElement.getAttribute('dark') !== 'true') document.documentElement.setAttribute('dark', 'true');
+                  }
+                  if (document.body) {
+                    document.body.style.setProperty('background', '#000', 'important');
+                    document.body.style.setProperty('background-color', '#000', 'important');
+                    document.body.style.setProperty('overflow', 'hidden', 'important');
+                    document.body.style.setProperty('margin', '0', 'important');
+                    document.body.style.setProperty('padding', '0', 'important');
+                  }
 
-                var cssText = buildCss();
-                var st = document.getElementById('__sonifyCleanCss');
-                if (!st) {
-                  st = document.createElement('style');
-                  st.id = '__sonifyCleanCss';
-                  (document.head || document.documentElement).appendChild(st);
-                }
-                if (st.textContent !== cssText) st.textContent = cssText;
+                  var cssText = buildCss();
+                  var st = document.getElementById('__sonifyCleanCss');
+                  if (!st) {
+                    st = document.createElement('style');
+                    st.id = '__sonifyCleanCss';
+                    (document.head || document.documentElement).appendChild(st);
+                  }
+                  if (st.textContent !== cssText) st.textContent = cssText;
 
-                var vids = document.querySelectorAll('video');
-                for (var i = 0; i < vids.length; i++) {
-                  var v = vids[i];
-                  v.controls = false;
-                  v.removeAttribute('controls');
-                  v.style.setProperty('position', 'fixed', 'important');
-                  v.style.setProperty('left', '-4px', 'important');
-                  v.style.setProperty('top', '-4px', 'important');
-                  v.style.setProperty('width', 'calc(100vw + 8px)', 'important');
-                  v.style.setProperty('height', 'calc(100vh + 8px)', 'important');
-                  v.style.setProperty('object-fit', window.__sonifyObjectFit || '$fit', 'important');
-                  v.style.setProperty('background', '#000', 'important');
-                  if (v.textTracks) {
-                    for (var t = 0; t < v.textTracks.length; t++) {
-                      try { v.textTracks[t].mode = 'disabled'; } catch(e) {}
+                  var vids = document.querySelectorAll('video');
+                  for (var i = 0; i < vids.length; i++) {
+                    var v = vids[i];
+                    v.controls = false;
+                    v.removeAttribute('controls');
+                    v.style.setProperty('position', 'fixed', 'important');
+                    v.style.setProperty('left', '-4px', 'important');
+                    v.style.setProperty('top', '-4px', 'important');
+                    v.style.setProperty('width', 'calc(100vw + 8px)', 'important');
+                    v.style.setProperty('height', 'calc(100vh + 8px)', 'important');
+                    v.style.setProperty('object-fit', window.__sonifyObjectFit || '$fit', 'important');
+                    v.style.setProperty('background', '#000', 'important');
+                    if (v.textTracks) {
+                      for (var t = 0; t < v.textTracks.length; t++) {
+                        try { v.textTracks[t].mode = 'disabled'; } catch(e) {}
+                      }
                     }
                   }
-                }
 
-                var trash = document.querySelectorAll(
-                  '.ytp-ce-element, .ytp-endscreen-content, .ytp-caption-window-container, .caption-window, ' +
-                  '.ytp-pause-overlay, .ytp-cards-teaser, .ytp-watermark, .iv-branding, .ytm-endscreen-overlay, .player-controls-overlay'
-                );
-                for (var j = 0; j < trash.length; j++) {
-                  try { trash[j].remove(); } catch(e) {}
+                  var trash = document.querySelectorAll(
+                    '.ytp-ce-element, .ytp-endscreen-content, .ytp-caption-window-container, .caption-window, ' +
+                    '.ytp-pause-overlay, .ytp-cards-teaser, .ytp-watermark, .iv-branding, .ytm-endscreen-overlay, .player-controls-overlay'
+                  );
+                  for (var j = 0; j < trash.length; j++) {
+                    try { trash[j].remove(); } catch(e) {}
+                  }
+                } finally {
+                  window.__sonifyScrubbing = false;
                 }
+              }
+
+              function scheduleScrub() {
+                if (window.__sonifyShieldDebounce) return;
+                window.__sonifyShieldDebounce = setTimeout(function() {
+                  window.__sonifyShieldDebounce = null;
+                  scrubDom();
+                }, 140);
               }
 
               scrubDom();
               if (!window.__sonifyShieldObserver && document.documentElement) {
-                window.__sonifyShieldObserver = new MutationObserver(function() { scrubDom(); });
+                window.__sonifyShieldObserver = new MutationObserver(function() { scheduleScrub(); });
                 window.__sonifyShieldObserver.observe(document.documentElement, { childList: true, subtree: true });
               }
               if (!window.__sonifyShieldPoller) {
-                window.__sonifyShieldPoller = setInterval(scrubDom, 350);
+                window.__sonifyShieldPoller = setInterval(scrubDom, 1200);
               }
             })();
         """.trimIndent()
@@ -195,7 +216,7 @@ object YouTubeChromeShield {
 
 /**
  * Clean Compose surface for WebView video fallback with zero visible YouTube UI chrome or white side edges.
- * Supports both Now Playing (16:9 / clean cover) and Full-Screen Vertical Song Samples (cover).
+ * Supports both Now Playing (16:9 / clean contain) and Full-Screen Vertical Song Samples (cover).
  */
 @Composable
 fun CleanYouTubeWebVideoSurface(
@@ -206,7 +227,7 @@ fun CleanYouTubeWebVideoSurface(
     onAttachWebView: (FrameLayout) -> Unit,
     onTogglePlayPause: () -> Unit,
     modifier: Modifier = Modifier,
-    fillScreen: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") fillScreen: Boolean = false,
     showOverlayIndicators: Boolean = true
 ) {
     var hasRevealedOnce by remember(track.id) { mutableStateOf(false) }
@@ -245,11 +266,13 @@ fun CleanYouTubeWebVideoSurface(
                     }.also(onAttachWebView)
                 },
                 update = { frame ->
-                    frame.layoutDirection = View.LAYOUT_DIRECTION_LTR
-                    frame.setBackgroundColor(AndroidColor.BLACK)
-                    frame.clipChildren = true
-                    frame.clipToPadding = true
-                    onAttachWebView(frame)
+                    if (frame.layoutDirection != View.LAYOUT_DIRECTION_LTR) {
+                        frame.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    }
+                    // Only re-attach when this container doesn't currently hold the WebView (avoids 12x/sec redundant posts!)
+                    if (frame.childCount == 0) {
+                        onAttachWebView(frame)
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -271,8 +294,8 @@ fun CleanYouTubeWebVideoSurface(
                 }
             }
 
-            // Clean pause indicator directly over the paused video frame
-            if (showOverlayIndicators && hasRevealedOnce && !isPlaying && !isBusy) {
+            // Clean pause indicator directly over the paused inline video frame (skipped in fullscreen where Layer 4 HUD owns controls)
+            if (showOverlayIndicators && !isFullscreen && hasRevealedOnce && !isPlaying && !isBusy) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -281,7 +304,7 @@ fun CleanYouTubeWebVideoSurface(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(if (isFullscreen) 68.dp else 56.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.72f)),
                         contentAlignment = Alignment.Center
@@ -290,7 +313,7 @@ fun CleanYouTubeWebVideoSurface(
                             Icons.Rounded.PlayArrow,
                             contentDescription = "Play",
                             tint = SpotifyWhite,
-                            modifier = Modifier.size(if (isFullscreen) 40.dp else 34.dp)
+                            modifier = Modifier.size(34.dp)
                         )
                     }
                 }
