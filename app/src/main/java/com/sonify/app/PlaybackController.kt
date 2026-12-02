@@ -6,10 +6,12 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -18,6 +20,7 @@ import org.json.JSONObject
 private var activeResolveTrackJob: Job? = null
 private var activeVideoToggleJob: Job? = null
 private var activeStartupStallWatchdogJob: Job? = null
+private var activeArtworkHeadStartJob: Job? = null
 
 /**
  * True Fisher-Yates Non-Repeating Shuffle & Strict Playlist Lock Engine:
@@ -521,16 +524,9 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     if (next1 == null && next2 == null) return
 
     prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-        // Audio-First: ALWAYS wait until the newly selected track is actually playing & buffered
-        // so background prefetches NEVER steal bandwidth during track switches!
-        var playWait = 0
-        while (playWait < 24 && isActive) {
-            val playingNow = withContext(Dispatchers.Main) {
-                audioEngine.isCurrentlyPlaying() && !_uiState.value.isResolvingStream
-            }
-            if (playingNow) break
-            delay(250L)
-            playWait++
+        // Audio-First: Reactively wait until the newly selected track is actually playing (0 Main-thread polling!)
+        withTimeoutOrNull(6_000L) {
+            _uiState.first { it.isPlaying && !it.isResolvingStream && !it.isPlayerBuffering }
         }
         if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
         delay(350L)
@@ -688,6 +684,7 @@ fun AppViewModel.playTrack(
     activeResolveTrackJob?.cancel()
     activeVideoToggleJob?.cancel()
     activeStartupStallWatchdogJob?.cancel()
+    activeArtworkHeadStartJob?.cancel()
     prefetchJob?.cancel()
     lyricsJob?.cancel()
     extrasJob?.cancel()
@@ -697,9 +694,14 @@ fun AppViewModel.playTrack(
         if (cachedStream == null && !isOfflineReady && !isDiskWarmed) {
             InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
         }
-        // If switching from another track that is currently streaming/buffering, stop it immediately to free HTTP/2 & decoder!
+        // Zero-teardown Audio -> Audio switching: only full-stop when exiting WebView or Video Mode!
+        // For cold Audio -> Audio switches, pause cleanly without destroying AudioTrack/decoder/WifiLock!
         if (prevTrack != null && prevTrack.id != track.id) {
-            audioEngine.stopImmediately()
+            if (state.isUsingWebEngine || state.isVideoMode) {
+                audioEngine.stopImmediately()
+            } else if (cachedStream == null) {
+                audioEngine.pauseForTrackSwitch()
+            }
         }
     }
 
@@ -831,15 +833,28 @@ fun AppViewModel.playTrack(
         )
     }
 
+    val needsAudioHeadStart = !isSamplePreview && !isOfflineReady && !isDiskWarmed && cachedStream == null && track.source == StreamSource.YOUTUBE && !settings.offlineMode
     if (!isSamplePreview) {
         val isLiked = state.likedTracks.any { it.id == track.id }
         audioEngine.updateMediaSessionMetadata(track)
         syncTopMediaPill(track, autoPlay, force = true)
-        pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
-        pushWidgetQuickTiles()
         refreshAiAudioProfileForTrack(track)
+        if (needsAudioHeadStart) {
+            activeArtworkHeadStartJob = viewModelScope.launch {
+                delay(350L)
+                if (_uiState.value.currentTrack?.id != track.id) return@launch
+                pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+                pushWidgetQuickTiles()
+                extractDynamicColorAndWidgetArt(track)
+            }
+        } else {
+            pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
+            pushWidgetQuickTiles()
+            extractDynamicColorAndWidgetArt(track)
+        }
+    } else {
+        extractDynamicColorAndWidgetArt(track)
     }
-    extractDynamicColorAndWidgetArt(track)
 
     if (shouldAutoVideo) {
         // Go straight to clip's own video+audio stream without starting a conflicting audio-only stream first
@@ -881,8 +896,6 @@ fun AppViewModel.playTrack(
     }
 
     if (!isSamplePreview) {
-        val needsAudioHeadStart = !isOfflineReady && !isDiskWarmed && cachedStream == null && track.source == StreamSource.YOUTUBE && !settings.offlineMode
-
         lyricsJob?.cancel()
         lastLyricsTrackId = track.id
         lastLyricsDurationUsedMs = 0L
@@ -890,19 +903,16 @@ fun AppViewModel.playTrack(
         midSongEmptyRetryAttemptedForTrackId = ""
         if (shouldFetchLyrics) {
             lyricsJob = viewModelScope.launch {
-                // Wait for ExoPlayer's TRUE decoded audio duration (getExactDecodedDurationMs, NOT stale search metadata!)
-                // so synced lyrics match the exact playing audio master down to the millisecond!
-                val maxDurTicks = if (needsAudioHeadStart || track.durationMs <= 0L) 16 else 8
-                var ticks = 0
-                var decodedDurMs = 0L
-                while (ticks < maxDurTicks && isActive) {
-                    if (_uiState.value.currentTrack?.id != track.id) return@launch
-                    decodedDurMs = withContext(Dispatchers.Main) { audioEngine.getExactDecodedDurationMs(track.id) }
-                    if (decodedDurMs > 15_000L) break
-                    delay(180L)
-                    ticks++
+                // Reactively wait for audio startup / decoded duration without Main-thread polling!
+                val waitCapMs = if (needsAudioHeadStart || track.durationMs <= 0L) 2_600L else 1_200L
+                withTimeoutOrNull(waitCapMs) {
+                    _uiState.first {
+                        it.currentTrack?.id != track.id ||
+                            (!it.isResolvingStream && it.durationMs > 15_000L && (it.isPlaying || !needsAudioHeadStart))
+                    }
                 }
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
+                val decodedDurMs = withContext(Dispatchers.Main) { audioEngine.getExactDecodedDurationMs(track.id) }
                 val actualDurMs = decodedDurMs.takeIf { it > 15_000L }
                     ?: _uiState.value.durationMs.takeIf { it > 15_000L }
                     ?: track.durationMs
@@ -928,11 +938,8 @@ fun AppViewModel.playTrack(
         if (cachedExtras == null && track.source != StreamSource.LOCAL) {
             extrasJob = viewModelScope.launch {
                 if (needsAudioHeadStart) {
-                    var ticks = 0
-                    while (ticks < 10 && isActive) {
-                        if (!_uiState.value.isResolvingStream && audioEngine.isCurrentlyPlaying()) break
-                        delay(220L)
-                        ticks++
+                    withTimeoutOrNull(2_200L) {
+                        _uiState.first { it.currentTrack?.id != track.id || (!it.isResolvingStream && it.isPlaying) }
                     }
                 }
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
