@@ -577,33 +577,78 @@ private fun ConfigureEdgeToEdgeDialogWindow(immersiveCinema: Boolean) {
     val activity = context as? Activity
     val config = LocalConfiguration.current
 
+    // Lock #1: Opaque solid-black full-screen curtain over the host Activity's decorView while this Dialog is open.
+    // Guarantees ZERO bleed-through of the previous screen (bottom nav bar / library / mini-player) on EVERY Android OEM!
+    DisposableEffect(activity) {
+        val hostDecor = activity?.window?.decorView as? ViewGroup
+        val curtain = if (hostDecor != null) {
+            android.view.View(context).apply {
+                setBackgroundColor(AndroidColor.BLACK)
+                isClickable = true
+                isFocusable = true
+                elevation = 1000f
+            }
+        } else null
+        if (hostDecor != null && curtain != null) {
+            runCatching {
+                hostDecor.addView(
+                    curtain,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }
+        onDispose {
+            if (hostDecor != null && curtain != null) {
+                runCatching { hostDecor.removeView(curtain) }
+            }
+        }
+    }
+
     fun applyWindowConfig(window: android.view.Window?) {
         if (window == null) return
         runCatching {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-            window.setDimAmount(0f)
-            // Opaque solid black background prevents ANY underlying Activity nav bar bleed-through on any screen shape!
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            // Solid 100% black dim layer + black decorView prevents ANY edge/nav-bar bleed-through on Android 10-16!
+            window.setDimAmount(1.0f)
             window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+            window.decorView.setBackgroundColor(AndroidColor.BLACK)
             @Suppress("DEPRECATION")
             window.statusBarColor = if (immersiveCinema) AndroidColor.BLACK else AndroidColor.TRANSPARENT
             @Suppress("DEPRECATION")
             window.navigationBarColor = AndroidColor.BLACK
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+                window.isStatusBarContrastEnforced = false
+            }
             window.setLayout(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             window.setGravity(Gravity.FILL)
+            val lp = window.attributes
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT
+            lp.height = WindowManager.LayoutParams.MATCH_PARENT
+            lp.x = 0
+            lp.y = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val lp = window.attributes
                 lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 } else {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
-                window.attributes = lp
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                lp.fitInsetsTypes = 0
+                lp.fitInsetsSides = 0
+            }
+            window.attributes = lp
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = false
             controller.isAppearanceLightNavigationBars = false
