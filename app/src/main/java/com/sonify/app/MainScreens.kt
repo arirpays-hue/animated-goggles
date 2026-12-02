@@ -4016,7 +4016,14 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                             vm.removeTrackFromPlaylist(openedOwnedPl.id, track.id); vm.openTrackOptions(null)
                         }
                     }
+                    OptionSheetRow(Icons.Rounded.SkipNext, str.t("השמע הבא (מיד אחרי השיר הנוכחי)", "Play Next")) { vm.playNextInQueue(track); vm.openTrackOptions(null) }
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("הוסף לתור ההשמעה", "Add to Queue")) { vm.addToQueue(track); vm.openTrackOptions(null) }
+                    if (state.currentTrack?.id == track.id && !state.settings.offlineMode && !isLocal) {
+                        OptionSheetRow(Icons.Rounded.Refresh, str.t("רענן זרם שמע מחדש (תיקון תקיעה/דיליי)", "Reload Fresh Stream"), tint = SpotifyGreen) {
+                            vm.openTrackOptions(null)
+                            vm.forceReloadCurrentStreamAtPosition(silent = false)
+                        }
+                    }
                     if (!isUnknownArtist) {
                         OptionSheetRow(Icons.Rounded.Person, str.t("עבור לדף האמן", "Go to Artist")) { vm.openTrackOptions(null); vm.openArtistPage(track.artist, track.artworkUrl) }
                     }
