@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.media.session.MediaSession
 import android.os.Build
@@ -26,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Bridge between AudioEngine / AppViewModel and the Foreground Media Playback Service.
@@ -122,7 +124,7 @@ class MediaPillService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var artworkLoadJob: Job? = null
     private var pauseDetachJob: Job? = null
-    private var isInForeground = false
+    @Volatile private var isInForeground = false
 
     override fun onCreate() {
         super.onCreate()
@@ -137,39 +139,53 @@ class MediaPillService : Service() {
 
         when (intent?.action) {
             MediaPillBridge.ACTION_PREV -> {
-                MediaPillBridge.onPrevious?.invoke()
                 ensureForegroundSafe()
+                MediaPillBridge.onPrevious?.invoke()
                 return START_STICKY
             }
             MediaPillBridge.ACTION_PLAY -> {
                 MediaPillBridge.isPlaying = true
-                MediaPillBridge.currentTrack?.let { postOrUpdateNotification(it, MediaPillBridge.currentArtworkBitmap) }
-                MediaPillBridge.onPlay?.invoke() ?: MediaPillBridge.onPlayPause?.invoke()
+                val trk = MediaPillBridge.currentTrack
+                if (trk != null) {
+                    postOrUpdateNotification(trk, MediaPillBridge.currentArtworkBitmap)
+                } else {
+                    promotePlaceholderForegroundIfNeeded()
+                }
+                MediaPillBridge.onPlay?.invoke()
                 return START_STICKY
             }
             MediaPillBridge.ACTION_PAUSE -> {
                 MediaPillBridge.isPlaying = false
-                MediaPillBridge.currentTrack?.let { postOrUpdateNotification(it, MediaPillBridge.currentArtworkBitmap) }
-                MediaPillBridge.onPause?.invoke() ?: MediaPillBridge.onPlayPause?.invoke()
+                val trk = MediaPillBridge.currentTrack
+                if (trk != null) {
+                    postOrUpdateNotification(trk, MediaPillBridge.currentArtworkBitmap)
+                } else {
+                    promotePlaceholderForegroundIfNeeded()
+                }
+                // Explicit pause only — NEVER falls back to toggle so pause can never accidentally resume!
+                MediaPillBridge.onPause?.invoke()
                 return START_STICKY
             }
             MediaPillBridge.ACTION_PLAY_PAUSE -> {
-                MediaPillBridge.onPlayPause?.invoke()
                 ensureForegroundSafe()
+                MediaPillBridge.onPlayPause?.invoke()
                 return START_STICKY
             }
             MediaPillBridge.ACTION_NEXT -> {
-                MediaPillBridge.onNext?.invoke()
                 ensureForegroundSafe()
+                MediaPillBridge.onNext?.invoke()
                 return START_STICKY
             }
             MediaPillBridge.ACTION_LIKE -> {
-                MediaPillBridge.onToggleLike?.invoke()
                 ensureForegroundSafe()
+                MediaPillBridge.onToggleLike?.invoke()
                 return START_STICKY
             }
             MediaPillBridge.ACTION_STOP -> {
                 pauseDetachJob?.cancel()
+                // Swiping away or stopping the notification MUST pause active audio immediately!
+                MediaPillBridge.isPlaying = false
+                MediaPillBridge.onPause?.invoke()
                 stopForegroundCompat(removeNotification = true)
                 MediaPillBridge.isServiceRunning = false
                 stopSelf()
@@ -179,6 +195,8 @@ class MediaPillService : Service() {
 
         val track = MediaPillBridge.currentTrack
         if (track == null) {
+            // Satisfy Android 12+ startForegroundService contract before stopping to avoid ForegroundServiceDidNotStartInTimeException
+            promotePlaceholderForegroundIfNeeded()
             pauseDetachJob?.cancel()
             stopForegroundCompat(removeNotification = true)
             MediaPillBridge.isServiceRunning = false
@@ -189,7 +207,7 @@ class MediaPillService : Service() {
         postOrUpdateNotification(track, MediaPillBridge.currentArtworkBitmap)
 
         val artUrl = track.artworkUrl
-        if (artUrl.isNotBlank() && (MediaPillBridge.currentArtworkBitmap == null || MediaPillBridge.currentArtworkUrl != artUrl)) {
+        if (MediaPillBridge.currentArtworkBitmap == null || (artUrl.isNotBlank() && MediaPillBridge.currentArtworkUrl != artUrl)) {
             loadArtworkAndRefresh(track, artUrl)
         }
 
@@ -197,29 +215,60 @@ class MediaPillService : Service() {
     }
 
     private fun ensureForegroundSafe() {
-        val track = MediaPillBridge.currentTrack ?: return
-        if (!isInForeground) {
-            postOrUpdateNotification(track, MediaPillBridge.currentArtworkBitmap)
+        val track = MediaPillBridge.currentTrack
+        if (track != null) {
+            if (!isInForeground) {
+                postOrUpdateNotification(track, MediaPillBridge.currentArtworkBitmap)
+            }
+        } else {
+            promotePlaceholderForegroundIfNeeded()
         }
+    }
+
+    private fun promotePlaceholderForegroundIfNeeded() {
+        if (isInForeground) return
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, MEDIA_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notif = builder
+            .setSmallIcon(android.R.drawable.ic_media_pause)
+            .setContentTitle("Sonify")
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .build()
+        promoteOrUpdateForeground(notif)
     }
 
     private fun loadArtworkAndRefresh(track: Track, artUrl: String) {
         artworkLoadJob?.cancel()
         artworkLoadJob = serviceScope.launch {
-            val bmp = runCatching {
-                val req = ImageRequest.Builder(applicationContext)
-                    .data(upgradeArtworkUrlGlobal(artUrl))
-                    .allowHardware(false)
-                    .size(512)
-                    .build()
-                ((applicationContext.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-            }.getOrNull() ?: return@launch
+            // 1. Check locally saved offline artwork first (works 100% offline with 0 network latency!)
+            val localBmp = OfflineArtworkStore.getLocalArtworkFile(applicationContext, track.id)?.let { f ->
+                runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+            }
+            val bmp = localBmp ?: if (artUrl.isNotBlank()) {
+                runCatching {
+                    val req = ImageRequest.Builder(applicationContext)
+                        .data(upgradeArtworkUrlGlobal(artUrl))
+                        .allowHardware(false)
+                        .size(512)
+                        .build()
+                    ((applicationContext.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                }.getOrNull()
+            } else null
 
-            if (MediaPillBridge.currentTrack?.id == track.id) {
+            if (bmp != null && MediaPillBridge.currentTrack?.id == track.id) {
                 MediaPillBridge.currentArtworkBitmap = bmp
                 MediaPillBridge.currentArtworkUrl = artUrl
                 MediaPillBridge.onBitmapReady?.invoke(bmp)
-                postOrUpdateNotification(track, bmp)
+                withContext(Dispatchers.Main) {
+                    if (MediaPillBridge.currentTrack?.id == track.id) {
+                        postOrUpdateNotification(track, bmp)
+                    }
+                }
             }
         }
     }
@@ -240,8 +289,10 @@ class MediaPillService : Service() {
             pauseDetachJob?.cancel()
             pauseDetachJob = serviceScope.launch {
                 delay(PAUSE_FOREGROUND_GRACE_MS)
-                if (!MediaPillBridge.isPlaying && isInForeground) {
-                    stopForegroundCompat(removeNotification = false)
+                withContext(Dispatchers.Main) {
+                    if (!MediaPillBridge.isPlaying && isInForeground) {
+                        stopForegroundCompat(removeNotification = false)
+                    }
                 }
             }
         }
@@ -300,33 +351,33 @@ class MediaPillService : Service() {
         val prevAction = Notification.Action.Builder(
             android.R.drawable.ic_media_previous,
             "Previous",
-            serviceActionPi(MediaPillBridge.ACTION_PREV, 101)
+            serviceActionPi(MediaPillBridge.ACTION_PREV, 101, foreground = true)
         ).build()
 
         val playOrPauseAction = if (MediaPillBridge.isPlaying) {
             Notification.Action.Builder(
                 android.R.drawable.ic_media_pause,
                 "Pause",
-                serviceActionPi(MediaPillBridge.ACTION_PAUSE, 102)
+                serviceActionPi(MediaPillBridge.ACTION_PAUSE, 102, foreground = true)
             ).build()
         } else {
             Notification.Action.Builder(
                 android.R.drawable.ic_media_play,
                 "Play",
-                serviceActionPi(MediaPillBridge.ACTION_PLAY, 106)
+                serviceActionPi(MediaPillBridge.ACTION_PLAY, 106, foreground = true)
             ).build()
         }
 
         val nextAction = Notification.Action.Builder(
             android.R.drawable.ic_media_next,
             "Next",
-            serviceActionPi(MediaPillBridge.ACTION_NEXT, 103)
+            serviceActionPi(MediaPillBridge.ACTION_NEXT, 103, foreground = true)
         ).build()
 
         val likeAction = Notification.Action.Builder(
             if (MediaPillBridge.isLiked) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off,
             if (MediaPillBridge.isLiked) "Liked" else "Like",
-            serviceActionPi(MediaPillBridge.ACTION_LIKE, 104)
+            serviceActionPi(MediaPillBridge.ACTION_LIKE, 104, foreground = true)
         ).build()
 
         val mediaStyle = Notification.MediaStyle()
@@ -350,7 +401,7 @@ class MediaPillService : Service() {
             .setContentText(track.artist)
             .setSubText(if (track.isPodcastOrAudiobook) "Podcast" else track.album.ifBlank { "Sonify" })
             .setContentIntent(contentPi)
-            .setDeleteIntent(serviceActionPi(MediaPillBridge.ACTION_STOP, 105))
+            .setDeleteIntent(serviceActionPi(MediaPillBridge.ACTION_STOP, 105, foreground = false))
             .setOngoing(MediaPillBridge.isPlaying)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -369,12 +420,14 @@ class MediaPillService : Service() {
         return builder.build()
     }
 
-    private fun serviceActionPi(action: String, reqCode: Int): PendingIntent {
+    private fun serviceActionPi(action: String, reqCode: Int, foreground: Boolean): PendingIntent {
         val intent = Intent(this, MediaPillService::class.java).apply { this.action = action }
-        return PendingIntent.getService(
-            this, reqCode, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(this, reqCode, intent, flags)
+        } else {
+            PendingIntent.getService(this, reqCode, intent, flags)
+        }
     }
 
     private fun ensureChannels() {
