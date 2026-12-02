@@ -1441,7 +1441,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         trackId = track.id,
                         targetSizePx = 540
                     )
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = coverSeekToast != null,
                         enter = fadeIn(tween(100)),
                         exit = fadeOut(tween(220))
