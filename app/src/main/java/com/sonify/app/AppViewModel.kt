@@ -544,13 +544,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 prevOutputType = adaptive.detectedType
                 lastOutputKey = key
                 // Auto-Resume on Bluetooth / Wired Headphones / Car Audio connect (when user enabled it!)
+                val labCfg = SonifyAudioLabStore.ensureLoaded(getApplication())
                 val switchedFromSpeakerToExternal = previousType == DetectedAudioOutputType.PHONE_SPEAKER &&
                     adaptive.detectedType != DetectedAudioOutputType.PHONE_SPEAKER
-                if (switchedFromSpeakerToExternal && SonifyAudioLabStore.ensureLoaded(getApplication()).autoResumeOnBluetoothConnect) {
+                val switchedFromExternalToSpeaker = previousType != null &&
+                    previousType != DetectedAudioOutputType.PHONE_SPEAKER &&
+                    adaptive.detectedType == DetectedAudioOutputType.PHONE_SPEAKER
+                if (switchedFromSpeakerToExternal && labCfg.autoResumeOnBluetoothConnect) {
                     val stNow = _uiState.value
                     if (stNow.currentTrack != null && !stNow.isPlaying && !stNow.isResolvingStream && stNow.samplesFeed == null) {
                         setPlayingExplicit(true)
                         notifyStatus(stNow.strings.t("המשיך ניגון אוטומטית ב-${adaptive.deviceName}", "Auto-resumed on ${adaptive.deviceName}"))
+                    }
+                } else if (switchedFromExternalToSpeaker) {
+                    val stNow = _uiState.value
+                    if (labCfg.pauseOnHeadsetDisconnectToSpeaker) {
+                        if (stNow.isPlaying || audioEngine.isCurrentlyPlaying()) {
+                            setPlayingExplicit(false)
+                        }
+                        if (stNow.currentTrack != null && stNow.samplesFeed == null) {
+                            notifyStatus(stNow.strings.t("האוזניות התנתקו • ההשמעה הושהתה (רמקול הטלפון)", "Headset disconnected • Paused on phone speaker"))
+                        }
+                    } else if (stNow.currentTrack != null && stNow.samplesFeed == null) {
+                        notifyStatus(stNow.strings.t("עבר לרמקול הטלפון", "Switched to phone speaker"))
                     }
                 }
                 val saved = DeviceAudioTuningStore.loadForDevice(getApplication(), adaptive.detectedType, adaptive.deviceName)
