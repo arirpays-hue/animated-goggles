@@ -100,9 +100,11 @@ object PersonalTasteAiEngine {
         var lastTickWallMs: Long = 0L,
         var hasQualified: Boolean = false,
         var hasCompleted: Boolean = false,
+        var completionRecorded: Boolean = false,
         var finalized: Boolean = false
     )
 
+    private val sessionLock = Any()
     @Volatile private var currentSession: ActiveSession? = null
 
     fun ensureLoaded(context: Context): TasteAiSnapshot {
@@ -199,18 +201,20 @@ object PersonalTasteAiEngine {
         isSamplePreview: Boolean
     ) {
         ensureLoaded(context)
-        finalizeCurrentSession(context, naturalEnd = false)
-        if (isSamplePreview || track.isPodcastOrAudiobook) {
-            currentSession = null
-            return
+        synchronized(sessionLock) {
+            finalizeCurrentSessionLocked(context, naturalEnd = false)
+            if (isSamplePreview || track.isPodcastOrAudiobook) {
+                currentSession = null
+                return
+            }
+            currentSession = ActiveSession(
+                track = track,
+                durationMs = durationMs.coerceAtLeast(track.durationMs),
+                excludedFromTaste = excludedFromTaste,
+                isPrivateSession = isPrivateSession,
+                isSamplePreview = isSamplePreview
+            )
         }
-        currentSession = ActiveSession(
-            track = track,
-            durationMs = durationMs.coerceAtLeast(track.durationMs),
-            excludedFromTaste = excludedFromTaste,
-            isPrivateSession = isPrivateSession,
-            isSamplePreview = isSamplePreview
-        )
     }
 
     /**
@@ -226,14 +230,14 @@ object PersonalTasteAiEngine {
         isPlaying: Boolean,
         isBuffering: Boolean,
         nowWallMs: Long = System.currentTimeMillis()
-    ): Boolean {
-        val sess = currentSession ?: return false
-        if (sess.track.id != trackId || sess.finalized) return false
+    ): Boolean = synchronized(sessionLock) {
+        val sess = currentSession ?: return@synchronized false
+        if (sess.track.id != trackId || sess.finalized) return@synchronized false
         if (durationMs > 15_000L) sess.durationMs = durationMs
 
         if (!isPlaying || isBuffering) {
             sess.lastTickWallMs = 0L
-            return false
+            return@synchronized false
         }
 
         if (sess.lastTickWallMs > 0L) {
@@ -253,19 +257,27 @@ object PersonalTasteAiEngine {
         if (!sess.hasQualified && sess.activeListenedMs >= thresholdMs) {
             sess.hasQualified = true
             if (!sess.excludedFromTaste && !sess.isPrivateSession) {
-                recordQualifiedListen(context, sess, completedNow = sess.hasCompleted)
-                return true
+                val completedNow = sess.hasCompleted
+                if (completedNow) sess.completionRecorded = true
+                recordQualifiedListen(context, sess, completedNow = completedNow)
+                return@synchronized true
             }
         }
-        return false
+        false
     }
 
     /**
-     * Finalizes the active listening session on track end, manual skip, or app background.
+     * Finalizes the active listening session on track end, manual skip, or app exit.
      * - If stopped before crossing threshold -> records a QUICK SKIP (zero taste credit!).
-     * - If already qualified and reached >= 75% / natural end -> upgrades completion bonus!
+     * - If already qualified and reached >= 75% / natural end -> upgrades completion bonus ONCE!
      */
     fun finalizeCurrentSession(context: Context, naturalEnd: Boolean = false) {
+        synchronized(sessionLock) {
+            finalizeCurrentSessionLocked(context, naturalEnd)
+        }
+    }
+
+    private fun finalizeCurrentSessionLocked(context: Context, naturalEnd: Boolean) {
         val sess = currentSession ?: return
         if (sess.finalized) return
         sess.finalized = true
@@ -284,15 +296,20 @@ object PersonalTasteAiEngine {
             if (!sess.hasQualified) {
                 sess.hasQualified = true
                 sess.hasCompleted = true
+                sess.completionRecorded = true
                 recordQualifiedListen(context, sess, completedNow = true)
-            } else {
+            } else if (!sess.completionRecorded) {
+                sess.completionRecorded = true
                 recordCompletionBonus(context, sess)
+            } else {
+                addExtraListenTimeOnly(context, sess)
             }
             return
         }
 
         if (sess.hasQualified) {
-            if (sess.hasCompleted || sess.activeListenedMs >= completionTargetMs) {
+            if (!sess.completionRecorded && (sess.hasCompleted || sess.activeListenedMs >= completionTargetMs)) {
+                sess.completionRecorded = true
                 recordCompletionBonus(context, sess)
             } else {
                 addExtraListenTimeOnly(context, sess)
@@ -806,7 +823,6 @@ fun PersonalTasteAiSettingsCard(
 ) {
     val context = LocalContext.current
     val str = state.strings
-    val isEn = str.isEn
     val snap by PersonalTasteAiEngine.snapshot.collectAsState()
 
     LaunchedEffect(Unit) { PersonalTasteAiEngine.ensureLoaded(context) }
