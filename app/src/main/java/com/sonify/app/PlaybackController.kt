@@ -562,8 +562,9 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
         }
         if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
 
+        val allowFullPrecache = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).allowFullNextTrackPrecache
         if (next1 != null && next1.source == StreamSource.YOUTUBE && !isAlreadyOffline(next1)) {
-            val cachedFull = if (settings.gaplessPlayback && !settings.dataSaver) {
+            val cachedFull = if (allowFullPrecache && settings.gaplessPlayback && !settings.dataSaver) {
                 runCatching { repo.precacheTrackAudio(next1, settings) }.getOrDefault(false)
             } else false
             if (!cachedFull) {
@@ -840,8 +841,9 @@ fun AppViewModel.playTrack(
         syncTopMediaPill(track, autoPlay, force = true)
         refreshAiAudioProfileForTrack(track)
         if (needsAudioHeadStart) {
+            val headStartMs = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).artworkHeadStartDelayMs
             activeArtworkHeadStartJob = viewModelScope.launch {
-                delay(350L)
+                delay(headStartMs)
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
                 pushWidgetAsync(track.title, track.artist, track.artworkUrl, autoPlay, isLiked, 0)
                 pushWidgetQuickTiles()
