@@ -4053,6 +4053,27 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                                 vm.notifyStatus(str.t("הוגדר לשיר: ${nextPref.labelHe}", "Set for track: ${nextPref.labelEn}"))
                                 vm.openTrackOptions(null)
                             }
+                            if (!isUnknownArtist) {
+                                val powerSnap = SonifyPowerPrefsStore.ensureLoaded(context)
+                                val curArtPref = TrackPreferredPlaybackMode.fromCode(powerSnap.artistPlaybackModes[track.artist.trim().lowercase()])
+                                val nextArtPref = when (curArtPref) {
+                                    TrackPreferredPlaybackMode.AUTO -> TrackPreferredPlaybackMode.ALWAYS_VIDEO
+                                    TrackPreferredPlaybackMode.ALWAYS_VIDEO -> TrackPreferredPlaybackMode.ALWAYS_AUDIO
+                                    TrackPreferredPlaybackMode.ALWAYS_AUDIO -> TrackPreferredPlaybackMode.AUTO
+                                }
+                                OptionSheetRow(
+                                    icon = if (curArtPref == TrackPreferredPlaybackMode.ALWAYS_VIDEO) Icons.Rounded.OndemandVideo else Icons.Rounded.Person,
+                                    label = str.t(
+                                        "מצב ניגון קבוע ל-${track.artist}: ${curArtPref.labelHe}",
+                                        "Artist Mode (${track.artist}): ${curArtPref.labelEn}"
+                                    ),
+                                    tint = if (curArtPref != TrackPreferredPlaybackMode.AUTO) SpotifyGreen else SpotifyWhite
+                                ) {
+                                    SonifyPowerPrefsStore.setArtistPreferredMode(context, track.artist, nextArtPref)
+                                    vm.notifyStatus(str.t("הוגדר ל-${track.artist}: ${nextArtPref.labelHe}", "Set for ${track.artist}: ${nextArtPref.labelEn}"))
+                                    vm.openTrackOptions(null)
+                                }
+                            }
                         }
                     }
                     if (!isLocal) {
