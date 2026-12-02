@@ -47,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class UpcomingReleaseFilter(val labelHe: String, val labelEn: String) {
@@ -104,7 +105,7 @@ object UpcomingPreSaveStore {
     private const val KEY_IDS = "presaved_ids"
 
     fun load(context: Context): Set<String> =
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getStringSet(KEY_IDS, emptySet())
             ?.toSet()
             .orEmpty()
@@ -112,7 +113,7 @@ object UpcomingPreSaveStore {
     fun toggle(context: Context, id: String): Set<String> {
         val cur = load(context)
         val updated = if (id in cur) cur - id else cur + id
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putStringSet(KEY_IDS, updated)
             .apply()
@@ -137,7 +138,7 @@ object UpcomingReleasesMultiSourceFetcher {
         .build()
 
     @Volatile private var cachedBundle: UpcomingReleasesBundle? = null
-    private val detailCache = HashMap<String, List<UpcomingTrackPreview>>()
+    private val detailCache = ConcurrentHashMap<String, List<UpcomingTrackPreview>>()
     private const val CACHE_TTL_MS = 20L * 60_000L
 
     suspend fun fetchUpcomingReleases(
@@ -189,23 +190,23 @@ object UpcomingReleasesMultiSourceFetcher {
                 runCatching { fetchDeezerUpcomingAlbums(favLower, now) }.getOrDefault(emptyList())
             }
 
-            // Source 4: YouTube Music upcoming / pre-release albums & teasers (especially for favorite artists)
-            val jYtUpcoming = async {
-                runCatching { fetchYtUpcomingTeasers(repo, settings, favoriteArtists, favLower, now, yearNow) }
-                    .getOrDefault(emptyList())
-            }
-
             val itunesRes = jItunesGlobal.await() + jAppleComingSoon.await()
             val mbRes = jMusicBrainz.await()
             val dzRes = jDeezer.await()
-            val ytRes = jYtUpcoming.await()
+            val realVerified = itunesRes + mbRes + dzRes
+
+            // Source 4 (Fallback only): YouTube teasers if verified pre-order calendars returned fewer than 6 drops
+            val ytRes = if (realVerified.size < 6) {
+                runCatching { fetchYtUpcomingTeasers(repo, settings, favoriteArtists, favLower, now, yearNow) }
+                    .getOrDefault(emptyList())
+            } else emptyList()
 
             if (itunesRes.isNotEmpty()) sourcesActive.add("Apple Music")
             if (mbRes.isNotEmpty()) sourcesActive.add("MusicBrainz")
             if (dzRes.isNotEmpty()) sourcesActive.add("Deezer")
             if (ytRes.isNotEmpty()) sourcesActive.add("YouTube Music")
 
-            itunesRes + mbRes + dzRes + ytRes
+            realVerified + ytRes
         }
 
         // Merge duplicates across sources so metadata (cover, label, genre, trackCount, IDs) combines cleanly!
@@ -440,7 +441,7 @@ object UpcomingReleasesMultiSourceFetcher {
         val url = "https://musicbrainz.org/ws/2/release-group?query=$lucene&fmt=json&limit=25"
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "SonifyAndroid/12.1 (https://sonify.app)")
+            .header("User-Agent", "SonifyAndroid/12.2 (https://sonify.app)")
             .header("Accept", "application/json")
             .build()
 
@@ -676,15 +677,15 @@ fun DetailedUpcomingReleasesScreen(
         }
     }
 
-    val favoriteArtists = remember(state.followedArtists, state.stats.artistPlayCounts, state.likedTracks) {
-        (
-            state.followedArtists.toList() +
-                state.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
-                state.likedTracks.map { it.artist }
-            )
-            .filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }
-            .distinct()
-            .take(10)
+    val favoriteArtists = remember(state.followedArtists, state.stats.artistPlayCounts, state.likedTracks, state.recentTracks, state.excludedArtistsFromTaste) {
+        PersonalTasteAiEngine.computeRankedTasteArtists(
+            context = context,
+            likedTracks = state.likedTracks,
+            recentTracks = state.recentTracks,
+            followedArtists = state.followedArtists,
+            stats = state.stats,
+            excludedArtists = state.excludedArtistsFromTaste
+        ).map { it.name }.take(10)
     }
 
     fun loadUpcoming(force: Boolean = false) {
@@ -709,7 +710,13 @@ fun DetailedUpcomingReleasesScreen(
     }
 
     fun togglePreSave(item: DetailedUpcomingRelease) {
-        preSavedIds = UpcomingPreSaveStore.toggle(context, item.id)
+        val next = UpcomingPreSaveStore.toggle(context, item.id)
+        preSavedIds = next
+        val savedNow = item.id in next
+        vm.notifyStatus(
+            if (savedNow) str.t("נשמר מראש: ${item.title}", "Pre-Saved: ${item.title}")
+            else str.t("הוסר מהשמורים מראש: ${item.title}", "Removed Pre-Save: ${item.title}")
+        )
     }
 
     val filtered = remember(bundle.items, selectedFilter, preSavedIds, nowTickMs) {
@@ -1396,6 +1403,8 @@ private fun UpcomingReleaseDetailSheet(
                             if (res.isNotEmpty()) {
                                 onDismiss()
                                 vm.playTrack(res.first(), res)
+                            } else {
+                                vm.notifyStatus(str.t("עדיין לא נמצא סינגל מוקדם להשמעה", "No early single available to play yet"))
                             }
                         }
                     },
@@ -1424,6 +1433,8 @@ private fun UpcomingReleaseDetailSheet(
                                     if (found.isNotEmpty()) {
                                         onDismiss()
                                         vm.playTrack(found.first(), found)
+                                    } else {
+                                        vm.notifyStatus(str.t("השיר עדיין לא שוחרר להאזנה", "This track hasn't been released yet"))
                                     }
                                 }
                             }
