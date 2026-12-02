@@ -193,6 +193,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val jamSync = JamSyncManager()
     internal val chatSync = CloudlessChatSync()
     internal val stutterGuard = StreamStutterGuard()
+    internal var networkReconnectMonitor: NetworkReconnectMonitor? = null
+    @Volatile internal var hadNetworkPlaybackFailure: Boolean = false
+    @Volatile internal var consecutiveAutoSkipCount: Int = 0
 
     internal val videoStreamHttp = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -313,7 +316,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         LowEndDeviceTurboBooster.initOnAppStart(getApplication())
         SonifyAudioLabStore.ensureLoaded(getApplication())
+        SonifyStabilityStore.ensureLoaded(getApplication())
         loadSavedState()
+        networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
+            viewModelScope.launch(Dispatchers.Main) {
+                val stab = SonifyStabilityStore.ensureLoaded(getApplication())
+                val stNow = _uiState.value
+                if (stab.autoRecoverOnNetworkReturn &&
+                    hadNetworkPlaybackFailure &&
+                    !stNow.settings.offlineMode &&
+                    stNow.currentTrack != null &&
+                    stNow.currentTrack.source == StreamSource.YOUTUBE &&
+                    stNow.samplesFeed == null &&
+                    !stNow.isPlaying
+                ) {
+                    hadNetworkPlaybackFailure = false
+                    SonifyStabilityEventLog.record("NET_RECOVER", "Auto-resumed ${stNow.currentTrack.title} after reconnect", countsAsHeal = true)
+                    forceReloadCurrentStreamAtPosition(silent = false)
+                }
+            }
+        }.also { it.start() }
         viewModelScope.launch(Dispatchers.IO) {
             val turbo = LowEndDeviceTurboBooster.ensureLoaded(getApplication())
             if (!turbo.skipStartupYtDlpPrewarm) {
@@ -371,6 +393,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.onMediaPrevious = { skipPrevious() }
         audioEngine.onMediaSeekTo = { pos -> seekTo(pos) }
         audioEngine.onPlayingStateChanged = { playing ->
+            if (playing) {
+                consecutiveAutoSkipCount = 0
+                hadNetworkPlaybackFailure = false
+            }
             val st = _uiState.value
             val trk = st.currentTrack
             _uiState.update { it.copy(isPlaying = playing) }
@@ -545,28 +571,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 lastOutputKey = key
                 // Auto-Resume on Bluetooth / Wired Headphones / Car Audio connect (when user enabled it!)
                 val labCfg = SonifyAudioLabStore.ensureLoaded(getApplication())
+                val stabCfg = SonifyStabilityStore.ensureLoaded(getApplication())
                 val switchedFromSpeakerToExternal = previousType == DetectedAudioOutputType.PHONE_SPEAKER &&
                     adaptive.detectedType != DetectedAudioOutputType.PHONE_SPEAKER
                 val switchedFromExternalToSpeaker = previousType != null &&
                     previousType != DetectedAudioOutputType.PHONE_SPEAKER &&
                     adaptive.detectedType == DetectedAudioOutputType.PHONE_SPEAKER
+
+                // Per-Device Volume Memory: save old output's volume & restore new output's volume
+                if (previousType != null && stabCfg.perDeviceVolumeMemoryEnabled) {
+                    SonifyStabilityStore.saveVolumeForOutput(getApplication(), previousType, audioEngine.getSystemVolumeFraction())
+                    SonifyStabilityStore.loadVolumeForOutput(getApplication(), adaptive.detectedType)?.let { savedVol ->
+                        audioEngine.setSystemVolumeFraction(savedVol)
+                    }
+                }
+
                 if (switchedFromSpeakerToExternal && labCfg.autoResumeOnBluetoothConnect) {
                     val stNow = _uiState.value
                     if (stNow.currentTrack != null && !stNow.isPlaying && !stNow.isResolvingStream && stNow.samplesFeed == null) {
                         setPlayingExplicit(true)
+                        SonifyStabilityEventLog.record("BT_CONNECT", "Auto-resumed on ${adaptive.deviceName}")
                         notifyStatus(stNow.strings.t("המשיך ניגון אוטומטית ב-${adaptive.deviceName}", "Auto-resumed on ${adaptive.deviceName}"))
                     }
                 } else if (switchedFromExternalToSpeaker) {
                     val stNow = _uiState.value
+                    var cappedMsg = ""
+                    if (stabCfg.speakerSafeVolumeGuardEnabled) {
+                        val didCap = audioEngine.applySpeakerSafeVolumeCapIfNeeded(stabCfg.speakerSafeMaxVolumePct)
+                        if (didCap) {
+                            SonifyStabilityEventLog.record("VOL_GUARD", "Capped phone speaker volume to ${stabCfg.speakerSafeMaxVolumePct}%", countsAsHeal = true)
+                            cappedMsg = stNow.strings.t(" • ווליום הונמך ל-${stabCfg.speakerSafeMaxVolumePct}%", " • Volume capped at ${stabCfg.speakerSafeMaxVolumePct}%")
+                        }
+                    }
                     if (labCfg.pauseOnHeadsetDisconnectToSpeaker) {
                         if (stNow.isPlaying || audioEngine.isCurrentlyPlaying()) {
                             setPlayingExplicit(false)
                         }
                         if (stNow.currentTrack != null && stNow.samplesFeed == null) {
-                            notifyStatus(stNow.strings.t("האוזניות התנתקו • ההשמעה הושהתה (רמקול הטלפון)", "Headset disconnected • Paused on phone speaker"))
+                            notifyStatus(stNow.strings.t("האוזניות התנתקו • ההשמעה הושהתה", "Headset disconnected • Paused") + cappedMsg)
                         }
                     } else if (stNow.currentTrack != null && stNow.samplesFeed == null) {
-                        notifyStatus(stNow.strings.t("עבר לרמקול הטלפון", "Switched to phone speaker"))
+                        notifyStatus(stNow.strings.t("עבר לרמקול הטלפון", "Switched to phone speaker") + cappedMsg)
                     }
                 }
                 val saved = DeviceAudioTuningStore.loadForDevice(getApplication(), adaptive.detectedType, adaptive.deviceName)
@@ -855,6 +900,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
         aiEnhanceJob?.cancel()
+        networkReconnectMonitor?.stop()
+        networkReconnectMonitor = null
+        SmartSleepByTracksManager.clear()
         AmbientSoundscapeEngine.stop()
         AbLoopManager.clear()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
@@ -1094,6 +1142,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshHomeContent()
         pushWidgetQuickTiles()
+    }
+
+    fun spreadAndDedupeUpcomingQueue() {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.queue.size <= 2 || st.currentIndex !in st.queue.indices) {
+            notifyStatus(s.t("יש צורך בלפחות 3 שירים בתור לארגון חכם", "Need at least 3 tracks in queue"))
+            return
+        }
+        val prefix = st.queue.take(st.currentIndex + 1)
+        val upcoming = st.queue.drop(st.currentIndex + 1)
+        val res = SmartQueueSpreadHelper.dedupeAndSpreadUpcoming(upcoming, st.currentTrack?.artist)
+        _uiState.update {
+            it.copy(
+                queue = prefix + res.organized,
+                statusMessage = if (res.duplicatesRemoved > 0) {
+                    s.t("התור פוזר לפי אמנים והוסרו ${res.duplicatesRemoved} כפילויות!", "Artists spread & ${res.duplicatesRemoved} duplicates removed!")
+                } else {
+                    s.t("התור פוזר חכם — אין רצף כפול של אותו אמן", "Queue spread — no consecutive same-artist clusters")
+                }
+            )
+        }
     }
 
     fun applyEnergyFlowToQueue() {
