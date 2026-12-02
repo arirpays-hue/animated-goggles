@@ -1194,6 +1194,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         SonifyPowerPrefsStore.ensureLoaded(context)
     }
     val abLoopState by AbLoopManager.state.collectAsState()
+    val sleepTracksLeft by SmartSleepByTracksManager.remainingTracks.collectAsState()
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
     val karaokePreset by SingAlongKaraokeStateHolder.activePreset.collectAsState()
     val allSongNotes by SongNotesAndRatingStore.all.collectAsState()
@@ -1375,7 +1376,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         }
                         if (npVis.showSleepTimerButton) {
                             IconButton(onClick = { showSleepSheet = true }) {
-                                Icon(Icons.Rounded.Bedtime, str.sleepTimer, tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack) SpotifyGreen else SpotifyWhite)
+                                Icon(Icons.Rounded.Bedtime, str.sleepTimer, tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack || sleepTracksLeft != null) SpotifyGreen else SpotifyWhite)
                             }
                         }
                     }
@@ -3077,12 +3078,54 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 speeds.chunked(5).forEach { row ->
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { spd ->
-                            val sel = state.settings.playbackSpeed == spd
+                            val sel = kotlin.math.abs(state.settings.playbackSpeed - spd) < 0.01f
                             Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (sel) SpotifyGreen else SpotifyCard).clickable { vm.updateSettings(state.settings.copy(playbackSpeed = spd)) }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                 Text("${spd}x", color = if (sel) Color.Black else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
                     }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val next = (((state.settings.playbackSpeed - 0.05f) * 20f).roundToInt() / 20f).coerceIn(0.5f, 3.5f)
+                            vm.updateSettings(state.settings.copy(playbackSpeed = next))
+                        },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(0.8f)
+                    ) { Text("-0.05x", color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                    Text(
+                        text = "${String.format(java.util.Locale.US, "%.2f", state.settings.playbackSpeed)}x",
+                        color = SpotifyGreen,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val next = (((state.settings.playbackSpeed + 0.05f) * 20f).roundToInt() / 20f).coerceIn(0.5f, 3.5f)
+                            vm.updateSettings(state.settings.copy(playbackSpeed = next))
+                        },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(0.8f)
+                    ) { Text("+0.05x", color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = {
+                            SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = 0f, skipSilenceEnabled = false) }
+                            vm.updateSettings(state.settings.copy(playbackSpeed = 1.0f))
+                            vm.audioEngine.applyAudioLabNow()
+                            vm.notifyStatus(str.t("מהירות ו-Pitch אופסו לרגיל", "Speed & Pitch reset to normal"))
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) { Text(str.t("אפס", "Reset"), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
                 }
                 AudioLabQuickControlsSection(state = state, vm = vm)
                 Spacer(Modifier.height(18.dp))
@@ -3206,6 +3249,17 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(str.t("עקומת אנרגיה", "Energy Flow"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = { vm.spreadAndDedupeUpcomingQueue() },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Shuffle, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("מניעת רצף אמן", "Spread Artists"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     item {
@@ -3467,14 +3521,44 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     if (showSleepSheet) {
         ModalBottomSheet(onDismissRequest = { showSleepSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                Text("${str.sleepTimer} (Fade-out)", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                listOf(5, 10, 15, 30, 45, 60).forEach { min ->
-                    Text("$min ${str.t("דקות", "minutes")}", color = SpotifyWhite, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepTimer(min); showSleepSheet = false }.padding(vertical = 10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("${str.sleepTimer} (Fade-out)", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    if (state.sleepMinutesLeft != null) {
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen.copy(alpha = 0.2f))
+                                .clickable { vm.setSleepTimer((state.sleepMinutesLeft ?: 0) + 5) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("+5 ${str.t("דק'", "min")} (${state.sleepMinutesLeft}m)", color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    } else if (sleepTracksLeft != null) {
+                        Text(str.t("נותרו $sleepTracksLeft שירים", "$sleepTracksLeft songs left"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
-                Text(str.t("בסיום הפרק/השיר הנוכחי", "End of current item"), color = SpotifyGreen, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepEndOfTrack(); showSleepSheet = false }.padding(vertical = 10.dp))
-                if (state.sleepMinutesLeft != null || state.sleepEndOfTrack) {
-                    Text(str.t("בטל טיימר שינה", "Turn off timer"), color = Color(0xFFFF6B6B), fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepTimer(0); showSleepSheet = false }.padding(vertical = 10.dp))
+                Spacer(Modifier.height(12.dp))
+                Text(str.t("עצירה לפי מספר שירים:", "Stop after song count:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 5).forEach { cnt ->
+                        val sel = sleepTracksLeft == cnt
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .clickable { vm.setSleepAfterSongs(cnt); showSleepSheet = false }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(str.t("$cnt שירים", "$cnt songs"), color = if (sel) Color.Black else SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                listOf(5, 10, 15, 30, 45, 60).forEach { min ->
+                    Text("$min ${str.t("דקות", "minutes")}", color = SpotifyWhite, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepTimer(min); showSleepSheet = false }.padding(vertical = 9.dp))
+                }
+                Text(str.t("בסיום הפרק/השיר הנוכחי", "End of current item"), color = SpotifyGreen, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepEndOfTrack(); showSleepSheet = false }.padding(vertical = 9.dp))
+                if (state.sleepMinutesLeft != null || state.sleepEndOfTrack || sleepTracksLeft != null) {
+                    Text(str.t("בטל טיימר שינה", "Turn off timer"), color = Color(0xFFFF6B6B), fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepTimer(0); showSleepSheet = false }.padding(vertical = 9.dp))
                 }
                 Spacer(Modifier.height(16.dp))
             }
