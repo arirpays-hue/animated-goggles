@@ -13,6 +13,13 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -36,8 +43,11 @@ object PlaybackDiskManager {
     const val MIN_LIMIT_MB = 100
     const val MAX_LIMIT_MB = 4096
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var cacheInstance: SimpleCache? = null
     @Volatile private var configuredLimitMb: Int = DEFAULT_LIMIT_MB
+    @Volatile private var activeCacheWriter: CacheWriter? = null
+    @Volatile private var quotaEnforceJob: Job? = null
     private val cacheLock = Any()
     private val activePrewarm = AtomicBoolean(false)
 
@@ -60,15 +70,23 @@ object PlaybackDiskManager {
         return saved
     }
 
+    /**
+     * Updates the disk quota safely without blocking the Main/UI thread when dragging the slider;
+     * debounces and runs LRU eviction asynchronously on Dispatchers.IO.
+     */
     fun setLimitMb(context: Context, limitMb: Int) {
         val clamped = limitMb.coerceIn(MIN_LIMIT_MB, MAX_LIMIT_MB)
         configuredLimitMb = clamped
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val appCtx = context.applicationContext
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_LIMIT_MB, clamped)
             .apply()
-        enforceQuotaNow(context, clamped)
+        quotaEnforceJob?.cancel()
+        quotaEnforceJob = ioScope.launch {
+            delay(350L)
+            enforceQuotaNow(appCtx, clamped)
+        }
     }
 
     fun exoCacheDir(context: Context): File =
@@ -97,8 +115,14 @@ object PlaybackDiskManager {
     fun isTrackWarmedOnDisk(context: Context, trackId: String): Boolean {
         val instant = getInstantAudioFile(context, trackId)
         if (instant.exists() && instant.length() > 48_000L) return true
+        // Fast path: if SimpleCache isn't initialized yet and exo_stream_cache dir has no cached files, return false in ~0ms
+        val existingCache = cacheInstance
+        if (existingCache == null) {
+            val dir = File(context.applicationContext.cacheDir, "exo_stream_cache")
+            if (!dir.exists() || dir.listFiles().isNullOrEmpty()) return false
+        }
         return runCatching {
-            val cache = getSimpleCache(context)
+            val cache = existingCache ?: getSimpleCache(context)
             val prefix = "sonify_track_${trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}"
             cache.keys.any { k ->
                 k.startsWith(prefix) && cache.getCachedBytes(k, 0L, 512L * 1024L) >= 131_072L
@@ -126,10 +150,14 @@ object PlaybackDiskManager {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    fun cancelActivePrewarm() {
+        runCatching { activeCacheWriter?.cancel() }
+        activeCacheWriter = null
+    }
+
     /**
      * Streams the first ~2.2MB of an upcoming track into ExoPlayer's SimpleCache under its
-     * format-safe cache key. Serialized via `activePrewarm` so background pre-warming never
-     * competes with active playback.
+     * format-safe cache key. Serialized via `activePrewarm` and cancellable when switching tracks.
      */
     fun prewarmTrackHeadOnDisk(
         context: Context,
@@ -152,20 +180,29 @@ object PlaybackDiskManager {
                 .setPosition(0L)
                 .setLength(maxBytes)
                 .build()
-            val writer = CacheWriter(dataSource, dataSpec, ByteArray(32 * 1024)) { _, _, _ -> }
+            val writer = CacheWriter(dataSource, dataSpec, ByteArray(32 * 1024)) { _, _, _ ->
+                if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedException("Prewarm interrupted")
+                }
+            }
+            activeCacheWriter = writer
             writer.cache()
             enforceQuotaNow(context, getLimitMb(context))
             cache.getCachedBytes(key, 0L, maxBytes) > 96_000L
+        } catch (ce: CancellationException) {
+            runCatching { activeCacheWriter?.cancel() }
+            throw ce
         } catch (_: Throwable) {
             false
         } finally {
+            activeCacheWriter = null
             activePrewarm.set(false)
         }
     }
 
     /**
-     * Enforces the user-selected Playback Disk limit immediately using LRU eviction
-     * without interrupting active playback.
+     * Enforces the user-selected Playback Disk limit immediately using TRUE LRU eviction
+     * (oldest `lastTouchTimestamp` evicted first so the actively playing song is never deleted!).
      */
     fun enforceQuotaNow(context: Context, limitMb: Int = getLimitMb(context)) {
         runCatching {
@@ -186,10 +223,17 @@ object PlaybackDiskManager {
 
             if (total > maxBytes) {
                 val cache = cacheInstance ?: return
-                val keys = cache.keys.toList()
-                for (k in keys) {
+                val lruOrderedKeys = cache.keys
+                    .map { k ->
+                        val spans = runCatching { cache.getCachedSpans(k) }.getOrNull().orEmpty()
+                        val lastTouched = spans.maxOfOrNull { it.lastTouchTimestamp } ?: 0L
+                        val bytes = spans.sumOf { it.length }
+                        Triple(k, lastTouched, bytes)
+                    }
+                    .sortedBy { it.second } // Oldest accessed first!
+
+                for ((k, _, spansBytes) in lruOrderedKeys) {
                     if (total <= (maxBytes * 9L) / 10L) break
-                    val spansBytes = runCatching { cache.getCachedSpans(k).sumOf { it.length } }.getOrDefault(0L)
                     runCatching { cache.removeResource(k) }
                     total = (total - spansBytes).coerceAtLeast(0L)
                 }
@@ -199,20 +243,38 @@ object PlaybackDiskManager {
 
     fun getDiskStats(context: Context): PlaybackDiskStats {
         val limitMb = getLimitMb(context)
-        val instantBytes = dirSizeBytes(instantDiskDir(context))
-        val exoBytes = dirSizeBytes(exoCacheDir(context))
+        val instantDir = instantDiskDir(context)
+        val exoDir = exoCacheDir(context)
+        val instantBytes = dirSizeBytes(instantDir)
+        val exoBytes = dirSizeBytes(exoDir)
         val usedMb = (instantBytes + exoBytes) / (1024f * 1024f)
 
-        val instantCount = instantDiskDir(context).listFiles()?.count { it.isFile && it.extension == "cache" && it.length() > 16_384 } ?: 0
-        val exoKeysCount = runCatching { cacheInstance?.keys?.size ?: 0 }.getOrDefault(0)
+        val instantIds = instantDir.listFiles()
+            ?.filter { it.isFile && it.extension == "cache" && it.length() > 16_384 }
+            ?.map { it.nameWithoutExtension }
+            ?.toSet()
+            .orEmpty()
+
+        val exoCount = runCatching {
+            val live = cacheInstance
+            if (live != null) {
+                live.keys.map { k -> k.removePrefix("sonify_track_").substringBefore("_i") }.toSet().size
+            } else {
+                // Count cached .exo data files safely without blocking UI thread on SimpleCache DB init
+                countExoFiles(exoDir)
+            }
+        }.getOrDefault(0)
+
         return PlaybackDiskStats(
             usedMb = usedMb,
             limitMb = limitMb,
-            cachedItemsCount = maxOf(instantCount, exoKeysCount)
+            cachedItemsCount = maxOf(instantIds.size, exoCount)
         )
     }
 
     fun clearPlaybackDisk(context: Context) {
+        quotaEnforceJob?.cancel()
+        cancelActivePrewarm()
         runCatching {
             instantDiskDir(context).listFiles()?.forEach { it.delete() }
         }
@@ -220,6 +282,12 @@ object PlaybackDiskManager {
             val c = cacheInstance ?: getSimpleCache(context)
             c.keys.toList().forEach { key -> runCatching { c.removeResource(key) } }
         }
+    }
+
+    private fun countExoFiles(f: File): Int {
+        if (!f.exists()) return 0
+        if (!f.isDirectory) return if (f.name.endsWith(".exo") && f.length() > 16_384L) 1 else 0
+        return f.listFiles()?.sumOf { countExoFiles(it) } ?: 0
     }
 
     private fun dirSizeBytes(f: File): Long {
@@ -231,5 +299,7 @@ object PlaybackDiskManager {
 object AudioCacheHolder {
     fun cacheKeyFor(trackId: String): String = PlaybackDiskManager.cacheKeyFor(trackId)
     fun isTrackWarmed(context: Context, trackId: String): Boolean = PlaybackDiskManager.isTrackWarmedOnDisk(context, trackId)
-    fun clearAllEntries() { }
+    fun clearAllEntries() {
+        PlaybackDiskManager.cancelActivePrewarm()
+    }
 }
