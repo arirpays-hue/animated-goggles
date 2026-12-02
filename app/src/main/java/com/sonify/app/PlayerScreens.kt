@@ -816,7 +816,7 @@ private fun buildLyricDisplayRows(
         val lastMs = rawSorted.last().timeMs
         when {
             isUniformSynthetic -> {
-                val introPad = (trackDurationMs * 0.045).toLong().coerceIn(1_800L, 12_000L)
+                val introPad = (trackDurationMs * 0.012).toLong().coerceIn(400L, 2_200L)
                 val outroEnd = (trackDurationMs * 0.94).toLong().coerceAtLeast(introPad + 6_000L)
                 val span = (outroEnd - introPad).coerceAtLeast(4_000L)
                 val weights = rawSorted.map { l ->
@@ -844,7 +844,7 @@ private fun buildLyricDisplayRows(
         return sorted.mapIndexed { idx, l -> LyricDisplayRow.TextLine(l.timeMs, l, idx) }
     }
     val out = mutableListOf<LyricDisplayRow>()
-    if (sorted.first().timeMs >= 3500L) {
+    if (sorted.first().timeMs >= 7_500L) {
         out.add(LyricDisplayRow.MelodyRow(timeMs = 0L, breakId = 0))
     }
     sorted.forEachIndexed { idx, line ->
