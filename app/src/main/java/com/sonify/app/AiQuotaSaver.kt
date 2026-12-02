@@ -3,6 +3,7 @@ package com.sonify.app
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,11 +99,13 @@ object AiQuotaSaverStore {
     }
 
     fun update(context: Context, transform: (AiQuotaSaverSettings) -> AiQuotaSaverSettings): AiQuotaSaverSettings {
-        val current = ensureLoaded(context)
-        val updated = transform(current)
-        _state.value = updated
-        persist(context, updated)
-        return updated
+        synchronized(this) {
+            val current = ensureLoaded(context)
+            val updated = transform(current)
+            _state.value = updated
+            persist(context, updated)
+            return updated
+        }
     }
 
     /**
@@ -185,38 +189,53 @@ object AiQuotaSaverStore {
         val st = ensureLoaded(context)
         if (!st.persistentDiskCacheEnabled) return
         val key = hashKey(rawKey)
-        runCatching {
-            val prefs = context.applicationContext.getSharedPreferences(CACHE_PREF_NAME, Context.MODE_PRIVATE)
-            val ed = prefs.edit()
-            if (prefs.all.size > 140) {
-                prefs.all.keys.take(35).forEach { ed.remove(it) }
+        synchronized(this) {
+            runCatching {
+                val prefs = context.applicationContext.getSharedPreferences(CACHE_PREF_NAME, Context.MODE_PRIVATE)
+                val ed = prefs.edit()
+                val allEntries = prefs.all
+                if (allEntries.size > 140) {
+                    // True oldest-first eviction based on stored JSON timestamp
+                    allEntries.entries
+                        .map { (k, v) ->
+                            val ts = runCatching { JSONObject(v?.toString() ?: "{}").optLong("ts", 0L) }.getOrDefault(0L)
+                            k to ts
+                        }
+                        .sortedBy { it.second }
+                        .take(35)
+                        .forEach { (k, _) -> ed.remove(k) }
+                }
+                val payload = JSONObject().apply {
+                    put("ts", System.currentTimeMillis())
+                    put("v", value)
+                }.toString()
+                ed.putString(key, payload).apply()
             }
-            val payload = JSONObject().apply {
-                put("ts", System.currentTimeMillis())
-                put("v", value)
-            }.toString()
-            ed.putString(key, payload).apply()
         }
     }
 
     fun clearDiskCache(context: Context) {
-        runCatching {
-            context.applicationContext.getSharedPreferences(CACHE_PREF_NAME, Context.MODE_PRIVATE)
-                .edit().clear().apply()
+        synchronized(this) {
+            runCatching {
+                context.applicationContext.getSharedPreferences(CACHE_PREF_NAME, Context.MODE_PRIVATE)
+                    .edit().clear().apply()
+            }
         }
     }
 
     private fun incrementSavedCount(context: Context) {
-        val cur = _state.value
-        val next = cur.copy(savedCallsCount = cur.savedCallsCount + 1)
-        _state.value = next
-        if (next.savedCallsCount % 3 == 0 || next.savedCallsCount <= 5) {
-            persist(context, next)
+        synchronized(this) {
+            val cur = ensureLoaded(context)
+            val next = cur.copy(savedCallsCount = cur.savedCallsCount + 1)
+            _state.value = next
+            if (next.savedCallsCount % 3 == 0 || next.savedCallsCount <= 5) {
+                persist(context, next)
+            }
         }
     }
 
     private fun hashKey(raw: String): String =
-        MessageDigest.getInstance("MD5").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("MD5").digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     private fun persist(context: Context, s: AiQuotaSaverSettings) {
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
@@ -232,7 +251,7 @@ object AiQuotaSaverStore {
 }
 
 /**
- * Dedicated Settings Card for API Quota Saver Mode (ON by default).
+ * Dedicated Settings Card for API Quota Saver Mode (ON by default) with live 429 countdown & granular controls.
  */
 @Composable
 fun AiQuotaSaverSettingsCard(
@@ -245,7 +264,18 @@ fun AiQuotaSaverSettingsCard(
     val quota by AiQuotaSaverStore.state.collectAsState()
     LaunchedEffect(Unit) { AiQuotaSaverStore.ensureLoaded(context) }
 
-    val cooldownLeft = quota.cooldownSecondsRemaining()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showAdvancedRules by remember { mutableStateOf(false) }
+
+    LaunchedEffect(quota.cooldownUntilMs) {
+        nowMs = System.currentTimeMillis()
+        while (quota.cooldownUntilMs > nowMs) {
+            delay(1_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val cooldownLeft = quota.cooldownSecondsRemaining(nowMs)
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -306,7 +336,7 @@ fun AiQuotaSaverSettingsCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Status summary pill
+            // Status summary pill with live 1s countdown when 429 shield is active
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -329,8 +359,8 @@ fun AiQuotaSaverSettingsCard(
                             str.t("הגנת 429 פעילה לעוד ${cooldownLeft} שניות", "429 Cooldown Shield active (${cooldownLeft}s)")
                         } else {
                             str.t(
-                                "נחסכו עד כה ${quota.savedCallsCount} קריאות API • מטמון דיסק פעיל",
-                                "${quota.savedCallsCount} API calls saved • Disk cache active"
+                                "נחסכו עד כה ${quota.savedCallsCount} קריאות API • מטמון דיסק ${if (quota.persistentDiskCacheEnabled) "פעיל" else "כבוי"}",
+                                "${quota.savedCallsCount} API calls saved • Disk cache ${if (quota.persistentDiskCacheEnabled) "ON" else "OFF"}"
                             )
                         },
                         color = if (cooldownLeft > 0) Color(0xFFFFCC80) else SpotifyGreen,
@@ -359,6 +389,53 @@ fun AiQuotaSaverSettingsCard(
                     fontSize = 11.sp,
                     lineHeight = 15.sp
                 )
+
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAdvancedRules = !showAdvancedRules }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        str.t("חריגים מתקדמים ומטמון דיסק", "Advanced Exceptions & Disk Cache"),
+                        color = SpotifyGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Icon(
+                        if (showAdvancedRules) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        null,
+                        tint = SpotifyGreen,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                if (showAdvancedRules) {
+                    QuotaRuleSwitchRow(
+                        title = str.t("מטמון תשובות AI בדיסק (חוסך קריאות חוזרות)", "Persistent AI Disk Cache"),
+                        checked = quota.persistentDiskCacheEnabled,
+                        onCheckedChange = { v -> AiQuotaSaverStore.update(context) { it.copy(persistentDiskCacheEnabled = v) } }
+                    )
+                    QuotaRuleSwitchRow(
+                        title = str.t("אפשר AI לפיד הבית והמלצות קהילה ברקע", "Allow Background Home & Community AI"),
+                        checked = quota.allowBackgroundFeedAi,
+                        onCheckedChange = { v -> AiQuotaSaverStore.update(context) { it.copy(allowBackgroundFeedAi = v) } }
+                    )
+                    QuotaRuleSwitchRow(
+                        title = str.t("אפשר AI בענן לאקולייזר אוטומטי לכל שיר", "Allow Cloud AI Per-Track Sound EQ"),
+                        checked = quota.allowAutoSoundAi,
+                        onCheckedChange = { v -> AiQuotaSaverStore.update(context) { it.copy(allowAutoSoundAi = v) } }
+                    )
+                    QuotaRuleSwitchRow(
+                        title = str.t("אפשר AI לזיהוי קליפ רשמי ברקע", "Allow Background Official Clip AI"),
+                        checked = quota.allowAutoClipAi,
+                        onCheckedChange = { v -> AiQuotaSaverStore.update(context) { it.copy(allowAutoClipAi = v) } }
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -400,5 +477,25 @@ fun AiQuotaSaverSettingsCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuotaRuleSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = SpotifyWhite, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+        )
     }
 }
