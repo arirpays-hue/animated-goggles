@@ -372,10 +372,11 @@ internal suspend fun AppViewModel.resolveFastWithCache(track: Track, settings: A
 
 internal suspend fun AppViewModel.resolveOnlineVideoStreams(
     videoId: String,
-    attempt: Int = 0
+    attempt: Int = 0,
+    maxHeightOverride: Int = 0
 ): ResolvedStreams? = withContext(Dispatchers.IO) {
     val preferSafeLowRes = attempt >= 1
-    if (!preferSafeLowRes) {
+    if (!preferSafeLowRes && maxHeightOverride <= 0) {
         val cached = resolvedVideoCache[videoId]
         if (cached != null && (System.currentTimeMillis() - cached.second) < 25L * 60_000L && cached.first.hasVideoClip && !cached.first.isOffline) {
             return@withContext cached.first
@@ -383,7 +384,13 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(
     }
 
     // Primary: Verified network-adaptive HD video + clip's own audio extractor (full ExoPlayer + 10-band DSP EQ!)
-    val hd = runCatching { repo.resolveHdVideoStreams(videoId, preferLowBitrateFallback = preferSafeLowRes) }.getOrNull()
+    val hd = runCatching {
+        repo.resolveHdVideoStreams(
+            videoId = videoId,
+            preferLowBitrateFallback = preferSafeLowRes,
+            maxHeightOverride = maxHeightOverride
+        )
+    }.getOrNull()
     if (hd != null && hd.hasVideoClip && !hd.isOffline) {
         resolvedVideoCache[videoId] = hd to System.currentTimeMillis()
         return@withContext hd
@@ -503,7 +510,9 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     prefetchJob?.cancel()
     val st0 = _uiState.value
     val settings = st0.settings
-    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || st0.isVideoMode || st0.isFindingVideoClip) return
+    val power = SonifyPowerPrefsStore.ensureLoaded(getApplication())
+    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
+    if (power.weakSignalProfileEnabled && !repo.isOnWifi()) return
 
     val next1 = queue.getOrNull(currentIndex + 1)
     val next2 = queue.getOrNull(currentIndex + 2)
@@ -785,15 +794,20 @@ fun AppViewModel.playTrack(
     val hasRestoredLyrics = !restoredLyrics.isNullOrEmpty()
     val shouldFetchLyrics = !isSamplePreview && !skipLocalLyrics && !hasRestoredLyrics
 
+    val preferredTrackMode = if (!isSamplePreview) SonifyPowerPrefsStore.preferredModeFor(getApplication(), track) else TrackPreferredPlaybackMode.AUTO
     val shouldAutoVideo = !isSamplePreview && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
-        openVideoImmediately || (
-            instantLocalStream == null &&
-                settings.autoVideoOnWifi &&
-                repo.isOnWifi() &&
-                !settings.dataSaver &&
-                !(track.isPodcastOrAudiobook && settings.audioOnlyPodcasts)
-            )
-        )
+        openVideoImmediately || when (preferredTrackMode) {
+            TrackPreferredPlaybackMode.ALWAYS_VIDEO -> true
+            TrackPreferredPlaybackMode.ALWAYS_AUDIO -> false
+            TrackPreferredPlaybackMode.AUTO -> (
+                instantLocalStream == null &&
+                    settings.autoVideoOnWifi &&
+                    repo.isOnWifi() &&
+                    !settings.dataSaver &&
+                    !(track.isPodcastOrAudiobook && settings.audioOnlyPodcasts)
+                )
+        }
+    )
 
     _uiState.update {
         it.copy(
@@ -1271,6 +1285,63 @@ fun AppViewModel.toggleVideoClipMode() {
                     statusMessage = switchNotice
                 )
             }
+        }
+    }
+}
+
+/**
+ * Live Clip Quality & Engine Switcher (720p / 480p / 360p / WebView) at the EXACT playing timestamp!
+ */
+fun AppViewModel.switchClipQualityOrEngine(targetMaxHeight: Int, forceWebEngine: Boolean) {
+    val st = _uiState.value
+    val track = st.currentTrack ?: return
+    if (!st.isVideoMode || st.settings.offlineMode || track.source != StreamSource.YOUTUBE) return
+    val clipId = st.activeVideoClipId?.takeIf { it.isNotBlank() } ?: track.id
+    val pos = st.positionMs.coerceAtLeast(0L)
+    val s = st.strings
+
+    activeResolveTrackJob?.cancel()
+    activeVideoToggleJob?.cancel()
+
+    if (forceWebEngine) {
+        audioEngine.stopImmediately()
+        resetPositionStabilizer(track.id, pos)
+        audioEngine.playViaWebEngine(clipId, pos, track.title, track.artist, objectFitCover = false)
+        _uiState.update {
+            it.copy(
+                isUsingWebEngine = true,
+                isVideoMode = true,
+                isResolvingStream = false,
+                statusMessage = s.t("הוחלף לנגן WebView לקליפ", "Switched clip to WebView engine")
+            )
+        }
+        return
+    }
+
+    val safeH = targetMaxHeight.coerceIn(360, 720)
+    resolvedVideoCache.remove(clipId)
+    activeVideoToggleJob = viewModelScope.launch {
+        _uiState.update { it.copy(isFindingVideoClip = true) }
+        val freshVid = resolveOnlineVideoStreams(clipId, attempt = 0, maxHeightOverride = safeH)
+        if (_uiState.value.currentTrack?.id != track.id || !_uiState.value.isVideoMode) {
+            _uiState.update { it.copy(isFindingVideoClip = false) }
+            return@launch
+        }
+        val livePos = _uiState.value.positionMs.coerceAtLeast(0L)
+        if (freshVid != null && freshVid.hasVideoClip) {
+            audioEngine.stopImmediately()
+            resetPositionStabilizer(track.id, livePos)
+            audioEngine.playResolved(freshVid, track.copy(id = clipId), videoMode = true, startPositionMs = livePos, autoPlay = true, maxVideoHeight = safeH)
+            _uiState.update {
+                it.copy(
+                    isUsingWebEngine = false,
+                    resolvedStreams = freshVid,
+                    isFindingVideoClip = false,
+                    statusMessage = s.t("איכות הקליפ הוגדרה ל-${safeH}p", "Clip quality set to ${safeH}p")
+                )
+            }
+        } else {
+            _uiState.update { it.copy(isFindingVideoClip = false, statusMessage = s.t("לא ניתן היה להחליף איכות כרגע", "Could not switch clip quality right now")) }
         }
     }
 }
