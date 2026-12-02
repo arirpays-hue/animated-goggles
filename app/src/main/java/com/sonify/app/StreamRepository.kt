@@ -2990,7 +2990,8 @@ class StreamRepository(private val context: Context) {
         }
 
         val strategies = youtubeStrategies(videoId, quality, strictAudioOnly)
-        val fallbackStart = if (startAttempt == 0) 3 else startAttempt
+        // Skip duplicate InnerTube strategies (0..3) when InnerTubeTurboStreamEngine already raced all clients!
+        val fallbackStart = if (turboAttempted) 4 else if (startAttempt == 0) 3 else startAttempt
         for (i in fallbackStart until strategies.size) {
             val res = runCatching { strategies[i]() }.getOrNull()
             if (res != null) return res
@@ -3011,7 +3012,7 @@ class StreamRepository(private val context: Context) {
             "io.github.junkfood02.youtubedl_android"
         )
         for (pkg in pkgCandidates) {
-            val resolved = withTimeoutOrNull(14_000L) {
+            val resolved = withTimeoutOrNull(9_000L) {
                 runCatching {
                     val ytdlClass = Class.forName("$pkg.YoutubeDL")
                     val reqClass = Class.forName("$pkg.YoutubeDLRequest")
