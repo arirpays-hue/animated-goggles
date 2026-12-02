@@ -595,16 +595,16 @@ object InnerTubeTurboStreamEngine {
             }
             bgHit
         } else if (cfg.parallelRaceMode && prioritized.size >= 2) {
-            // Phase 1: Parallel race of top 2 clients (2.8s cap)
-            val firstWave = prioritized.take(2)
-            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_800L)
+            // Phase 1: Parallel race of top 3 clients (2.2s cap — fastest direct client wins immediately & aborts losers!)
+            val firstWave = prioritized.take(3)
+            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_200L)
             if (raced != null) {
                 raced
             } else {
-                // Phase 2: Parallel race of remaining clients (2.6s cap) instead of slow sequential loop!
-                val rest = prioritized.drop(2)
+                // Phase 2: Parallel race of remaining clients (2.0s cap) instead of slow sequential loop!
+                val rest = prioritized.drop(3)
                 if (rest.size >= 2) {
-                    raceClients(rest, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_600L)
+                    raceClients(rest, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_000L)
                 } else {
                     rest.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
@@ -1439,7 +1439,10 @@ object InnerTubeTurboStreamEngine {
             // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip redundant extra TLS+HTTP probe
             // so ExoPlayer/Downloader connects on the FIRST round-trip (saves 350-1,400ms on every song)!
             // PlaybackController's 3.0s Startup Stall Watchdog handles any rare stalled URL automatically.
-            val skipProbe = forDownload || (client == InnerTubeClientProfile.ANDROID_VR) || (client == InnerTubeClientProfile.TVHTML5)
+            val skipProbe = forDownload ||
+                (client == InnerTubeClientProfile.ANDROID_VR) ||
+                (client == InnerTubeClientProfile.TVHTML5) ||
+                (!needVideo && client == InnerTubeClientProfile.VISION_OS)
             val verifiedAudioObj = if (skipProbe) {
                 rankedAudios.firstOrNull { cand ->
                     val u = cand.optString("url").trim()
