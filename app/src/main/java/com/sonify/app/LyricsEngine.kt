@@ -130,7 +130,7 @@ class LyricsEngine(private val context: Context) {
 
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val androidMusicUa = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip"
-    private val songCacheSuffix = "_v9"
+    private val songCacheSuffix = "_v10"
 
     private data class CachedLyricsPayload(
         val lines: List<LyricLine>,
@@ -300,7 +300,7 @@ class LyricsEngine(private val context: Context) {
         }
 
         // Unsynced / plain / no-reception progress-bar alignment weighted by each line's sung text length
-        val introPadMs = (trackDurationMs * 0.045).toLong().coerceIn(1_800L, 12_000L)
+        val introPadMs = (trackDurationMs * 0.012).toLong().coerceIn(400L, 2_200L)
         val outroEndMs = (trackDurationMs * 0.94).toLong().coerceAtLeast(introPadMs + 6_000L)
         val usableSpanMs = (outroEndMs - introPadMs).coerceAtLeast(4_000L)
 
@@ -356,7 +356,7 @@ class LyricsEngine(private val context: Context) {
     }
 
     fun cleanArtist(artist: String): String {
-        return artist
+        var cleaned = artist
             .replace("- Topic", "", true)
             .replace("VEVO", "", true)
             .replace("Official", "", true)
@@ -364,6 +364,15 @@ class LyricsEngine(private val context: Context) {
             .substringBefore(",")
             .substringBefore("&")
             .trim()
+        // Split CamelCase YouTube fan/channel handles (e.g. "ImagineDragonsSongs" -> "Imagine Dragons")
+        if (!cleaned.contains(" ") && cleaned.length >= 6 && cleaned.any { it in 'a'..'z' } && cleaned.any { it in 'A'..'Z' }) {
+            cleaned = cleaned.replace(Regex("([a-z])([A-Z])"), "$1 $2")
+        }
+        cleaned = cleaned
+            .replace(Regex("\\s+(songs|lyrics|music|audio|videos|video|channel|tv|hd|records|entertainment|vevo|official)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned
     }
 
     private fun containsHebrew(text: String): Boolean = text.any { it in '\u0590'..'\u05FF' }
@@ -538,9 +547,17 @@ class LyricsEngine(private val context: Context) {
             return@withContext fetchPodcastTranscript(track, offlineOnly = false)
         }
 
-        val rawCleanTitle = if (isManual) manualOverrideQuery!!.trim() else cleanTitle(track.title)
-        val titleNoParens = rawCleanTitle.replace(Regex("\\([^)]*\\)"), "").replace(Regex("\\s+"), " ").trim()
         val rawCleanArtist = if (isManual) "" else cleanArtist(track.artist)
+        val baseCleanTitle = if (isManual) manualOverrideQuery!!.trim() else cleanTitle(track.title)
+        val rawCleanTitle = if (!isManual && rawCleanArtist.length >= 2 && baseCleanTitle.contains(" - ")) {
+            val leftPart = baseCleanTitle.substringBefore(" - ").trim()
+            val rightPart = baseCleanTitle.substringAfter(" - ").trim()
+            if (rightPart.length >= 2 && (leftPart.equals(rawCleanArtist, ignoreCase = true) ||
+                    leftPart.contains(rawCleanArtist, ignoreCase = true) ||
+                    rawCleanArtist.contains(leftPart, ignoreCase = true))
+            ) rightPart else baseCleanTitle
+        } else baseCleanTitle
+        val titleNoParens = rawCleanTitle.replace(Regex("\\([^)]*\\)"), "").replace(Regex("\\s+"), " ").trim()
         val expectedDurMs = if (isManual) 0L else track.durationMs
         val originalLang = detectSongLanguageCode(rawCleanTitle, rawCleanArtist)
         val preferHebrew = originalLang == "he"
@@ -995,7 +1012,8 @@ class LyricsEngine(private val context: Context) {
     }
 
     private fun fetchSponsorBlockOffTopicTiming(videoId: String): OffTopicTiming {
-        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22music_offtopic%22%2C%22intro%22%5D"
+        // Strictly use ONLY "music_offtopic" (never generic "intro" which users submit for actual song openings!)
+        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22music_offtopic%22%5D"
         val req = Request.Builder().url(url).header("User-Agent", browserUa).header("Accept", "application/json").build()
         return fastMetaHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return OffTopicTiming()
@@ -1011,7 +1029,8 @@ class LyricsEngine(private val context: Context) {
                 if (startSec < 0.0 || endSec <= startSec) continue
                 val segLenMs = ((endSec - startSec) * 1000.0).toLong()
                 totalOffMs += segLenMs
-                if (startSec <= 2.0 && endSec in 1.2..45.0) {
+                // Only treat as a non-music cinematic intro if it starts at the very beginning (<=0.8s) and lasts >=5.5s
+                if (startSec <= 0.8 && endSec in 5.5..45.0) {
                     introEndMs = maxOf(introEndMs, (endSec * 1000.0).toLong())
                 }
             }
@@ -1035,8 +1054,12 @@ class LyricsEngine(private val context: Context) {
     ): List<LyricLine> {
         if (chosen.isVideoIdExact) return chosen.lines
 
-        // 1. Cross-source offset calibration against videoId-exact SimpMusic timeline
-        if (videoIdExactAnchor != null && videoIdExactAnchor !== chosen) {
+        // 1. Cross-source offset calibration against videoId-exact SimpMusic timeline (only when durations closely match!)
+        val anchorDurOk = videoIdExactAnchor != null && (
+            expectedDurMs <= 30_000L || videoIdExactAnchor.candidateDurationMs <= 30_000L ||
+                abs(expectedDurMs - videoIdExactAnchor.candidateDurationMs) <= 3_000L
+            )
+        if (anchorDurOk && videoIdExactAnchor != null && videoIdExactAnchor !== chosen) {
             val anchorLines = videoIdExactAnchor.lines
             val chosenLines = chosen.lines
             val deltas = mutableListOf<Long>()
@@ -1066,13 +1089,14 @@ class LyricsEngine(private val context: Context) {
             }
         }
 
-        // 2. SponsorBlock verified leading non-music intro calibration
-        if (offTopic.introOffsetMs >= 1_200L) {
+        // 2. SponsorBlock verified leading non-music cinematic intro calibration (strictly guarded against double-shifting!)
+        if (offTopic.introOffsetMs >= 5_500L) {
             val cDur = chosen.candidateDurationMs
-            if (expectedDurMs > 30_000L && cDur > 30_000L) {
+            val firstLyricMs = chosen.lines.firstOrNull { it.text.trim().length >= 5 }?.timeMs ?: 0L
+            if (expectedDurMs > 30_000L && cDur > 30_000L && firstLyricMs < offTopic.introOffsetMs) {
                 val ytLongerBy = expectedDurMs - cDur
-                if (ytLongerBy >= 800L) {
-                    val shiftMs = offTopic.introOffsetMs.coerceAtMost((ytLongerBy + 1_500L).coerceAtMost(45_000L))
+                if (ytLongerBy >= 4_500L) {
+                    val shiftMs = offTopic.introOffsetMs.coerceAtMost(ytLongerBy.coerceAtMost(45_000L))
                     return chosen.lines.map { it.copy(timeMs = it.timeMs + shiftMs) }
                 }
             }
