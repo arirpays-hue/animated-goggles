@@ -327,10 +327,9 @@ object OfflineDownloadCoordinator {
                 lastMessage = if (isEn) "Downloads cancelled" else "ההורדות בוטלו"
             )
         }
+        serviceCallbacks?.invoke("Sonify", "", 0, 0, true)
         runCatching {
-            context.applicationContext.startService(Intent(context.applicationContext, DownloadService::class.java).apply {
-                action = DownloadService.ACTION_STOP
-            })
+            context.applicationContext.stopService(Intent(context.applicationContext, DownloadService::class.java))
         }
     }
 }
