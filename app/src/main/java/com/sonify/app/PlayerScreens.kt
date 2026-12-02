@@ -546,11 +546,7 @@ private object WebClipAudioHealer {
         val wasPlaying = st.isPlaying
         val clipId = st.activeVideoClipId?.takeIf { it.isNotBlank() } ?: track.id
         vm.resetPositionStabilizer(track.id, livePos)
-        vm.audioEngine.playViaWebEngine(clipId, livePos, track.title, track.artist, objectFitCover = false)
-        if (!wasPlaying) {
-            delay(240L)
-            vm.audioEngine.setPlaying(false)
-        }
+        vm.audioEngine.playViaWebEngine(clipId, livePos, track.title, track.artist, objectFitCover = false, autoPlay = wasPlaying)
     }
 }
 
