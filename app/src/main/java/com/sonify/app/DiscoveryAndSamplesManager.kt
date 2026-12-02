@@ -652,9 +652,13 @@ fun AppViewModel.performSearch(query: String = _uiState.value.searchQuery, modeO
     searchJob = viewModelScope.launch {
         val st = _uiState.value
         if (st.settings.offlineMode) {
-            val offlinePool = (collectAllOfflineTracks(st) + st.localAudioTracks)
-                .distinctBy { it.id }
-                .filter { it.title.contains(clean, true) || it.artist.contains(clean, true) || it.album.contains(clean, true) }
+            val allPlayable = (collectAllOfflineTracks(st) + st.localAudioTracks).distinctBy { it.id }
+            val smart = OfflineSmartSearchEngine.searchOfflineTracksSmart(
+                query = clean,
+                tracks = allPlayable,
+                isEn = st.strings.isEn
+            )
+            val offlinePool = smart.results
             val artists = offlinePool.map { it.artist }.distinct().take(6).map { a ->
                 SearchArtistResult(a, "", offlinePool.firstOrNull { it.artist == a }?.artworkUrl ?: "", st.strings.t("אופליין", "Offline"))
             }
