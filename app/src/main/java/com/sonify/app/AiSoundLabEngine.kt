@@ -147,7 +147,7 @@ object AiSoundLabStore {
             if (loaded) return _state.value
             val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             val focus = runCatching {
-                SpectralFocusMode.valueOf(prefs.getString("spectral_focus", SpectralFocusMode.BALANCED.name)!!)
+                SpectralFocusMode.valueOf(prefs.getString("spectral_focus", SpectralFocusMode.BALANCED.name) ?: SpectralFocusMode.BALANCED.name)
             }.getOrDefault(SpectralFocusMode.BALANCED)
 
             val parsed = AiSoundLabSettings(
@@ -172,11 +172,13 @@ object AiSoundLabStore {
     }
 
     fun update(context: Context, transform: (AiSoundLabSettings) -> AiSoundLabSettings): AiSoundLabSettings {
-        val current = ensureLoaded(context)
-        val updated = transform(current)
-        _state.value = updated
-        persist(context, updated)
-        return updated
+        synchronized(this) {
+            val current = ensureLoaded(context)
+            val updated = transform(current)
+            _state.value = updated
+            persist(context, updated)
+            return updated
+        }
     }
 
     fun normalizeArtistKey(rawArtist: String): String =
@@ -222,10 +224,14 @@ object AiSoundLabStore {
         if (!st.perArtistLearningEnabled) return null
         val key = normalizeArtistKey(artistName)
         if (key.length < 2) return null
-        return st.learnedArtistProfiles[key]
-            ?: st.learnedArtistProfiles.entries.firstOrNull { (k, _) ->
-                key.contains(k) || k.contains(key)
-            }?.value
+        st.learnedArtistProfiles[key]?.let { return it }
+        // Whole-word token match (prevents short artist names like "Sia" or "Ed" from hijacking unrelated artists!)
+        val keyTokens = key.split(" ").filter { it.isNotBlank() }.toSet()
+        return st.learnedArtistProfiles.entries.firstOrNull { (k, _) ->
+            val kTokens = k.split(" ").filter { it.isNotBlank() }.toSet()
+            kTokens.isNotEmpty() && keyTokens.isNotEmpty() &&
+                (keyTokens.containsAll(kTokens) || kTokens.containsAll(keyTokens))
+        }?.value
     }
 
     fun removeLearnedArtist(context: Context, artistKey: String): AiSoundLabSettings =
