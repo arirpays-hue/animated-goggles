@@ -209,7 +209,7 @@ object CategoryHubBlueprints {
                 ),
                 shelves = listOf(
                     CategoryShelfSpec("פלייליסטים פופולריים של אנימה", "Popular Anime Playlists", "anime openings hits playlist", playlistsMode = true),
-                    CategoryShelfSpec("פלייליסטים חדשים של אנימה", "New Anime Playlists", "new anime soundtrack 2025 2026 playlist", playlistsMode = true),
+                    CategoryShelfSpec("פלייליסטים חדשים של אנימה", "New Anime Playlists", "new anime soundtrack 2026 playlist", playlistsMode = true),
                     CategoryShelfSpec("שירי אנימה מובילים", "Top Anime Tracks", "best anime opening songs", playlistsMode = false)
                 )
             )
@@ -419,7 +419,7 @@ fun CategoryHubScreen(
                         title = title,
                         isEn = isEn,
                         onBack = { vm.closeCategoryHub() },
-                        onShare = { shareCategoryHub(context, title) }
+                        onShare = { shareCategoryHub(context, title, isEn) }
                     )
                 }
                 CategoryHubLayout.ANIME_HERO -> {
@@ -429,7 +429,7 @@ fun CategoryHubScreen(
                         bannerUrl = hub.heroArtworkUrl,
                         isEn = isEn,
                         onBack = { vm.closeCategoryHub() },
-                        onShare = { shareCategoryHub(context, title) }
+                        onShare = { shareCategoryHub(context, title, isEn) }
                     )
                 }
                 CategoryHubLayout.GRID_SHOWS -> {
@@ -438,7 +438,7 @@ fun CategoryHubScreen(
                         accentColor = accentColor,
                         isEn = isEn,
                         onBack = { vm.closeCategoryHub() },
-                        onShare = { shareCategoryHub(context, title) }
+                        onShare = { shareCategoryHub(context, title, isEn) }
                     )
                 }
                 else -> {
@@ -447,7 +447,7 @@ fun CategoryHubScreen(
                         accentColor = accentColor,
                         isEn = isEn,
                         onBack = { vm.closeCategoryHub() },
-                        onShare = { shareCategoryHub(context, title) }
+                        onShare = { shareCategoryHub(context, title, isEn) }
                     )
                 }
             }
@@ -500,10 +500,58 @@ fun CategoryHubScreen(
             }
         }
 
-        if (hub.isLoading && hub.shelves.isEmpty() && hub.gridShows.isEmpty() && hub.topTracks.isEmpty()) {
+        if (state.settings.offlineMode && hub.shelves.isEmpty() && hub.gridShows.isEmpty() && hub.topTracks.isEmpty()) {
+            item(key = "hub_offline") {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(Icons.Rounded.CloudOff, null, tint = SpotifyGreen, modifier = Modifier.size(34.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(str.t("מצב אופליין פעיל", "Offline Mode Active"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            str.t("כבה את מצב האופליין כדי לגלוש בקטגוריית $title.", "Turn off Offline Mode to browse $title."),
+                            color = SpotifySubtle,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
+        } else if (hub.isLoading && hub.shelves.isEmpty() && hub.gridShows.isEmpty() && hub.topTracks.isEmpty()) {
             item(key = "hub_loading") {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
                     SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 11.dp)
+                }
+            }
+        } else if (!hub.isLoading && hub.shelves.isEmpty() && hub.gridShows.isEmpty() && hub.topTracks.isEmpty()) {
+            item(key = "hub_empty") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Rounded.MusicOff, null, tint = SpotifySubtle, modifier = Modifier.size(40.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        str.t("לא נטען תוכן לקטגוריה זו כרגע", "Couldn't load content for this category"),
+                        color = SpotifyWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { vm.openCategoryHub(hub.category) },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("נסה שוב", "Try Again"), color = SpotifyWhite, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -833,12 +881,16 @@ private fun HubTopBarRow(
     }
 }
 
-private fun shareCategoryHub(context: android.content.Context, title: String) {
+private fun shareCategoryHub(context: android.content.Context, title: String, isEn: Boolean = false) {
     val link = "sonify://category/${Uri.encode(title)}"
+    val msg = if (isEn) "Discover $title on Sonify:\n$link" else "בוא לגלות מוזיקה בקטגוריית $title ב-Sonify:\n$link"
     runCatching {
-        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+        val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "בוא לגלות מוזיקה בקטגוריית $title ב-Sonify:\n$link")
-        }, title))
+            putExtra(Intent.EXTRA_TEXT, msg)
+        }, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 }
