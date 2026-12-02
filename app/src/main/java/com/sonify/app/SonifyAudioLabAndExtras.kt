@@ -491,7 +491,10 @@ fun AudioLabAndAutomationSettingsCard(
                         title = str.t("השהה אוטומטית בניתוק אוזניות לרמקול", "Auto-Pause When Switching to Speaker"),
                         subtitle = str.t("עוצר את ההשמעה מיד כשהאוזניות מתנתקות כדי למנוע השמעה פתאומית ברמקול", "Pauses automatically when disconnecting headphones so audio doesn't blast on speaker"),
                         checked = lab.pauseOnHeadsetDisconnectToSpeaker
-                    ) { v -> SonifyAudioLabStore.update(context) { it.copy(pauseOnHeadsetDisconnectToSpeaker = v) } }
+                    ) { v ->
+                        SonifyAudioLabStore.update(context) { it.copy(pauseOnHeadsetDisconnectToSpeaker = v) }
+                        vm.audioEngine.applyAudioLabNow()
+                    }
 
                     HorizontalDivider(color = SpotifyDarkSurface)
 
