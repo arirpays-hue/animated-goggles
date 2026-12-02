@@ -37,7 +37,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
 
-    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val audioGranted = results[Manifest.permission.READ_MEDIA_AUDIO] == true ||
+            results[Manifest.permission.READ_EXTERNAL_STORAGE] == true
+        if (audioGranted) {
+            activeVm?.scanLocalFilesSilently()
+        }
+    }
     private val pendingDeepLinkState = mutableStateOf<String?>(null)
     private var activeVm: AppViewModel? = null
 
@@ -69,7 +75,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        activeVm?.onAppMovedToBackground()
+        if (!isChangingConfigurations) {
+            activeVm?.onAppMovedToBackground()
+        }
         super.onStop()
     }
 
@@ -160,7 +168,12 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
         MaterialTheme(colorScheme = darkColors) {
             Box(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
 
-                if (!(state.showNowPlaying && state.isVideoMode && state.samplesFeed == null)) {
+                // Mount hidden WebView host ONLY when WebEngine is actually active AND no visible surface
+                // (NowPlaying, FloatingMiniPlayer, or SongSamplesScreen) owns the WebView —
+                // eliminates 60MB+ cold-start RAM waste AND prevents WebView reparenting fights!
+                val otherSurfaceOwnsWebView = (state.samplesFeed != null) ||
+                    (state.isVideoMode && !state.settings.offlineMode && (state.showNowPlaying || !state.showSettings))
+                if (state.isUsingWebEngine && !otherSurfaceOwnsWebView) {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx).also { vm.audioEngine.attachWebView(it) } },
                         update = { vm.audioEngine.attachWebView(it) },
