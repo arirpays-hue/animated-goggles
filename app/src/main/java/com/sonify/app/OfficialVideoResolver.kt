@@ -1,10 +1,13 @@
 package com.sonify.app
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,15 +28,18 @@ data class OfficialClipApiHint(
 /**
  * Multi-API Official Music Video Resolver (Quota-Saver Aware):
  * 1) Persistent on-device cache (instant 0ms, 0 API calls)
- * 2) Direct YouTube Music OMV Counterpart check (free, 0 AI calls)
- * 3) Free Apple iTunes Music Video Catalog API lookup (zero API key, exact clip title & duration!)
- * 4) Optional AI API lookup (strictly gated by AiQuotaSaverStore so it never triggers 429 in background)
- * 5) Parallel YouTube Music Videos + YouTube Web searches with high-precision scoring
+ * 2) Direct detection when track is ALREADY an official music video
+ * 3) Direct YouTube Music OMV Counterpart check (free, 0 AI calls)
+ * 4) Free Apple iTunes Music Video Catalog API lookup (zero API key, exact clip title & duration!)
+ * 5) Optional AI API lookup (strictly gated by AiQuotaSaverStore so it never triggers 429 in background)
+ * 6) Parallel YouTube Music Videos + YouTube Web searches with word-boundary scoring
  */
 object OfficialVideoResolver {
 
     private const val PREF_NAME = "sonify_official_clips_v1"
+    private const val MAX_MEMORY_CACHE = 240
     private val memoryCache = ConcurrentHashMap<String, String>()
+    private val diskLock = Any()
 
     private val apiHttp = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -56,11 +62,26 @@ object OfficialVideoResolver {
         "טריילר", "ראיון", "מאחורי הקלעים", "פלייבק", "אינסטרומנטלי", "מעריצים", "גרסה"
     )
 
+    private val bannedPhraseRegexes: List<Pair<String, Regex>> by lazy {
+        bannedVideoVersionWords.map { phrase ->
+            val pattern = if (phrase.startsWith("#")) {
+                Regex("(?<![\\p{L}\\p{N}])${Regex.escape(phrase)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+            } else {
+                Regex("(?<![\\p{L}\\p{N}])${Regex.escape(phrase)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+            }
+            phrase to pattern
+        }
+    }
+
+    private val mvWordRegex = Regex("(?<![\\p{L}\\p{N}])(?:m/v|mv)(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+
     fun clearCache(context: Context) {
         memoryCache.clear()
-        runCatching {
-            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                .edit().clear().apply()
+        synchronized(diskLock) {
+            runCatching {
+                context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit().clear().apply()
+            }
         }
     }
 
@@ -70,22 +91,46 @@ object OfficialVideoResolver {
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(trackId, null)
             ?.takeIf { it.length == 11 }
-        if (saved != null) memoryCache[trackId] = saved
+        if (saved != null) putMemoryCache(trackId, saved)
         return saved
+    }
+
+    private fun putMemoryCache(trackId: String, videoId: String) {
+        if (memoryCache.size >= MAX_MEMORY_CACHE) {
+            memoryCache.keys.take(50).forEach { memoryCache.remove(it) }
+        }
+        memoryCache[trackId] = videoId
     }
 
     private fun saveDiskCache(context: Context, trackId: String, videoId: String) {
         if (trackId.length != 11 || videoId.length != 11) return
-        memoryCache[trackId] = videoId
-        runCatching {
-            val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val all = prefs.all
-            val ed = prefs.edit()
-            if (all.size > 160) {
-                all.keys.take(40).forEach { ed.remove(it) }
+        putMemoryCache(trackId, videoId)
+        synchronized(diskLock) {
+            runCatching {
+                val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val all = prefs.all
+                val ed = prefs.edit()
+                if (all.size > 160) {
+                    all.keys.take(40).forEach { ed.remove(it) }
+                }
+                ed.putString(trackId, videoId).apply()
             }
-            ed.putString(trackId, videoId).apply()
         }
+    }
+
+    private fun hasBannedVersionMismatch(candidateTitle: String, originalTitle: String): Boolean {
+        return bannedPhraseRegexes.any { (_, rx) ->
+            rx.containsMatchIn(candidateTitle) && !rx.containsMatchIn(originalTitle)
+        }
+    }
+
+    private fun isAlreadyOfficialMusicVideo(track: Track): Boolean {
+        if (track.artist.endsWith("- Topic", ignoreCase = true)) return false
+        val low = track.title.lowercase()
+        return low.contains("official music video") ||
+            low.contains("official video") ||
+            low.contains("קליפ רשמי") ||
+            low.contains("הקליפ הרשמי")
     }
 
     suspend fun resolveOfficialMusicVideoId(
@@ -104,6 +149,12 @@ object OfficialVideoResolver {
         // 0. Instant cache hit (0 network calls, 0 API calls)
         readDiskCache(context, track.id)?.let { return@withContext it }
 
+        // 0b. If the playing track is ALREADY an official music video, return immediately!
+        if (isAlreadyOfficialMusicVideo(track)) {
+            saveDiskCache(context, track.id, track.id)
+            return@withContext track.id
+        }
+
         val labSettings = AiSoundLabStore.ensureLoaded(context)
         val rawCleanTitle = lyricsEngine.cleanTitle(track.title).ifBlank { track.title.trim() }
         val coreTitle = stripTrackVersionSuffixes(rawCleanTitle).ifBlank { rawCleanTitle }
@@ -113,20 +164,33 @@ object OfficialVideoResolver {
 
         val titleTokens = tokenizeMatchText(coreTitle)
         val artistTokens = tokenizeMatchText(coreArtist)
-        val origLower = track.title.lowercase()
+        val coreArtistNoSpace = coreArtist.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+
+        currentCoroutineContext().ensureActive()
 
         // 1. Official YouTube Music Direct OMV Counterpart
-        val ytmCounterpart = runCatching { fetchOmvCounterpart(track.id) }.getOrNull()
+        val ytmCounterpart = try {
+            fetchOmvCounterpart(track.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
         if (!ytmCounterpart.isNullOrBlank()) {
             if (ytmCounterpart == track.id) {
                 saveDiskCache(context, track.id, ytmCounterpart)
                 return@withContext ytmCounterpart
             }
-            val meta = runCatching { fetchMetadataById(ytmCounterpart) }.getOrNull()
+            val meta = try {
+                fetchMetadataById(ytmCounterpart)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
             if (meta != null) {
-                val candLower = meta.title.lowercase()
-                val hasVersionMismatch = bannedVideoVersionWords.any { w -> candLower.contains(w) && !origLower.contains(w) }
-                if (!hasVersionMismatch && isCandidateMatch(track, meta, titleTokens, artistTokens, emptyList(), maxDiffSec = 110L)) {
+                val hasVersionMismatch = hasBannedVersionMismatch(meta.title, track.title)
+                if (!hasVersionMismatch && isCandidateMatch(track, meta, titleTokens, artistTokens, coreArtistNoSpace, emptyList(), maxDiffSec = 110L)) {
                     saveDiskCache(context, track.id, ytmCounterpart)
                     return@withContext ytmCounterpart
                 }
@@ -134,6 +198,7 @@ object OfficialVideoResolver {
         }
 
         if (titleTokens.isEmpty() || artistTokens.isEmpty()) return@withContext null
+        currentCoroutineContext().ensureActive()
 
         // 2. Parallel API Metadata Lookup (Free Apple iTunes Music Video API + Quota-Gated AI API)
         val allowAiLookup = labSettings.aiOfficialClipApiEnabled &&
@@ -143,16 +208,30 @@ object OfficialVideoResolver {
         val (aiHint, itunesHint) = coroutineScope {
             val aiJob = async {
                 if (allowAiLookup) {
-                    runCatching { queryAiForOfficialClip(context, coreTitle, coreArtist, track.title, settings, aiClient) }.getOrNull()
+                    try {
+                        queryAiForOfficialClip(context, coreTitle, coreArtist, track.title, settings, aiClient)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                 } else null
             }
             val itunesJob = async {
                 if (labSettings.itunesMusicVideoApiEnabled) {
-                    runCatching { queryItunesMusicVideoApi(coreTitle, coreArtist) }.getOrNull()
+                    try {
+                        queryItunesMusicVideoApi(coreTitle, coreArtist, track.title)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                 } else null
             }
             aiJob.await() to itunesJob.await()
         }
+
+        currentCoroutineContext().ensureActive()
 
         val apiHints = listOfNotNull(aiHint, itunesHint)
         val apiTitleTokens = apiHints.flatMap { tokenizeMatchText(stripTrackVersionSuffixes(it.officialTitle)) }.distinct()
@@ -182,17 +261,35 @@ object OfficialVideoResolver {
 
         // 4. Parallel YouTube Music Videos + YouTube Web Fetch
         val (ytmVideos, webVideos) = coroutineScope {
-            val ytmJob = async { runCatching { searchYtmVideos(ytmQuery, 8) }.getOrDefault(emptyList()) }
+            val ytmJob = async {
+                try {
+                    searchYtmVideos(ytmQuery, 8)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
             val webJobs = webQueries.map { q ->
-                async { runCatching { searchYtWeb(q, 7) }.getOrDefault(emptyList()) }
+                async {
+                    try {
+                        searchYtWeb(q, 7)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
             }
             ytmJob.await() to webJobs.awaitAll().flatten()
         }
 
+        currentCoroutineContext().ensureActive()
+
         val ytmVideoIds = ytmVideos.map { it.id }.toSet()
         val candidates = (ytmVideos + webVideos).distinctBy { it.id }
 
-        // 5. High-Precision Scoring using Track + API Hints
+        // 5. High-Precision Scoring using Track + API Hints (with word-boundary checks)
         var bestId: String? = null
         var bestScore = Int.MIN_VALUE
 
@@ -203,13 +300,14 @@ object OfficialVideoResolver {
 
             val candTitleLower = cand.title.lowercase()
             val candArtistLower = cand.artist.lowercase()
+            val candArtistNoSpace = candArtistLower.replace(Regex("[^\\p{L}\\p{N}]"), "")
 
-            val hasBanned = bannedVideoVersionWords.any { w -> candTitleLower.contains(w) && !origLower.contains(w) }
-            if (hasBanned) continue
+            if (hasBannedVersionMismatch(cand.title, track.title)) continue
 
-            if (!isCandidateMatch(track, cand, titleTokens, artistTokens, apiChannelTokens, maxDiffSec = 115L)) continue
+            if (!isCandidateMatch(track, cand, titleTokens, artistTokens, coreArtistNoSpace, apiChannelTokens, maxDiffSec = 115L)) continue
 
-            val channelMatchesArtist = artistTokens.any { candArtistLower.contains(it) }
+            val channelMatchesArtist = artistTokens.any { candArtistLower.contains(it) } ||
+                (coreArtistNoSpace.length >= 3 && candArtistNoSpace.contains(coreArtistNoSpace))
             val channelMatchesApi = apiChannelTokens.isNotEmpty() && apiChannelTokens.any { candArtistLower.contains(it) }
             val isOfficialChannel = channelMatchesArtist ||
                 channelMatchesApi ||
@@ -225,8 +323,7 @@ object OfficialVideoResolver {
                 candTitleLower.contains("הקליפ הרשמי")
             val hasVideoTag = candTitleLower.contains("official video") ||
                 candTitleLower.contains("music video") ||
-                candTitleLower.contains("m/v") ||
-                candTitleLower.contains("mv") ||
+                mvWordRegex.containsMatchIn(candTitleLower) ||
                 candTitleLower.contains("קליפ")
             val fromYtmVideos = cand.id in ytmVideoIds
 
@@ -309,14 +406,20 @@ object OfficialVideoResolver {
 
             val (resp, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 220)
             AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
-            if (!resp.isNullOrBlank()) AiQuotaSaverStore.writeDiskCache(context, cacheKey, resp)
             resp
         }
         if (raw.isNullOrBlank()) return null
 
-        val jsonBody = raw.substringAfter("{", "").substringBeforeLast("}", "")
-        if (jsonBody.isBlank()) return null
-        val o = JSONObject("{$jsonBody}")
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val jsonStr = raw.substring(start, end + 1)
+        val o = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
+
+        // Cache only validated JSON responses so malformed outputs never stick for 30 days
+        if (cached.isNullOrBlank()) {
+            AiQuotaSaverStore.writeDiskCache(context, cacheKey, jsonStr)
+        }
         if (!o.optBoolean("hasOfficialVideo", true)) return null
 
         val offTitle = o.optString("officialTitle").trim()
@@ -332,14 +435,18 @@ object OfficialVideoResolver {
         )
     }
 
-    private fun queryItunesMusicVideoApi(coreTitle: String, coreArtist: String): OfficialClipApiHint? {
+    private fun queryItunesMusicVideoApi(
+        coreTitle: String,
+        coreArtist: String,
+        originalTitle: String
+    ): OfficialClipApiHint? {
         val enc = URLEncoder.encode("$coreArtist $coreTitle", "UTF-8")
         val countries = if (hasHebrewChars(coreTitle) || hasHebrewChars(coreArtist)) listOf("IL", "US") else listOf("US")
         val titleTokens = tokenizeMatchText(coreTitle)
         val artistTokens = tokenizeMatchText(coreArtist)
 
         for (country in countries) {
-            val url = "https://itunes.apple.com/search?term=$enc&media=music&entity=musicVideo&country=$country&limit=5"
+            val url = "https://itunes.apple.com/search?term=$enc&media=music&entity=musicVideo&country=$country&limit=8"
             val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
             val found = runCatching {
                 apiHttp.newCall(req).execute().use { resp ->
@@ -351,9 +458,17 @@ object OfficialVideoResolver {
                         val mvArtist = item.optString("artistName").trim()
                         val durMs = item.optLong("trackTimeMillis", 0L)
                         if (mvTitle.isBlank() || mvArtist.isBlank()) continue
+                        if (hasBannedVersionMismatch(mvTitle, originalTitle)) continue
                         val lowT = mvTitle.lowercase()
                         val lowA = mvArtist.lowercase()
-                        val titleOk = titleTokens.isEmpty() || titleTokens.any { lowT.contains(it) }
+                        val mvTitleTokens = tokenizeMatchText(stripTrackVersionSuffixes(mvTitle))
+                        val titleHits = titleTokens.count { t -> mvTitleTokens.contains(t) || lowT.contains(t) }
+                        val titleOk = when (titleTokens.size) {
+                            0 -> true
+                            1 -> titleHits == 1
+                            2 -> titleHits == 2
+                            else -> (titleHits.toFloat() / titleTokens.size.toFloat()) >= 0.70f
+                        }
                         val artistOk = artistTokens.isEmpty() || artistTokens.any { lowA.contains(it) }
                         if (titleOk && artistOk) {
                             return@use OfficialClipApiHint(
@@ -378,6 +493,7 @@ object OfficialVideoResolver {
         cand: Track,
         titleTokens: List<String>,
         artistTokens: List<String>,
+        coreArtistNoSpace: String,
         apiChannelTokens: List<String>,
         maxDiffSec: Long = 115L
     ): Boolean {
@@ -385,6 +501,7 @@ object OfficialVideoResolver {
         val candTitleLower = cand.title.lowercase()
         val candArtistLower = cand.artist.lowercase()
         val candCombinedLower = "$candTitleLower $candArtistLower"
+        val candCombinedNoSpace = candCombinedLower.replace(Regex("[^\\p{L}\\p{N}]"), "")
         val candTitleTokens = tokenizeMatchText(cand.title)
 
         val matchedTitleCount = titleTokens.count { t -> candTitleTokens.contains(t) || candTitleLower.contains(t) }
@@ -396,7 +513,9 @@ object OfficialVideoResolver {
         }
         if (!titlePass) return false
 
-        val artistMatch = artistTokens.isEmpty() || artistTokens.any { candCombinedLower.contains(it) }
+        val artistMatch = artistTokens.isEmpty() ||
+            artistTokens.any { candCombinedLower.contains(it) } ||
+            (coreArtistNoSpace.length >= 3 && candCombinedNoSpace.contains(coreArtistNoSpace))
         val apiChannelMatch = apiChannelTokens.isNotEmpty() && apiChannelTokens.any { candCombinedLower.contains(it) }
         if (!artistMatch && !apiChannelMatch) return false
 
@@ -420,12 +539,14 @@ object OfficialVideoResolver {
             "the", "and", "feat", "ft", "with", "from", "series", "version", "opening", "title",
             "official", "video", "music", "audio", "hd", "4k", "mv", "edit", "קליפ", "רשמי", "עם"
         )
-        return raw.lowercase()
+        val rawTokens = raw.lowercase()
             .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .split(Regex("\\s+"))
             .map { it.trim() }
-            .filter { it.length >= 2 && it !in stopWords }
+            .filter { it.length >= 2 }
             .distinct()
+        val filtered = rawTokens.filter { it !in stopWords }
+        return filtered.ifEmpty { rawTokens }
     }
 
     private fun hasHebrewChars(text: String): Boolean = text.any { it in '\u0590'..'\u05FF' }
