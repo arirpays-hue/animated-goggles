@@ -143,7 +143,8 @@ class LyricsEngine(private val context: Context) {
         val candidateDurationMs: Long = 0L,
         val isVideoIdExact: Boolean = false,
         val isSynced: Boolean = false,
-        val sourcePriority: Int = 0
+        val sourcePriority: Int = 0,
+        val provider: LyricsSourceProvider = LyricsSourceProvider.LRCLIB
     )
 
     private data class OffTopicTiming(
@@ -584,19 +585,108 @@ class LyricsEngine(private val context: Context) {
             expectedDurMs - offTopicTiming.totalOffTopicMs
         } else 0L
 
-        // WAVE 1: Race ALL non-YouTube synced sources in parallel (SimpMusic, LRCLIB Exact, ALL LRCLIB Search matches, NetEase)!
-        val (simpCand, lrcExactCand, lrcSearchCands, netEaseCand) = coroutineScope {
+        // Load user's custom Lyrics Provider Priority & Enable toggles (Better Lyrics, LrcLib, KuGou, Paxsenix, LyricsPlus, SimpMusic, NetEase, YouTube Music)
+        val providerCfg = LyricsProviderPrefsStore.ensureLoaded(context)
+        val primaryTitle = titleNoParens.ifBlank { rawCleanTitle }
+
+        // WAVE 1: Race ALL enabled providers in parallel and apply user's priority order!
+        var simpCandRef: LyricsCandidate? = null
+        val allWave1: List<LyricsCandidate> = coroutineScope {
+            val jBetter = async {
+                if (!providerCfg.isEnabled(LyricsSourceProvider.BETTER_LYRICS)) null
+                else runCatching {
+                    LyricsProviderApiFetcher.fetchBetterLyrics(
+                        videoId = if (track.source == StreamSource.YOUTUBE && !isManual) track.id else "",
+                        title = primaryTitle,
+                        artist = rawCleanArtist,
+                        album = cleanAlbum,
+                        expectedDurMs = expectedDurMs
+                    )
+                }.getOrNull()?.let { res ->
+                    LyricsCandidate(
+                        lines = res.lines,
+                        candidateDurationMs = res.durationMs,
+                        isVideoIdExact = res.isVideoIdExact,
+                        isSynced = res.isSynced,
+                        sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.BETTER_LYRICS),
+                        provider = LyricsSourceProvider.BETTER_LYRICS
+                    )
+                }
+            }
+            val jKuGou = async {
+                if (!providerCfg.isEnabled(LyricsSourceProvider.KUGOU)) null
+                else runCatching {
+                    LyricsProviderApiFetcher.fetchKuGouLyrics(
+                        title = primaryTitle,
+                        artist = rawCleanArtist,
+                        expectedDurMs = expectedDurMs
+                    )
+                }.getOrNull()?.let { res ->
+                    LyricsCandidate(
+                        lines = res.lines,
+                        candidateDurationMs = res.durationMs,
+                        isSynced = res.isSynced,
+                        sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.KUGOU),
+                        provider = LyricsSourceProvider.KUGOU
+                    )
+                }
+            }
+            val jPaxsenix = async {
+                if (!providerCfg.isEnabled(LyricsSourceProvider.PAXSENIX)) null
+                else runCatching {
+                    LyricsProviderApiFetcher.fetchPaxsenixLyrics(
+                        title = primaryTitle,
+                        artist = rawCleanArtist,
+                        expectedDurMs = expectedDurMs
+                    )
+                }.getOrNull()?.let { res ->
+                    LyricsCandidate(
+                        lines = res.lines,
+                        candidateDurationMs = res.durationMs,
+                        isSynced = res.isSynced,
+                        sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.PAXSENIX),
+                        provider = LyricsSourceProvider.PAXSENIX
+                    )
+                }
+            }
+            val jLyricsPlus = async {
+                if (!providerCfg.isEnabled(LyricsSourceProvider.LYRICS_PLUS)) null
+                else runCatching {
+                    LyricsProviderApiFetcher.fetchLyricsPlus(
+                        title = primaryTitle,
+                        artist = rawCleanArtist,
+                        album = cleanAlbum,
+                        expectedDurMs = expectedDurMs
+                    )
+                }.getOrNull()?.let { res ->
+                    LyricsCandidate(
+                        lines = res.lines,
+                        candidateDurationMs = res.durationMs,
+                        isSynced = res.isSynced,
+                        sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.LYRICS_PLUS),
+                        provider = LyricsSourceProvider.LYRICS_PLUS
+                    )
+                }
+            }
             val jSimp = async {
-                if (track.source == StreamSource.YOUTUBE && !isManual) {
-                    runCatching { fetchSimpMusicCandidate(track.id, expectedDurMs) }.getOrNull()
+                if (!providerCfg.isEnabled(LyricsSourceProvider.SIMP_MUSIC)) null
+                else if (track.source == StreamSource.YOUTUBE && !isManual) {
+                    runCatching { fetchSimpMusicCandidate(track.id, expectedDurMs) }.getOrNull()?.copy(
+                        sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.SIMP_MUSIC),
+                        provider = LyricsSourceProvider.SIMP_MUSIC
+                    )
                 } else null
             }
             val jExact = async {
-                if (rawCleanArtist.isBlank()) null
-                else fetchLrclibExactCandidate(encArtist, listOf(encTitle, encTitleNoP).distinct(), encAlbum, expectedDurMs, musicOnlyDurMs)
+                if (!providerCfg.isEnabled(LyricsSourceProvider.LRCLIB) || rawCleanArtist.isBlank()) null
+                else fetchLrclibExactCandidate(encArtist, listOf(encTitle, encTitleNoP).distinct(), encAlbum, expectedDurMs, musicOnlyDurMs)?.copy(
+                    sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.LRCLIB) + 12,
+                    provider = LyricsSourceProvider.LRCLIB
+                )
             }
             val jSearch = async {
-                fetchLrclibSearchCandidates(
+                if (!providerCfg.isEnabled(LyricsSourceProvider.LRCLIB)) emptyList()
+                else fetchLrclibSearchCandidates(
                     artist = rawCleanArtist,
                     title = rawCleanTitle,
                     titleNoP = titleNoParens,
@@ -604,28 +694,47 @@ class LyricsEngine(private val context: Context) {
                     musicOnlyDurationMs = musicOnlyDurMs,
                     queries = searchQueries,
                     strictVerify = !isManual
-                )
+                ).map {
+                    it.copy(
+                        sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.LRCLIB),
+                        provider = LyricsSourceProvider.LRCLIB
+                    )
+                }
             }
             val jNetEase = async {
-                val q = searchQueries.firstOrNull().orEmpty()
-                if (q.isNotBlank()) {
-                    runCatching {
-                        fetchNetEaseCandidate(
-                            query = q,
-                            expectedTitle = titleNoParens.ifBlank { rawCleanTitle },
-                            expectedArtist = rawCleanArtist,
-                            expectedDurationMs = expectedDurMs,
-                            musicOnlyDurationMs = musicOnlyDurMs,
-                            strictVerify = !isManual
+                if (!providerCfg.isEnabled(LyricsSourceProvider.NETEASE)) null
+                else {
+                    val q = searchQueries.firstOrNull().orEmpty()
+                    if (q.isNotBlank()) {
+                        runCatching {
+                            fetchNetEaseCandidate(
+                                query = q,
+                                expectedTitle = primaryTitle,
+                                expectedArtist = rawCleanArtist,
+                                expectedDurationMs = expectedDurMs,
+                                musicOnlyDurationMs = musicOnlyDurMs,
+                                strictVerify = !isManual
+                            )
+                        }.getOrNull()?.copy(
+                            sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.NETEASE),
+                            provider = LyricsSourceProvider.NETEASE
                         )
-                    }.getOrNull()
-                } else null
+                    } else null
+                }
             }
-            Quad(jSimp.await(), jExact.await(), jSearch.await(), jNetEase.await())
+            val simp = jSimp.await()
+            simpCandRef = simp
+            (listOfNotNull(
+                jBetter.await(),
+                jExact.await(),
+                jKuGou.await(),
+                jPaxsenix.await(),
+                jLyricsPlus.await(),
+                simp,
+                jNetEase.await()
+            ) + jSearch.await()).filter { it.lines.isNotEmpty() }
         }
-
-        val allWave1 = (listOfNotNull(simpCand, lrcExactCand, netEaseCand) + lrcSearchCands)
-            .filter { it.lines.isNotEmpty() }
+        val simpCand = simpCandRef
 
         val syncedPool = allWave1.filter { it.isSynced && it.lines.size >= 3 && hasRealTimestamps(it.lines) }
 
@@ -694,8 +803,9 @@ class LyricsEngine(private val context: Context) {
             return@withContext calibrated
         }
 
-        // WAVE 2: Non-YouTube plain lyrics (LRCLIB/SimpMusic plain, Lyrist, Lyrics.ovh) — aligned to progress bar!
-        val wave1Plain = (listOfNotNull(lrcExactCand, simpCand, netEaseCand) + lrcSearchCands)
+        // WAVE 2: Non-YouTube plain lyrics ordered by user's provider priority — aligned to progress bar!
+        val wave1Plain = allWave1
+            .sortedByDescending { it.sourcePriority }
             .firstOrNull { it.lines.isNotEmpty() }?.lines
         if (wave1Plain != null) {
             val alignedPlain = alignLyricsToProgressBar(wave1Plain, expectedDurMs)
@@ -724,7 +834,8 @@ class LyricsEngine(private val context: Context) {
         }
 
         // WAVE 3 (LAST RESORT ONLY): YouTube Music Native -> YouTube Manual Captions -> YouTube Music Android/Counterpart
-        if (track.source == StreamSource.YOUTUBE && !isManual) {
+        val allowYouTubeMusicProvider = providerCfg.isEnabled(LyricsSourceProvider.YOUTUBE_MUSIC)
+        if (allowYouTubeMusicProvider && track.source == StreamSource.YOUTUBE && !isManual) {
             val (ytmNative, ytCapRes) = coroutineScope {
                 val j1 = async {
                     runCatching { fetchYouTubeMusicNativeLyrics(track.id, originalLang, expectedDurMs) }.getOrDefault(emptyList())
@@ -756,7 +867,7 @@ class LyricsEngine(private val context: Context) {
             }
         }
 
-        val wave3Ytm = runCatching {
+        val wave3Ytm = if (!allowYouTubeMusicProvider) emptyList() else runCatching {
             fetchYouTubeMusicOriginalLanguageFallback(
                 track = track,
                 cleanTitle = titleNoParens.ifBlank { rawCleanTitle },
