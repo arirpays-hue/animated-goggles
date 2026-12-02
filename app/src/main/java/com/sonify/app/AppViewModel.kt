@@ -566,7 +566,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (prev != null && curIds.size > prev.size) {
                     val app = getApplication<Application>()
                     val ux = SonifySmartPrefsStore.ensureLoaded(app)
-                    if (ux.smartAutoOfflineOnLike && SmartAutoOfflineEngine.isSafeForAutoOffline(app, repo, st.settings)) {
+                    if (ux.smartAutoOfflineOnLike && SmartAutoOfflineEngine.isSafeForAutoOffline(app, repo, st.settings) && SmartChargingBatteryGate.isAllowedNow(app)) {
                         st.likedTracks.filter { it.id !in prev }.forEach { trk ->
                             if (trk.source != StreamSource.LOCAL && trk.id !in st.offlineTrackIds && trk.id !in st.downloadingIds) {
                                 downloadOffline(trk)
