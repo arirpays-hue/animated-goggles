@@ -17,12 +17,17 @@ val SpotifyMuted = Color(0xFF727272)
 private val SonifyColorScheme = darkColorScheme(
     primary = SpotifyGreen,
     onPrimary = Color.Black,
+    secondary = SpotifyGreen,
+    onSecondary = Color.Black,
     background = SpotifyBlack,
     onBackground = SpotifyWhite,
     surface = SpotifyDarkSurface,
     onSurface = SpotifyWhite,
     surfaceVariant = SpotifyCard,
-    onSurfaceVariant = SpotifySubtle
+    onSurfaceVariant = SpotifySubtle,
+    outline = SpotifyElevated,
+    error = Color(0xFFFF6B6B),
+    onError = Color.Black
 )
 
 @Composable
