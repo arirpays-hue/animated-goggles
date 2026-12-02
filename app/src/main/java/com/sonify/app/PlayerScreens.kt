@@ -4,6 +4,7 @@
 package com.sonify.app
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
@@ -887,7 +888,7 @@ private suspend fun syncLyricsListToCurrentLine(
     if (forceInstantSnap || farAway) {
         listState.scrollToItem(index = safeTarget, scrollOffset = -topOffsetPx)
     } else {
-        val delta = (visible!!.offset - topOffsetPx).toFloat()
+        val delta = ((visible?.offset ?: topOffsetPx) - topOffsetPx).toFloat()
         if (kotlin.math.abs(delta) > 4f) {
             listState.animateScrollBy(
                 value = delta,
@@ -1195,6 +1196,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     }
     val abLoopState by AbLoopManager.state.collectAsState()
     val sleepTracksLeft by SmartSleepByTracksManager.remainingTracks.collectAsState()
+    val lyricsProvidersCfg by LyricsProviderPrefsStore.settings.collectAsState()
+    val activeLyricsSourceMap by ActiveLyricsSourceStore.sourceByTrack.collectAsState()
+    val activeLyricsProvider = activeLyricsSourceMap[track.id]
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
     val karaokePreset by SingAlongKaraokeStateHolder.activePreset.collectAsState()
     val allSongNotes by SongNotesAndRatingStore.all.collectAsState()
@@ -1311,6 +1315,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
     val isActiveVideoClip = state.isVideoMode && !state.settings.offlineMode
     val isInFullscreenNow = isFullscreenVideo && isActiveVideoClip
+    LaunchedEffect(isActiveVideoClip) {
+        if (!isActiveVideoClip && isFullscreenVideo) isFullscreenVideo = false
+    }
+    BackHandler(enabled = isInFullscreenNow) {
+        isFullscreenVideo = false
+    }
     val uiDensity = LocalDensity.current
 
     // Exact window coordinates so the SINGLE persistent video surface sits pixel-perfectly over the inline
@@ -1367,16 +1377,48 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!isPodcast) {
                         if (npVis.showSpeedButton) {
+                            val isAudioLabModified = kotlin.math.abs(state.settings.playbackSpeed - 1f) > 0.01f ||
+                                kotlin.math.abs(audioLabPrefs.pitchSemitones) >= 0.1f ||
+                                audioLabPrefs.skipSilenceEnabled
                             IconButton(onClick = { showSpeedSheet = true }) {
-                                Text("${state.settings.playbackSpeed}x", color = if (state.settings.playbackSpeed != 1f) SpotifyGreen else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    formatPlaybackSpeed(state.settings.playbackSpeed),
+                                    color = if (isAudioLabModified) SpotifyGreen else SpotifyWhite,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
                             }
                         }
                         if (npVis.showSleepTimerButton) {
-                            IconButton(onClick = { showSleepSheet = true }) {
-                                Icon(Icons.Rounded.Bedtime, str.sleepTimer, tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack || sleepTracksLeft != null) SpotifyGreen else SpotifyWhite)
+                            val hasSleepActive = state.sleepMinutesLeft != null || state.sleepEndOfTrack || sleepTracksLeft != null
+                            val sleepBadgeText = when {
+                                state.sleepMinutesLeft != null -> "${state.sleepMinutesLeft}m"
+                                sleepTracksLeft != null -> "${sleepTracksLeft}♪"
+                                state.sleepEndOfTrack -> "1♪"
+                                else -> null
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .then(if (hasSleepActive) Modifier.background(SpotifyGreen.copy(alpha = 0.16f)) else Modifier)
+                                    .clickable { showSleepSheet = true }
+                                    .padding(horizontal = if (sleepBadgeText != null) 8.dp else 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Bedtime,
+                                    str.sleepTimer,
+                                    tint = if (hasSleepActive) SpotifyGreen else SpotifyWhite,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (sleepBadgeText != null) {
+                                    Text(sleepBadgeText, color = SpotifyGreen, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                                }
                             }
                         }
                     }
@@ -1595,8 +1637,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                "${state.settings.playbackSpeed}x",
-                                color = if (state.settings.playbackSpeed != 1f) SpotifyGreen else SpotifyWhite,
+                                formatPlaybackSpeed(state.settings.playbackSpeed),
+                                color = if (kotlin.math.abs(state.settings.playbackSpeed - 1f) > 0.01f || audioLabPrefs.skipSilenceEnabled) SpotifyGreen else SpotifyWhite,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -1615,7 +1657,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             Icon(
                                 Icons.Rounded.Timer,
                                 str.sleepTimer,
-                                tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack) SpotifyGreen else SpotifyWhite,
+                                tint = if (state.sleepMinutesLeft != null || state.sleepEndOfTrack || sleepTracksLeft != null) SpotifyGreen else SpotifyWhite,
                                 modifier = Modifier.size(25.dp)
                             )
                         }
@@ -1936,8 +1978,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(track.artist, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (!extras?.artistSubscribers.isNullOrBlank()) {
-                                    Text(extras!!.artistSubscribers, color = SpotifySubtle, fontSize = 12.sp)
+                                extras?.artistSubscribers?.takeIf { it.isNotBlank() }?.let { subs ->
+                                    Text(subs, color = SpotifySubtle, fontSize = 12.sp)
                                 }
                             }
                             OutlinedButton(
@@ -2037,18 +2079,19 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 // 5. Explore Related Episodes
-                if (!extras?.artistEpisodes.isNullOrEmpty() && !state.settings.offlineMode) {
+                val podRelatedEpisodes = extras?.artistEpisodes.orEmpty()
+                if (podRelatedEpisodes.isNotEmpty() && !state.settings.offlineMode) {
                     Spacer(Modifier.height(14.dp))
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(str.t("עיון בפרקים שקשורים לנושא", "Explore related episodes"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                             Spacer(Modifier.height(12.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(extras!!.artistEpisodes, key = { "relp_${it.id}" }) { ep ->
+                                items(podRelatedEpisodes, key = { "relp_${it.id}" }) { ep ->
                                     ExploreMiniCard(
                                         title = ep.title,
                                         artworkUrl = ep.artworkUrl,
-                                        onClick = { vm.playTrack(ep, extras.artistEpisodes) },
+                                        onClick = { vm.playTrack(ep, podRelatedEpisodes) },
                                         modifier = Modifier.width(134.dp).height(176.dp)
                                     )
                                 }
@@ -2093,16 +2136,41 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = contrastPalette.cardBackground)) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = str.syncedLyrics,
-                                    color = contrastPalette.headerText,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.5.sp,
-                                    fontFamily = FontFamily.SansSerif,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                )
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = str.syncedLyrics,
+                                        color = contrastPalette.headerText,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 15.5.sp,
+                                        fontFamily = FontFamily.SansSerif,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (activeLyricsProvider != null && state.lyrics.isNotEmpty() && !state.isLoadingLyrics) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(top = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = activeLyricsProvider.displayName,
+                                                color = contrastPalette.headerText.copy(alpha = 0.72f),
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                            if (!state.settings.offlineMode && lyricsProvidersCfg.orderedEnabled().size > 1) {
+                                                Text(
+                                                    text = str.t("• ספק אחר", "• Switch"),
+                                                    color = contrastPalette.activeLine,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.clickable { vm.tryNextLyricsProvider() }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(if (powerPrefs.showLyricsOffsetButton) 5.dp else 6.dp)
@@ -2178,7 +2246,17 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 16.dp)) {
                                     SpotifyMelodyDots(isPlaying = true, tint = contrastPalette.activeLine, dotSize = 9.dp)
                                     Spacer(Modifier.width(12.dp))
-                                    Text(str.t("מחפש מילים מ-8 מקורות + YouTube Music...", "Searching lyrics across 8 sources + YouTube Music..."), color = contrastPalette.pastLine, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                                    val topProvidersTxt = remember(lyricsProvidersCfg) {
+                                        lyricsProvidersCfg.orderedEnabled().take(3).joinToString(", ") { it.displayName }
+                                    }
+                                    Text(
+                                        str.t("מחפש מילים ($topProvidersTxt...)", "Searching lyrics ($topProvidersTxt...)"),
+                                        color = contrastPalette.pastLine,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             } else if (lyricDisplayRows.isEmpty()) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -2312,9 +2390,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         Text(if (isFollowedArtist) str.following else str.follow, color = if (isFollowedArtist) SpotifyGreen else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
-                                if (!extras?.artistSubscribers.isNullOrBlank()) {
+                                extras?.artistSubscribers?.takeIf { it.isNotBlank() }?.let { subs ->
                                     Spacer(Modifier.height(3.dp))
-                                    Text(extras!!.artistSubscribers, color = SpotifySubtle, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                    Text(subs, color = SpotifySubtle, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 val playsCount = state.stats.artistPlayCounts[track.artist] ?: 1
@@ -2334,7 +2412,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         maxLines = if (expandArtistBio) Int.MAX_VALUE else 3,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (!extras?.artistBio.isNullOrBlank() && extras!!.artistBio.length > 100) {
+                                    val extraBioLen = extras?.artistBio?.length ?: 0
+                                    if (extraBioLen > 100) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = if (expandArtistBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
@@ -2452,7 +2531,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             val sizeInfo = if (isOffline) " • ${String.format("%.1f", vm.repo.getOfflineFileSizeMb(track.id))} MB" else ""
                             Text("${str.t("מנוע שמע", "Audio")}: $qualityLabel$sizeInfo", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${state.settings.playbackSpeed}x", color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(formatPlaybackSpeed(state.settings.playbackSpeed), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         Row(
                             modifier = Modifier
@@ -2484,16 +2563,17 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 // 6. More About Artist (Related Interviews & Podcast Episodes)
-                if (npVis.showMoreAboutArtistCard && !extras?.artistEpisodes.isNullOrEmpty() && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
+                val artistRelatedEpisodes = extras?.artistEpisodes.orEmpty()
+                if (npVis.showMoreAboutArtistCard && artistRelatedEpisodes.isNotEmpty() && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Spacer(Modifier.height(14.dp))
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(str.t("עוד מידע על ${track.artist}", "More about ${track.artist}"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                            extras!!.artistEpisodes.forEach { ep ->
+                            artistRelatedEpisodes.forEach { ep ->
                                 val epLiked = state.likedTracks.any { it.id == ep.id }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                        .clickable { vm.playTrack(ep, extras.artistEpisodes) }.padding(vertical = 4.dp),
+                                        .clickable { vm.playTrack(ep, artistRelatedEpisodes) }.padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ArtworkImage(ep.artworkUrl, ep.title, Modifier.size(54.dp), trackId = ep.id, targetSizePx = 160)
@@ -3059,7 +3139,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 }
                 HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 10.dp))
                 Text("${str.t("מקור", "Source")}: ${track.source.label(str.isEn)}", color = SpotifySubtle, fontSize = 12.sp)
-                Text("${str.t("איכות פעילה", "Stream")}: $qualityLabel • ${state.settings.playbackSpeed}x", color = SpotifySubtle, fontSize = 12.sp)
+                Text("${str.t("איכות פעילה", "Stream")}: $qualityLabel • ${formatPlaybackSpeed(state.settings.playbackSpeed)}", color = SpotifySubtle, fontSize = 12.sp)
                 Text("${str.t("פרופיל יצוא שמע", "Output Profile")}: ${adaptiveState.badge(str.isEn)}", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 if (isOffline) {
                     Text("${str.t("גודל קובץ אופליין", "Offline File Size")}: ${String.format("%.2f", vm.repo.getOfflineFileSizeMb(track.id))} MB", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -3605,7 +3685,18 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(track.title, color = contrastPalette.headerText, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(track.artist, color = contrastPalette.pastLine, fontSize = 12.sp, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(track.artist, color = contrastPalette.pastLine, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (!isPodcast && activeLyricsProvider != null && !state.isLoadingLyrics) {
+                                Text(
+                                    text = "• ${activeLyricsProvider.displayName}",
+                                    color = contrastPalette.headerText.copy(alpha = 0.78f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (state.lyrics.isNotEmpty()) {
@@ -3624,6 +3715,11 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Rounded.ContentCopy, "Copy Lyrics", tint = contrastPalette.headerText, modifier = Modifier.size(17.dp))
+                            }
+                            if (!isPodcast && !state.settings.offlineMode && lyricsProvidersCfg.orderedEnabled().size > 1) {
+                                IconButton(onClick = { vm.tryNextLyricsProvider() }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Refresh, str.t("נסה ספק אחר", "Switch Provider"), tint = contrastPalette.headerText, modifier = Modifier.size(18.dp))
+                                }
                             }
                             IconButton(onClick = { showFullLyrics = false; showLyricsCardShare = true }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Rounded.Share, "Share Card", tint = contrastPalette.headerText, modifier = Modifier.size(18.dp))
@@ -4187,4 +4283,14 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
 private fun formatTime(ms: Long): String {
     val totalSec = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(totalSec / 60, totalSec % 60)
+}
+
+private fun formatPlaybackSpeed(speed: Float): String {
+    val rounded = (speed * 100f).roundToInt() / 100f
+    return when {
+        kotlin.math.abs(rounded - rounded.toInt().toFloat()) < 0.005f -> "${rounded.toInt()}x"
+        kotlin.math.abs(rounded * 10f - (rounded * 10f).roundToInt().toFloat()) < 0.05f ->
+            String.format(java.util.Locale.US, "%.1fx", rounded)
+        else -> String.format(java.util.Locale.US, "%.2fx", rounded)
+    }
 }
