@@ -1621,11 +1621,17 @@ class AudioEngine(private val context: Context) {
                     safeH <= 480 -> 854
                     else -> 1280
                 }
+                val powerPrefs = SonifyPowerPrefsStore.ensureLoaded(context)
                 builder
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
                     .setMaxVideoSize(safeW, safeH)
-                    .setMaxVideoFrameRate(30)
-                    .setPreferredVideoMimeType("video/avc")
+                if (powerPrefs.preferHardwareH264_30fps) {
+                    builder
+                        .setMaxVideoFrameRate(30)
+                        .setPreferredVideoMimeType("video/avc")
+                } else {
+                    builder.setMaxVideoFrameRate(Int.MAX_VALUE)
+                }
             } else {
                 builder
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
