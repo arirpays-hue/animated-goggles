@@ -77,7 +77,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("גיבוי ושחזור מלא בקובץ JSON + שחזור סשן אוטומטי", "Full 1-Click Backup & Restore (JSON) + Session Restore", "גיבוי שחזור json backup restore סשן session אוטומטי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Backup),
             SettingsSearchEntry("עיצוב כפתור לייק (לב/+), מחוות החלקה וביצועים (60fps)", "Like Button Style, Swipe Actions & Performance Profile", "לייק לב favorite swipe החלקה מחוות ביצועים אנימציות סוללה 60fps אופליין חכם", SettingsSection.UI_LANGUAGE, Icons.Rounded.Favorite),
             SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety),
-            SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock)
+            SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock),
+            SettingsSearchEntry("סנכרון מילים, קיזוז זמן (±0.2s) וקפיצה באמצע שיר", "Synced Lyrics Offset (±0.2s) & Mid-Song Snap", "מילים סנכרון סינכרון קיזוז אופסט דיליי עיכוב תזמון שורה אמצע שיר lyrics sync offset delay ms", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Timer),
+            SettingsSearchEntry("וידאו, קליפים, H.264 30fps, השארת מסך דולק וקליטה חלשה", "Video Clips, H.264 30fps, Keep Screen Awake & Weak-Signal Shield", "קליפ קליפים וידאו רזולוציה 720p 480p 360p h264 30fps מסך דולק קטיעות קליטה חלשה חיסכון בנתונים תג איכות זכור קליפ video clip resolution weak signal", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
+            SettingsSearchEntry("דיאגנוסטיקת הורדות, טעינה/סוללה ובדיקת תקינות אופליין", "Download Diagnostics, Battery/Charging Rules & Offline Integrity Check", "דיאגנוסטיקה הורדות מהירות מקור הורדה טעינה מטען סוללה תקינות קובץ פגום שאריות ניקוי integrity telemetry battery charging", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Verified),
+            SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed)
         )
     }
 
@@ -156,13 +160,40 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     val q = settingsSearch.trim()
                     if (q.isNotBlank()) {
-                        val hits = searchableIndex.filter {
-                            it.titleHe.contains(q, true) || it.titleEn.contains(q, true) || it.keywords.contains(q, true)
+                        val outcome = remember(q, isEn) {
+                            OfflineSmartSearchEngine.searchSmart(
+                                rawQuery = q,
+                                items = searchableIndex,
+                                isEn = isEn,
+                                primaryText = { if (isEn) it.titleEn else it.titleHe },
+                                searchableText = { "${it.titleHe} ${it.titleEn} ${it.keywords}" }
+                            )
                         }
-                        if (hits.isEmpty()) {
-                            Text(str.t("לא נמצאו הגדרות תואמות.", "No matching settings found."), color = SpotifySubtle, fontSize = 13.sp, modifier = Modifier.padding(8.dp))
+                        if (outcome.results.isEmpty()) {
+                            DidYouMeanOfflineScreen(
+                                query = q,
+                                suggestions = outcome.didYouMean,
+                                keyboardFixedQuery = outcome.keyboardFixedQuery,
+                                quickFallbackTopics = if (isEn) {
+                                    listOf("Equalizer", "Lyrics Sync", "Video Clips", "Downloads", "AI API", "Offline")
+                                } else {
+                                    listOf("אקולייזר", "סנכרון מילים", "קליפים", "הורדות", "בינה מלאכותית", "בלוטוס")
+                                },
+                                isEn = isEn,
+                                emptyHeadlineHe = "לא נמצאה הגדרה תואמת",
+                                emptyHeadlineEn = "No matching setting found",
+                                onSelectSuggestion = { sug -> settingsSearch = sug },
+                                onClearQuery = { settingsSearch = "" }
+                            )
                         } else {
-                            hits.forEach { hit ->
+                            if (outcome.usedFuzzyOrSynonymFallback || !outcome.keyboardFixedQuery.isNullOrBlank()) {
+                                DidYouMeanInlineStrip(
+                                    suggestions = outcome.didYouMean,
+                                    isEn = isEn,
+                                    onSelectSuggestion = { sug -> settingsSearch = sug }
+                                )
+                            }
+                            outcome.results.forEach { hit ->
                                 SettingsNavTile(hit.icon, if (isEn) hit.titleEn else hit.titleHe, "", isEn) {
                                     settingsSearch = ""
                                     vm.setSettingsSection(hit.section)
@@ -447,6 +478,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("קריינות AI בין שירים", "AI DJ Voice Between Tracks"), "", s.djBetweenTracksVoice) { vm.updateSettings(s.copy(djBetweenTracksVoice = it, djVoiceEnabled = it || s.djIntroVoice)) }
                     }
 
+                    LyricsSyncSettingsCard(state = state, vm = vm)
+
                     OfficialClipApiSettingsCard(state = state, vm = vm)
 
                     SettingsSectionCard(str.t("התראות", "Notifications")) {
@@ -462,6 +495,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         vm = vm,
                         onReloadAllStores = { vm.reloadAllStateAfterBackupRestore() }
                     )
+
+                    DownloadDiagnosticsAndIntegrityCard(state = state, vm = vm)
 
                     AppDiagnosticsSettingsCard(state = state, vm = vm)
 
@@ -960,6 +995,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("פתח קליפ אוטומטית ב-Wi-Fi", "Auto-Video on Wi-Fi"), "", s.autoVideoOnWifi) { vm.updateSettings(s.copy(autoVideoOnWifi = it)) }
                         SettingsSwitchRow(str.t("אודיו בלבד בפודקאסטים", "Audio-only Podcasts"), "", s.audioOnlyPodcasts) { vm.updateSettings(s.copy(audioOnlyPodcasts = it)) }
                     }
+
+                    VideoClipsAndWeakSignalSettingsCard(state = state, vm = vm)
 
                     OfficialClipApiSettingsCard(state = state, vm = vm)
                 }
