@@ -312,6 +312,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         LowEndDeviceTurboBooster.initOnAppStart(getApplication())
+        SonifyAudioLabStore.ensureLoaded(getApplication())
         loadSavedState()
         viewModelScope.launch(Dispatchers.IO) {
             val turbo = LowEndDeviceTurboBooster.ensureLoaded(getApplication())
@@ -535,10 +536,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Auto-load saved audio tuning whenever the user switches to a named Bluetooth device / speaker / DAC
         viewModelScope.launch {
             var lastOutputKey = ""
+            var prevOutputType: DetectedAudioOutputType? = null
             audioEngine.adaptiveAudioState.collect { adaptive ->
                 val key = "${adaptive.detectedType.name}|${adaptive.deviceName.trim()}"
                 if (key == lastOutputKey) return@collect
+                val previousType = prevOutputType
+                prevOutputType = adaptive.detectedType
                 lastOutputKey = key
+                // Auto-Resume on Bluetooth / Wired Headphones / Car Audio connect (when user enabled it!)
+                val switchedFromSpeakerToExternal = previousType == DetectedAudioOutputType.PHONE_SPEAKER &&
+                    adaptive.detectedType != DetectedAudioOutputType.PHONE_SPEAKER
+                if (switchedFromSpeakerToExternal && SonifyAudioLabStore.ensureLoaded(getApplication()).autoResumeOnBluetoothConnect) {
+                    val stNow = _uiState.value
+                    if (stNow.currentTrack != null && !stNow.isPlaying && !stNow.isResolvingStream && stNow.samplesFeed == null) {
+                        setPlayingExplicit(true)
+                        notifyStatus(stNow.strings.t("המשיך ניגון אוטומטית ב-${adaptive.deviceName}", "Auto-resumed on ${adaptive.deviceName}"))
+                    }
+                }
                 val saved = DeviceAudioTuningStore.loadForDevice(getApplication(), adaptive.detectedType, adaptive.deviceName)
                 if (saved != null) {
                     val cur = _uiState.value.settings
