@@ -317,6 +317,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         LowEndDeviceTurboBooster.initOnAppStart(getApplication())
         SonifyAudioLabStore.ensureLoaded(getApplication())
         SonifyStabilityStore.ensureLoaded(getApplication())
+        PersonalTasteAiEngine.ensureLoaded(getApplication())
         loadSavedState()
         networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
             viewModelScope.launch(Dispatchers.Main) {
@@ -463,6 +464,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 buffering = buffering,
                 nowWallMs = now
             )
+
+            // Real active-listening taste tracking: credits play count & recentTracks ONLY after genuine listening (never on quick skips!)
+            if (track != null && !track.isPodcastOrAudiobook && prevState.samplesFeed == null) {
+                val justQualified = PersonalTasteAiEngine.onPlaybackTick(
+                    context = getApplication(),
+                    trackId = track.id,
+                    durationMs = effectiveDur,
+                    isPlaying = playing,
+                    isBuffering = buffering,
+                    nowWallMs = now
+                )
+                if (justQualified) {
+                    commitQualifiedTrackListen(track)
+                }
+            }
 
             if (track != null && track.isPodcastOrAudiobook && prevState.samplesFeed == null && pos > 0L) {
                 if ((now - lastPodProgressSaveMs) >= 4_000L) {
@@ -913,6 +929,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
         AmbientSoundscapeEngine.stop()
+        PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = false)
         AbLoopManager.clear()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
