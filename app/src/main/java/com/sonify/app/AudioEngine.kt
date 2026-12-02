@@ -920,6 +920,7 @@ class AudioEngine(private val context: Context) {
     var onVideoSizeChanged: ((width: Int, height: Int) -> Unit)? = null
     var onFirstVideoFrameRendered: (() -> Unit)? = null
     var onTrackEnded: (() -> Unit)? = null
+    var onSleepEndOfTrackTriggered: (() -> Unit)? = null
     var onPlaybackError: ((code: String) -> Unit)? = null
     var onMediaPlay: (() -> Unit)? = null
     var onMediaPause: (() -> Unit)? = null
@@ -971,6 +972,9 @@ class AudioEngine(private val context: Context) {
                 if (sleepEndOfTrack) {
                     sleepEndOfTrack = false
                     webEngine.pause()
+                    releaseLocks()
+                    onPlayingStateChanged?.invoke(false)
+                    onSleepEndOfTrackTriggered?.invoke()
                 } else {
                     onTrackEnded?.invoke()
                 }
@@ -1008,7 +1012,13 @@ class AudioEngine(private val context: Context) {
                         desiredPlayGraceUntilMs = 0L
                         if (sleepEndOfTrack) {
                             sleepEndOfTrack = false
+                            player.playWhenReady = false
                             player.pause()
+                            crossfadeMultiplier = 1f
+                            applyCompositeVolume()
+                            releaseLocks()
+                            onPlayingStateChanged?.invoke(false)
+                            onSleepEndOfTrackTriggered?.invoke()
                         } else {
                             onTrackEnded?.invoke()
                         }
@@ -1081,6 +1091,7 @@ class AudioEngine(private val context: Context) {
         pauseFadeJob = null
         isFadingOutToPause = false
         pauseFadeMultiplier = 1f
+        crossfadeMultiplier = 1f
         desiredPlayState = false
         desiredPlayGraceUntilMs = 0L
         lastWebPlaying = false
@@ -1942,6 +1953,9 @@ class AudioEngine(private val context: Context) {
                     player.play()
                 }
             }
+            if (fadeInJob?.isActive != true) {
+                crossfadeMultiplier = 1f
+            }
             if (useSmoothFade) {
                 pauseFadeMultiplier = 0.15f
                 applyCompositeVolume()
@@ -2122,9 +2136,27 @@ class AudioEngine(private val context: Context) {
                 delay(1000L)
                 remainingSec--
             }
-            setPlaying(false)
+            // Synchronously pause BEFORE restoring sleepFadeMultiplier so volume NEVER spikes back up!
+            pauseFadeJob?.cancel()
+            pauseFadeJob = null
+            isFadingOutToPause = false
+            desiredPlayState = false
+            desiredPlayGraceUntilMs = 0L
+            if (webEngine.isActive()) {
+                webEngine.pause()
+                lastWebPlaying = false
+            } else {
+                player.playWhenReady = false
+                player.pause()
+            }
+            releaseLocks()
             sleepFadeMultiplier = 1f
+            pauseFadeMultiplier = 1f
+            crossfadeMultiplier = 1f
             applyCompositeVolume()
+            val snapPos = if (webEngine.isActive()) webEngine.currentPositionMs() else lastFrozenPosMs
+            updateMediaSessionPlayback(false, false, snapPos, force = true)
+            onPlayingStateChanged?.invoke(false)
             onTick(null)
         }
     }
