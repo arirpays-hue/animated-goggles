@@ -81,7 +81,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("סנכרון מילים, קיזוז זמן (±0.2s) וקפיצה באמצע שיר", "Synced Lyrics Offset (±0.2s) & Mid-Song Snap", "מילים סנכרון סינכרון קיזוז אופסט דיליי עיכוב תזמון שורה אמצע שיר lyrics sync offset delay ms", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Timer),
             SettingsSearchEntry("וידאו, קליפים, H.264 30fps, השארת מסך דולק וקליטה חלשה", "Video Clips, H.264 30fps, Keep Screen Awake & Weak-Signal Shield", "קליפ קליפים וידאו רזולוציה 720p 480p 360p h264 30fps מסך דולק קטיעות קליטה חלשה חיסכון בנתונים תג איכות זכור קליפ video clip resolution weak signal", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
             SettingsSearchEntry("דיאגנוסטיקת הורדות, טעינה/סוללה ובדיקת תקינות אופליין", "Download Diagnostics, Battery/Charging Rules & Offline Integrity Check", "דיאגנוסטיקה הורדות מהירות מקור הורדה טעינה מטען סוללה תקינות קובץ פגום שאריות ניקוי integrity telemetry battery charging", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Verified),
-            SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed)
+            SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed),
+            SettingsSearchEntry("טורבו למכשירים חלשים והאצת טעינה (RAM, RGB_565, DNS Pre-Warm)", "Low-End Device Turbo & Fast Loader (RAM Guard, RGB_565)", "מכשיר חלש מהירות טעינה איטי ram זיכרון rgb565 dns prewarm turbo low end boost", SettingsSection.UI_LANGUAGE, Icons.Rounded.Bolt)
         )
     }
 
@@ -1073,6 +1074,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.UI_LANGUAGE -> {
+                    LowEndDeviceTurboSettingsCard(state = state, vm = vm)
+
                     SonifySmartUxSettingsCard(state = state, vm = vm)
 
                     WorkoutCommuteSettingsCard(
