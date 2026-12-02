@@ -1188,14 +1188,17 @@ class AudioEngine(private val context: Context) {
      * Both delegates share one DefaultAllocator and receive mirrored lifecycle calls so state stays 100% synced.
      */
     private fun createAdaptiveAudioVideoLoadControl(minBuf: Int, maxBuf: Int): LoadControl {
+        val turbo = LowEndDeviceTurboBooster.ensureLoaded(context)
+        val audioStartBuf = turbo.audioPlaybackBufferMs.coerceIn(400, 1_000)
+        val audioRebuf = turbo.audioRebufferMs.coerceIn(1_200, 2_500)
         val sharedAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
         val audioLoadControl = DefaultLoadControl.Builder()
             .setAllocator(sharedAllocator)
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 550,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_800
+                /* bufferForPlaybackMs = */ audioStartBuf,
+                /* bufferForPlaybackAfterRebufferMs = */ audioRebuf
             )
             .setBackBuffer(18_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -1246,8 +1249,9 @@ class AudioEngine(private val context: Context) {
     private fun buildExoPlayer(profile: AudioBufferProfile): ExoPlayer {
         // Smooth audio + video-clip buffer runway + conservative ABR TrackSelector so HLS clips
         // NEVER jump to unsustainable 1080p60 bitrates on transient 4G+ bursts!
-        val minBuf = profile.minMs.coerceIn(25_000, 50_000)
-        val maxBuf = profile.maxMs.coerceIn(60_000, 120_000)
+        val turbo = LowEndDeviceTurboBooster.ensureLoaded(context)
+        val minBuf = profile.minMs.coerceIn(14_000, turbo.minBufferCapMs)
+        val maxBuf = profile.maxMs.coerceIn(minBuf + 12_000, turbo.maxBufferCapMs)
         val loadControl = createAdaptiveAudioVideoLoadControl(minBuf, maxBuf)
         val trackSelector = DefaultTrackSelector(
             context.applicationContext,
@@ -1546,7 +1550,7 @@ class AudioEngine(private val context: Context) {
                         onProgressUpdate?.invoke(pos, dur, playing, buffering)
                     }
                 }
-                delay(if (activeLoop) 80L else 400L)
+                delay(if (activeLoop) LowEndDeviceTurboBooster.currentPolicy().progressTickIntervalMs else 450L)
             }
         }
     }
@@ -2086,4 +2090,4 @@ class AudioEngine(private val context: Context) {
             context.startActivity(intent)
         }
     }
-}    
+}
