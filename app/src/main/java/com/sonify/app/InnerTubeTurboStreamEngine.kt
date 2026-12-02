@@ -791,7 +791,7 @@ object InnerTubeTurboStreamEngine {
         activeBrowsePrewarmJob?.cancel()
         val bgGen = backgroundGeneration.get()
         activeBrowsePrewarmJob = bgPrewarmScope.launch {
-            for ((idx, wave) in targets.chunked(2).withIndex()) {
+            for ((idx, wave) in targets.chunked(turboPol.maxPrewarmWaveSize.coerceIn(1, 2)).withIndex()) {
                 currentCoroutineContext().ensureActive()
                 if (backgroundGeneration.get() != bgGen) break
                 while (activeForegroundOps.get() > 0 && backgroundGeneration.get() == bgGen) {
