@@ -78,6 +78,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("עיצוב כפתור לייק (לב/+), מחוות החלקה וביצועים (60fps)", "Like Button Style, Swipe Actions & Performance Profile", "לייק לב favorite swipe החלקה מחוות ביצועים אנימציות סוללה 60fps אופליין חכם", SettingsSection.UI_LANGUAGE, Icons.Rounded.Favorite),
             SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety),
             SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock),
+            SettingsSearchEntry("AI חכם לטעם אישי (סינון דילוגים ומשקל האזנה חד-פעמית)", "Smart Personal Taste AI (Skip-Aware & 1-Time Weight)", "טעם אישי ai דילוג דילוגים האזנה חד פעמית פעם אחת מעביר שיר לרגע taste skip learning", SettingsSection.PRIVACY_TASTE, Icons.Rounded.AutoAwesome),
             SettingsSearchEntry("סנכרון מילים, קיזוז זמן (±0.2s) וקפיצה באמצע שיר", "Synced Lyrics Offset (±0.2s) & Mid-Song Snap", "מילים סנכרון סינכרון קיזוז אופסט דיליי עיכוב תזמון שורה אמצע שיר lyrics sync offset delay ms", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Timer),
             SettingsSearchEntry("עדיפות לספק מילות השיר (Better Lyrics, LrcLib, KuGou, Paxsenix, LyricsPlus)", "Lyrics Provider Priority (Better Lyrics, LrcLib, KuGou, Paxsenix, LyricsPlus)", "better lyrics lrclib kugou paxsenix lyricsplus simpmusic netease עדיפות ספק מילים ספקי מילות שיר lyrics provider priority", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.QueueMusic),
             SettingsSearchEntry("וידאו, קליפים, H.264 30fps, השארת מסך דולק וקליטה חלשה", "Video Clips, H.264 30fps, Keep Screen Awake & Weak-Signal Shield", "קליפ קליפים וידאו רזולוציה 720p 480p 360p h264 30fps מסך דולק קטיעות קליטה חלשה חיסכון בנתונים תג איכות זכור קליפ video clip resolution weak signal", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
@@ -1159,6 +1160,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.PRIVACY_TASTE -> {
+                    PersonalTasteAiSettingsCard(state = state, vm = vm)
+
                     SettingsSectionCard(str.t("פרטיות ותוכן", "Privacy & Content")) {
                         SettingsSwitchRow(str.t("אפשר תוכן בוטה (Explicit)", "Allow Explicit Content"), "", s.allowExplicit) { vm.updateSettings(s.copy(allowExplicit = it)) }
                         SettingsSwitchRow(str.t("סשן פרטי", "Private Session"), str.t("לא שומר היסטוריה וסטטיסטיקות", "Pauses history & stats"), s.privateSession) { vm.updateSettings(s.copy(privateSession = it)) }
