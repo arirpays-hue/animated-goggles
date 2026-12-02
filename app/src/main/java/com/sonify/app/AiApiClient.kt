@@ -1,5 +1,6 @@
 package com.sonify.app
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ enum class AiProvider(
             "gemini-4-carbon",
             "gemini-4-hydrogen",
             "gemini-4-neon",
+            "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
             "gemini-flash-latest"
         ),
@@ -136,12 +138,12 @@ class AiApiClient {
         .retryOnConnectionFailure(true)
         .build()
 
-    fun cleanKey(raw: String): String = raw.trim().replace(Regex("[\\r\\n\\s]+"), "")
+    fun cleanKey(raw: String): String = raw.trim().trim('"', '\'').replace(Regex("[\\r\\n\\s]+"), "")
 
     fun hasValidConfig(settings: AppSettings): Boolean = cleanKey(settings.geminiApiKey).isNotBlank()
 
     fun activeModelFor(settings: AppSettings): String {
-        val chosen = settings.aiModelId.trim()
+        val chosen = settings.aiModelId.trim().removePrefix("models/")
         // Auto-migrate shut-down Gemini 2.0 models if saved from an older version
         if (settings.aiProvider == AiProvider.GEMINI && chosen.startsWith("gemini-2.0", true)) {
             return settings.aiProvider.defaultModel
@@ -169,7 +171,7 @@ class AiApiClient {
                     http.newCall(req).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            return@withContext emptyList<String>() to mapHttpError(resp.code, parseApiErrorMessage(body), "models")
+                            return@withContext emptyList<String>() to mapHttpError(resp.code, parseApiErrorMessage(body), "models", isEn)
                         }
                         val arr = JSONObject(body).optJSONArray("models") ?: JSONArray()
                         val list = buildList {
@@ -196,7 +198,7 @@ class AiApiClient {
                     http.newCall(req).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            return@withContext emptyList<String>() to mapHttpError(resp.code, parseApiErrorMessage(body), "models")
+                            return@withContext emptyList<String>() to mapHttpError(resp.code, parseApiErrorMessage(body), "models", isEn)
                         }
                         val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
                         val list = List(arr.length()) { i -> arr.optJSONObject(i)?.optString("id").orEmpty() }
@@ -206,6 +208,9 @@ class AiApiClient {
                 }
                 else -> {
                     val chatEndpoint = settings.aiCustomEndpoint.trim().ifBlank { settings.aiProvider.defaultEndpoint }
+                    if (!chatEndpoint.startsWith("http://", true) && !chatEndpoint.startsWith("https://", true)) {
+                        return@withContext emptyList<String>() to if (isEn) "Invalid API endpoint URL" else "כתובת Endpoint לא תקינה"
+                    }
                     val modelsUrl = when {
                         chatEndpoint.contains("/chat/completions") -> chatEndpoint.substringBefore("/chat/completions") + "/models"
                         chatEndpoint.endsWith("/models") -> chatEndpoint
@@ -222,7 +227,7 @@ class AiApiClient {
                     http.newCall(rb.build()).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            return@withContext emptyList<String>() to mapHttpError(resp.code, parseApiErrorMessage(body), "models")
+                            return@withContext emptyList<String>() to mapHttpError(resp.code, parseApiErrorMessage(body), "models", isEn)
                         }
                         val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
                         val list = List(arr.length()) { i -> arr.optJSONObject(i)?.optString("id").orEmpty() }
@@ -238,6 +243,8 @@ class AiApiClient {
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             emptyList<String>() to (if (isEn) "Network error fetching models (${e.javaClass.simpleName})" else "שגיאת רשת בטעינת המודלים (${e.javaClass.simpleName})")
         }
@@ -272,18 +279,19 @@ class AiApiClient {
         expectJson: Boolean = false,
         maxTokens: Int = 2048
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val isEn = settings.language == AppLanguage.ENGLISH
         val key = cleanKey(settings.geminiApiKey)
         if (key.isBlank()) {
-            return@withContext null to "לא הוזן מפתח API בהגדרות ← בינה מלאכותית"
+            return@withContext null to if (isEn) "No API key set in Settings -> AI" else "לא הוזן מפתח API בהגדרות ← בינה מלאכותית"
         }
         val safePrompt = prompt.take(14_000)
 
         when (settings.aiProvider) {
-            AiProvider.GEMINI -> callGeminiWithFallback(safePrompt, key, activeModelFor(settings), expectJson, maxTokens)
-            AiProvider.ANTHROPIC -> callAnthropic(safePrompt, key, activeModelFor(settings), expectJson, maxTokens)
+            AiProvider.GEMINI -> callGeminiWithFallback(safePrompt, key, activeModelFor(settings), expectJson, maxTokens, isEn)
+            AiProvider.ANTHROPIC -> callAnthropic(safePrompt, key, activeModelFor(settings), expectJson, maxTokens, isEn)
             AiProvider.OPENAI, AiProvider.GROQ, AiProvider.OPENROUTER, AiProvider.DEEPSEEK, AiProvider.CUSTOM_COMPAT -> {
                 val endpoint = settings.aiCustomEndpoint.trim().ifBlank { settings.aiProvider.defaultEndpoint }
-                callOpenAiCompatible(safePrompt, key, activeModelFor(settings), endpoint, settings.aiProvider, expectJson, maxTokens)
+                callOpenAiCompatible(safePrompt, key, activeModelFor(settings), endpoint, settings.aiProvider, expectJson, maxTokens, isEn)
             }
         }
     }
@@ -293,16 +301,18 @@ class AiApiClient {
         apiKey: String,
         primaryModel: String,
         expectJson: Boolean,
-        maxTokens: Int
+        maxTokens: Int,
+        isEn: Boolean
     ): Pair<String?, String?> {
-        val modelQueue = (listOf(
-            primaryModel,
+        val modelQueue = listOf(
+            primaryModel.trim().removePrefix("models/"),
             "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
+            "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
             "gemini-flash-latest"
-        )).distinct()
-        var lastError = "שגיאת חיבור ל-Gemini"
+        ).filter { it.isNotBlank() }.distinct()
+        var lastError = if (isEn) "Gemini connection error" else "שגיאת חיבור ל-Gemini"
 
         for (model in modelQueue) {
             val genConfig = JSONObject().apply {
@@ -316,6 +326,7 @@ class AiApiClient {
             }
 
             for (attempt in 0..1) {
+                var shouldRetry = false
                 val req = Request.Builder()
                     .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -327,24 +338,32 @@ class AiApiClient {
                         if (resp.isSuccessful) {
                             val text = extractGeminiText(bodyStr)
                             if (!text.isNullOrBlank()) return text to null
-                            lastError = "המודל החזיר תשובה ריקה"
+                            lastError = if (isEn) "Model returned an empty response" else "המודל החזיר תשובה ריקה"
                         } else {
                             val apiMsg = parseApiErrorMessage(bodyStr)
-                            lastError = mapHttpError(resp.code, apiMsg, model)
-                            if (resp.code == 400 && (apiMsg.contains("API key", true) || apiMsg.contains("invalid", true))) {
+                            lastError = mapHttpError(resp.code, apiMsg, model, isEn)
+                            if (resp.code == 401 || resp.code == 403 ||
+                                (resp.code == 400 && (apiMsg.contains("API key", true) || apiMsg.contains("API_KEY_INVALID", true)))
+                            ) {
                                 return null to lastError
                             }
-                            if (resp.code == 429 && attempt == 0) {
-                                delay(900)
-                                return@use
+                            if ((resp.code == 429 || resp.code in 500..599) && attempt == 0) {
+                                shouldRetry = true
                             }
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
-                    lastError = "בעיית רשת בגישה ל-Gemini (${e.javaClass.simpleName})"
-                    if (attempt == 0) delay(500)
+                    lastError = if (isEn) "Network error reaching Gemini (${e.javaClass.simpleName})"
+                    else "בעיית רשת בגישה ל-Gemini (${e.javaClass.simpleName})"
+                    if (attempt == 0) shouldRetry = true
                 }
-                break
+                if (shouldRetry) {
+                    delay(850L)
+                } else {
+                    break
+                }
             }
         }
         return null to lastError
@@ -355,7 +374,8 @@ class AiApiClient {
         apiKey: String,
         model: String,
         expectJson: Boolean,
-        maxTokens: Int
+        maxTokens: Int,
+        isEn: Boolean
     ): Pair<String?, String?> {
         val payload = JSONObject().apply {
             put("model", model)
@@ -366,27 +386,58 @@ class AiApiClient {
                 put("content", prompt)
             }))
         }
-        val req = Request.Builder()
-            .url("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", apiKey)
-            .header("anthropic-version", "2023-06-01")
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        return try {
-            http.newCall(req).execute().use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    val content = JSONObject(bodyStr).optJSONArray("content")
-                    val text = content?.optJSONObject(0)?.optString("text")?.trim()
-                    if (!text.isNullOrBlank()) text to null else null to "Claude החזיר תשובה ריקה"
-                } else {
-                    null to mapHttpError(resp.code, parseApiErrorMessage(bodyStr), model)
+
+        var lastError = if (isEn) "Claude connection error" else "שגיאת חיבור ל-Claude"
+        for (attempt in 0..1) {
+            var shouldRetry = false
+            val req = Request.Builder()
+                .url("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", apiKey)
+                .header("anthropic-version", "2023-06-01")
+                .header("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            try {
+                http.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val content = JSONObject(bodyStr).optJSONArray("content")
+                        val text = buildString {
+                            if (content != null) {
+                                for (i in 0 until content.length()) {
+                                    val blk = content.optJSONObject(i) ?: continue
+                                    val bType = blk.optString("type")
+                                    if (bType.isBlank() || bType == "text") {
+                                        append(blk.optString("text"))
+                                    }
+                                }
+                            }
+                        }.trim()
+                        if (text.isNotBlank()) return text to null
+                        lastError = if (isEn) "Claude returned an empty response" else "Claude החזיר תשובה ריקה"
+                    } else {
+                        lastError = mapHttpError(resp.code, parseApiErrorMessage(bodyStr), model, isEn)
+                        if (resp.code == 401 || resp.code == 403) return null to lastError
+                        if ((resp.code == 429 || resp.code == 529 || resp.code in 500..599) && attempt == 0) {
+                            shouldRetry = true
+                        }
+                    }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                lastError = if (isEn) "Network error reaching Claude (${e.javaClass.simpleName})"
+                else "בעיית רשת בגישה ל-Claude (${e.javaClass.simpleName})"
+                if (attempt == 0) shouldRetry = true
             }
-        } catch (e: Exception) {
-            null to "בעיית רשת בגישה ל-Claude (${e.javaClass.simpleName})"
+            if (shouldRetry) delay(900L) else break
         }
+        return null to lastError
+    }
+
+    private fun isOpenAiReasoningOrGpt5Model(model: String): Boolean {
+        val m = model.lowercase().substringAfterLast('/')
+        return m.startsWith("gpt-5") || m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4")
     }
 
     private suspend fun callOpenAiCompatible(
@@ -396,9 +447,12 @@ class AiApiClient {
         endpoint: String,
         provider: AiProvider,
         expectJson: Boolean,
-        maxTokens: Int
+        maxTokens: Int,
+        isEn: Boolean
     ): Pair<String?, String?> {
-        if (!endpoint.startsWith("http")) return null to "כתובת Endpoint לא תקינה"
+        if (!endpoint.startsWith("http://", true) && !endpoint.startsWith("https://", true)) {
+            return null to if (isEn) "Invalid API endpoint URL" else "כתובת Endpoint לא תקינה"
+        }
 
         val messages = JSONArray().apply {
             put(JSONObject().apply {
@@ -410,18 +464,24 @@ class AiApiClient {
                 put("content", prompt)
             })
         }
+        val usesCompletionTokens = provider == AiProvider.OPENAI && isOpenAiReasoningOrGpt5Model(model)
         val payload = JSONObject().apply {
             put("model", model)
             put("messages", messages)
-            put("temperature", 0.25)
-            put("max_tokens", maxTokens)
-            if (expectJson && provider != AiProvider.OPENROUTER) {
+            if (usesCompletionTokens) {
+                put("max_completion_tokens", maxTokens)
+            } else {
+                put("temperature", 0.25)
+                put("max_tokens", maxTokens)
+            }
+            if (expectJson && provider != AiProvider.OPENROUTER && provider != AiProvider.CUSTOM_COMPAT) {
                 put("response_format", JSONObject().apply { put("type", "json_object") })
             }
         }
 
-        var lastError = "שגיאת חיבור ל-${provider.labelHe}"
+        var lastError = if (isEn) "Connection error to ${provider.labelEn}" else "שגיאת חיבור ל-${provider.labelHe}"
         for (attempt in 0..1) {
+            var shouldRetry = false
             val rb = Request.Builder()
                 .url(endpoint)
                 .header("Authorization", "Bearer $apiKey")
@@ -443,22 +503,33 @@ class AiApiClient {
                             ?.optString("content")
                             ?.trim()
                         if (!text.isNullOrBlank()) return text to null
-                        lastError = "המודל החזיר תשובה ריקה"
+                        lastError = if (isEn) "Model returned an empty response" else "המודל החזיר תשובה ריקה"
                     } else {
                         val apiMsg = parseApiErrorMessage(bodyStr)
-                        lastError = mapHttpError(resp.code, apiMsg, model)
+                        lastError = mapHttpError(resp.code, apiMsg, model, isEn)
                         if (resp.code == 401 || resp.code == 403) return null to lastError
-                        if (resp.code == 429 && attempt == 0) {
-                            delay(900)
-                            return@use
+                        if (resp.code == 400 && attempt == 0 && (apiMsg.contains("max_tokens", true) || apiMsg.contains("temperature", true) || apiMsg.contains("response_format", true))) {
+                            // Auto-adapt payload for stricter / newer OpenAI-compatible endpoints on retry
+                            payload.remove("temperature")
+                            payload.remove("response_format")
+                            if (apiMsg.contains("max_completion_tokens", true)) {
+                                payload.remove("max_tokens")
+                                payload.put("max_completion_tokens", maxTokens)
+                            }
+                            shouldRetry = true
+                        } else if ((resp.code == 429 || resp.code in 500..599) && attempt == 0) {
+                            shouldRetry = true
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                lastError = "בעיית רשת בגישה ל-${provider.labelHe} (${e.javaClass.simpleName})"
-                if (attempt == 0) delay(500)
+                lastError = if (isEn) "Network error reaching ${provider.labelEn} (${e.javaClass.simpleName})"
+                else "בעיית רשת בגישה ל-${provider.labelHe} (${e.javaClass.simpleName})"
+                if (attempt == 0) shouldRetry = true
             }
-            break
+            if (shouldRetry) delay(850L) else break
         }
         return null to lastError
     }
@@ -483,12 +554,16 @@ class AiApiClient {
             .ifBlank { root.optString("message") }
     }.getOrDefault("")
 
-    private fun mapHttpError(code: Int, apiMsg: String, model: String): String = when (code) {
-        400 -> if (apiMsg.contains("key", true)) "מפתח ה-API לא תקין — בדוק שהעתקת נכון" else "שגיאת בקשה (400): ${apiMsg.take(70)}"
-        401, 403 -> "מפתח ה-API נדחה ($code) — בדוק את המפתח או ההרשאות"
-        404 -> "המודל $model לא זמין (404) — לחץ 'טען מודלים חיים' לבחירת מודל פעיל"
-        429 -> "חרגת ממכסת הבקשות (429) — נסה להחליף מודל או להמתין רגע"
-        in 500..599 -> "שרת ה-AI עמוס זמנית ($code) — נסה שוב"
-        else -> "שגיאת API ($code)"
+    private fun mapHttpError(code: Int, apiMsg: String, model: String, isEn: Boolean): String = when (code) {
+        400 -> if (apiMsg.contains("key", true)) {
+            if (isEn) "Invalid API key — check that you copied it correctly" else "מפתח ה-API לא תקין — בדוק שהעתקת נכון"
+        } else {
+            if (isEn) "Bad request (400): ${apiMsg.take(70)}" else "שגיאת בקשה (400): ${apiMsg.take(70)}"
+        }
+        401, 403 -> if (isEn) "API key rejected ($code) — check your key or permissions" else "מפתח ה-API נדחה ($code) — בדוק את המפתח או ההרשאות"
+        404 -> if (isEn) "Model $model unavailable (404) — tap 'Fetch Live Models' to pick an active model" else "המודל $model לא זמין (404) — לחץ 'טען מודלים חיים' לבחירת מודל פעיל"
+        429 -> if (isEn) "Rate limit / quota reached (429) — switch model or wait a moment" else "חרגת ממכסת הבקשות (429) — נסה להחליף מודל או להמתין רגע"
+        in 500..599 -> if (isEn) "AI server temporarily busy ($code) — try again" else "שרת ה-AI עמוס זמנית ($code) — נסה שוב"
+        else -> if (isEn) "API error ($code)" else "שגיאת API ($code)"
     }
 }
