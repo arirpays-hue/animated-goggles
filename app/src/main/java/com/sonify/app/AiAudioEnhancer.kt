@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -74,11 +75,20 @@ data class AiTrackSoundProfile(
  */
 object AiAudioEnhancerEngine {
 
+    private const val MAX_CACHE_ENTRIES = 200
     private val profileCache = ConcurrentHashMap<String, AiTrackSoundProfile>()
 
     fun clearCache() = profileCache.clear()
 
-    fun getCachedProfile(trackId: String): AiTrackSoundProfile? = profileCache[trackId]
+    fun getCachedProfile(trackId: String): AiTrackSoundProfile? =
+        profileCache[trackId] ?: profileCache.values.firstOrNull { it.trackId == trackId }
+
+    private fun putCachedProfile(cacheKey: String, profile: AiTrackSoundProfile) {
+        if (profileCache.size >= MAX_CACHE_ENTRIES) {
+            profileCache.keys.take(40).forEach { profileCache.remove(it) }
+        }
+        profileCache[cacheKey] = profile
+    }
 
     suspend fun resolveProfileForTrack(
         track: Track,
@@ -117,7 +127,7 @@ object AiAudioEnhancerEngine {
             track.isPodcastOrAudiobook ||
             !aiClient.hasValidConfig(settings)
         ) {
-            profileCache[cacheKey] = localProfile
+            putCachedProfile(cacheKey, localProfile)
             return@withContext localProfile
         }
 
@@ -130,7 +140,7 @@ object AiAudioEnhancerEngine {
         val diskJson = context?.let { AiQuotaSaverStore.readDiskCache(it, diskKey, maxAgeHours = 720L) }
         if (!diskJson.isNullOrBlank()) {
             parseCloudProfileJson(diskJson, track, localProfile, moodResult, learnedPref, labSettings)?.let { restored ->
-                profileCache[cacheKey] = restored
+                putCachedProfile(cacheKey, restored)
                 return@withContext restored
             }
         }
@@ -142,11 +152,11 @@ object AiAudioEnhancerEngine {
             !AiQuotaSaverStore.state.value.enabled
         }
         if (!allowCloudCall) {
-            profileCache[cacheKey] = localProfile
+            putCachedProfile(cacheKey, localProfile)
             return@withContext localProfile
         }
 
-        val cloudProfile = runCatching {
+        val cloudProfile = try {
             val moodLine = if (moodResult != null) {
                 "Cover artwork & visual mood cue: ${moodResult.promptHintEn}."
             } else ""
@@ -160,16 +170,23 @@ object AiAudioEnhancerEngine {
             """.trimIndent()
             val (raw, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 220)
             if (context != null) AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
-            if (raw.isNullOrBlank()) return@runCatching null
-            val parsed = parseCloudProfileJson(raw, track, localProfile, moodResult, learnedPref, labSettings)
-            if (parsed != null && context != null) {
-                AiQuotaSaverStore.writeDiskCache(context, diskKey, raw)
+            if (raw.isNullOrBlank()) {
+                null
+            } else {
+                val parsed = parseCloudProfileJson(raw, track, localProfile, moodResult, learnedPref, labSettings)
+                if (parsed != null && context != null) {
+                    AiQuotaSaverStore.writeDiskCache(context, diskKey, raw)
+                }
+                parsed
             }
-            parsed
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
 
         val chosen = cloudProfile ?: localProfile
-        profileCache[cacheKey] = chosen
+        putCachedProfile(cacheKey, chosen)
         chosen
     }
 
@@ -181,8 +198,10 @@ object AiAudioEnhancerEngine {
         learnedPref: LearnedArtistSoundPref?,
         labSettings: AiSoundLabSettings
     ): AiTrackSoundProfile? = runCatching {
-        val body = raw.substringAfter("{").substringBeforeLast("}")
-        val json = JSONObject("{$body}")
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return@runCatching null
+        val json = JSONObject(raw.substring(start, end + 1))
         val arr = json.optJSONArray("bands") ?: return@runCatching null
         if (arr.length() != 10) return@runCatching null
         val bands = List(10) { i -> arr.optInt(i, 0).coerceIn(-4, 4) }
@@ -342,12 +361,17 @@ object AiAudioEnhancerEngine {
         } else strength
 
         val autoVoiceOverride = isPodcastOrBook && labSettings.autoVoiceMusicSwitchEnabled
-        val hasAnyLabStage = effectiveDeHarshing ||
-            effectiveMudCut ||
-            labSettings.driveNoisyBoostEnabled ||
+        val explicitLabStage = labSettings.driveNoisyBoostEnabled ||
             effectiveFocus != SpectralFocusMode.BALANCED ||
             autoVoiceOverride
+        // Respect pure Direct/Flat mode when user explicitly disabled AI Enhance, Manual EQ & Adaptive Audio!
+        val allowCorrectiveStages = aiEnabled || base.eqEnabled || base.adaptiveAudioEnabled || explicitLabStage
 
+        if (!allowCorrectiveStages) {
+            return enforceAntiClippingSafety(base, labSettings)
+        }
+
+        val hasAnyLabStage = explicitLabStage || effectiveDeHarshing || effectiveMudCut
         if (!aiEnabled && !hasAnyLabStage && !labSettings.dynamicLoudnessMatchEnabled) {
             return enforceAntiClippingSafety(base, labSettings)
         }
@@ -427,10 +451,11 @@ object AiAudioEnhancerEngine {
             clamped.map { (it - trim).coerceIn(-9, peakCeiling) }
         } else clamped
 
+        val anyNonZeroBand = safeBands.any { it != 0 }
         return base.copy(
-            eqEnabled = true,
+            eqEnabled = base.eqEnabled || anyNonZeroBand,
             eqBands = safeBands,
-            adaptiveAudioEnabled = true,
+            adaptiveAudioEnabled = base.adaptiveAudioEnabled || aiEnabled || autoVoiceOverride,
             adaptiveBassDepth = bass.coerceIn(0.20f, 0.76f),
             adaptiveClarity = clarity.coerceIn(0.25f, 0.80f),
             adaptiveSpatialWidth = spatial.coerceIn(0.10f, 0.62f),
