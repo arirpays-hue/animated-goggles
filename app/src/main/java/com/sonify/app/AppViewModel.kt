@@ -311,10 +311,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        LowEndDeviceTurboBooster.initOnAppStart(getApplication())
         loadSavedState()
         viewModelScope.launch(Dispatchers.IO) {
-            delay(15_000L)
-            runCatching { repo.prewarmYtDlp() }
+            val turbo = LowEndDeviceTurboBooster.ensureLoaded(getApplication())
+            if (!turbo.skipStartupYtDlpPrewarm) {
+                delay(15_000L)
+                runCatching { repo.prewarmYtDlp() }
+            }
         }
 
         viewModelScope.launch {
@@ -911,6 +915,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     internal fun extractDynamicColorAndWidgetArt(track: Track) {
         val app = getApplication<Application>()
+        val turbo = LowEndDeviceTurboBooster.ensureLoaded(app)
         val localArtFile = OfflineArtworkStore.getLocalArtworkFile(app, track.id)
         if (localArtFile == null && track.artworkUrl.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -918,14 +923,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val localBmp = localArtFile?.let { f ->
                     runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
                 }
+                val samplePx = turbo.paletteSampleSizePx.coerceIn(64, 192)
                 val bmp = localBmp ?: run {
                     if (track.artworkUrl.isBlank()) return@launch
+                    val artUrl = if (turbo.preferLightYoutubeThumbs) {
+                        track.artworkUrl.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+                    } else {
+                        upgradeArtworkUrlGlobal(track.artworkUrl)
+                    }
                     val request = ImageRequest.Builder(app)
-                        .data(upgradeArtworkUrlGlobal(track.artworkUrl))
+                        .data(artUrl)
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .allowHardware(false)
-                        .size(192)
+                        .apply { if (turbo.useRgb565Bitmaps) bitmapConfig(Bitmap.Config.RGB_565) }
+                        .size(samplePx)
                         .build()
                     ((app.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                 } ?: return@launch
@@ -938,9 +950,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     WidgetActionBridge.updateWidget(app, track.title, track.artist, track.artworkUrl, st.isPlaying, isLiked, 0)
                 }
 
-                val palette = Palette.from(bmp).generate()
-                val picked = palette.getDarkVibrantColor(palette.getDarkMutedColor(palette.getDominantColor(0xFF1F3B33.toInt())))
-                val newAccentHex = 0xFF000000L or (picked.toLong() and 0x00FFFFFFL)
+                val newAccentHex = if (turbo.skipPaletteUseFastAccent) {
+                    LowEndDeviceTurboBooster.computeInstantAccentColor(track)
+                } else {
+                    val palette = Palette.from(bmp).maximumColorCount(if (turbo.isUltraLight) 8 else 16).generate()
+                    val picked = palette.getDarkVibrantColor(palette.getDarkMutedColor(palette.getDominantColor(0xFF1F3B33.toInt())))
+                    0xFF000000L or (picked.toLong() and 0x00FFFFFFL)
+                }
                 _uiState.update { it.copy(dynamicAccentColor = newAccentHex) }
 
                 val lab = AiSoundLabStore.ensureLoaded(app)
