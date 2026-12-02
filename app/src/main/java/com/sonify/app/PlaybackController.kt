@@ -21,6 +21,7 @@ private var activeResolveTrackJob: Job? = null
 private var activeVideoToggleJob: Job? = null
 private var activeStartupStallWatchdogJob: Job? = null
 private var activeArtworkHeadStartJob: Job? = null
+private var activeSponsorBlockJob: Job? = null
 
 /**
  * True Fisher-Yates Non-Repeating Shuffle & Strict Playlist Lock Engine:
@@ -686,6 +687,7 @@ fun AppViewModel.playTrack(
     activeVideoToggleJob?.cancel()
     activeStartupStallWatchdogJob?.cancel()
     activeArtworkHeadStartJob?.cancel()
+    activeSponsorBlockJob?.cancel()
     prefetchJob?.cancel()
     lyricsJob?.cancel()
     extrasJob?.cancel()
@@ -728,10 +730,16 @@ fun AppViewModel.playTrack(
         }
     }
 
+    val audioLabPrefs = SonifyAudioLabStore.ensureLoaded(getApplication())
     val effectiveStartMs = if (startAtMs == 0L && !isSamplePreview && track.isPodcastOrAudiobook) {
         val saved = state.podcastProgressMap[track.id] ?: 0L
         val dur = track.durationMs
-        if (saved > 3_000L && (dur == 0L || saved < dur - 15_000L)) saved else 0L
+        when {
+            saved > 3_000L && (dur == 0L || saved < dur - 15_000L) -> saved
+            audioLabPrefs.podcastAutoSkipIntroSec > 0 && (dur == 0L || dur > (audioLabPrefs.podcastAutoSkipIntroSec * 1000L + 30_000L)) ->
+                audioLabPrefs.podcastAutoSkipIntroSec * 1000L
+            else -> 0L
+        }
     } else startAtMs
 
     retryAttemptForCurrent = 0
@@ -895,6 +903,32 @@ fun AppViewModel.playTrack(
 
     if (!isSamplePreview) {
         prefetchNextTracksInQueue(finalQueue, idx)
+        if (audioLabPrefs.sponsorBlockAutoSkipEnabled &&
+            !track.isPodcastOrAudiobook &&
+            track.source == StreamSource.YOUTUBE &&
+            track.id.length == 11 &&
+            effectiveStartMs < 3_000L &&
+            !settings.offlineMode
+        ) {
+            activeSponsorBlockJob = viewModelScope.launch(Dispatchers.IO) {
+                val introSeg = SonifyAudioLabStore.fetchLeadingNonMusicIntro(track.id) ?: return@launch
+                withTimeoutOrNull(4_500L) {
+                    _uiState.first { it.currentTrack?.id != track.id || (!it.isResolvingStream && it.isPlaying) }
+                }
+                val stNow = _uiState.value
+                if (stNow.currentTrack?.id == track.id && stNow.positionMs in 0L..(introSeg.endMs - 1_500L)) {
+                    withContext(Dispatchers.Main) {
+                        seekTo(introSeg.endMs)
+                        notifyStatus(
+                            stNow.strings.t(
+                                "SponsorBlock • דילג על פתיח לא-מוזיקלי (${introSeg.endMs / 1000L}s)",
+                                "SponsorBlock • Skipped non-music intro (${introSeg.endMs / 1000L}s)"
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (!isSamplePreview) {
