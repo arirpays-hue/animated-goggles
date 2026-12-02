@@ -57,6 +57,7 @@ data class SonifyPowerPrefs(
     val defaultLyricsOffsetMs: Long = 0L,
     val trackLyricsOffsets: Map<String, Long> = emptyMap(),
     val autoSnapMidSongLyrics: Boolean = true,
+    val showLyricsOffsetButton: Boolean = false,
     val keepScreenOnInlineVideo: Boolean = true,
     val wifiMaxVideoHeight: Int = 720,
     val cellularMaxVideoHeight: Int = 480,
@@ -91,6 +92,7 @@ object SonifyPowerPrefsStore {
                 defaultLyricsOffsetMs = p.getLong("def_lyr_offset", 0L).coerceIn(-2_500L, 2_500L),
                 trackLyricsOffsets = decodeLongMap(p.getString("trk_lyr_offsets", "{}") ?: "{}"),
                 autoSnapMidSongLyrics = p.getBoolean("auto_snap_mid_lyr", true),
+                showLyricsOffsetButton = p.getBoolean("show_lyr_offset_btn", false),
                 keepScreenOnInlineVideo = p.getBoolean("keep_screen_inline_vid", true),
                 wifiMaxVideoHeight = p.getInt("wifi_max_vid_h", 720).let { if (it in listOf(360, 480, 720)) it else 720 },
                 cellularMaxVideoHeight = p.getInt("cell_max_vid_h", 480).let { if (it in listOf(360, 480)) it else 480 },
@@ -172,6 +174,7 @@ object SonifyPowerPrefsStore {
             .putLong("def_lyr_offset", p.defaultLyricsOffsetMs)
             .putString("trk_lyr_offsets", encodeLongMap(p.trackLyricsOffsets))
             .putBoolean("auto_snap_mid_lyr", p.autoSnapMidSongLyrics)
+            .putBoolean("show_lyr_offset_btn", p.showLyricsOffsetButton)
             .putBoolean("keep_screen_inline_vid", p.keepScreenOnInlineVideo)
             .putInt("wifi_max_vid_h", p.wifiMaxVideoHeight)
             .putInt("cell_max_vid_h", p.cellularMaxVideoHeight)
@@ -604,6 +607,18 @@ fun LyricsSyncSettingsCard(state: UiState, vm: AppViewModel) {
                 valueRange = -2_500f..2_500f,
                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
             )
+
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(str.t("הצג כפתור שעון לקיזוז מילים בכרטיס השיר", "Show Lyrics Sync Timer Button"), color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(str.t("מוסתר כברירת מחדל לשמירה על כרטיס מילים נקי • מוסיף כפתור ±0.2s מהיר", "Hidden by default for a clean lyrics header • enables quick ±0.2s sync button"), color = SpotifySubtle, fontSize = 11.5.sp)
+                }
+                Switch(
+                    checked = power.showLyricsOffsetButton,
+                    onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(showLyricsOffsetButton = v) } },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                )
+            }
 
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
