@@ -155,17 +155,8 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
         }
     }
 
-    val darkColors = darkColorScheme(
-        primary = SpotifyGreen,
-        onPrimary = Color.Black,
-        background = SpotifyBlack,
-        surface = SpotifyDarkSurface,
-        onBackground = SpotifyWhite,
-        onSurface = SpotifyWhite
-    )
-
     CompositionLocalProvider(LocalLayoutDirection provides if (isEn) LayoutDirection.Ltr else LayoutDirection.Rtl) {
-        MaterialTheme(colorScheme = darkColors) {
+        SonifyTheme {
             Box(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
 
                 // Mount hidden WebView host ONLY when WebEngine is actually active AND no visible surface
