@@ -1337,6 +1337,12 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             .filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
     }
 
+    val displayedResults = remember(state.searchResults, state.localAudioTracks, searchQuickFilter, state.searchQuery, isEn) {
+        if (searchQuickFilter == "LOCAL") {
+            OfflineSmartSearchEngine.searchOfflineTracksSmart(state.searchQuery, state.localAudioTracks, isEn).results
+        } else state.searchResults
+    }
+
     LaunchedEffect(state.searchQuery, state.hasSearched, state.settings.offlineMode, state.searchMode, offlinePlayablePool) {
         val q = state.searchQuery.trim()
         if (q.isEmpty() || state.hasSearched) {
@@ -1721,11 +1727,6 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                val displayedResults = remember(state.searchResults, state.localAudioTracks, searchQuickFilter, state.searchQuery, isEn) {
-                    if (searchQuickFilter == "LOCAL") {
-                        OfflineSmartSearchEngine.searchOfflineTracksSmart(state.searchQuery, state.localAudioTracks, isEn).results
-                    } else state.searchResults
-                }
                 if (displayedResults.isEmpty() && (searchQuickFilter == "LOCAL" || state.searchArtists.isEmpty())) {
                     item(key = "search_dym_empty") {
                         val poolForDym = if (searchQuickFilter == "LOCAL") state.localAudioTracks else offlinePlayablePool
