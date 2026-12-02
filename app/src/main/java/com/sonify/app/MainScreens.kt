@@ -2038,9 +2038,9 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(displayName, color = SpotifyWhite, fontSize = 34.sp, fontWeight = FontWeight.Black, lineHeight = 38.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (!profile?.subscribersLabel.isNullOrBlank()) {
+                    profile?.subscribersLabel?.takeIf { it.isNotBlank() }?.let { subs ->
                         Spacer(Modifier.height(4.dp))
-                        Text(profile!!.subscribersLabel, color = SpotifySubtle, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(subs, color = SpotifySubtle, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -2156,13 +2156,14 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (!profile?.albums.isNullOrEmpty()) {
+        val artistAlbums = profile?.albums.orEmpty()
+        if (artistAlbums.isNotEmpty()) {
             item(key = "artist_albums") {
                 Spacer(Modifier.height(16.dp))
                 Text(str.t("אלבומים", "Albums"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(profile!!.albums, key = { "alb_${it.id}" }) { alb ->
+                    items(artistAlbums, key = { "alb_${it.id}" }) { alb ->
                         Column(modifier = Modifier.width(142.dp).spotifyPressClickable { vm.openArtistRelease(alb, displayName) }) {
                             ArtworkImage(alb.artworkUrl, alb.title, Modifier.size(142.dp), targetSizePx = 260)
                             Spacer(Modifier.height(6.dp))
@@ -2174,13 +2175,14 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (!profile?.singles.isNullOrEmpty()) {
+        val artistSingles = profile?.singles.orEmpty()
+        if (artistSingles.isNotEmpty()) {
             item(key = "artist_singles") {
                 Spacer(Modifier.height(20.dp))
                 Text(str.t("סינגלים ו-EP", "Singles & EPs"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(profile!!.singles, key = { "sng_${it.id}" }) { sng ->
+                    items(artistSingles, key = { "sng_${it.id}" }) { sng ->
                         Column(modifier = Modifier.width(136.dp).spotifyPressClickable { vm.openArtistRelease(sng, displayName) }) {
                             ArtworkImage(sng.artworkUrl, sng.title, Modifier.size(136.dp), targetSizePx = 240)
                             Spacer(Modifier.height(6.dp))
@@ -2192,13 +2194,14 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (!profile?.featuredPlaylists.isNullOrEmpty()) {
+        val artistFeatPls = profile?.featuredPlaylists.orEmpty()
+        if (artistFeatPls.isNotEmpty()) {
             item(key = "artist_feat_pls") {
                 Spacer(Modifier.height(20.dp))
                 Text(str.t("מופיע בפלייליסטים", "Featuring $displayName"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(profile!!.featuredPlaylists, key = { "afp_${it.id}" }) { rp ->
+                    items(artistFeatPls, key = { "afp_${it.id}" }) { rp ->
                         Column(modifier = Modifier.width(136.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
                             ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(136.dp), targetSizePx = 240)
                             Spacer(Modifier.height(6.dp))
@@ -2210,13 +2213,14 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (!profile?.similarArtists.isNullOrEmpty()) {
+        val artistSimilar = profile?.similarArtists.orEmpty()
+        if (artistSimilar.isNotEmpty()) {
             item(key = "artist_similar") {
                 Spacer(Modifier.height(22.dp))
                 Text(str.t("מעריצים אוהבים גם", "Fans also like"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(profile!!.similarArtists, key = { "sim_${it.name}" }) { sa ->
+                    items(artistSimilar, key = { "sim_${it.name}" }) { sa ->
                         Column(
                             modifier = Modifier.width(106.dp).spotifyPressClickable { vm.openArtistPage(sa.name, sa.artworkUrl, sa.browseId) },
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -2230,7 +2234,8 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (!profile?.bio.isNullOrBlank()) {
+        val artistBioText = profile?.bio.orEmpty()
+        if (artistBioText.isNotBlank()) {
             item(key = "artist_bio") {
                 Spacer(Modifier.height(22.dp))
                 Text(str.t("אודות", "About"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
@@ -2246,14 +2251,14 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = profile!!.bio,
+                            text = artistBioText,
                             color = SpotifySubtle,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                             maxLines = if (expandArtistBio) Int.MAX_VALUE else 5,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (profile.bio.length > 140) {
+                        if (artistBioText.length > 140) {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = if (expandArtistBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
