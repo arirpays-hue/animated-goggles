@@ -135,7 +135,8 @@ class LyricsEngine(private val context: Context) {
     private data class CachedLyricsPayload(
         val lines: List<LyricLine>,
         val savedDurationMs: Long = 0L,
-        val isRealSynced: Boolean = true
+        val isRealSynced: Boolean = true,
+        val provider: LyricsSourceProvider? = null
     )
 
     private data class LyricsCandidate(
@@ -196,12 +197,14 @@ class LyricsEngine(private val context: Context) {
                 val obj = JSONObject(raw)
                 val dur = obj.optLong("dur", 0L)
                 val synced = obj.optBoolean("synced", true)
+                val provName = obj.safeStr("prov")
+                val prov = if (provName.isNotBlank()) runCatching { LyricsSourceProvider.valueOf(provName) }.getOrNull() else null
                 val arr = obj.optJSONArray("lines") ?: return@runCatching null
                 val lines = List(arr.length()) { i ->
                     val o = arr.optJSONObject(i)
                     LyricLine(o.optLong("t", 0L), o.safeStr("x"))
                 }.filter { it.text.isNotBlank() }
-                if (lines.isEmpty()) null else CachedLyricsPayload(lines, dur, synced)
+                if (lines.isEmpty()) null else CachedLyricsPayload(lines, dur, synced, prov)
             } else {
                 val arr = JSONArray(raw)
                 val lines = List(arr.length()) { i ->
@@ -240,15 +243,18 @@ class LyricsEngine(private val context: Context) {
         suffix: String = songCacheSuffix,
         trackForMetaKey: Track? = null,
         savedDurationMs: Long = 0L,
-        isRealSynced: Boolean = true
+        isRealSynced: Boolean = true,
+        provider: LyricsSourceProvider? = null
     ) {
         if (lines.isEmpty()) return
+        if (provider != null) ActiveLyricsSourceStore.record(trackId, provider)
         runCatching {
             val arr = JSONArray()
             lines.forEach { l -> arr.put(JSONObject().apply { put("t", l.timeMs); put("x", l.text) }) }
             val wrapper = JSONObject().apply {
                 put("dur", savedDurationMs.coerceAtLeast(0L))
                 put("synced", isRealSynced)
+                if (provider != null) put("prov", provider.name)
                 put("lines", arr)
             }
             val serialized = wrapper.toString()
@@ -511,7 +517,8 @@ class LyricsEngine(private val context: Context) {
         track: Track,
         manualOverrideQuery: String? = null,
         offlineOnly: Boolean = false,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludedProviders: Set<LyricsSourceProvider> = emptySet()
     ): List<LyricLine> = withContext(Dispatchers.IO) {
         val isManual = !manualOverrideQuery.isNullOrBlank()
         val hasReception = !offlineOnly && isNetworkAvailable()
@@ -523,7 +530,8 @@ class LyricsEngine(private val context: Context) {
                     cachedPayload.savedDurationMs > 15_000L &&
                     abs(track.durationMs - cachedPayload.savedDurationMs) >= 2_500L
                 val cachedUnsyncedWhenOnline = hasReception && !cachedPayload.isRealSynced
-                if (!durMismatch && !cachedUnsyncedWhenOnline) {
+                if (!durMismatch && !cachedUnsyncedWhenOnline && excludedProviders.isEmpty()) {
+                    ActiveLyricsSourceStore.record(track.id, cachedPayload.provider)
                     return@withContext alignLyricsToProgressBar(
                         cachedPayload.lines,
                         track.durationMs,
@@ -535,6 +543,7 @@ class LyricsEngine(private val context: Context) {
         if (!hasReception) {
             val offlineCached = getCachedOfflineFallback(track)
             if (offlineCached != null && offlineCached.lines.isNotEmpty()) {
+                ActiveLyricsSourceStore.record(track.id, offlineCached.provider)
                 return@withContext alignLyricsToProgressBar(
                     offlineCached.lines,
                     track.durationMs,
@@ -549,7 +558,8 @@ class LyricsEngine(private val context: Context) {
         }
 
         val rawCleanArtist = if (isManual) "" else cleanArtist(track.artist)
-        val baseCleanTitle = if (isManual) manualOverrideQuery!!.trim() else cleanTitle(track.title)
+        val manualClean = manualOverrideQuery?.trim().orEmpty()
+        val baseCleanTitle = if (isManual) manualClean else cleanTitle(track.title)
         val rawCleanTitle = if (!isManual && rawCleanArtist.length >= 2 && baseCleanTitle.contains(" - ")) {
             val leftPart = baseCleanTitle.substringBefore(" - ").trim()
             val rightPart = baseCleanTitle.substringAfter(" - ").trim()
@@ -587,13 +597,14 @@ class LyricsEngine(private val context: Context) {
 
         // Load user's custom Lyrics Provider Priority & Enable toggles (Better Lyrics, LrcLib, KuGou, Paxsenix, LyricsPlus, SimpMusic, NetEase, YouTube Music)
         val providerCfg = LyricsProviderPrefsStore.ensureLoaded(context)
+        fun isAllowed(p: LyricsSourceProvider): Boolean = providerCfg.isEnabled(p) && p !in excludedProviders
         val primaryTitle = titleNoParens.ifBlank { rawCleanTitle }
 
         // WAVE 1: Race ALL enabled providers in parallel and apply user's priority order!
         var simpCandRef: LyricsCandidate? = null
         val allWave1: List<LyricsCandidate> = coroutineScope {
             val jBetter = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.BETTER_LYRICS)) null
+                if (!isAllowed(LyricsSourceProvider.BETTER_LYRICS)) null
                 else runCatching {
                     LyricsProviderApiFetcher.fetchBetterLyrics(
                         videoId = if (track.source == StreamSource.YOUTUBE && !isManual) track.id else "",
@@ -614,7 +625,7 @@ class LyricsEngine(private val context: Context) {
                 }
             }
             val jKuGou = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.KUGOU)) null
+                if (!isAllowed(LyricsSourceProvider.KUGOU)) null
                 else runCatching {
                     LyricsProviderApiFetcher.fetchKuGouLyrics(
                         title = primaryTitle,
@@ -632,7 +643,7 @@ class LyricsEngine(private val context: Context) {
                 }
             }
             val jPaxsenix = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.PAXSENIX)) null
+                if (!isAllowed(LyricsSourceProvider.PAXSENIX)) null
                 else runCatching {
                     LyricsProviderApiFetcher.fetchPaxsenixLyrics(
                         title = primaryTitle,
@@ -650,7 +661,7 @@ class LyricsEngine(private val context: Context) {
                 }
             }
             val jLyricsPlus = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.LYRICS_PLUS)) null
+                if (!isAllowed(LyricsSourceProvider.LYRICS_PLUS)) null
                 else runCatching {
                     LyricsProviderApiFetcher.fetchLyricsPlus(
                         title = primaryTitle,
@@ -669,7 +680,7 @@ class LyricsEngine(private val context: Context) {
                 }
             }
             val jSimp = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.SIMP_MUSIC)) null
+                if (!isAllowed(LyricsSourceProvider.SIMP_MUSIC)) null
                 else if (track.source == StreamSource.YOUTUBE && !isManual) {
                     runCatching { fetchSimpMusicCandidate(track.id, expectedDurMs) }.getOrNull()?.copy(
                         sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.SIMP_MUSIC),
@@ -678,14 +689,14 @@ class LyricsEngine(private val context: Context) {
                 } else null
             }
             val jExact = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.LRCLIB) || rawCleanArtist.isBlank()) null
+                if (!isAllowed(LyricsSourceProvider.LRCLIB) || rawCleanArtist.isBlank()) null
                 else fetchLrclibExactCandidate(encArtist, listOf(encTitle, encTitleNoP).distinct(), encAlbum, expectedDurMs, musicOnlyDurMs)?.copy(
                     sourcePriority = providerCfg.priorityScoreFor(LyricsSourceProvider.LRCLIB) + 12,
                     provider = LyricsSourceProvider.LRCLIB
                 )
             }
             val jSearch = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.LRCLIB)) emptyList()
+                if (!isAllowed(LyricsSourceProvider.LRCLIB)) emptyList()
                 else fetchLrclibSearchCandidates(
                     artist = rawCleanArtist,
                     title = rawCleanTitle,
@@ -702,7 +713,7 @@ class LyricsEngine(private val context: Context) {
                 }
             }
             val jNetEase = async {
-                if (!providerCfg.isEnabled(LyricsSourceProvider.NETEASE)) null
+                if (!isAllowed(LyricsSourceProvider.NETEASE)) null
                 else {
                     val q = searchQueries.firstOrNull().orEmpty()
                     if (q.isNotBlank()) {
@@ -799,17 +810,17 @@ class LyricsEngine(private val context: Context) {
                 offTopic = offTopicTiming
             )
             val calibrated = alignLyricsToProgressBar(offsetCalibrated, expectedDurMs)
-            saveCache(track.id, calibrated, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = true)
+            saveCache(track.id, calibrated, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = true, provider = bestSyncedCand.provider)
             return@withContext calibrated
         }
 
         // WAVE 2: Non-YouTube plain lyrics ordered by user's provider priority — aligned to progress bar!
-        val wave1Plain = allWave1
+        val wave1PlainCand = allWave1
             .sortedByDescending { it.sourcePriority }
-            .firstOrNull { it.lines.isNotEmpty() }?.lines
-        if (wave1Plain != null) {
-            val alignedPlain = alignLyricsToProgressBar(wave1Plain, expectedDurMs)
-            saveCache(track.id, alignedPlain, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = false)
+            .firstOrNull { it.lines.isNotEmpty() }
+        if (wave1PlainCand != null) {
+            val alignedPlain = alignLyricsToProgressBar(wave1PlainCand.lines, expectedDurMs)
+            saveCache(track.id, alignedPlain, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = false, provider = wave1PlainCand.provider)
             return@withContext alignedPlain
         }
 
@@ -834,7 +845,7 @@ class LyricsEngine(private val context: Context) {
         }
 
         // WAVE 3 (LAST RESORT ONLY): YouTube Music Native -> YouTube Manual Captions -> YouTube Music Android/Counterpart
-        val allowYouTubeMusicProvider = providerCfg.isEnabled(LyricsSourceProvider.YOUTUBE_MUSIC)
+        val allowYouTubeMusicProvider = isAllowed(LyricsSourceProvider.YOUTUBE_MUSIC)
         if (allowYouTubeMusicProvider && track.source == StreamSource.YOUTUBE && !isManual) {
             val (ytmNative, ytCapRes) = coroutineScope {
                 val j1 = async {
@@ -857,12 +868,12 @@ class LyricsEngine(private val context: Context) {
             val ytSynced = listOf(ytmNative, ytCapRes).firstOrNull { it.size >= 3 && hasRealTimestamps(it) }
             if (ytSynced != null) {
                 val alignedYt = alignLyricsToProgressBar(ytSynced, expectedDurMs)
-                saveCache(track.id, alignedYt, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = true)
+                saveCache(track.id, alignedYt, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = true, provider = LyricsSourceProvider.YOUTUBE_MUSIC)
                 return@withContext alignedYt
             }
             if (ytmNative.isNotEmpty()) {
                 val alignedYtPlain = alignLyricsToProgressBar(ytmNative, expectedDurMs)
-                saveCache(track.id, alignedYtPlain, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = false)
+                saveCache(track.id, alignedYtPlain, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = false, provider = LyricsSourceProvider.YOUTUBE_MUSIC)
                 return@withContext alignedYtPlain
             }
         }
@@ -878,7 +889,7 @@ class LyricsEngine(private val context: Context) {
 
         if (wave3Ytm.isNotEmpty()) {
             val alignedW3 = alignLyricsToProgressBar(wave3Ytm, expectedDurMs)
-            saveCache(track.id, alignedW3, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = hasRealTimestamps(wave3Ytm))
+            saveCache(track.id, alignedW3, songCacheSuffix, trackForMetaKey = track, savedDurationMs = expectedDurMs, isRealSynced = hasRealTimestamps(wave3Ytm), provider = LyricsSourceProvider.YOUTUBE_MUSIC)
             return@withContext alignedW3
         }
 
