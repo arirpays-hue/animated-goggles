@@ -1142,13 +1142,30 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         animationSpec = infiniteRepeatable(tween(4800), AnimRepeatMode.Reverse), label = "pulse"
     )
     val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(context) }
+    val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
+    val audioLabPrefs by SonifyAudioLabStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        SonifySmartPrefsStore.ensureLoaded(context)
+        LowEndDeviceTurboBooster.ensureLoaded(context)
+        SonifyAudioLabStore.ensureLoaded(context)
+    }
     val useCanvasMotion = !isPodcast &&
         state.settings.canvasEnabled &&
         !state.settings.dataSaver &&
+        !turboPolicy.isLowEndActive &&
         smartUx.performanceMode == PerformanceMotionMode.FULL_60FPS &&
         state.isPlaying &&
         !state.isVideoMode
+
+    // Hardware Accelerometer Shake-to-Skip (zero sensor registration when disabled!)
+    ShakeToSkipEffect(
+        enabled = audioLabPrefs.shakeToSkipEnabled && state.samplesFeed == null,
+        sensitivity = audioLabPrefs.shakeSensitivity,
+        onShakeDetected = {
+            vm.skipNext()
+            vm.notifyStatus(str.t("ניעור זוהה • עובר לשיר הבא", "Shake detected • Skipping next"))
+        }
+    )
 
     var isFullscreenVideo by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
@@ -1396,12 +1413,48 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 contentAlignment = Alignment.Center
             ) {
                 if (!isActiveVideoClip) {
+                    var coverSeekToast by remember(track.id) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(coverSeekToast) {
+                        if (coverSeekToast != null) {
+                            delay(650L)
+                            coverSeekToast = null
+                        }
+                    }
                     ArtworkImage(
                         track.artworkUrl, track.title,
-                        Modifier.fillMaxSize().graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } },
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } }
+                            .pointerInput(track.id, audioLabPrefs.doubleTapCoverSeekEnabled, audioLabPrefs.customSeekJumpSec) {
+                                if (audioLabPrefs.doubleTapCoverSeekEnabled) {
+                                    detectTapGestures(
+                                        onDoubleTap = { offset ->
+                                            val stepSec = audioLabPrefs.customSeekJumpSec.coerceIn(5, 30)
+                                            val isLeft = offset.x < size.width / 2f
+                                            val deltaMs = (if (isLeft) -stepSec else stepSec) * 1000L
+                                            vm.skipByDelta(deltaMs)
+                                            coverSeekToast = if (isLeft) "-${stepSec}s" else "+${stepSec}s"
+                                        }
+                                    )
+                                }
+                            },
                         trackId = track.id,
                         targetSizePx = 540
                     )
+                    AnimatedVisibility(
+                        visible = coverSeekToast != null,
+                        enter = fadeIn(tween(100)),
+                        exit = fadeOut(tween(220))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
+                        ) {
+                            Text(coverSeekToast.orEmpty(), color = SpotifyGreen, fontWeight = FontWeight.Black, fontSize = 22.sp)
+                        }
+                    }
                     if (canSwitchVideo && npVis.showVideoSwitchChip) {
                         Row(
                             modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
@@ -2019,9 +2072,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     val inlineTopOffsetPx = remember(density) { with(density) { 46.dp.roundToPx() } }
 
                     var hasSnappedInline by remember(lyricsRevisionKey, state.isLoadingLyrics) { mutableStateOf(false) }
-                    LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted) {
+                    LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted, powerPrefs.autoSnapMidSongLyrics) {
                         if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
-                            val needSnap = !hasSnappedInline
+                            val needSnap = !hasSnappedInline && powerPrefs.autoSnapMidSongLyrics
                             if (playbackStarted || needSnap) {
                                 runCatching {
                                     syncLyricsListToCurrentLine(
@@ -3025,12 +3078,13 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { spd ->
                             val sel = state.settings.playbackSpeed == spd
-                            Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (sel) SpotifyGreen else SpotifyCard).clickable { vm.updateSettings(state.settings.copy(playbackSpeed = spd)); showSpeedSheet = false }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (sel) SpotifyGreen else SpotifyCard).clickable { vm.updateSettings(state.settings.copy(playbackSpeed = spd)) }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                 Text("${spd}x", color = if (sel) Color.Black else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
                     }
                 }
+                AudioLabQuickControlsSection(state = state, vm = vm)
                 Spacer(Modifier.height(18.dp))
             }
         }
@@ -3430,6 +3484,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     // Full-Screen Synced Lyrics / Podcast Transcript Sheet with WCAG Contrast Engine + 1:1 Progress Sync
     if (showFullLyrics && !state.isVideoMode) {
         var manualQuery by remember(track.id) { mutableStateOf("${track.artist} ${track.title}") }
+        var showLyricsSearchBar by remember(track.id) { mutableStateOf(false) }
+        var lyricsSearchFilter by remember(track.id) { mutableStateOf("") }
+        val lyricsClipboard = LocalClipboardManager.current
         val playbackStarted = state.positionMs > 0L || (state.isPlaying && !state.isBusyLoading)
         val isBluetoothOutput = adaptiveState.detectedType.name.contains("BLUETOOTH", ignoreCase = true)
         val userFullOffsetMs = powerPrefs.trackLyricsOffsets[track.id] ?: powerPrefs.defaultLyricsOffsetMs
@@ -3442,9 +3499,9 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         val fullTopOffsetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
         var hasJumpedInitialFull by remember(lyricsRevisionKey, state.isLoadingLyrics) { mutableStateOf(false) }
 
-        LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted) {
+        LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted, powerPrefs.autoSnapMidSongLyrics) {
             if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
-                val needSnap = !hasJumpedInitialFull
+                val needSnap = !hasJumpedInitialFull && powerPrefs.autoSnapMidSongLyrics
                 if (playbackStarted || needSnap) {
                     runCatching {
                         syncLyricsListToCurrentLine(
@@ -3468,6 +3525,22 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (state.lyrics.isNotEmpty()) {
+                            IconButton(onClick = { showLyricsSearchBar = !showLyricsSearchBar; if (!showLyricsSearchBar) lyricsSearchFilter = "" }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Search, "Search Lyrics", tint = if (showLyricsSearchBar) SpotifyGreen else contrastPalette.headerText, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    val fullText = buildString {
+                                        append(track.title).append(" — ").append(track.artist).append("\n\n")
+                                        state.lyrics.forEach { l -> append(l.text).append('\n') }
+                                    }.trim()
+                                    lyricsClipboard.setText(AnnotatedString(fullText))
+                                    vm.notifyStatus(str.t("כל מילות השיר הועתקו ללוח!", "Full song lyrics copied!"))
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, "Copy Lyrics", tint = contrastPalette.headerText, modifier = Modifier.size(17.dp))
+                            }
                             IconButton(onClick = { showFullLyrics = false; showLyricsCardShare = true }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Rounded.Share, "Share Card", tint = contrastPalette.headerText, modifier = Modifier.size(18.dp))
                             }
@@ -3541,11 +3614,37 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                     Spacer(Modifier.height(24.dp))
                 } else {
+                    if (showLyricsSearchBar) {
+                        OutlinedTextField(
+                            value = lyricsSearchFilter,
+                            onValueChange = { lyricsSearchFilter = it },
+                            placeholder = { Text(str.t("חפש מילה או שורה בתוך השיר...", "Search word or line inside lyrics..."), fontSize = 13.sp) },
+                            singleLine = true,
+                            trailingIcon = {
+                                if (lyricsSearchFilter.isNotEmpty()) {
+                                    IconButton(onClick = { lyricsSearchFilter = "" }) {
+                                        Icon(Icons.Rounded.Close, "Clear", tint = contrastPalette.headerText, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        )
+                    }
+                    val trimmedFilter = lyricsSearchFilter.trim()
+                    val filteredFullRows = remember(lyricDisplayRows, trimmedFilter) {
+                        if (trimmedFilter.isBlank()) lyricDisplayRows
+                        else lyricDisplayRows.filter { row ->
+                            row is LyricDisplayRow.TextLine && (
+                                row.line.text.contains(trimmedFilter, ignoreCase = true) ||
+                                    row.line.translatedText?.contains(trimmedFilter, ignoreCase = true) == true
+                                )
+                        }
+                    }
                     Box(modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)) {
                         LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(top = 18.dp, bottom = 180.dp)) {
-                            itemsIndexed(lyricDisplayRows, key = { _, row -> "fl_${row.keyId}" }) { idx, row ->
-                                val isCurrent = playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
-                                val isPast = playbackStarted && idx < activeRowIdx
+                            itemsIndexed(filteredFullRows, key = { _, row -> "fl_${row.keyId}" }) { idx, row ->
+                                val isCurrent = trimmedFilter.isBlank() && playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
+                                val isPast = trimmedFilter.isBlank() && playbackStarted && idx < activeRowIdx
                                 when (row) {
                                     is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, true, contrastPalette) { vm.seekTo(row.timeMs) }
                                     is LyricDisplayRow.TextLine -> SpotifyAnimatedLyricLine(row.line, isCurrent, isPast, state.showTranslatedLyrics, state.lyricsFontScale, if (isPodcast) 19f else 22f, if (isPodcast) 21f else 25.5f, 14.5f, contrastPalette, isPodcastTranscript = isPodcast) { vm.seekTo(row.timeMs) }
