@@ -836,7 +836,7 @@ fun AppViewModel.playTrack(
             isResolvingStream = !shouldAutoVideo && !useWebDirect && cachedStream == null && !isOfflineReady && !isDiskWarmed,
             isPlayerBuffering = useWebDirect || shouldAutoVideo,
             isVideoMode = false, positionMs = effectiveStartMs, durationMs = track.durationMs,
-            lyrics = if (hasRestoredLyrics) restoredLyrics!! else emptyList(),
+            lyrics = restoredLyrics?.takeIf { hasRestoredLyrics } ?: emptyList(),
             isLoadingLyrics = shouldFetchLyrics,
             showTranslatedLyrics = if (hasRestoredLyrics) restoredShowTranslated else false,
             isTranslatingLyrics = false, lyricsTranslateError = null,
@@ -935,6 +935,7 @@ fun AppViewModel.playTrack(
 
     if (!isSamplePreview) {
         lyricsJob?.cancel()
+        ActiveLyricsSourceStore.clearExclusions(track.id)
         lastLyricsTrackId = track.id
         lastLyricsDurationUsedMs = 0L
         midSongLyricsResyncAttemptedForTrackId = ""
@@ -1471,8 +1472,8 @@ fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
     val isLockedToPlaylist = activePl != null && !state.smartShuffleEnabled
 
     // Ensure no stray smart-injected tracks remain when Smart Shuffle is OFF inside a playlist
-    val effectiveQueue = if (isLockedToPlaylist) {
-        val plTrackIds = activePl!!.tracks.map { it.id }.toSet()
+    val effectiveQueue = if (isLockedToPlaylist && activePl != null) {
+        val plTrackIds = activePl.tracks.map { it.id }.toSet()
         val onlyPl = state.queue.filter { !it.isSmartInjected && (plTrackIds.isEmpty() || it.id in plTrackIds) }
         if (onlyPl.isNotEmpty()) onlyPl else state.queue
     } else state.queue
@@ -1507,15 +1508,15 @@ fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
             else "השיר הבא בסט: ${nextTrack.title} של ${nextTrack.artist}."
             audioEngine.speakDjAnnouncement(line, isEn, forceAllow = true)
         }
-    } else if (isLockedToPlaylist) {
+    } else if (isLockedToPlaylist && activePl != null) {
         // Strictly stay inside the defined playlist — NEVER abandon it for unrelated Autoplay tracks!
         val s = state.strings
         setPlayingExplicit(false)
         _uiState.update {
             it.copy(
                 statusMessage = s.t(
-                    "הגעת לסוף הפלייליסט \"${activePl!!.name}\" (הפעל חזרה או Smart Shuffle להמשך)",
-                    "Reached the end of \"${activePl!!.name}\" (enable Repeat or Smart Shuffle to continue)"
+                    "הגעת לסוף הפלייליסט \"${activePl.name}\" (הפעל חזרה או Smart Shuffle להמשך)",
+                    "Reached the end of \"${activePl.name}\" (enable Repeat or Smart Shuffle to continue)"
                 )
             )
         }
@@ -1782,6 +1783,7 @@ fun AppViewModel.toggleTranslateLyrics(forceTargetLang: LyricsLanguage? = null) 
 
 fun AppViewModel.retryLyrics(customQuery: String? = null) {
     val track = _uiState.value.currentTrack ?: return
+    ActiveLyricsSourceStore.clearExclusions(track.id)
     _uiState.update { it.copy(isLoadingLyrics = true, showTranslatedLyrics = false, lyricsTranslateError = null) }
     lyricsJob?.cancel()
     lyricsJob = viewModelScope.launch {
@@ -1790,12 +1792,70 @@ fun AppViewModel.retryLyrics(customQuery: String? = null) {
         val lyrics = if (lyricTrack.isPodcastOrAudiobook && customQuery.isNullOrBlank()) {
             repo.fetchPodcastTranscript(lyricTrack, offlineOnly = _uiState.value.settings.offlineMode)
         } else {
-            repo.fetchSyncedLyrics(lyricTrack, customQuery, offlineOnly = _uiState.value.settings.offlineMode, settings = _uiState.value.settings)
+            repo.fetchSyncedLyrics(lyricTrack, customQuery, offlineOnly = _uiState.value.settings.offlineMode, settings = _uiState.value.settings, forceRefresh = true)
         }
         if (_uiState.value.currentTrack?.id == track.id) {
             lastLyricsTrackId = track.id
             lastLyricsDurationUsedMs = liveDur
             _uiState.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+        }
+    }
+}
+
+fun AppViewModel.reloadLyricsAfterProviderChange() {
+    repo.clearLyricsCache()
+    val st = _uiState.value
+    val cur = st.currentTrack ?: return
+    if (cur.isPodcastOrAudiobook || st.settings.offlineMode || st.samplesFeed != null) return
+    retryLyrics()
+}
+
+fun AppViewModel.tryNextLyricsProvider() {
+    val st = _uiState.value
+    val track = st.currentTrack ?: return
+    if (track.isPodcastOrAudiobook || st.settings.offlineMode) return
+    val enabledCount = LyricsProviderPrefsStore.ensureLoaded(getApplication()).orderedEnabled().size
+    val excluded = ActiveLyricsSourceStore.excludeCurrentAndGetSet(track.id, enabledCount)
+    val s = st.strings
+    _uiState.update {
+        it.copy(
+            isLoadingLyrics = true,
+            showTranslatedLyrics = false,
+            lyricsTranslateError = null,
+            statusMessage = s.t("מחפש מילים מספק אחר...", "Switching to next lyrics provider...")
+        )
+    }
+    lyricsJob?.cancel()
+    lyricsJob = viewModelScope.launch {
+        val liveDur = _uiState.value.durationMs.takeIf { it > 15_000L } ?: track.durationMs
+        val lyricTrack = if (liveDur > 15_000L && liveDur != track.durationMs) track.copy(durationMs = liveDur) else track
+        var lyrics = repo.fetchSyncedLyrics(
+            track = lyricTrack,
+            offlineOnly = false,
+            settings = _uiState.value.settings,
+            forceRefresh = true,
+            excludedProviders = excluded
+        )
+        if (lyrics.isEmpty() && excluded.isNotEmpty()) {
+            ActiveLyricsSourceStore.clearExclusions(track.id)
+            lyrics = repo.fetchSyncedLyrics(
+                track = lyricTrack,
+                offlineOnly = false,
+                settings = _uiState.value.settings,
+                forceRefresh = true
+            )
+        }
+        if (_uiState.value.currentTrack?.id == track.id) {
+            lastLyricsTrackId = track.id
+            lastLyricsDurationUsedMs = liveDur
+            val won = ActiveLyricsSourceStore.activeProviderFor(track.id)?.displayName
+            _uiState.update {
+                it.copy(
+                    lyrics = lyrics,
+                    isLoadingLyrics = false,
+                    statusMessage = if (won != null) s.t("נטענו מילים מ-$won", "Loaded lyrics from $won") else it.statusMessage
+                )
+            }
         }
     }
 }
