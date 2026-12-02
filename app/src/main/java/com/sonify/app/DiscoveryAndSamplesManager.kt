@@ -210,7 +210,7 @@ private fun computeDaylistMeta(isEn: Boolean, filter: HomeFilter): Pair<String, 
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     return when (hour) {
         in 5..11 -> (if (isEn) "Daylist • Morning Energy" else "Daylist • אנרגיית בוקר") to "upbeat pop morning"
-        in 12..16 -> (if (isEn) "Daylist • Afternoon Flow" else "Daylist • קצב צהריים") to "top hits 2025"
+        in 12..16 -> (if (isEn) "Daylist • Afternoon Flow" else "Daylist • קצב צהריים") to "top hits 2026"
         in 17..21 -> (if (isEn) "Daylist • Evening & Workout" else "Daylist • אווירת ערב ואימון") to "workout energy hip hop"
         else -> (if (isEn) "Daylist • Late Night Chill" else "Daylist • צ'יל לילי מאוחר") to "late night chill r&b"
     }
@@ -230,9 +230,18 @@ private fun AppViewModel.buildOfflineBackupPlaylist(): Playlist? {
 
 private fun AppViewModel.buildOnRepeatPlaylist(artistPhotoUrl: String = ""): Playlist? {
     val state = _uiState.value
+    val ctx = getApplication<Application>()
+    val likedIds = state.likedTracks.map { it.id }.toSet()
     val pool = (state.recentTracks + state.likedTracks).distinctBy { it.id }
+        .filterNot { it.isPodcastOrAudiobook || PersonalTasteAiEngine.isTrackRepeatedlySkipped(ctx, it.id, likedIds) }
         .let { list -> if (state.settings.offlineMode) list.filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL } else list }
-    val sorted = pool.sortedByDescending { state.stats.trackPlayCounts[it.id] ?: 0 }.take(25)
+    // Only include tracks with real repeat affinity (never 1-time casual plays or quick-skips!)
+    val sorted = pool
+        .map { t -> t to PersonalTasteAiEngine.computeTrackAffinityScore(ctx, t, likedIds, state.stats.trackPlayCounts[t.id] ?: 0) }
+        .filter { (_, sc) -> sc >= 7.5f }
+        .sortedByDescending { it.second }
+        .map { it.first }
+        .take(25)
     if (sorted.size < 2) return null
     return Playlist("on_repeat", if (state.strings.isEn) "On Repeat" else "On Repeat • חרשת עליהם", "Sonify", "", sorted.first().artworkUrl, customCoverBgHex = 0xFFE8115B, artistCoverUrl = artistPhotoUrl, tracks = sorted, isRemote = true, aiStyleTag = "REPEAT")
 }
@@ -279,18 +288,14 @@ fun AppViewModel.refreshHomeContent() {
         val (dayTitle, dayQuery) = computeDaylistMeta(isEn, filter)
 
         val stNow = _uiState.value
-        val tasteSeeds = (
-            stNow.followedArtists.toList() +
-            stNow.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
-            stNow.likedTracks.map { it.artist } +
-            stNow.recentTracks.map { it.artist }
-        ).filter {
-            it.length >= 2 &&
-                !it.equals("YouTube", true) &&
-                !it.contains("unknown", true) &&
-                it != "אמן לא ידוע" &&
-                stNow.excludedArtistsFromTaste.none { ex -> it.contains(ex, true) }
-        }.distinct()
+        val tasteSeeds = PersonalTasteAiEngine.computeRankedTasteArtists(
+            context = getApplication(),
+            likedTracks = stNow.likedTracks,
+            recentTracks = stNow.recentTracks,
+            followedArtists = stNow.followedArtists,
+            stats = stNow.stats,
+            excludedArtists = stNow.excludedArtistsFromTaste
+        ).map { it.name }
 
         val seed1 = tasteSeeds.getOrNull(0)
         val seed2 = tasteSeeds.getOrNull(1)
@@ -455,8 +460,7 @@ fun AppViewModel.refreshHomeContent() {
                 homeMixPlaylists = mixes,
                 readyYoutubePlaylists = ytPls,
                 daylistPlaylist = dayPlaylist,
-                trendingSongs = (list1.take(10) + list2.take(10)).distinctBy { it.id },
-                recentTracks = if (state.recentTracks.isEmpty() && !isPod && !isBook) list1.take(8) else state.recentTracks
+                trendingSongs = (list1.take(10) + list2.take(10)).distinctBy { it.id }
             )
         }
 
