@@ -1,5 +1,7 @@
 package com.sonify.app
 
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,6 +24,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -28,6 +32,7 @@ import kotlin.math.abs
  */
 class CloudlessChatSync {
     val clientId: String = UUID.randomUUID().toString().take(8)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val sseClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -38,15 +43,32 @@ class CloudlessChatSync {
     private val postClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private var listenJob: Job? = null
+    @Volatile private var activeCall: Call? = null
+    private val connectionGen = AtomicLong(0L)
     @Volatile private var activeRoom: String = ""
     @Volatile private var activeBaseUrl: String = "https://ntfy.sh"
 
     private fun topicFor(roomCode: String): String {
         val clean = roomCode.uppercase().replace(Regex("[^A-Z0-9]"), "")
         return "sonify_chat_v11_$clean"
+    }
+
+    private fun sanitizeServerUrl(raw: String): String {
+        val cleaned = raw.trim().trimEnd('/')
+        return if (cleaned.startsWith("https://", true) || cleaned.startsWith("http://", true)) {
+            cleaned
+        } else {
+            "https://ntfy.sh"
+        }
+    }
+
+    private fun postToMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post(block)
     }
 
     fun connect(
@@ -59,85 +81,122 @@ class CloudlessChatSync {
         val cleanCode = roomCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         if (cleanCode.length < 4) {
             disconnect()
-            onConnectedChanged(false)
+            postToMain { onConnectedChanged(false) }
             return
         }
-        val base = serverBaseUrl.trim().trimEnd('/').ifBlank { "https://ntfy.sh" }
+        val base = sanitizeServerUrl(serverBaseUrl)
         if (activeRoom == cleanCode && activeBaseUrl == base && listenJob?.isActive == true) return
 
         disconnect()
+        val myGen = connectionGen.incrementAndGet()
         activeRoom = cleanCode
         activeBaseUrl = base
 
         listenJob = scope.launch(Dispatchers.IO) {
-            val url = "$base/${topicFor(cleanCode)}/sse?since=10m"
-            while (isActive && activeRoom == cleanCode) {
+            var retryDelayMs = 2_000L
+            var lastSeenEventId: String? = null
+            val seenIds = LinkedHashSet<String>()
+
+            while (isActive && connectionGen.get() == myGen && activeRoom == cleanCode) {
+                val sinceParam = lastSeenEventId?.takeIf { it.isNotBlank() } ?: "10m"
+                val url = "$base/${topicFor(cleanCode)}/sse?since=$sinceParam"
                 try {
-                    val req = Request.Builder().url(url).header("Accept", "text/event-stream").build()
-                    sseClient.newCall(req).execute().use { resp ->
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Accept", "text/event-stream")
+                        .header("User-Agent", "Sonify-Chat/12.2")
+                        .build()
+                    val call = sseClient.newCall(req)
+                    activeCall = call
+                    call.execute().use { resp ->
                         if (!resp.isSuccessful) {
-                            onConnectedChanged(false)
-                            delay(2500)
+                            if (connectionGen.get() == myGen) {
+                                postToMain { if (connectionGen.get() == myGen) onConnectedChanged(false) }
+                            }
+                            delay(retryDelayMs)
+                            retryDelayMs = (retryDelayMs * 2).coerceAtMost(12_000L)
                             return@use
                         }
-                        onConnectedChanged(true)
-                        val reader = BufferedReader(InputStreamReader(resp.body?.byteStream() ?: return@use))
-                        var line: String? = null
-                        while (isActive && reader.readLine().also { line = it } != null) {
-                            val l = line ?: continue
-                            if (!l.startsWith("data:")) continue
-                            val raw = l.removePrefix("data:").trim()
-                            if (raw.isBlank()) continue
-                            runCatching {
-                                val envelope = JSONObject(raw)
-                                if (envelope.optString("event") != "message") return@runCatching
-                                val payloadStr = envelope.optString("message")
-                                if (payloadStr.isBlank()) return@runCatching
-                                val o = JSONObject(payloadStr)
-                                if (o.optString("cid") == clientId) return@runCatching
-                                val trackObj = o.optJSONObject("trk")
-                                val trk = trackObj?.let {
-                                    Track(
-                                        id = it.optString("id"),
-                                        title = it.optString("t"),
-                                        artist = it.optString("a"),
-                                        artworkUrl = it.optString("art"),
-                                        durationMs = it.optLong("d", 0L),
-                                        source = StreamSource.YOUTUBE
+                        retryDelayMs = 2_000L
+                        if (connectionGen.get() == myGen) {
+                            postToMain { if (connectionGen.get() == myGen) onConnectedChanged(true) }
+                        }
+                        val bodyStream = resp.body?.byteStream() ?: return@use
+                        BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                            var line: String? = null
+                            while (isActive && connectionGen.get() == myGen && reader.readLine().also { line = it } != null) {
+                                val l = line ?: continue
+                                if (!l.startsWith("data:")) continue
+                                val raw = l.removePrefix("data:").trim()
+                                if (raw.isBlank()) continue
+                                runCatching {
+                                    val envelope = JSONObject(raw)
+                                    if (envelope.optString("event") != "message") return@runCatching
+                                    val envId = envelope.optString("id").trim()
+                                    if (envId.isNotBlank()) {
+                                        if (envId in seenIds) return@runCatching
+                                        seenIds.add(envId)
+                                        if (seenIds.size > 200) {
+                                            seenIds.iterator().let { it.next(); it.remove() }
+                                        }
+                                        lastSeenEventId = envId
+                                    }
+                                    val payloadStr = envelope.optString("message")
+                                    if (payloadStr.isBlank()) return@runCatching
+                                    val o = JSONObject(payloadStr)
+                                    if (o.optString("cid") == clientId) return@runCatching
+                                    val trackObj = o.optJSONObject("trk")
+                                    val trk = trackObj?.let { tObj ->
+                                        val tid = tObj.optString("id").trim()
+                                        if (tid.isBlank()) null
+                                        else Track(
+                                            id = tid,
+                                            title = tObj.optString("t"),
+                                            artist = tObj.optString("a"),
+                                            artworkUrl = upgradeArtworkUrlGlobal(tObj.optString("art")),
+                                            durationMs = tObj.optLong("d", 0L),
+                                            source = StreamSource.YOUTUBE
+                                        )
+                                    }
+                                    val ts = o.optInt("tSec", -1)
+                                    val msg = ChatMessage(
+                                        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                                        friendThread = "",
+                                        sender = o.optString("sender", "חבר"),
+                                        text = o.optString("text", ""),
+                                        sharedTrack = trk,
+                                        sharedPlaylistName = o.optString("plName").takeIf { it.isNotBlank() },
+                                        sharedPlaylistCode = o.optString("plCode").takeIf { it.isNotBlank() },
+                                        sharedJamCode = o.optString("jam").takeIf { it.isNotBlank() },
+                                        trackTimestampSec = if (ts >= 0) ts else null,
+                                        timestampMs = o.optLong("ts", System.currentTimeMillis())
                                     )
+                                    if (connectionGen.get() == myGen) {
+                                        postToMain { if (connectionGen.get() == myGen) onMessage(msg) }
+                                    }
                                 }
-                                val ts = o.optInt("tSec", -1)
-                                val msg = ChatMessage(
-                                    id = o.optString("id", UUID.randomUUID().toString()),
-                                    friendThread = "",
-                                    sender = o.optString("sender", "חבר"),
-                                    text = o.optString("text", ""),
-                                    sharedTrack = trk,
-                                    sharedPlaylistName = o.optString("plName").takeIf { it.isNotBlank() },
-                                    sharedPlaylistCode = o.optString("plCode").takeIf { it.isNotBlank() },
-                                    sharedJamCode = o.optString("jam").takeIf { it.isNotBlank() },
-                                    trackTimestampSec = if (ts >= 0) ts else null,
-                                    timestampMs = o.optLong("ts", System.currentTimeMillis())
-                                )
-                                onMessage(msg)
                             }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    onConnectedChanged(false)
-                    delay(2500)
+                    if (connectionGen.get() != myGen) break
+                    postToMain { if (connectionGen.get() == myGen) onConnectedChanged(false) }
+                    delay(retryDelayMs)
+                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(12_000L)
                 }
             }
-            onConnectedChanged(false)
+            if (connectionGen.get() == myGen) {
+                postToMain { if (connectionGen.get() == myGen) onConnectedChanged(false) }
+            }
         }
     }
 
     fun send(scope: CoroutineScope, roomCode: String, serverBaseUrl: String, msg: ChatMessage) {
         val cleanCode = roomCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         if (cleanCode.length < 4) return
-        val base = serverBaseUrl.trim().trimEnd('/').ifBlank { "https://ntfy.sh" }
+        val base = sanitizeServerUrl(serverBaseUrl)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val payload = JSONObject().apply {
@@ -163,6 +222,7 @@ class CloudlessChatSync {
                 val req = Request.Builder()
                     .url("$base/${topicFor(cleanCode)}")
                     .post(payload.toString().toRequestBody("text/plain; charset=utf-8".toMediaType()))
+                    .header("User-Agent", "Sonify-Chat/12.2")
                     .build()
                 postClient.newCall(req).execute().close()
             }
@@ -170,7 +230,10 @@ class CloudlessChatSync {
     }
 
     fun disconnect() {
+        connectionGen.incrementAndGet()
         activeRoom = ""
+        runCatching { activeCall?.cancel() }
+        activeCall = null
         listenJob?.cancel()
         listenJob = null
     }
@@ -212,16 +275,29 @@ fun AppViewModel.effectiveJamName(): String {
 
 fun AppViewModel.buildMyBlendTasteCode(): String {
     val st = _uiState.value
-    val myArtists = (
-        st.likedTracks.map { it.artist } +
-        st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.map { it.key } +
-        st.recentTracks.map { it.artist }
-    ).map { it.trim() }.filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }.distinct().take(8)
-    val myTrackIds = (st.likedTracks + st.recentTracks)
-        .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
-        .map { it.id }
-        .distinct()
-        .take(6)
+    val appCtx = getApplication<android.app.Application>()
+    val myArtists = PersonalTasteAiEngine.computeRankedTasteArtists(
+        context = appCtx,
+        likedTracks = st.likedTracks,
+        recentTracks = st.recentTracks,
+        followedArtists = st.followedArtists,
+        stats = st.stats,
+        excludedArtists = st.excludedArtistsFromTaste
+    ).map { it.name }.take(8)
+
+    val myTrackIds = PersonalTasteAiEngine.pickBestRadioSeedTracks(
+        context = appCtx,
+        likedTracks = st.likedTracks,
+        recentTracks = st.recentTracks,
+        stats = st.stats,
+        limit = 6
+    ).map { it.id }.ifEmpty {
+        st.likedTracks
+            .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+            .map { it.id }
+            .distinct()
+            .take(6)
+    }
     return BlendTasteCodec.encodeTaste(effectiveJamName(), myArtists, myTrackIds)
 }
 
@@ -232,6 +308,15 @@ fun AppViewModel.createBlend(friendName: String) {
 fun AppViewModel.createBlendFromFriendCode(friendCodeOrName: String, manualArtists: String = "") {
     val st = _uiState.value
     val s = st.strings
+    if (st.settings.offlineMode) {
+        _uiState.update {
+            it.copy(
+                showCreateSheet = false,
+                statusMessage = s.t("יצירת Blend דורשת חיבור לאינטרנט", "Creating a Blend requires internet")
+            )
+        }
+        return
+    }
     val decoded = BlendTasteCodec.decodeTaste(friendCodeOrName)
     val friendName = decoded?.name ?: friendCodeOrName.trim().ifBlank { s.t("חבר", "Friend") }
     val friendArtists = decoded?.artists?.takeIf { it.isNotEmpty() }
@@ -247,8 +332,15 @@ fun AppViewModel.createBlendFromFriendCode(friendCodeOrName: String, manualArtis
     }
 
     viewModelScope.launch {
-        val myArtists = (st.likedTracks.map { it.artist } + st.stats.artistPlayCounts.keys + st.recentTracks.map { it.artist })
-            .map { it.lowercase().trim() }.toSet()
+        val appCtx = getApplication<android.app.Application>()
+        val myRankedArtists = PersonalTasteAiEngine.computeRankedTasteArtists(
+            context = appCtx,
+            likedTracks = st.likedTracks,
+            recentTracks = st.recentTracks,
+            followedArtists = st.followedArtists,
+            stats = st.stats,
+            excludedArtists = st.excludedArtistsFromTaste
+        ).map { it.name.lowercase().trim() }.toSet()
 
         val friendTracks = coroutineScope {
             val idJobs = friendTrackIds.take(6).map { id -> async(Dispatchers.IO) { runCatching { repo.fetchTrackMetadataById(id) }.getOrNull() } }
@@ -256,12 +348,12 @@ fun AppViewModel.createBlendFromFriendCode(friendCodeOrName: String, manualArtis
             (idJobs.awaitAll().filterNotNull() + artJobs.awaitAll().flatten())
         }
 
-        val myPool = (st.likedTracks.take(12) + st.recentTracks.take(8) + st.trendingSongs.take(8)).distinctBy { it.id }
+        val myPool = filterByTaste((st.likedTracks.take(12) + st.recentTracks.take(8) + st.trendingSongs.take(8)).distinctBy { it.id })
         val fallbackPool = if (friendTracks.isEmpty()) {
             runCatching { repo.searchTracks("top hits 2026", st.settings, maxResults = 16) }.getOrDefault(emptyList())
         } else emptyList()
 
-        val friendUnique = (friendTracks + fallbackPool).distinctBy { it.id }
+        val friendUnique = filterByTaste((friendTracks + fallbackPool).distinctBy { it.id })
         val merged = mutableListOf<Track>()
         val maxLen = maxOf(myPool.size, friendUnique.size)
         for (i in 0 until maxLen) {
@@ -270,7 +362,7 @@ fun AppViewModel.createBlendFromFriendCode(friendCodeOrName: String, manualArtis
             if (merged.size >= 28) break
         }
 
-        val overlapCount = friendArtists.count { fa -> myArtists.any { ma -> ma.contains(fa.lowercase()) || fa.lowercase().contains(ma) } }
+        val overlapCount = friendArtists.count { fa -> myRankedArtists.any { ma -> ma.contains(fa.lowercase()) || fa.lowercase().contains(ma) } }
         val match = if (friendArtists.isNotEmpty()) {
             (68 + (overlapCount * 30 / friendArtists.size.coerceAtLeast(1))).coerceIn(68, 99)
         } else (76..95).random()
@@ -327,10 +419,17 @@ fun AppViewModel.startJamSession(openDevicesSheet: Boolean = true) {
 }
 
 fun AppViewModel.joinJamByCode(rawCode: String, initialVideoId: String? = null, initialStartSec: Int = 0) {
-    val parsed = SonifyLinkCodec.parse(rawCode)
+    val extracted = SonifyShareLinks.extractFirstLinkFromSharedText(rawCode)
+    val parsed = SonifyLinkCodec.parse(extracted)
+    val urlCodeFallback = Regex("(?:sonify\\.link/jam/|sonify://jam/|sonify:jam:)([A-Za-z0-9]+)", RegexOption.IGNORE_CASE)
+        .find(extracted)?.groupValues?.get(1)?.uppercase()
     val (code, vid, sec) = when (parsed) {
         is ParsedSonifyLink.JamLink -> Triple(parsed.code, initialVideoId ?: parsed.trackId, if (initialStartSec > 0) initialStartSec else parsed.startSec)
-        else -> Triple(rawCode.trim().uppercase().removePrefix("SONIFY:JAM:").removePrefix("SONIFY://JAM/").substringBefore("?"), initialVideoId, initialStartSec)
+        else -> Triple(
+            urlCodeFallback ?: extracted.trim().uppercase().replace(Regex("[^A-Z0-9]"), ""),
+            initialVideoId,
+            initialStartSec
+        )
     }
     if (code.length < 4) return
     val st = _uiState.value
@@ -447,8 +546,15 @@ private fun AppViewModel.handleIncomingJamEvent(ev: JamRemoteEvent) {
 
     isApplyingRemoteJam = true
     try {
-        if (ev.type == "VOLUME" && ev.volumeFraction != null && (st.jamState.isHost || st.jamState.guestsCanControlVolume)) {
-            audioEngine.setSystemVolumeFraction(ev.volumeFraction)
+        if (ev.type == "VOLUME") {
+            if (ev.volumeFraction != null && (st.jamState.isHost || st.jamState.guestsCanControlVolume)) {
+                audioEngine.setSystemVolumeFraction(ev.volumeFraction)
+            }
+            return
+        }
+
+        // Enforce Host permission: ignore guest playback/queue commands when guestsCanControlQueue is disabled!
+        if (st.jamState.isHost && !st.jamState.guestsCanControlQueue) {
             return
         }
 
@@ -458,16 +564,22 @@ private fun AppViewModel.handleIncomingJamEvent(ev: JamRemoteEvent) {
 
         val remoteTrack = ev.track
         if (remoteTrack != null && remoteTrack.id != st.currentTrack?.id) {
-            playTrack(remoteTrack, listOf(remoteTrack), startAtMs = targetPos, fromRemoteJam = true)
+            playTrack(
+                track = remoteTrack,
+                list = listOf(remoteTrack),
+                startAtMs = targetPos,
+                fromRemoteJam = true,
+                autoPlay = ev.isPlaying
+            )
         } else {
             val drift = abs(st.positionMs - targetPos)
             if (ev.type == "SEEK" || drift > toleranceMs) {
-                resetPositionStabilizer(st.currentTrack?.id.orEmpty(), targetPos)
-                audioEngine.seekTo(targetPos)
-                _uiState.update { it.copy(positionMs = targetPos) }
+                seekTo(targetPos)
             }
             if (ev.type == "PLAY" || ev.type == "PAUSE" || ev.type == "SYNC") {
-                if (ev.isPlaying != st.isPlaying) audioEngine.setPlaying(ev.isPlaying)
+                if (ev.isPlaying != st.isPlaying || ev.isPlaying != audioEngine.isCurrentlyPlaying()) {
+                    setPlayingExplicit(ev.isPlaying)
+                }
             }
         }
     } finally {
@@ -603,7 +715,12 @@ internal fun AppViewModel.connectActiveChatFriendIfRoom() {
         serverBaseUrl = st.settings.jamSyncServerUrl,
         onConnectedChanged = { ok -> _uiState.update { it.copy(activeChatLiveConnected = ok) } },
         onMessage = { incoming ->
-            val assigned = incoming.copy(friendThread = activeName)
+            // Resolve current thread name dynamically by roomCode so renaming a room never orphans live messages!
+            val liveThreadName = _uiState.value.friends
+                .firstOrNull { it.roomCode.equals(roomCode, ignoreCase = true) }
+                ?.name
+                ?: activeName
+            val assigned = incoming.copy(friendThread = liveThreadName)
             _uiState.update { cur ->
                 if (cur.messages.any { it.id == assigned.id }) cur
                 else {
@@ -667,6 +784,7 @@ fun AppViewModel.addFriend(name: String) {
 }
 
 fun AppViewModel.removeFriend(name: String) {
+    if (name == "כללי") return
     val updated = _uiState.value.friends.filterNot { it.name == name }
     prefs.edit().putString("friends_v11", AppStatePersistence.encodeFriends(updated)).apply()
     _uiState.update { it.copy(friends = updated, activeChatFriend = if (it.activeChatFriend == name) "כללי" else it.activeChatFriend) }
