@@ -1326,27 +1326,37 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
     var liveSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var instantTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var instantArtists by remember { mutableStateOf<List<SearchArtistResult>>(emptyList()) }
+    var offlineDidYouMean by remember { mutableStateOf<List<DidYouMeanSuggestion>>(emptyList()) }
+    var offlineKeyboardFix by remember { mutableStateOf<String?>(null) }
     var isFetchingLive by remember { mutableStateOf(false) }
+    var searchQuickFilter by remember { mutableStateOf("ALL") }
 
-    LaunchedEffect(state.searchQuery, state.hasSearched, state.settings.offlineMode, state.searchMode) {
+    val offlinePlayablePool = remember(state.likedTracks, state.recentTracks, state.playlists, state.localAudioTracks, state.offlineTrackIds) {
+        (state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks } + state.localAudioTracks)
+            .distinctBy { it.id }
+            .filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
+    }
+
+    LaunchedEffect(state.searchQuery, state.hasSearched, state.settings.offlineMode, state.searchMode, offlinePlayablePool) {
         val q = state.searchQuery.trim()
         if (q.isEmpty() || state.hasSearched) {
             if (q.isEmpty()) {
                 liveSuggestions = emptyList()
                 instantTracks = emptyList()
                 instantArtists = emptyList()
+                offlineDidYouMean = emptyList()
+                offlineKeyboardFix = null
             }
             isFetchingLive = false
             return@LaunchedEffect
         }
         if (state.settings.offlineMode) {
-            val pool = (state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks } + state.localAudioTracks)
-                .distinctBy { it.id }
-                .filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
-                .filter { it.title.contains(q, true) || it.artist.contains(q, true) }
-            instantTracks = pool.take(10)
+            val smart = OfflineSmartSearchEngine.searchOfflineTracksSmart(q, offlinePlayablePool, isEn)
+            instantTracks = smart.results.take(12)
             instantArtists = emptyList()
             liveSuggestions = emptyList()
+            offlineDidYouMean = smart.didYouMean
+            offlineKeyboardFix = smart.keyboardFixedQuery
             isFetchingLive = false
             return@LaunchedEffect
         }
@@ -1488,23 +1498,57 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             Spacer(Modifier.height(10.dp))
         }
 
-        if (!state.settings.offlineMode) {
-            item(key = "search_modes") {
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "search_modes") {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!state.settings.offlineMode) {
                     items(SearchMode.entries) { mode ->
-                        val sel = state.searchMode == mode
+                        val sel = searchQuickFilter == "ALL" && state.searchMode == mode
                         Box(
                             modifier = Modifier.clip(RoundedCornerShape(50))
                                 .background(if (sel) SpotifyGreen else SpotifyCard)
-                                .spotifyPressClickable { vm.setSearchMode(mode, triggerSearch = state.hasSearched) }
-                                .padding(horizontal = 15.dp, vertical = 7.dp)
+                                .spotifyPressClickable {
+                                    searchQuickFilter = "ALL"
+                                    vm.setSearchMode(mode, triggerSearch = state.hasSearched)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
                         ) {
                             Text(mode.label(isEn), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                    item(key = "qf_clips") {
+                        val sel = searchQuickFilter == "CLIPS"
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .spotifyPressClickable {
+                                    searchQuickFilter = if (sel) "ALL" else "CLIPS"
+                                    val baseQ = state.searchQuery.trim()
+                                    if (baseQ.isNotBlank() && searchQuickFilter == "CLIPS") {
+                                        val clipQ = if (baseQ.contains("video", true) || baseQ.contains("קליפ")) baseQ else "$baseQ official video"
+                                        vm.performSearch(clipQ, modeOverride = SearchMode.SONGS)
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(str.t("קליפים והופעות", "Clips & Live"), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
+                item(key = "qf_local") {
+                    val sel = searchQuickFilter == "LOCAL"
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                            .spotifyPressClickable {
+                                searchQuickFilter = if (sel) "ALL" else "LOCAL"
+                            }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(str.t("אודיו מקומי (${state.localAudioTracks.size})", "Local Audio (${state.localAudioTracks.size})"), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
+            Spacer(Modifier.height(10.dp))
         }
 
         if (state.searchQuery.isNotBlank() && !state.hasSearched) {
@@ -1582,6 +1626,33 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 }
             }
 
+            if (state.settings.offlineMode && instantTracks.isEmpty() && state.searchQuery.trim().length >= 2) {
+                item(key = "live_offline_dym") {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        DidYouMeanOfflineScreen(
+                            query = state.searchQuery.trim(),
+                            suggestions = offlineDidYouMean,
+                            keyboardFixedQuery = offlineKeyboardFix,
+                            quickFallbackTopics = if (isEn) listOf("Pop", "Rock", "Chill", "Workout") else listOf("פופ", "מזרחית", "ראפ", "שקט", "אימון"),
+                            isEn = isEn,
+                            emptyHeadlineHe = "לא נמצאו שירים תואמים באופליין",
+                            emptyHeadlineEn = "No matching offline songs",
+                            onSelectSuggestion = { sug -> vm.onSearchQueryChange(sug) },
+                            onClearQuery = { vm.onSearchQueryChange("") }
+                        )
+                    }
+                }
+            } else if (state.settings.offlineMode && offlineDidYouMean.isNotEmpty() && instantTracks.isNotEmpty()) {
+                item(key = "live_offline_dym_strip") {
+                    DidYouMeanInlineStrip(
+                        suggestions = offlineDidYouMean,
+                        isEn = isEn,
+                        onSelectSuggestion = { sug -> vm.onSearchQueryChange(sug) },
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+            }
+
             item(key = "see_all_live") {
                 TextButton(onClick = { focusManager.clearFocus(); vm.performSearch() }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                     Text(str.t("הצג את כל התוצאות והאמנים עבור \"${state.searchQuery.trim()}\"", "See all results & artists for \"${state.searchQuery.trim()}\""), color = SpotifyGreen, fontWeight = FontWeight.Bold)
@@ -1650,19 +1721,36 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                if (state.searchResults.isEmpty() && state.searchArtists.isEmpty()) {
-                    item {
-                        Text(
-                            if (state.settings.offlineMode) str.t("לא נמצאו שירים תואמים בהורדות האופליין או בקבצי המכשיר.", "No matching offline or device songs found.")
-                            else str.t("לא נמצאו תוצאות.", "No results found."),
-                            color = SpotifySubtle, modifier = Modifier.padding(20.dp)
-                        )
+                val displayedResults = remember(state.searchResults, state.localAudioTracks, searchQuickFilter, state.searchQuery, isEn) {
+                    if (searchQuickFilter == "LOCAL") {
+                        OfflineSmartSearchEngine.searchOfflineTracksSmart(state.searchQuery, state.localAudioTracks, isEn).results
+                    } else state.searchResults
+                }
+                if (displayedResults.isEmpty() && (searchQuickFilter == "LOCAL" || state.searchArtists.isEmpty())) {
+                    item(key = "search_dym_empty") {
+                        val poolForDym = if (searchQuickFilter == "LOCAL") state.localAudioTracks else offlinePlayablePool
+                        val dymOutcome = remember(state.searchQuery, poolForDym, isEn) {
+                            OfflineSmartSearchEngine.searchOfflineTracksSmart(state.searchQuery, poolForDym, isEn)
+                        }
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            DidYouMeanOfflineScreen(
+                                query = state.searchQuery.trim(),
+                                suggestions = dymOutcome.didYouMean,
+                                keyboardFixedQuery = dymOutcome.keyboardFixedQuery,
+                                quickFallbackTopics = if (isEn) listOf("Pop", "Hip-Hop", "Chill", "Workout", "Podcasts") else listOf("פופ", "מזרחית", "ראפ", "שקט", "אימון", "פודקאסט"),
+                                isEn = isEn,
+                                emptyHeadlineHe = if (state.settings.offlineMode || searchQuickFilter == "LOCAL") "לא נמצאו שירים אופליין תואמים" else "לא נמצאו תוצאות מדויקות",
+                                emptyHeadlineEn = if (state.settings.offlineMode || searchQuickFilter == "LOCAL") "No matching offline songs" else "No exact results found",
+                                onSelectSuggestion = { sug -> vm.performSearch(sug) },
+                                onClearQuery = { vm.onSearchQueryChange("") }
+                            )
+                        }
                     }
-                } else if (state.searchResults.isNotEmpty()) {
+                } else if (displayedResults.isNotEmpty()) {
                     item(key = "search_songs_hdr") {
                         Text(str.t("שירים", "Songs"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
-                    items(state.searchResults, key = { "res_${it.id}" }) { track ->
+                    items(displayedResults, key = { "res_${it.id}" }) { track ->
                         Box(modifier = Modifier.padding(horizontal = 8.dp)) {
                             TrackRowItem(
                                 track = track,
@@ -1671,7 +1759,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                                 downloadPct = state.downloadProgress[track.id],
                                 isPlayingCurrent = state.currentTrack?.id == track.id,
                                 isAudioPlaying = state.isPlaying,
-                                onClick = { vm.playTrack(track, state.searchResults) },
+                                onClick = { vm.playTrack(track, displayedResults) },
                                 onDownloadClick = { vm.downloadOffline(track) },
                                 onMoreClick = { vm.openTrackOptions(track) },
                                 isLiked = state.likedTracks.any { it.id == track.id },
@@ -2203,10 +2291,13 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val plScope = rememberCoroutineScope()
     val plListState = rememberLazyListState()
     val prewarmStatus by InnerTubeTurboStreamEngine.playlistPrewarmStatus.collectAsState()
+    val powerPrefsPl by SonifyPowerPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifyPowerPrefsStore.ensureLoaded(context) }
 
     // Automatically pre-stream the ENTIRE opened playlist via InnerTube Turbo so every track starts in ~0ms!
-    LaunchedEffect(playlist.id, playlist.tracks.size, state.settings.offlineMode, state.settings.dataSaver) {
-        if (!state.settings.offlineMode && !state.settings.dataSaver &&
+    LaunchedEffect(playlist.id, playlist.tracks.size, state.settings.offlineMode, state.settings.dataSaver, powerPrefsPl.prewarmPausedByUser, powerPrefsPl.weakSignalProfileEnabled) {
+        val blockByWeak = powerPrefsPl.weakSignalProfileEnabled && !vm.repo.isOnWifi()
+        if (!state.settings.offlineMode && !state.settings.dataSaver && !powerPrefsPl.prewarmPausedByUser && !blockByWeak &&
             playlist.id != "virtual_local" && playlist.tracks.isNotEmpty() &&
             state.settings.streamSource == StreamSource.YOUTUBE
         ) {
@@ -2230,10 +2321,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val visibleByOffline = remember(playlist.tracks, state.settings.offlineMode, state.settings.showUnplayableSongs, state.offlineTrackIds) {
         filterTracksForOfflineSetting(playlist.tracks, state)
     }
-    val filteredTracks = remember(visibleByOffline, searchInPl) {
-        if (searchInPl.isBlank()) visibleByOffline
-        else visibleByOffline.filter { it.title.contains(searchInPl, true) || it.artist.contains(searchInPl, true) }
+    val plSearchOutcome = remember(visibleByOffline, searchInPl, isEn) {
+        if (searchInPl.isBlank()) SmartOfflineSearchOutcome(visibleByOffline, emptyList())
+        else OfflineSmartSearchEngine.searchOfflineTracksSmart(searchInPl, visibleByOffline, isEn)
     }
+    val filteredTracks = plSearchOutcome.results
     val keyedFiltered = remember(filteredTracks) {
         val counts = HashMap<String, Int>()
         filteredTracks.map { trk ->
@@ -2533,6 +2625,45 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (powerPrefsPl.prewarmPausedByUser) str.t("המשך", "Resume") else str.t("השהה", "Pause"),
+                            color = SpotifyWhite,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.35f))
+                                .clickable {
+                                    val nextPaused = !powerPrefsPl.prewarmPausedByUser
+                                    SonifyPowerPrefsStore.update(context) { it.copy(prewarmPausedByUser = nextPaused) }
+                                    if (nextPaused) InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                val missingOfflineCount = remember(playlist.tracks, state.offlineTrackIds) {
+                    playlist.tracks.count { it.source != StreamSource.LOCAL && it.id !in state.offlineTrackIds }
+                }
+                if (missingOfflineCount > 0 && !state.settings.offlineMode && !isLocalPlaylist && !isBulkDownloadingThis) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(SpotifyCard)
+                            .clickable { vm.downloadEntirePlaylist(playlist) }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.DownloadForOffline, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                        Text(
+                            str.t("הורד חסרים עכשיו ($missingOfflineCount)", "Download Missing Now ($missingOfflineCount)"),
+                            color = SpotifyWhite,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
                 if (playlist.description.isNotBlank()) {
@@ -3051,18 +3182,25 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
 
     val activeFolder = state.folders.firstOrNull { it.id == state.selectedFolderId }
 
-    val sortedPlaylists = remember(state.playlists, state.librarySort, state.librarySearchQuery, state.selectedFolderId) {
-        val base = state.playlists.filter { pl ->
-            (state.selectedFolderId == null || pl.folderId == state.selectedFolderId) &&
-                (state.librarySearchQuery.isBlank() || pl.name.contains(state.librarySearchQuery, true))
+    val folderScopedPlaylists = remember(state.playlists, state.selectedFolderId) {
+        state.playlists.filter { state.selectedFolderId == null || it.folderId == state.selectedFolderId }
+    }
+    val libSearchOutcome = remember(folderScopedPlaylists, state.librarySearchQuery, isEn) {
+        if (state.librarySearchQuery.isBlank()) SmartOfflineSearchOutcome(folderScopedPlaylists, emptyList())
+        else OfflineSmartSearchEngine.searchPlaylistsSmart(state.librarySearchQuery, folderScopedPlaylists, isEn)
+    }
+    val sortedPlaylists = remember(libSearchOutcome.results, state.librarySort, state.librarySearchQuery) {
+        val base = libSearchOutcome.results
+        if (state.librarySearchQuery.isNotBlank()) base
+        else {
+            val sorted = when (state.librarySort) {
+                LibrarySort.ALPHA -> base.sortedBy { it.name.lowercase() }
+                LibrarySort.CREATOR -> base.sortedBy { it.creator.lowercase() }
+                LibrarySort.DATE_ADDED -> base.sortedByDescending { it.createdAt }
+                else -> base
+            }
+            sorted.sortedByDescending { it.isPinned }
         }
-        val sorted = when (state.librarySort) {
-            LibrarySort.ALPHA -> base.sortedBy { it.name.lowercase() }
-            LibrarySort.CREATOR -> base.sortedBy { it.creator.lowercase() }
-            LibrarySort.DATE_ADDED -> base.sortedByDescending { it.createdAt }
-            else -> base
-        }
-        sorted.sortedByDescending { it.isPinned }
     }
 
     val libraryAlbums = remember(state.likedTracks, state.recentTracks, state.localAudioTracks) {
@@ -3117,6 +3255,32 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     placeholder = { Text(str.searchInLibrary) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                 )
+            }
+            if (state.librarySearchQuery.isNotBlank() && sortedPlaylists.isEmpty()) {
+                item(key = "lib_dym_empty") {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        DidYouMeanOfflineScreen(
+                            query = state.librarySearchQuery.trim(),
+                            suggestions = libSearchOutcome.didYouMean,
+                            keyboardFixedQuery = libSearchOutcome.keyboardFixedQuery,
+                            quickFallbackTopics = if (isEn) listOf("Workout", "Chill", "Israeli", "Pop", "Rock") else listOf("אימון", "שקט", "ישראלי", "פופ", "מזרחית"),
+                            isEn = isEn,
+                            emptyHeadlineHe = "לא נמצאו פלייליסטים תואמים בספרייה",
+                            emptyHeadlineEn = "No matching playlists in Library",
+                            onSelectSuggestion = { sug -> vm.onLibrarySearchChange(sug) },
+                            onClearQuery = { vm.onLibrarySearchChange("") }
+                        )
+                    }
+                }
+            } else if (state.librarySearchQuery.isNotBlank() && libSearchOutcome.didYouMean.isNotEmpty() && libSearchOutcome.usedFuzzyOrSynonymFallback) {
+                item(key = "lib_dym_strip") {
+                    DidYouMeanInlineStrip(
+                        suggestions = libSearchOutcome.didYouMean,
+                        isEn = isEn,
+                        onSelectSuggestion = { sug -> vm.onLibrarySearchChange(sug) },
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
             }
         }
 
@@ -3850,6 +4014,26 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     }
                     if (!state.settings.offlineMode && !isLocal) {
                         OptionSheetRow(Icons.Rounded.Radio, str.startRadio) { vm.startSongOrArtistRadio(track) }
+                        if (track.source == StreamSource.YOUTUBE) {
+                            val curPref = remember(track.id) { SonifyPowerPrefsStore.preferredModeFor(context, track) }
+                            val nextPref = when (curPref) {
+                                TrackPreferredPlaybackMode.AUTO -> TrackPreferredPlaybackMode.ALWAYS_VIDEO
+                                TrackPreferredPlaybackMode.ALWAYS_VIDEO -> TrackPreferredPlaybackMode.ALWAYS_AUDIO
+                                TrackPreferredPlaybackMode.ALWAYS_AUDIO -> TrackPreferredPlaybackMode.AUTO
+                            }
+                            OptionSheetRow(
+                                icon = if (curPref == TrackPreferredPlaybackMode.ALWAYS_VIDEO) Icons.Rounded.OndemandVideo else Icons.Rounded.Headphones,
+                                label = str.t(
+                                    "מצב ניגון קבוע לשיר: ${curPref.labelHe} (לחץ להחלפה)",
+                                    "Song Playback Mode: ${curPref.labelEn} (tap)"
+                                ),
+                                tint = if (curPref != TrackPreferredPlaybackMode.AUTO) SpotifyGreen else SpotifyWhite
+                            ) {
+                                SonifyPowerPrefsStore.setTrackPreferredMode(context, track.id, nextPref)
+                                vm.notifyStatus(str.t("הוגדר לשיר: ${nextPref.labelHe}", "Set for track: ${nextPref.labelEn}"))
+                                vm.openTrackOptions(null)
+                            }
+                        }
                     }
                     if (!isLocal) {
                         if (!state.settings.offlineMode || isOffline || isDownloading) {
