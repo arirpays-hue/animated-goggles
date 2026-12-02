@@ -10,6 +10,7 @@ import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 enum class DetectedAudioOutputType(
     val labelHe: String,
@@ -112,13 +113,19 @@ class AdaptiveAudioOutputEngine(
     @Volatile private var currentSessionId: Int = 0
     @Volatile private var currentSettings: AppSettings = AppSettings()
 
+    // Debounces rapid multi-profile Bluetooth A2DP/HFP/BLE add-remove bursts (~180ms)
+    // so transient BT re-enumeration NEVER causes fake speaker->BT flip-flops or unwanted auto-resume!
+    private val debouncedRefresh = Runnable { refreshDetectedDeviceAndApply() }
+
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-            refreshDetectedDeviceAndApply()
+            mainHandler.removeCallbacks(debouncedRefresh)
+            mainHandler.postDelayed(debouncedRefresh, 180L)
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-            refreshDetectedDeviceAndApply()
+            mainHandler.removeCallbacks(debouncedRefresh)
+            mainHandler.postDelayed(debouncedRefresh, 180L)
         }
     }
 
@@ -152,7 +159,8 @@ class AdaptiveAudioOutputEngine(
         val dspActive = dspProcessor != null && (
             (settings.adaptiveAudioEnabled && resolvedProfile != AudioOutputProfileMode.STUDIO_FLAT) ||
                 settings.eqEnabled ||
-                settings.monoAudio
+                settings.monoAudio ||
+                abs(settings.audioBalance) > 0.02f
             )
 
         val activeLabelHe = if (!settings.adaptiveAudioEnabled || resolvedProfile == AudioOutputProfileMode.STUDIO_FLAT) {
@@ -190,7 +198,7 @@ class AdaptiveAudioOutputEngine(
         val isEn = currentSettings.language == AppLanguage.ENGLISH
         val devices = runCatching { audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
 
-        // Priority: USB DAC -> Wired Headphones -> Bluetooth A2DP/BLE -> Car/HDMI/Line -> Built-in Speaker
+        // Priority: USB DAC -> Wired Headphones -> Bluetooth A2DP/BLE/HearingAid -> Car/HDMI/Line -> Built-in Speaker
         devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }?.let { d ->
@@ -208,15 +216,22 @@ class AdaptiveAudioOutputEngine(
 
         devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && it.type == AudioDeviceInfo.TYPE_HEARING_AID)
         }?.let { d ->
             val name = d.productName?.toString()?.takeIf { it.isNotBlank() }
                 ?: if (isEn) "Bluetooth Audio" else "אוזניות Bluetooth"
             val lower = name.lowercase()
-            val isCarOrSpeaker = lower.contains("car") || lower.contains("auto") ||
-                lower.contains("jbl") || lower.contains("bose soundlink") ||
-                lower.contains("speaker") || lower.contains("marshall") ||
-                lower.contains("harman") || lower.contains("boom")
+            val isJblSpeaker = lower.contains("jbl flip") || lower.contains("jbl charge") ||
+                lower.contains("jbl pulse") || lower.contains("jbl boombox") ||
+                lower.contains("jbl go") || lower.contains("jbl clip") ||
+                lower.contains("jbl xtreme") || lower.contains("jbl partybox") ||
+                lower.contains("jbl encore") || lower.contains("jbl authentics")
+            val isCarOrSpeaker = isJblSpeaker ||
+                lower.contains("car") || lower.contains("auto") ||
+                lower.contains("bose soundlink") || lower.contains("speaker") ||
+                lower.contains("marshall") || lower.contains("harman") ||
+                lower.contains("boombox") || lower.contains("soundbar")
             val type = if (isCarOrSpeaker) DetectedAudioOutputType.CAR_OR_EXTERNAL else DetectedAudioOutputType.BLUETOOTH_HEADPHONES
             return type to name
         }
@@ -251,6 +266,7 @@ class AdaptiveAudioOutputEngine(
     }
 
     fun release() {
+        mainHandler.removeCallbacks(debouncedRefresh)
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
         currentSessionId = 0
     }
