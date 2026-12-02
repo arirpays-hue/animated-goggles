@@ -1440,7 +1440,8 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
     }
     if (!willPlay) {
         // Cancel any in-flight startup watchdog, error retry, stream resolution, or video clip switch
-        // so NOTHING can auto-resume playback behind the user's back after Pause!
+        // and clear pending network-recovery flag so NOTHING can auto-resume behind the user's back after Pause!
+        hadNetworkPlaybackFailure = false
         activeStartupStallWatchdogJob?.cancel()
         activeErrorRetryJob?.cancel()
         if (state.isResolvingStream) activeResolveTrackJob?.cancel()
