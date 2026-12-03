@@ -3,6 +3,9 @@
 package com.sonify.app
 
 import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -36,6 +39,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -264,6 +268,32 @@ fun SpotifyCoverStudioSheet(
     var aiExtraPrompt by remember(playlist.id) {
         mutableStateOf("")
     }
+    var customUploadedPath by remember(playlist.id) {
+        mutableStateOf("")
+    }
+    var isImportingPhoto by remember { mutableStateOf(false) }
+    val studioScope = rememberCoroutineScope()
+
+    val galleryPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            isImportingPhoto = true
+            studioScope.launch {
+                val savedPath = PlaylistProCoverStore.importGalleryPhotoToLocalFile(context, playlist.id, pickedUri)
+                if (!savedPath.isNullOrBlank()) {
+                    customUploadedPath = savedPath
+                    if (selectedStyle == SpotifyCoverStyle.DIAGONAL_STRIPES || selectedStyle == SpotifyCoverStyle.MINIMAL_TYPE || selectedStyle == SpotifyCoverStyle.AI_API) {
+                        selectedStyle = SpotifyCoverStyle.CLEAN_PHOTO
+                    }
+                    vm.notifyStatus(str.t("התמונה הועלתה בהצלחה!", "Photo uploaded!"))
+                } else {
+                    vm.notifyStatus(str.t("לא ניתן היה לטעון את התמונה", "Could not load photo"))
+                }
+                isImportingPhoto = false
+            }
+        }
+    }
 
     val paletteColors = remember {
         listOf(
@@ -293,9 +323,14 @@ fun SpotifyCoverStudioSheet(
     val usesArtistPhoto = selectedStyle == SpotifyCoverStyle.SPOTIFY_CLEAN ||
         selectedStyle == SpotifyCoverStyle.CUTOUT_MIX ||
         selectedStyle == SpotifyCoverStyle.DUOTONE_POP ||
-        selectedStyle == SpotifyCoverStyle.EDITORIAL_HALO
+        selectedStyle == SpotifyCoverStyle.EDITORIAL_HALO ||
+        selectedStyle == SpotifyCoverStyle.CLEAN_PHOTO ||
+        selectedStyle == SpotifyCoverStyle.VINYL_CLASSIC ||
+        selectedStyle == SpotifyCoverStyle.AURORA_GLOW ||
+        selectedStyle == SpotifyCoverStyle.NEON_POSTER
 
-    val previewSourceUrl = remember(playlist.artistCoverUrl, playlist.coverUrl, playlist.tracks, artistQuery) {
+    val previewSourceUrl = remember(playlist.artistCoverUrl, playlist.coverUrl, playlist.tracks, artistQuery, customUploadedPath) {
+        if (customUploadedPath.isNotBlank()) return@remember customUploadedPath
         val matchingTrackArt = playlist.tracks.firstOrNull {
             artistQuery.isNotBlank() && it.artist.contains(artistQuery.trim(), ignoreCase = true) && it.artworkUrl.isNotBlank()
         }?.artworkUrl.orEmpty()
@@ -422,7 +457,52 @@ fun SpotifyCoverStudioSheet(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        galleryPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = !isImportingPhoto && !state.isGeneratingCover,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.2.dp, SpotifyGreen.copy(alpha = 0.75f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (customUploadedPath.isNotBlank()) {
+                            str.t("החלף תמונה מהגלריה", "Change Gallery Photo")
+                        } else {
+                            str.t("העלה תמונה משלי מהגלריה", "Upload My Own Photo")
+                        },
+                        color = SpotifyWhite,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (customUploadedPath.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { customUploadedPath = "" },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color(0xFFFF8A80).copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Close, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
 
             Text(str.t("בחר סגנון עטיפה:", "Cover Style:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
@@ -576,7 +656,8 @@ fun SpotifyCoverStudioSheet(
                             bgHex = selectedBgHex,
                             titleText = titleText,
                             sticker = sticker,
-                            artistNameQuery = artistQuery
+                            artistNameQuery = artistQuery,
+                            customLocalPhotoPath = customUploadedPath
                         )
                     }
                 },
