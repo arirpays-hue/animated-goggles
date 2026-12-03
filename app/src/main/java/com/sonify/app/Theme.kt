@@ -25,7 +25,13 @@ private val SonifyColorScheme = darkColorScheme(
     onSurface = SpotifyWhite,
     surfaceVariant = SpotifyCard,
     onSurfaceVariant = SpotifySubtle,
-    outline = SpotifyElevated,
+    surfaceContainerLowest = Color(0xFF0E0E0E),
+    surfaceContainerLow = SpotifyDarkSurface,
+    surfaceContainer = Color(0xFF1E1E20),
+    surfaceContainerHigh = SpotifyCard,
+    surfaceContainerHighest = Color(0xFF2A2A2E),
+    outline = Color(0xFFB5B5BC),
+    outlineVariant = Color(0xFF424246),
     error = Color(0xFFFF6B6B),
     onError = Color.Black
 )
