@@ -5,10 +5,14 @@ package com.sonify.app
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -26,8 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,8 +57,6 @@ data class AppReleaseUpdateInfo(
     val tagName: String,
     val title: String,
     val apkDownloadUrl: String,
-    val apiAssetUrl: String = "",
-    val htmlUrl: String,
     val releaseNotes: String = "",
     val apkSizeBytes: Long = 0L
 )
@@ -65,10 +65,7 @@ data class AppAutoUpdaterPrefs(
     val notifyOnUpdateEnabled: Boolean = true,
     val autoDownloadApkEnabled: Boolean = false,
     val wifiOnlyDownload: Boolean = true,
-    val checkIntervalHours: Int = 6,
-    val repoOwner: String = AppAutoUpdaterEngine.DEFAULT_REPO_OWNER,
-    val repoName: String = AppAutoUpdaterEngine.DEFAULT_REPO_NAME,
-    val githubToken: String = ""
+    val checkIntervalHours: Int = 6
 )
 
 data class AppAutoUpdaterUiState(
@@ -76,6 +73,7 @@ data class AppAutoUpdaterUiState(
     val isChecking: Boolean = false,
     val isDownloadingApk: Boolean = false,
     val downloadProgressPct: Int = 0,
+    val hasInstallPermission: Boolean = true,
     val availableUpdate: AppReleaseUpdateInfo? = null,
     val downloadedApkFile: File? = null,
     val lastCheckedAtMs: Long = 0L,
@@ -86,15 +84,31 @@ data class AppAutoUpdaterUiState(
 }
 
 /**
- * Checks GitHub Releases (arirpays-hue/animated-goggles by default) for newer app versions,
- * posts a system notification once per new release, and downloads + launches the APK installer.
+ * Triggered by Android immediately after the app finishes updating itself (if registered in AndroidManifest.xml).
+ * Immediately deletes all downloaded installer APKs to free storage.
+ */
+class AppUpdateInstalledReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+        if (context == null) return
+        if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            AppAutoUpdaterEngine.deleteAllUpdateApks(context.applicationContext)
+        }
+    }
+}
+
+/**
+ * Internal App Auto-Updater:
+ * - Repository coordinates are strictly internal and never shown in UI or status text.
+ * - Downloads and offers ONLY versions strictly higher than the currently installed version
+ *   (verified both before download via tag/title AND after download via PackageManager archive inspection).
+ * - Automatically deletes downloaded APK files once installed or superseded.
  */
 object AppAutoUpdaterEngine {
     private const val PREF_NAME = "sonify_auto_updater_v1"
     private const val UPDATE_CHANNEL_ID = "sonify_app_updates_channel"
     private const val UPDATE_NOTIF_ID = 11099
-    const val DEFAULT_REPO_OWNER = "arirpays-hue"
-    const val DEFAULT_REPO_NAME = "animated-goggles"
+    private const val REPO_OWNER = "arirpays-hue"
+    private const val REPO_NAME = "animated-goggles"
     const val CURRENT_APP_VERSION = "12.2"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -125,44 +139,58 @@ object AppAutoUpdaterEngine {
     @Volatile private var loaded = false
 
     fun installedVersionName(context: Context): String {
-        val pkgName = runCatching {
-            val pm = context.applicationContext.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(context.packageName, 0)
+        val info = getInstalledPackageInfo(context)
+        return info?.versionName?.trim().orEmpty().ifBlank { CURRENT_APP_VERSION }
+    }
+
+    fun installedVersionCode(context: Context): Long {
+        val info = getInstalledPackageInfo(context) ?: return 0L
+        return extractLongVersionCode(info)
+    }
+
+    fun canInstallPackages(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.applicationContext.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else true
+    }
+
+    fun openInstallPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val appCtx = context.applicationContext
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appCtx.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            info.versionName?.trim().orEmpty()
-        }.getOrDefault("")
-        return pkgName.ifBlank { CURRENT_APP_VERSION }
+            appCtx.startActivity(intent)
+        }
     }
 
     fun ensureLoaded(context: Context): AppAutoUpdaterPrefs {
+        val appCtx = context.applicationContext
         if (loaded) return _state.value.prefs
         synchronized(this) {
             if (loaded) return _state.value.prefs
-            val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val savedOwner = p.getString("repo_owner", "").orEmpty().trim().ifBlank { DEFAULT_REPO_OWNER }
-            val savedRepo = p.getString("repo_name", "").orEmpty().trim().ifBlank { DEFAULT_REPO_NAME }
-            val savedToken = p.getString("github_token", "").orEmpty().trim()
+            val p = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            // Scrub any legacy stored repo/token keys from older builds
+            if (p.contains("repo_owner") || p.contains("repo_name") || p.contains("github_token")) {
+                p.edit().remove("repo_owner").remove("repo_name").remove("github_token").apply()
+            }
             val prefs = AppAutoUpdaterPrefs(
                 notifyOnUpdateEnabled = p.getBoolean("notify_update", true),
                 autoDownloadApkEnabled = p.getBoolean("auto_dl_apk", false),
                 wifiOnlyDownload = p.getBoolean("wifi_only_dl", true),
-                checkIntervalHours = p.getInt("check_hours", 6).coerceIn(1, 72),
-                repoOwner = savedOwner,
-                repoName = savedRepo,
-                githubToken = savedToken
+                checkIntervalHours = p.getInt("check_hours", 6).coerceIn(1, 72)
             )
             val lastChecked = p.getLong("last_checked_ms", 0L)
-            val existingApk = apkStorageDir(context.applicationContext)
-                .listFiles { f -> f.isFile && f.name.endsWith(".apk", ignoreCase = true) && f.length() > 500_000L }
-                ?.maxByOrNull { it.lastModified() }
+            val validNewerApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
             _state.value = _state.value.copy(
                 prefs = prefs,
+                hasInstallPermission = canInstallPackages(appCtx),
                 lastCheckedAtMs = lastChecked,
-                downloadedApkFile = existingApk
+                downloadedApkFile = validNewerApk
             )
             loaded = true
             return prefs
@@ -170,26 +198,51 @@ object AppAutoUpdaterEngine {
     }
 
     fun updatePrefs(context: Context, transform: (AppAutoUpdaterPrefs) -> AppAutoUpdaterPrefs): AppAutoUpdaterPrefs {
-        val cur = ensureLoaded(context)
+        val appCtx = context.applicationContext
+        val cur = ensureLoaded(appCtx)
         val next = transform(cur).let {
-            it.copy(
-                checkIntervalHours = it.checkIntervalHours.coerceIn(1, 72),
-                repoOwner = it.repoOwner.trim(),
-                repoName = it.repoName.trim(),
-                githubToken = it.githubToken.trim()
-            )
+            it.copy(checkIntervalHours = it.checkIntervalHours.coerceIn(1, 72))
         }
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("notify_update", next.notifyOnUpdateEnabled)
             .putBoolean("auto_dl_apk", next.autoDownloadApkEnabled)
             .putBoolean("wifi_only_dl", next.wifiOnlyDownload)
             .putInt("check_hours", next.checkIntervalHours)
-            .putString("repo_owner", next.repoOwner)
-            .putString("repo_name", next.repoName)
-            .putString("github_token", next.githubToken)
             .apply()
         _state.value = _state.value.copy(prefs = next)
         return next
+    }
+
+    fun onAppForegrounded(context: Context) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            val validApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
+            val canInstall = canInstallPackages(appCtx)
+            val curAvailable = _state.value.availableUpdate
+            val installedVer = installedVersionName(appCtx)
+            val stillAvailable = curAvailable?.takeIf {
+                isRemoteVersionStrictlyNewer(it.tagName, installedVer, it.title)
+            }
+            _state.value = _state.value.copy(
+                hasInstallPermission = canInstall,
+                downloadedApkFile = validApk,
+                availableUpdate = stillAvailable
+            )
+        }
+    }
+
+    fun deleteAllUpdateApks(context: Context) {
+        val appCtx = context.applicationContext
+        listOfNotNull(apkStorageDir(appCtx), legacyApkStorageDir(appCtx)).forEach { dir ->
+            runCatching {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.endsWith(".apk", true) || f.name.endsWith(".part", true))) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+        _state.value = _state.value.copy(downloadedApkFile = null)
     }
 
     fun startPeriodicChecks(context: Context, vm: AppViewModel) {
@@ -197,6 +250,7 @@ object AppAutoUpdaterEngine {
         ensureLoaded(appCtx)
         if (periodicJob?.isActive == true) return
         periodicJob = scope.launch {
+            cleanupInstalledOrObsoleteApksInternal(appCtx)
             delay(8_000L)
             while (true) {
                 val cfg = ensureLoaded(appCtx)
@@ -229,8 +283,9 @@ object AppAutoUpdaterEngine {
         val installedVer = installedVersionName(appCtx)
         _state.value = _state.value.copy(
             isChecking = true,
-            statusNoteHe = "בודק עדכונים ב-GitHub...",
-            statusNoteEn = "Checking GitHub releases..."
+            hasInstallPermission = canInstallPackages(appCtx),
+            statusNoteHe = "בודק אם קיים עדכון חדש...",
+            statusNoteEn = "Checking for updates..."
         )
 
         scope.launch {
@@ -238,61 +293,42 @@ object AppAutoUpdaterEngine {
             val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             sp.edit().putLong("last_checked_ms", nowMs).apply()
 
-            val targetRepo = resolveRepoSlug(prefs)
-            if (targetRepo == null) {
+            val remainingValidApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
+
+            val release = fetchLatestReleaseInternal()
+            if (release == null) {
                 _state.value = _state.value.copy(
                     isChecking = false,
                     lastCheckedAtMs = nowMs,
-                    statusNoteHe = "הגדר Owner/Repo של GitHub לבדיקת עדכונים אוטומטית",
-                    statusNoteEn = "Set GitHub owner/repo to check releases automatically"
+                    downloadedApkFile = remainingValidApk,
+                    statusNoteHe = "לא נמצאו עדכונים זמינים כרגע (מותקן v$installedVer)",
+                    statusNoteEn = "No updates available right now (Installed v$installedVer)"
                 )
                 if (!silent) {
                     vm.notifyStatus(
-                        if (vm.uiState.value.strings.isEn) "Set GitHub owner/repo first"
-                        else "הגדר תחילה בעלים ושם ריפו של GitHub"
+                        if (vm.uiState.value.strings.isEn) "You are on v$installedVer (no new update)"
+                        else "אתה בגרסה v$installedVer (אין עדכון חדש)"
                     )
                 }
                 return@launch
             }
 
-            val (owner, repoName) = targetRepo
-            val (release, httpCode) = fetchLatestGitHubRelease(owner, repoName, prefs.githubToken)
-            if (release == null) {
-                val hintHe = when (httpCode) {
-                    404 -> "לא נמצאו Releases ב-$owner/$repoName (אם הריפו פרטי, הזן GitHub Token)"
-                    401, 403 -> "אין הרשאת גישה ל-$owner/$repoName (בדוק GitHub Token או מגבלת API)"
-                    else -> "לא נמצאו שחרורים חדשים ב-$owner/$repoName (מותקן: v$installedVer)"
-                }
-                val hintEn = when (httpCode) {
-                    404 -> "No release found on $owner/$repoName (if private repo, add GitHub Token)"
-                    401, 403 -> "Access denied for $owner/$repoName (check GitHub Token or rate limit)"
-                    else -> "No newer release on $owner/$repoName (Installed: v$installedVer)"
-                }
-                _state.value = _state.value.copy(
-                    isChecking = false,
-                    lastCheckedAtMs = nowMs,
-                    statusNoteHe = hintHe,
-                    statusNoteEn = hintEn
-                )
-                if (!silent) {
-                    vm.notifyStatus(if (vm.uiState.value.strings.isEn) hintEn else hintHe)
-                }
-                return@launch
-            }
-
-            val isNewer = isRemoteVersionNewer(release.tagName, installedVer)
+            val isNewer = isRemoteVersionStrictlyNewer(release.tagName, installedVer, release.title)
             if (!isNewer) {
+                // Current app is already up-to-date -> remove any leftover APKs cleanly
+                deleteAllUpdateApks(appCtx)
                 _state.value = _state.value.copy(
                     isChecking = false,
                     lastCheckedAtMs = nowMs,
                     availableUpdate = null,
-                    statusNoteHe = "האפליקציה מעודכנת (מותקן v$installedVer • אחרון: ${release.tagName})",
-                    statusNoteEn = "Up to date (Installed v$installedVer • Latest: ${release.tagName})"
+                    downloadedApkFile = null,
+                    statusNoteHe = "האפליקציה מעודכנת לגרסה האחרונה (v$installedVer)",
+                    statusNoteEn = "App is up to date (v$installedVer)"
                 )
                 if (!silent) {
                     vm.notifyStatus(
-                        if (vm.uiState.value.strings.isEn) "App is up to date (v$installedVer)"
-                        else "האפליקציה כבר מעודכנת (v$installedVer)"
+                        if (vm.uiState.value.strings.isEn) "App is already up to date (v$installedVer)"
+                        else "האפליקציה כבר מעודכנת לגרסה האחרונה (v$installedVer)"
                     )
                 }
                 return@launch
@@ -302,6 +338,7 @@ object AppAutoUpdaterEngine {
                 isChecking = false,
                 lastCheckedAtMs = nowMs,
                 availableUpdate = release,
+                downloadedApkFile = remainingValidApk,
                 statusNoteHe = "עדכון חדש זמין: ${release.tagName}",
                 statusNoteEn = "New update available: ${release.tagName}"
             )
@@ -312,14 +349,20 @@ object AppAutoUpdaterEngine {
                 postUpdateNotification(appCtx, release)
             }
 
-            val canAutoDl = prefs.autoDownloadApkEnabled &&
+            // Skip re-downloading if we already downloaded this exact strictly-newer APK
+            val alreadyDownloadedSameTag = remainingValidApk != null &&
+                remainingValidApk.name.contains(sanitizeTagForFilename(release.tagName), ignoreCase = true)
+
+            val canAutoDl = !alreadyDownloadedSameTag &&
+                prefs.autoDownloadApkEnabled &&
                 release.apkDownloadUrl.isNotBlank() &&
                 (!prefs.wifiOnlyDownload || vm.repo.isOnWifi())
+
             if (canAutoDl) {
                 downloadUpdateApk(appCtx, vm, release, promptInstallWhenDone = true)
             } else if (!silent) {
                 vm.notifyStatus(
-                    if (vm.uiState.value.strings.isEn) "Update ${release.tagName} is ready to download"
+                    if (vm.uiState.value.strings.isEn) "Update ${release.tagName} is ready"
                     else "עדכון ${release.tagName} זמין להורדה"
                 )
             }
@@ -333,16 +376,38 @@ object AppAutoUpdaterEngine {
         promptInstallWhenDone: Boolean = true
     ) {
         val target = info ?: return
-        val prefs = ensureLoaded(context)
-        val hasToken = prefs.githubToken.isNotBlank()
-        val downloadEndpoint = if (hasToken && target.apiAssetUrl.isNotBlank()) target.apiAssetUrl else target.apkDownloadUrl
-        if (downloadEndpoint.isBlank()) {
-            openReleasePageInBrowser(context, target.htmlUrl)
+        val appCtx = context.applicationContext
+        val installedVer = installedVersionName(appCtx)
+
+        // Guard 1: strictly refuse downloading same or older version
+        if (!isRemoteVersionStrictlyNewer(target.tagName, installedVer, target.title)) {
+            deleteAllUpdateApks(appCtx)
+            _state.value = _state.value.copy(
+                availableUpdate = null,
+                downloadedApkFile = null,
+                statusNoteHe = "גרסה זו כבר מותקנת במכשיר (v$installedVer)",
+                statusNoteEn = "This version is already installed (v$installedVer)"
+            )
+            vm.notifyStatus(
+                if (vm.uiState.value.strings.isEn) "Version $installedVer is already installed"
+                else "הגרסה הזו כבר מותקנת במכשיר"
+            )
+            return
+        }
+
+        if (target.apkDownloadUrl.isBlank()) {
+            _state.value = _state.value.copy(
+                statusNoteHe = "לא נמצא קובץ התקנה בגרסה זו",
+                statusNoteEn = "No installer package attached to this update"
+            )
+            vm.notifyStatus(
+                if (vm.uiState.value.strings.isEn) "No APK file found for this release"
+                else "לא נמצא קובץ APK זמין בעדכון זה"
+            )
             return
         }
         if (_state.value.isDownloadingApk) return
 
-        val appCtx = context.applicationContext
         _state.value = _state.value.copy(
             isDownloadingApk = true,
             downloadProgressPct = 1,
@@ -352,17 +417,18 @@ object AppAutoUpdaterEngine {
 
         activeDownloadJob?.cancel()
         activeDownloadJob = scope.launch {
-            val outFile = File(apkStorageDir(appCtx), "Sonify_${target.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk")
+            // Clear any older pending APKs before saving the new one
+            deleteAllUpdateApks(appCtx)
+            val safeTag = sanitizeTagForFilename(target.tagName)
+            val outFile = File(apkStorageDir(appCtx), "Sonify_$safeTag.apk")
             val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
             val ok = runCatching {
-                val reqBuilder = Request.Builder()
-                    .url(downloadEndpoint)
-                    .header("User-Agent", "Sonify-Updater/$CURRENT_APP_VERSION")
+                val req = Request.Builder()
+                    .url(target.apkDownloadUrl)
+                    .header("User-Agent", "Sonify-Updater/$installedVer")
                     .header("Accept", "application/octet-stream")
-                if (hasToken) {
-                    reqBuilder.header("Authorization", "Bearer ${prefs.githubToken}")
-                }
-                streamClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    .build()
+                streamClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use false
                     val body = resp.body ?: return@use false
                     val totalBytes = body.contentLength().let { if (it > 0L) it else target.apkSizeBytes }
@@ -397,16 +463,35 @@ object AppAutoUpdaterEngine {
             }.getOrDefault(false)
 
             if (ok && outFile.exists()) {
+                // Guard 2: inspect actual APK PackageInfo — reject & delete if same/older version!
+                if (!isApkStrictlyNewerThanInstalled(appCtx, outFile)) {
+                    runCatching { outFile.delete() }
+                    _state.value = _state.value.copy(
+                        isDownloadingApk = false,
+                        downloadProgressPct = 0,
+                        availableUpdate = null,
+                        downloadedApkFile = null,
+                        statusNoteHe = "הקובץ תואם לגרסה שכבר מותקנת (v$installedVer) ונמחק אוטומטית",
+                        statusNoteEn = "Downloaded package matches installed v$installedVer and was removed"
+                    )
+                    vm.notifyStatus(
+                        if (vm.uiState.value.strings.isEn) "Already on latest version (v$installedVer)"
+                        else "כבר מותקנת אצלך הגרסה העדכנית ביותר"
+                    )
+                    return@launch
+                }
+
                 _state.value = _state.value.copy(
                     isDownloadingApk = false,
                     downloadProgressPct = 100,
                     downloadedApkFile = outFile,
-                    statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — מוכן להתקנה",
-                    statusNoteEn = "Update ${target.tagName} downloaded — ready to install"
+                    hasInstallPermission = canInstallPackages(appCtx),
+                    statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — יימחק אוטומטית לאחר ההתקנה",
+                    statusNoteEn = "Update ${target.tagName} downloaded — auto-deletes after install"
                 )
                 vm.notifyStatus(
-                    if (vm.uiState.value.strings.isEn) "Update ${target.tagName} downloaded!"
-                    else "העדכון ${target.tagName} ירד למכשיר!"
+                    if (vm.uiState.value.strings.isEn) "Update ${target.tagName} ready to install"
+                    else "העדכון ${target.tagName} ירד ומוכן להתקנה"
                 )
                 if (promptInstallWhenDone) {
                     withContext(Dispatchers.Main) {
@@ -418,11 +503,11 @@ object AppAutoUpdaterEngine {
                 _state.value = _state.value.copy(
                     isDownloadingApk = false,
                     downloadProgressPct = 0,
-                    statusNoteHe = "הורדת ה-APK נכשלה — אפשר לפתוח את דף השחרור",
-                    statusNoteEn = "APK download failed — open release page"
+                    statusNoteHe = "הורדת העדכון נכשלה — נסה שוב מאוחר יותר",
+                    statusNoteEn = "Update download failed — please try again later"
                 )
                 vm.notifyStatus(
-                    if (vm.uiState.value.strings.isEn) "Could not download APK automatically"
+                    if (vm.uiState.value.strings.isEn) "Could not download update"
                     else "הורדת קובץ העדכון נכשלה"
                 )
             }
@@ -430,34 +515,38 @@ object AppAutoUpdaterEngine {
     }
 
     fun installDownloadedApk(context: Context, vm: AppViewModel? = null, apkFile: File? = _state.value.downloadedApkFile) {
+        val appCtx = context.applicationContext
         val file = apkFile ?: return
-        if (!file.exists() || file.length() < 500_000L) return
-        launchApkInstaller(context.applicationContext, file, vm)
-    }
-
-    fun openReleasePageInBrowser(context: Context, htmlUrl: String) {
-        val clean = htmlUrl.trim().ifBlank { "https://github.com/$DEFAULT_REPO_OWNER/$DEFAULT_REPO_NAME/releases" }
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+        if (!file.exists() || file.length() < 500_000L) {
+            _state.value = _state.value.copy(downloadedApkFile = null)
+            return
         }
+        // Final guard before launching installer: never install same or older version
+        if (!isApkStrictlyNewerThanInstalled(appCtx, file)) {
+            runCatching { file.delete() }
+            _state.value = _state.value.copy(
+                downloadedApkFile = null,
+                availableUpdate = null,
+                statusNoteHe = "הגרסה כבר מותקנת — קובץ ההתקנה נמחק אוטומטית",
+                statusNoteEn = "Already installed — installer APK deleted automatically"
+            )
+            vm?.notifyStatus(
+                if (vm.uiState.value.strings.isEn) "Already installed — APK cleaned up"
+                else "הגרסה כבר מותקנת — קובץ ה-APK נמחק"
+            )
+            return
+        }
+        launchApkInstaller(appCtx, file, vm)
     }
 
     private fun launchApkInstaller(appCtx: Context, apkFile: File, vm: AppViewModel? = null) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appCtx.packageManager.canRequestPackageInstalls()) {
+        if (!canInstallPackages(appCtx)) {
+            _state.value = _state.value.copy(hasInstallPermission = false)
             vm?.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "Allow 'Install unknown apps' for Sonify, then tap Install APK"
-                else "אשר 'התקנת אפליקציות לא מוכרות' עבור Sonify ואז לחץ התקן APK"
+                if (vm.uiState.value.strings.isEn) "Enable 'Install unknown apps' for Sonify, then tap Install APK"
+                else "אשר 'התקנת אפליקציות לא מוכרות' עבור Sonify ואז לחץ התקן עדכון"
             )
-            runCatching {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${appCtx.packageName}")
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                appCtx.startActivity(permIntent)
-            }
+            openInstallPermissionSettings(appCtx)
             return
         }
         runCatching {
@@ -471,7 +560,7 @@ object AppAutoUpdaterEngine {
             appCtx.startActivity(intent)
         }.onFailure {
             vm?.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "Could not launch installer (check FileProvider paths)"
+                if (vm.uiState.value.strings.isEn) "Could not open APK installer"
                 else "לא ניתן לפתוח את מתקין ה-APK — בדוק הרשאות"
             )
         }
@@ -480,42 +569,126 @@ object AppAutoUpdaterEngine {
     private fun apkStorageDir(appCtx: Context): File =
         File(appCtx.cacheDir, "app_updates").apply { if (!exists()) mkdirs() }
 
-    private fun resolveRepoSlug(prefs: AppAutoUpdaterPrefs): Pair<String, String>? {
-        val rawOwner = prefs.repoOwner.trim()
-            .replace(Regex("^https?://(?:www\\.)?github\\.com/", RegexOption.IGNORE_CASE), "")
-            .trim('/')
-        if (rawOwner.contains("/")) {
-            val parts = rawOwner.split("/").filter { it.isNotBlank() }
-            if (parts.size >= 2) return parts[0] to parts[1].removeSuffix(".git")
+    private fun legacyApkStorageDir(appCtx: Context): File? =
+        appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "app_updates") }
+
+    /**
+     * Cleans up all .part temp files, legacy download APKs, and any APK whose version is <= the currently installed app.
+     * Returns at most 1 verified strictly-newer APK still awaiting installation, or null.
+     */
+    private fun cleanupInstalledOrObsoleteApksInternal(appCtx: Context): File? {
+        // Always purge legacy external downloads folder so old APKs never linger
+        legacyApkStorageDir(appCtx)?.let { legacyDir ->
+            runCatching {
+                legacyDir.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.endsWith(".apk", true) || f.name.endsWith(".part", true))) {
+                        f.delete()
+                    }
+                }
+            }
         }
-        val cleanOwner = rawOwner.trim()
-        val cleanRepo = prefs.repoName.trim()
-            .replace(Regex("^https?://(?:www\\.)?github\\.com/[^/]+/", RegexOption.IGNORE_CASE), "")
-            .substringBefore("/")
-            .removeSuffix(".git")
-        return if (cleanOwner.isNotBlank() && cleanRepo.isNotBlank()) cleanOwner to cleanRepo else null
+
+        val dir = apkStorageDir(appCtx)
+        val files = dir.listFiles()?.toList().orEmpty()
+        val validNewer = mutableListOf<File>()
+
+        for (f in files) {
+            if (!f.isFile) continue
+            if (f.name.endsWith(".part", ignoreCase = true) || !f.name.endsWith(".apk", ignoreCase = true)) {
+                runCatching { f.delete() }
+                continue
+            }
+            if (f.length() < 500_000L || !isApkStrictlyNewerThanInstalled(appCtx, f)) {
+                runCatching { f.delete() }
+            } else {
+                validNewer.add(f)
+            }
+        }
+
+        val newest = validNewer.maxByOrNull { it.lastModified() }
+        validNewer.forEach { f ->
+            if (f != newest) runCatching { f.delete() }
+        }
+        return newest
     }
 
-    private fun parseReleaseJson(obj: JSONObject, owner: String, repoName: String): AppReleaseUpdateInfo? {
+    private fun getInstalledPackageInfo(context: Context): PackageInfo? {
+        return runCatching {
+            val pm = context.applicationContext.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, 0)
+            }
+        }.getOrNull()
+    }
+
+    private fun getApkArchiveInfo(context: Context, apkFile: File): PackageInfo? {
+        return runCatching {
+            val pm = context.applicationContext.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
+            }
+        }.getOrNull()
+    }
+
+    private fun extractLongVersionCode(info: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }
+
+    /**
+     * Verifies via Android's PackageManager that the APK file belongs to this exact app AND
+     * represents a strictly higher version than the currently installed build.
+     */
+    private fun isApkStrictlyNewerThanInstalled(appCtx: Context, apkFile: File): Boolean {
+        val archiveInfo = getApkArchiveInfo(appCtx, apkFile) ?: return false
+        if (archiveInfo.packageName != appCtx.packageName) return false
+
+        val installedVerName = installedVersionName(appCtx)
+        val installedVerCode = installedVersionCode(appCtx)
+        val apkVerName = archiveInfo.versionName?.trim().orEmpty()
+        val apkVerCode = extractLongVersionCode(archiveInfo)
+
+        // Never downgrade versionCode
+        if (installedVerCode > 0L && apkVerCode in 1L until installedVerCode) return false
+
+        val versionCmp = compareNumericVersions(apkVerName, installedVerName)
+        return when {
+            versionCmp != null && versionCmp > 0 -> true
+            versionCmp != null && versionCmp < 0 -> false
+            versionCmp != null && versionCmp == 0 -> apkVerCode > installedVerCode
+            else -> apkVerCode > installedVerCode
+        }
+    }
+
+    private fun sanitizeTagForFilename(tag: String): String =
+        tag.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "update" }
+
+    private fun parseReleaseJson(obj: JSONObject): AppReleaseUpdateInfo? {
         if (obj.optBoolean("draft", false)) return null
         val tag = obj.optString("tag_name").trim()
         if (tag.isBlank()) return null
         val title = obj.optString("name").trim().ifBlank { tag }
-        val htmlUrl = obj.optString("html_url").trim().ifBlank { "https://github.com/$owner/$repoName/releases" }
         val notes = obj.optString("body").trim().take(240)
 
         val assets = obj.optJSONArray("assets") ?: JSONArray()
         var apkUrl = ""
-        var apiAssetUrl = ""
         var apkSize = 0L
         for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
             val name = a.optString("name").lowercase()
             val dlUrl = a.optString("browser_download_url").trim()
-            val assetApi = a.optString("url").trim()
             if (name.endsWith(".apk") && dlUrl.startsWith("https://")) {
                 apkUrl = dlUrl
-                apiAssetUrl = assetApi
                 apkSize = a.optLong("size", 0L)
                 if (!name.contains("unsigned")) break
             }
@@ -525,48 +698,35 @@ object AppAutoUpdaterEngine {
             tagName = tag,
             title = title,
             apkDownloadUrl = apkUrl,
-            apiAssetUrl = apiAssetUrl,
-            htmlUrl = htmlUrl,
             releaseNotes = notes,
             apkSizeBytes = apkSize
         )
     }
 
-    private fun fetchLatestGitHubRelease(
-        owner: String,
-        repoName: String,
-        token: String
-    ): Pair<AppReleaseUpdateInfo?, Int> {
-        var lastCode = 0
-        fun buildReq(url: String): Request {
-            val b = Request.Builder()
-                .url(url)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Sonify-Updater/$CURRENT_APP_VERSION")
-            if (token.isNotBlank()) b.header("Authorization", "Bearer $token")
-            return b.build()
-        }
+    private fun fetchLatestReleaseInternal(): AppReleaseUpdateInfo? {
+        fun buildReq(url: String): Request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Sonify-Updater/$CURRENT_APP_VERSION")
+            .build()
 
         val latest = runCatching {
-            httpClient.newCall(buildReq("https://api.github.com/repos/$owner/$repoName/releases/latest")).execute().use { resp ->
-                lastCode = resp.code
+            httpClient.newCall(buildReq("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest")).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                parseReleaseJson(JSONObject(resp.body?.string() ?: return@use null), owner, repoName)
+                parseReleaseJson(JSONObject(resp.body?.string() ?: return@use null))
             }
         }.getOrNull()
-        if (latest != null) return latest to lastCode
+        if (latest != null) return latest
 
-        // Fallback: query recent releases list (handles pre-releases or repos without a 'latest' stable marker)
-        val fromList = runCatching {
-            httpClient.newCall(buildReq("https://api.github.com/repos/$owner/$repoName/releases?per_page=5")).execute().use { resp ->
-                if (resp.isSuccessful) lastCode = resp.code
+        return runCatching {
+            httpClient.newCall(buildReq("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=5")).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val arr = JSONArray(resp.body?.string() ?: return@use null)
                 var bestWithApk: AppReleaseUpdateInfo? = null
                 var firstValid: AppReleaseUpdateInfo? = null
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val parsed = parseReleaseJson(item, owner, repoName) ?: continue
+                    val parsed = parseReleaseJson(item) ?: continue
                     if (firstValid == null) firstValid = parsed
                     if (parsed.apkDownloadUrl.isNotBlank()) {
                         bestWithApk = parsed
@@ -576,22 +736,39 @@ object AppAutoUpdaterEngine {
                 bestWithApk ?: firstValid
             }
         }.getOrNull()
-        return fromList to lastCode
     }
 
-    private fun isRemoteVersionNewer(remoteTag: String, currentVersion: String): Boolean {
-        val rParts = extractVersionParts(remoteTag)
-        val cParts = extractVersionParts(currentVersion)
-        if (rParts.isEmpty() || cParts.isEmpty()) {
-            return remoteTag.trim().lowercase() != currentVersion.trim().lowercase()
-        }
-        val maxLen = maxOf(rParts.size, cParts.size)
-        for (i in 0 until maxLen) {
-            val rv = rParts.getOrElse(i) { 0 }
-            val cv = cParts.getOrElse(i) { 0 }
-            if (rv != cv) return rv > cv
-        }
+    /**
+     * Strict semantic numeric version check: returns true ONLY when the remote version
+     * has a numeric version strictly greater than the installed version.
+     */
+    private fun isRemoteVersionStrictlyNewer(
+        remoteTag: String,
+        currentVersion: String,
+        fallbackTitle: String = ""
+    ): Boolean {
+        val cmpTag = compareNumericVersions(remoteTag, currentVersion)
+        if (cmpTag != null) return cmpTag > 0
+        val cmpTitle = compareNumericVersions(fallbackTitle, currentVersion)
+        if (cmpTitle != null) return cmpTitle > 0
         return false
+    }
+
+    /**
+     * Compares two numeric version strings (e.g. "v12.2" vs "12.2.0" -> 0; "v12.3" vs "12.2.0" -> +1).
+     * Returns null if either string lacks numeric version segments.
+     */
+    private fun compareNumericVersions(vA: String, vB: String): Int? {
+        val aParts = extractVersionParts(vA)
+        val bParts = extractVersionParts(vB)
+        if (aParts.isEmpty() || bParts.isEmpty()) return null
+        val maxLen = maxOf(aParts.size, bParts.size)
+        for (i in 0 until maxLen) {
+            val av = aParts.getOrElse(i) { 0 }
+            val bv = bParts.getOrElse(i) { 0 }
+            if (av != bv) return av.compareTo(bv)
+        }
+        return 0
     }
 
     private fun extractVersionParts(raw: String): List<Int> =
@@ -630,7 +807,7 @@ object AppAutoUpdaterEngine {
 }
 
 /**
- * Settings Card: Automatic App Update Checker, System Notification & Direct APK Downloader.
+ * Clean Settings Card for App Updates (zero exposed repo URL, owner, repo name, or token fields).
  */
 @Composable
 fun AppAutoUpdaterSettingsCard(
@@ -646,12 +823,8 @@ fun AppAutoUpdaterSettingsCard(
 
     LaunchedEffect(Unit) {
         AppAutoUpdaterEngine.ensureLoaded(context)
+        AppAutoUpdaterEngine.onAppForegrounded(context)
     }
-
-    var ownerInput by remember(prefs.repoOwner) { mutableStateOf(prefs.repoOwner) }
-    var repoInput by remember(prefs.repoName) { mutableStateOf(prefs.repoName) }
-    var tokenInput by remember(prefs.githubToken) { mutableStateOf(prefs.githubToken) }
-    var showToken by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth().animateContentSize(),
@@ -669,7 +842,7 @@ fun AppAutoUpdaterSettingsCard(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        str.t("התראות והורדת עדכונים לאפליקציה", "App Update Alerts & APK Downloader"),
+                        str.t("התראות והורדת עדכונים לאפליקציה", "App Update Alerts & Auto-Download"),
                         color = SpotifyGreen,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp,
@@ -699,7 +872,7 @@ fun AppAutoUpdaterSettingsCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        str.t("בודק אוטומטית שחרורים חדשים ב-GitHub ושולח התראה", "Checks GitHub Releases periodically and posts a notification"),
+                        str.t("בודק אוטומטית גרסאות חדשות מעל הנוכחית ושולח התראה", "Automatically checks for newer versions and posts a notification"),
                         color = SpotifySubtle,
                         fontSize = 11.sp
                     )
@@ -726,7 +899,7 @@ fun AppAutoUpdaterSettingsCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        str.t("מוריד אוטומטית את ה-APK כשנמצא עדכון ומציע להתקין", "Automatically downloads the release APK and opens installer"),
+                        str.t("מוריד רק גרסה חדשה יותר, מציע להתקין ומוחק את ה-APK לאחר ההתקנה", "Downloads only newer versions, prompts install & deletes APK afterward"),
                         color = SpotifySubtle,
                         fontSize = 11.sp
                     )
@@ -753,7 +926,7 @@ fun AppAutoUpdaterSettingsCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        str.t("חוסך חבילת נתונים סלולרית בעת הורדת קובץ ההתקנה", "Protects mobile data when downloading release APKs"),
+                        str.t("חוסך חבילת נתונים סלולרית בעת הורדת קובץ ההתקנה", "Protects mobile data when downloading update files"),
                         color = SpotifySubtle,
                         fontSize = 11.sp
                     )
@@ -767,51 +940,26 @@ fun AppAutoUpdaterSettingsCard(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = ownerInput,
-                    onValueChange = {
-                        ownerInput = it
-                        AppAutoUpdaterEngine.updatePrefs(context) { p -> p.copy(repoOwner = it) }
-                    },
-                    label = { Text(str.t("בעלים (GitHub User)", "GitHub Owner")) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = repoInput,
-                    onValueChange = {
-                        repoInput = it
-                        AppAutoUpdaterEngine.updatePrefs(context) { p -> p.copy(repoName = it) }
-                    },
-                    label = { Text(str.t("שם ריפו (Repo)", "Repo Name")) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
+            if (!upState.hasInstallPermission) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { AppAutoUpdaterEngine.openInstallPermissionSettings(context) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.VerifiedUser, null, tint = Color(0xFFFFB74D), modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        str.t("אשר הרשאת התקנת קובצי עדכון לאפליקציה", "Grant App Update Install Permission"),
+                        color = SpotifyWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = tokenInput,
-                onValueChange = {
-                    tokenInput = it
-                    AppAutoUpdaterEngine.updatePrefs(context) { p -> p.copy(githubToken = it) }
-                },
-                label = { Text(str.t("GitHub Token (רק אם הריפו Private)", "GitHub Token (Private Repo Only)")) },
-                singleLine = true,
-                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showToken = !showToken }) {
-                        Icon(
-                            if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = null,
-                            tint = SpotifySubtle
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
 
             if (upState.statusNote(isEn).isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
@@ -852,7 +1000,18 @@ fun AppAutoUpdaterSettingsCard(
                     )
                 }
 
-                if (foundUpdate != null) {
+                if (readyApk != null && readyApk.exists()) {
+                    Button(
+                        onClick = { AppAutoUpdaterEngine.installDownloadedApk(context, vm, readyApk) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1.1f)
+                    ) {
+                        Icon(Icons.Rounded.InstallMobile, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("התקן עדכון", "Install Update"), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, maxLines = 1)
+                    }
+                } else if (foundUpdate != null) {
                     Button(
                         onClick = { AppAutoUpdaterEngine.downloadUpdateApk(context, vm, foundUpdate, promptInstallWhenDone = true) },
                         enabled = !upState.isDownloadingApk,
@@ -868,17 +1027,6 @@ fun AppAutoUpdaterSettingsCard(
                             fontSize = 12.sp,
                             maxLines = 1
                         )
-                    }
-                } else if (readyApk != null && readyApk.exists()) {
-                    Button(
-                        onClick = { AppAutoUpdaterEngine.installDownloadedApk(context, vm, readyApk) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1.1f)
-                    ) {
-                        Icon(Icons.Rounded.InstallMobile, null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(str.t("התקן APK", "Install APK"), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
