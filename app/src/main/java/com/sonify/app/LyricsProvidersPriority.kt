@@ -122,13 +122,13 @@ enum class LyricsSourceProvider(
 
 data class LyricsProviderSettings(
     val providerOrder: List<LyricsSourceProvider> = listOf(
-        LyricsSourceProvider.BETTER_LYRICS,
-        LyricsSourceProvider.LRCLIB,
-        LyricsSourceProvider.KUGOU,
-        LyricsSourceProvider.PAXSENIX,
-        LyricsSourceProvider.LYRICS_PLUS,
         LyricsSourceProvider.SIMP_MUSIC,
+        LyricsSourceProvider.LRCLIB,
+        LyricsSourceProvider.BETTER_LYRICS,
+        LyricsSourceProvider.LYRICS_PLUS,
+        LyricsSourceProvider.PAXSENIX,
         LyricsSourceProvider.NETEASE,
+        LyricsSourceProvider.KUGOU,
         LyricsSourceProvider.YOUTUBE_MUSIC
     ),
     val enabledProviders: Set<LyricsSourceProvider> = LyricsSourceProvider.entries.toSet()
@@ -141,13 +141,14 @@ data class LyricsProviderSettings(
     fun isEnabled(provider: LyricsSourceProvider): Boolean = provider in enabledProviders
 
     /**
-     * Converts user's exact drag-and-drop rank into a decisive scoring priority (top = highest).
+     * Converts user's rank into a balanced tie-breaker score (6..48 pts) so preferred providers
+     * win ties WITHOUT ever overriding exact videoId / duration-matched / consensus-verified sync!
      */
     fun priorityScoreFor(provider: LyricsSourceProvider): Int {
         val ordered = orderedEnabled()
         val rank = ordered.indexOf(provider)
         if (rank < 0) return -500
-        return (ordered.size - rank) * 45
+        return (ordered.size - rank) * 6
     }
 }
 
@@ -224,17 +225,36 @@ object LyricsProviderPrefsStore {
         synchronized(this) {
             if (loaded) return _settings.value
             val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val savedOrder = runCatching {
-                val arr = JSONArray(sp.getString("order", "[]") ?: "[]")
-                val parsed = mutableListOf<LyricsSourceProvider>()
-                for (i in 0 until arr.length()) {
-                    runCatching { LyricsSourceProvider.valueOf(arr.optString(i)) }
-                        .getOrNull()
-                        ?.let { if (it !in parsed) parsed.add(it) }
+            val legacyV1Default = listOf(
+                LyricsSourceProvider.BETTER_LYRICS,
+                LyricsSourceProvider.LRCLIB,
+                LyricsSourceProvider.KUGOU,
+                LyricsSourceProvider.PAXSENIX,
+                LyricsSourceProvider.LYRICS_PLUS,
+                LyricsSourceProvider.SIMP_MUSIC,
+                LyricsSourceProvider.NETEASE,
+                LyricsSourceProvider.YOUTUBE_MUSIC
+            )
+            val orderVer = sp.getInt("order_ver", 1)
+            val rawSavedOrder = runCatching {
+                val rawStr = sp.getString("order", null)
+                if (rawStr.isNullOrBlank()) {
+                    LyricsProviderSettings().providerOrder
+                } else {
+                    val arr = JSONArray(rawStr)
+                    val parsed = mutableListOf<LyricsSourceProvider>()
+                    for (i in 0 until arr.length()) {
+                        runCatching { LyricsSourceProvider.valueOf(arr.optString(i)) }
+                            .getOrNull()
+                            ?.let { if (it !in parsed) parsed.add(it) }
+                    }
+                    LyricsProviderSettings().providerOrder.forEach { if (it !in parsed) parsed.add(it) }
+                    parsed
                 }
-                LyricsSourceProvider.entries.forEach { if (it !in parsed) parsed.add(it) }
-                parsed
             }.getOrDefault(LyricsProviderSettings().providerOrder)
+            val savedOrder = if (orderVer < 2 && rawSavedOrder == legacyV1Default) {
+                LyricsProviderSettings().providerOrder
+            } else rawSavedOrder
 
             val savedEnabled = runCatching {
                 val raw = sp.getString("enabled", null)
@@ -255,6 +275,10 @@ object LyricsProviderPrefsStore {
                 enabledProviders = savedEnabled
             )
             _settings.value = cfg
+            if (orderVer < 2) {
+                persist(context, cfg)
+                sp.edit().putInt("order_ver", 2).apply()
+            }
             loaded = true
             return cfg
         }
@@ -359,6 +383,10 @@ object LyricsProviderApiFetcher {
         val encAl = URLEncoder.encode(album.trim(), "UTF-8")
 
         val urls = buildList {
+            // Try exact YouTube videoId endpoint FIRST so timestamps match THIS exact audio upload!
+            if (videoId.length == 11) {
+                add("https://unison.betterlyrics.org/lyrics?v=$videoId")
+            }
             if (cleanTitle.isNotBlank() && cleanArtist.isNotBlank()) {
                 val baseParams = buildString {
                     append("s=").append(encS).append("&a=").append(encA)
@@ -370,9 +398,6 @@ object LyricsProviderApiFetcher {
                 if (album.isNotBlank() || dSec > 10L) {
                     add("https://lyrics-api.boidu.dev/getLyrics?s=$encS&a=$encA")
                 }
-            }
-            if (videoId.length == 11) {
-                add("https://unison.betterlyrics.org/lyrics?v=$videoId")
             }
         }
 
@@ -861,7 +886,8 @@ object LyricsProviderApiFetcher {
         pRegex.findAll(ttml).forEach { match ->
             val attrs = match.groupValues[1]
             val innerRaw = match.groupValues[2]
-            val beginStr = beginRegex.find(attrs)?.groupValues?.get(1).orEmpty()
+            val beginStr = beginRegex.find(attrs)?.groupValues?.get(1)
+                ?: beginRegex.find(innerRaw)?.groupValues?.get(1).orEmpty()
             val timeMs = parseTtmlTimeMs(beginStr) ?: return@forEach
 
             // Preserve clean spaces between word-level <span> tags
@@ -911,14 +937,42 @@ object LyricsProviderApiFetcher {
     }
 
     private fun parseJsonTimedArray(arr: JSONArray): List<LyricLine> {
+        // Auto-detect seconds vs milliseconds across the whole array so float seconds (e.g. 12.45) are never truncated to 12ms!
+        var maxRawTime = 0.0
+        var hasFractionalTime = false
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val raw = when {
+                obj.has("time") -> obj.optDouble("time", -1.0)
+                obj.has("timestamp") -> obj.optDouble("timestamp", -1.0)
+                obj.has("startTimeMs") -> obj.optDouble("startTimeMs", -1.0)
+                else -> -1.0
+            }
+            if (raw > maxRawTime) maxRawTime = raw
+            if (raw > 0.0 && kotlin.math.abs(raw - raw.toLong().toDouble()) > 0.0001) hasFractionalTime = true
+        }
+        val treatTimeAsSeconds = (hasFractionalTime && maxRawTime < 3_600.0) || (maxRawTime in 1.0..1_800.0)
+
         val out = mutableListOf<LyricLine>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val timeMs = when {
-                obj.has("time") -> obj.optLong("time", -1L)
-                obj.has("timestamp") -> obj.optLong("timestamp", -1L)
-                obj.has("startTimeMs") -> obj.optLong("startTimeMs", -1L)
-                obj.has("start") -> (obj.optDouble("start", -1.0) * 1000.0).toLong()
+                obj.has("startTimeMs") -> {
+                    val d = obj.optDouble("startTimeMs", -1.0)
+                    if (d < 0.0) -1L else d.toLong()
+                }
+                obj.has("time") -> {
+                    val d = obj.optDouble("time", -1.0)
+                    if (d < 0.0) -1L else if (treatTimeAsSeconds) (d * 1000.0).toLong() else d.toLong()
+                }
+                obj.has("timestamp") -> {
+                    val d = obj.optDouble("timestamp", -1.0)
+                    if (d < 0.0) -1L else if (treatTimeAsSeconds) (d * 1000.0).toLong() else d.toLong()
+                }
+                obj.has("start") -> {
+                    val d = obj.optDouble("start", -1.0)
+                    if (d < 0.0) -1L else if (d < 3_600.0) (d * 1000.0).toLong() else d.toLong()
+                }
                 else -> -1L
             }
             if (timeMs < 0L) continue
