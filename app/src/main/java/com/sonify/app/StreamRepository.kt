@@ -197,7 +197,14 @@ class StreamRepository(private val context: Context) {
                 return AudioQuality.HIGH
             }
         }
-        return clamped
+        return DeviceAcousticScannerEngine.optimizeStreamQualityIfEnabled(
+            context = context,
+            baseQuality = clamped,
+            settings = settings,
+            forDownload = forDownload,
+            isOnWifi = isOnWifi(),
+            isWeakNetwork = isWeakNetwork()
+        )
     }
 
     fun getOfflineFile(trackId: String): File = downloadEngine.getOfflineFile(trackId)
