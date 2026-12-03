@@ -537,8 +537,14 @@ fun AppViewModel.openArtistPage(artistName: String, artworkUrl: String = "", bro
     }
     viewModelScope.launch {
         val profile = repo.fetchFullArtistProfile(cleanName, _uiState.value.settings, browseId)
+        val resolvedAvatar = profile.avatarUrl.ifBlank { profile.bannerUrl }
         _uiState.update { st ->
             val cur = st.openedArtist ?: return@update st
+            val updatedPhotos = if (resolvedAvatar.isNotBlank()) {
+                val k1 = repo.normalizeArtistPhotoKey(cleanName)
+                val k2 = repo.normalizeArtistPhotoKey(profile.artistName)
+                st.artistPhotoUrls + mapOf(k1 to resolvedAvatar, k2 to resolvedAvatar, cleanName.lowercase() to resolvedAvatar)
+            } else st.artistPhotoUrls
             st.copy(
                 openedArtist = cur.copy(
                     artistName = profile.artistName,
@@ -546,7 +552,8 @@ fun AppViewModel.openArtistPage(artistName: String, artworkUrl: String = "", bro
                     tracks = profile.topTracks,
                     isLoading = false
                 ),
-                openedArtistProfile = profile
+                openedArtistProfile = profile,
+                artistPhotoUrls = updatedPhotos
             )
         }
     }
@@ -571,12 +578,20 @@ fun AppViewModel.openArtistRelease(release: ArtistRelease, artistName: String) {
         )
     }
     viewModelScope.launch {
-        val tracks = repo.fetchPlaylistTracks(
+        var tracks = repo.fetchPlaylistTracks(
             playlistId = release.id,
             maxTracks = 60,
             fallbackCoverUrl = release.artworkUrl,
             fallbackArtist = artistName
         )
+        if (tracks.isEmpty() && !_uiState.value.settings.offlineMode) {
+            tracks = repo.fetchAlbumTracksByTitleAndArtist(
+                albumTitle = release.title,
+                artistName = artistName,
+                settings = _uiState.value.settings,
+                fallbackCoverUrl = release.artworkUrl
+            )
+        }
         _uiState.update { state ->
             val cur = state.openedPlaylist
             if (cur != null && cur.id == release.id) state.copy(isLoadingPlaylist = false, openedPlaylist = cur.copy(tracks = tracks))
@@ -606,7 +621,17 @@ fun AppViewModel.openWhatsNewAlbum(item: WhatsNewItem, autoPlayFirst: Boolean = 
         )
     }
     viewModelScope.launch {
-        val tracks = WhatsNewMultiSourceFetcher.fetchFullAlbumTracks(item, repo, _uiState.value.settings)
+        var tracks = runCatching {
+            WhatsNewMultiSourceFetcher.fetchFullAlbumTracks(item, repo, _uiState.value.settings)
+        }.getOrDefault(emptyList())
+        if (tracks.isEmpty() && !_uiState.value.settings.offlineMode) {
+            tracks = repo.fetchAlbumTracksByTitleAndArtist(
+                albumTitle = item.title,
+                artistName = item.artist,
+                settings = _uiState.value.settings,
+                fallbackCoverUrl = item.artworkUrl
+            )
+        }
         var loadedPlaylist: Playlist? = null
         _uiState.update { state ->
             val cur = state.openedPlaylist
