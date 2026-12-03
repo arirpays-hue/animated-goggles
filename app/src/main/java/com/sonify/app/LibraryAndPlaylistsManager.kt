@@ -595,7 +595,8 @@ fun AppViewModel.renderSpotifyPlaylistCover(
     bgHex: Long,
     titleText: String,
     sticker: String = "",
-    artistNameQuery: String = ""
+    artistNameQuery: String = "",
+    customLocalPhotoPath: String = ""
 ) {
     val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
     val s = _uiState.value.strings
@@ -606,12 +607,17 @@ fun AppViewModel.renderSpotifyPlaylistCover(
         val needsArtist = style == SpotifyCoverStyle.SPOTIFY_CLEAN ||
             style == SpotifyCoverStyle.CUTOUT_MIX ||
             style == SpotifyCoverStyle.DUOTONE_POP ||
-            style == SpotifyCoverStyle.EDITORIAL_HALO
+            style == SpotifyCoverStyle.EDITORIAL_HALO ||
+            style == SpotifyCoverStyle.CLEAN_PHOTO ||
+            style == SpotifyCoverStyle.VINYL_CLASSIC ||
+            style == SpotifyCoverStyle.AURORA_GLOW ||
+            style == SpotifyCoverStyle.NEON_POSTER
 
         val targetArtist = artistNameQuery.trim().ifBlank { pl.tracks.firstOrNull()?.artist.orEmpty() }
         var photoUrl = ""
         if (needsArtist) {
             photoUrl = when {
+                customLocalPhotoPath.isNotBlank() -> customLocalPhotoPath
                 artistNameQuery.isNotBlank() && !_uiState.value.settings.offlineMode ->
                     runCatching { repo.fetchArtistPhotoUrl(artistNameQuery.trim()) }.getOrDefault("")
                 pl.artistCoverUrl.isNotBlank() -> pl.artistCoverUrl
@@ -633,6 +639,7 @@ fun AppViewModel.renderSpotifyPlaylistCover(
         )
 
         if (file != null) {
+            PlaylistProCoverStore.deleteSavedProCover(getApplication(), playlistId)
             savePlaylists(_uiState.value.playlists.map {
                 if (it.id == playlistId) it.copy(
                     customCoverBgHex = bgHex,
@@ -693,6 +700,7 @@ fun AppViewModel.generateAiCoverForPlaylist(playlistId: String, customPromptHint
         )
 
         if (file != null) {
+            PlaylistProCoverStore.deleteSavedProCover(getApplication(), playlistId)
             savePlaylists(_uiState.value.playlists.map {
                 if (it.id == playlistId) it.copy(
                     coverMode = SpotifyCoverStyle.AI_API.id,
@@ -722,6 +730,7 @@ fun AppViewModel.generateAiCoverForPlaylist(playlistId: String, customPromptHint
 
 fun AppViewModel.resetPlaylistCoverToAuto(playlistId: String) {
     SpotifyCoverEngine.deleteSavedCover(getApplication(), playlistId)
+    PlaylistProCoverStore.deleteSavedProCover(getApplication(), playlistId)
     savePlaylists(_uiState.value.playlists.map {
         if (it.id == playlistId) it.copy(
             customCoverBgHex = null,
