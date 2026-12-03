@@ -104,6 +104,7 @@ data class UiState(
 
     // Content, Recent Playlists, Persistent Podcast Progress & Community Taste Discovery
     val recentTracks: List<Track> = emptyList(),
+    val artistPhotoUrls: Map<String, String> = emptyMap(),
     val recentPlaylists: List<RecentPlaylistEntry> = emptyList(),
     val podcastProgressMap: Map<String, Long> = emptyMap(),
     val communityTasteTracks: List<Track> = emptyList(),
@@ -261,6 +262,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal val translatedLyricsCache = ConcurrentHashMap<String, List<LyricLine>>()
     internal val nowPlayingExtrasCache = ConcurrentHashMap<String, NowPlayingExtras>()
     internal val categoryHubCache = ConcurrentHashMap<String, CategoryHubState>()
+    internal val pendingArtistPhotoKeys = ConcurrentHashMap.newKeySet<String>()
     internal val liveEventsCache = ConcurrentHashMap<String, List<LiveEventItem>>()
 
     val browseCategories = listOf(
@@ -755,6 +757,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 followedArtists = followedArtists, excludedArtistsFromTaste = excluded, savedLiveEventIds = savedEvents,
                 searchHistory = searchHist, friends = friends, messages = msgs,
                 podcastComments = podComments, stats = stats,
+                artistPhotoUrls = repo.getAllCachedArtistPhotos(),
                 offlineTrackIds = currentOffIds
             )
         }
@@ -1244,6 +1247,66 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun closeArtistPage() = _uiState.update { it.copy(openedArtist = null, openedArtistProfile = null) }
     fun openTrackOptions(track: Track?) = _uiState.update { it.copy(trackForOptions = track) }
     fun clearStatus() = _uiState.update { it.copy(statusMessage = null) }
+
+    fun getArtistPortraitFromState(artistName: String, state: UiState): String {
+        val normKey = repo.normalizeArtistPhotoKey(artistName)
+        return state.artistPhotoUrls[normKey]
+            ?: state.artistPhotoUrls[artistName.trim().lowercase()]
+            ?: repo.getCachedArtistPhotoUrl(artistName)
+    }
+
+    fun prefetchArtistPhotos(artistNames: List<String>) {
+        if (_uiState.value.settings.offlineMode || artistNames.isEmpty()) return
+        val existing = _uiState.value.artistPhotoUrls
+        val toFetch = artistNames
+            .map { it.trim() }
+            .filter {
+                it.length >= 2 &&
+                    !it.equals("YouTube", true) &&
+                    !it.equals("Various Artists", true) &&
+                    !it.contains("unknown", true) &&
+                    it != "אמן לא ידוע" &&
+                    it != "אמן"
+            }
+            .distinctBy { repo.normalizeArtistPhotoKey(it) }
+            .filter { name ->
+                val k = repo.normalizeArtistPhotoKey(name)
+                k.isNotBlank() && existing[k].isNullOrBlank() && pendingArtistPhotoKeys.add(k)
+            }
+            .take(12)
+        if (toFetch.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolvedMap = mutableMapOf<String, String>()
+            for (batch in toFetch.chunked(4)) {
+                val results = kotlinx.coroutines.coroutineScope {
+                    batch.map { name ->
+                        kotlinx.coroutines.async {
+                            val k = repo.normalizeArtistPhotoKey(name)
+                            try {
+                                val url = runCatching { repo.fetchArtistPhotoUrl(name) }.getOrDefault("")
+                                Triple(k, name.trim().lowercase(), url)
+                            } finally {
+                                pendingArtistPhotoKeys.remove(k)
+                            }
+                        }
+                    }.let { jobs -> jobs.map { it.await() } }
+                }
+                results.forEach { (normK, rawK, url) ->
+                    if (url.isNotBlank()) {
+                        resolvedMap[normK] = url
+                        if (rawK.isNotBlank() && rawK != normK) resolvedMap[rawK] = url
+                    }
+                }
+                if (resolvedMap.isNotEmpty()) {
+                    val snap = HashMap(resolvedMap)
+                    _uiState.update { cur ->
+                        cur.copy(artistPhotoUrls = cur.artistPhotoUrls + snap)
+                    }
+                }
+            }
+        }
+    }
     fun clearLyricsTranslateError() = _uiState.update { it.copy(lyricsTranslateError = null) }
     fun setLyricsFontScale(scale: Float) = _uiState.update { it.copy(lyricsFontScale = scale.coerceIn(0.8f, 1.5f)) }
 
