@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -668,6 +669,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Global + Screen-Off Shake-to-Skip detector (auto-arms ONLY when enabled AND music is playing!)
+        viewModelScope.launch {
+            combine(SonifyAudioLabStore.prefs, _uiState) { labPrefs, st ->
+                Triple(
+                    labPrefs.shakeToSkipEnabled && st.isPlaying && st.currentTrack != null && st.samplesFeed == null,
+                    labPrefs.shakeSensitivity,
+                    st.strings.isEn
+                )
+            }.collect { (shouldListen, sensitivity, isEn) ->
+                BackgroundShakeDetector.sync(
+                    context = getApplication(),
+                    shouldListen = shouldListen,
+                    sensitivity = sensitivity,
+                    onShake = {
+                        skipNext()
+                        notifyStatus(
+                            if (isEn) "Shake detected • Skipping next"
+                            else "ניעור זוהה • עובר לשיר הבא"
+                        )
+                    }
+                )
+            }
+        }
+
         // Smart Auto-Offline: automatically downloads newly liked songs on Wi-Fi when battery >= 20%
         viewModelScope.launch {
             var prevLikedIds: Set<String>? = null
@@ -996,6 +1021,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SmartSleepByTracksManager.clear()
         AmbientSoundscapeEngine.stop()
         PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = false)
+        BackgroundShakeDetector.stop(getApplication())
         AbLoopManager.clear()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
