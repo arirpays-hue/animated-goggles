@@ -1122,7 +1122,7 @@ class StreamRepository(private val context: Context) {
     private fun fetchDeezerArtistPortraitUrl(artistName: String): String {
         val clean = artistName.trim()
         if (clean.length < 2) return ""
-        val normClean = clean.lowercase().replace(Regex("[^\p{L}\p{N}]"), "")
+        val normClean = clean.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
         return runCatching {
             val enc = URLEncoder.encode(clean, "UTF-8")
             val req = Request.Builder()
@@ -1136,7 +1136,7 @@ class StreamRepository(private val context: Context) {
                 for (i in 0 until data.length()) {
                     val item = data.optJSONObject(i) ?: continue
                     val candName = item.optString("name").trim()
-                    val normCand = candName.lowercase().replace(Regex("[^\p{L}\p{N}]"), "")
+                    val normCand = candName.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
                     val exactMatch = candName.equals(clean, ignoreCase = true) ||
                         (normClean.length >= 2 && normCand == normClean)
                     val candTokens = tokenizeMatchText(candName)
@@ -2509,8 +2509,8 @@ class StreamRepository(private val context: Context) {
         if (rawTitle.isBlank()) return@withContext emptyList()
 
         val cleanTitle = rawTitle
-            .replace(Regex("\s*[(\[](?:deluxe|expanded|complete|special|collector'?s|anniversary|explicit|clean|remastered|soundtrack|edition)[^)\]]*[)\]]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\s+"), " ")
+            .replace(Regex("\\s*[(\\[](?:deluxe|expanded|complete|special|collector'?s|anniversary|explicit|clean|remastered|soundtrack|edition)[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+"), " ")
             .trim()
             .ifBlank { rawTitle }
 
@@ -2622,7 +2622,7 @@ class StreamRepository(private val context: Context) {
 
         // 3. Try YouTube Music Playlist matching this album / soundtrack name
         val plTracks = runCatching {
-            val pls = searchPlaylists(primaryQuery, maxResults = 6)
+            val pls = searchPlaylists(primaryQuery).take(6)
             val targetTokens = tokenizeMatchText(cleanTitle)
             val bestPl = pls.firstOrNull { rp ->
                 val pTokens = tokenizeMatchText(rp.title)
