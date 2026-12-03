@@ -100,7 +100,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("טורבו למכשירים חלשים והאצת טעינה (RAM, RGB_565, DNS Pre-Warm)", "Low-End Device Turbo & Fast Loader (RAM Guard, RGB_565)", "מכשיר חלש מהירות טעינה איטי ram זיכרון rgb565 dns prewarm turbo low end boost", SettingsSection.UI_LANGUAGE, Icons.Rounded.Bolt),
             SettingsSearchEntry("מעבדת ניגון: Pitch/Nightcore, ניעור לדילוג, עצירה בהפיכת מסך, Bluetooth ו-SponsorBlock", "Audio Lab: Pitch/Nightcore, Shake-to-Skip, Flip-to-Pause, Bluetooth & SponsorBlock", "pitch nightcore slowed skip silence דילוג שקט סולם גובה צליל ניעור shake הפיכת מסך הפוך פנים למטה עצירה flip pause bluetooth auto resume disconnect speaker ניתוק אוזניות רמקול השהיה sponsorblock פתיח פודקאסט double tap עמעום micro fade", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.GraphicEq),
             SettingsSearchEntry("מגן יציבות, התאוששות מרשת, הגנת ווליום רמקול וזיכרון ווליום לכל מכשיר", "Stability Shield, Network Recovery, Speaker Safe Volume & Per-Device Volume Memory", "יציבות התאוששות אינטרנט מנהרה 4g שיר שבור דילוג אוטומטי הגנת ווליום רמקול זיכרון ווליום מכשיר יומן יציבות stability network recover speaker safe volume memory log", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Shield),
-            SettingsSearchEntry("התראות והורדת עדכונים לאפליקציה (GitHub APK)", "App Update Alerts & APK Downloader (GitHub)", "עדכון עדכונים גרסה חדשה הורדת apk github releases update auto updater", SettingsSection.ROOT, Icons.Rounded.SystemUpdate)
+            SettingsSearchEntry("התראות והורדת עדכונים לאפליקציה", "App Update Alerts & Auto-Download", "עדכון עדכונים גרסה חדשה הורדת apk הרשאת התקנה update auto updater", SettingsSection.ROOT, Icons.Rounded.SystemUpdate)
         )
     }
 
