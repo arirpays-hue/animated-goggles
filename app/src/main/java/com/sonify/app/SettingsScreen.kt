@@ -965,6 +965,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
+                    DeviceAcousticScannerSettingsCard(
+                        state = state,
+                        vm = vm,
+                        adaptiveAudioState = adaptiveAudioState
+                    )
+
                     SettingsSectionCard(str.t("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Loading")) {
                         SampleLoadMode.entries.forEach { m ->
                             val sel = sampleLoadMode == m
