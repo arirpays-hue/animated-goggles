@@ -14,6 +14,9 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1279,9 +1282,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val resolvedMap = mutableMapOf<String, String>()
             for (batch in toFetch.chunked(4)) {
-                val results = kotlinx.coroutines.coroutineScope {
+                val results = coroutineScope {
                     batch.map { name ->
-                        kotlinx.coroutines.async {
+                        async {
                             val k = repo.normalizeArtistPhotoKey(name)
                             try {
                                 val url = runCatching { repo.fetchArtistPhotoUrl(name) }.getOrDefault("")
@@ -1290,7 +1293,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 pendingArtistPhotoKeys.remove(k)
                             }
                         }
-                    }.let { jobs -> jobs.map { it.await() } }
+                    }.awaitAll()
                 }
                 results.forEach { (normK, rawK, url) ->
                     if (url.isNotBlank()) {
