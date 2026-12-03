@@ -198,7 +198,7 @@ object YouTubeChromeShield {
                 window.__sonifyShieldDebounce = setTimeout(function() {
                   window.__sonifyShieldDebounce = null;
                   scrubDom();
-                }, 140);
+                }, 80);
               }
 
               scrubDom();
@@ -207,7 +207,7 @@ object YouTubeChromeShield {
                 window.__sonifyShieldObserver.observe(document.documentElement, { childList: true, subtree: true });
               }
               if (!window.__sonifyShieldPoller) {
-                window.__sonifyShieldPoller = setInterval(scrubDom, 1200);
+                window.__sonifyShieldPoller = setInterval(scrubDom, 900);
               }
             })();
         """.trimIndent()
