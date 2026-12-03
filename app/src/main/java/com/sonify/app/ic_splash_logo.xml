@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+
+    <!-- Spotify-style green circle centered inside the Android 12+ 192dp safe zone -->
+    <path
+        android:fillColor="#1DB954"
+        android:pathData="M144,68 A76,76 0 1,0 144,220 A76,76 0 1,0 144,68 Z" />
+
+    <!-- 3 signature slightly tilted sound-wave arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#121212"
+        android:strokeWidth="12.46"
+        android:strokeLineCap="round"
+        android:pathData="M102.2,126.98 C131.84,118.16 164.52,120.9 188.08,135.18" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#121212"
+        android:strokeWidth="10.34"
+        android:strokeLineCap="round"
+        android:pathData="M107.82,150.69 C133.66,143.09 161.94,145.52 181.39,157.68" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#121212"
+        android:strokeWidth="8.36"
+        android:strokeLineCap="round"
+        android:pathData="M113.3,172.88 C135.18,166.8 158.44,168.62 174.7,178.66" />
+</vector>
