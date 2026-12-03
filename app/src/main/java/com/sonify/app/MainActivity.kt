@@ -3,20 +3,27 @@ package com.sonify.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -26,14 +33,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -45,12 +58,20 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val pendingDeepLinkState = mutableStateOf<String?>(null)
+    private val showLaunchSplashState = mutableStateOf(true)
     private var activeVm: AppViewModel? = null
+    private var startupPermsRequested = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        requestStartupPermissions()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        if (savedInstanceState != null) {
+            showLaunchSplashState.value = false
+            requestStartupPermissionsOnce()
+        }
         extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
 
         setContent {
@@ -58,6 +79,15 @@ class MainActivity : ComponentActivity() {
             activeVm = vm
             val state by vm.uiState.collectAsState()
             val incomingLink by pendingDeepLinkState
+            val showSplash by showLaunchSplashState
+
+            LaunchedEffect(Unit) {
+                if (showLaunchSplashState.value) {
+                    delay(720L)
+                    showLaunchSplashState.value = false
+                }
+                requestStartupPermissionsOnce()
+            }
 
             LaunchedEffect(incomingLink) {
                 val link = incomingLink ?: return@LaunchedEffect
@@ -65,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 vm.handleIncomingDeepLink(link)
             }
 
-            SonifyRootApp(state = state, vm = vm)
+            SonifyRootApp(state = state, vm = vm, showLaunchSplash = showSplash)
         }
     }
 
@@ -96,7 +126,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestStartupPermissions() {
+    private fun requestStartupPermissionsOnce() {
+        if (startupPermsRequested) return
+        startupPermsRequested = true
         val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -115,7 +147,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun SonifyRootApp(state: UiState, vm: AppViewModel) {
+fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = false) {
     val str = state.strings
     val isEn = str.isEn
     val snackbarHostState = remember { SnackbarHostState() }
@@ -282,8 +314,82 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel) {
                     hostState = snackbarHostState,
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 132.dp)
                 )
+
+                // Spotify-style centered green logo launch splash overlay with smooth fade-out into Home
+                AnimatedVisibility(
+                    visible = showLaunchSplash,
+                    enter = fadeIn(animationSpec = tween(durationMillis = 1)),
+                    exit = fadeOut(animationSpec = tween(durationMillis = 360))
+                ) {
+                    val logoScale by animateFloatAsState(
+                        targetValue = if (showLaunchSplash) 1f else 1.05f,
+                        animationSpec = tween(durationMillis = 360),
+                        label = "launch_logo_scale"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SpotifyBlack)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SpotifyStyleSplashLogo(
+                            size = 152.dp,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = logoScale
+                                scaleY = logoScale
+                            }
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SpotifyStyleSplashLogo(
+    size: Dp = 152.dp,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val radius = minOf(w, h) / 2f
+
+        // Crisp signature green circle (#1DB954)
+        drawCircle(
+            color = SpotifyGreen,
+            radius = radius,
+            center = center
+        )
+
+        fun drawWave(
+            x0: Float, y0: Float,
+            c1x: Float, c1y: Float,
+            c2x: Float, c2y: Float,
+            x3: Float, y3: Float,
+            strokeFrac: Float
+        ) {
+            val path = Path().apply {
+                moveTo(w * x0, h * y0)
+                cubicTo(w * c1x, h * c1y, w * c2x, h * c2y, w * x3, h * y3)
+            }
+            drawPath(
+                path = path,
+                color = SpotifyBlack,
+                style = Stroke(width = w * strokeFrac, cap = StrokeCap.Round)
+            )
+        }
+
+        // 3 slightly tilted curved sound-wave arcs matching the exact Spotify launch screen mark
+        drawWave(0.225f, 0.388f, 0.420f, 0.330f, 0.635f, 0.348f, 0.790f, 0.442f, 0.082f)
+        drawWave(0.262f, 0.544f, 0.432f, 0.494f, 0.618f, 0.510f, 0.746f, 0.590f, 0.068f)
+        drawWave(0.298f, 0.690f, 0.442f, 0.650f, 0.595f, 0.662f, 0.702f, 0.728f, 0.055f)
     }
 }
 
