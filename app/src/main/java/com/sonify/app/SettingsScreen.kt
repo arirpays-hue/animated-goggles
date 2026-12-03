@@ -59,6 +59,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showReceiptStreakSheet by remember { mutableStateOf(false) }
     var showAmbientSoundscapesSheet by remember { mutableStateOf(false) }
     var showAutomixStudioSheet by remember { mutableStateOf(false) }
+    var showListeningCardSheet by remember { mutableStateOf(false) }
     var quickDeckLaunchMode by remember { mutableStateOf<QuickDeckMode?>(null) }
 
     val searchableIndex = remember {
@@ -234,7 +235,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             QuickSettingsChip(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt"), Modifier.weight(1f)) { showReceiptStreakSheet = true }
-                            QuickSettingsChip(Icons.Rounded.Spa, str.t("צלילי שינה", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
+                            QuickSettingsChip(Icons.Rounded.Badge, str.t("כרטיס נתונים", "Summary Card"), Modifier.weight(1f)) { showListeningCardSheet = true }
                             QuickSettingsChip(Icons.Rounded.Tune, str.t("Automix", "Automix"), Modifier.weight(1f)) { showAutomixStudioSheet = true }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1402,6 +1403,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showAutomixStudioSheet = false }
+        )
+    }
+
+    if (showListeningCardSheet) {
+        ListeningSummaryCardSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showListeningCardSheet = false }
         )
     }
 
