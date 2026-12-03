@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.LruCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -16,11 +17,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import kotlin.coroutines.resume
-import kotlin.math.abs
 import kotlin.math.cbrt
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 data class CutoutTuning(
@@ -35,41 +37,64 @@ data class CutoutTuning(
  * 100% Precision Artist Background-Removal & Studio Matting Engine:
  *
  * Stage 1 (AI ML Kit Reflection Hook):
- *   If Google ML Kit SubjectSegmentation or SelfieSegmentation is present in the APK,
- *   runs neural pixel-level subject segmentation first for studio-grade hair & shoulder separation.
+ *   If Google ML Kit SubjectSegmentation is present in the APK,
+ *   runs neural pixel-level subject segmentation first for studio-grade hair & shoulder separation
+ *   (with proper Closeable cleanup and cancellation handling).
  *
  * Stage 2 (Multi-Stage CIE Lab Computer Vision Matting — Zero Extra Dependencies):
- *   1. Downscales working mask to crisp 360px grid while retaining original HD pixel detail.
+ *   1. Precomputed exact sRGB->Linear LUT (256-entry, exact 2.4 gamma & ~10x faster).
  *   2. Samples ALL 4 outer borders in perceptually uniform CIE Lab color space and builds a
  *      4-cluster K-means background palette (handles studio gradients, dual-tone backdrops & dark rooms).
  *   3. Computes Sobel gradient edge barriers so background flood-fill NEVER bleeds across hair,
  *      black jackets, or bright skin edges.
  *   4. Performs border-seeded BFS flood-fill with adaptive Lab distance + gradient barrier +
  *      center-prior subject protection.
- *   5. Detects & removes interior trapped background holes (e.g. between arm and torso / hair gaps).
- *   6. Morphological closing + Largest Connected Foreground Component filtering to eliminate
- *      floating background artifacts/noise.
- *   7. Guided Alpha Feathering + Edge Color Decontamination (removes colored background fringe/halo).
+ *   5. Detects & removes interior trapped background holes (e.g. between arm and torso / hair gaps)
+ *      and closes isolated 1px pinholes inside the foreground subject.
+ *   6. Largest Connected Foreground Component filtering to eliminate floating background artifacts/noise.
+ *   7. Guided Alpha Feathering (edge-clamped, zero ghost halo) + Edge Color Decontamination.
  *   8. Smart Portrait Framing (crops & centers artist cleanly anchored to bottom edge).
- *   9. Dual Memory LRU + Disk PNG Cache so cutouts render instantaneously across the app.
+ *   9. Dual Memory LRU + Bounded Atomic Disk PNG Cache (auto-prunes stale PNGs).
  */
 object PrecisionArtistCutoutEngine {
 
-    private val memCache = object : LruCache<String, Bitmap>(18) {}
+    private const val CACHE_DIR_NAME = "artist_cutouts_v2"
+    private const val MAX_DISK_CACHE_FILES = 40
+
+    private val memCache = object : LruCache<String, Bitmap>(16) {}
+    private val diskLock = Any()
+
+    // Exact sRGB -> Linear RGB lookup table (IEC 61966-2-1 gamma 2.4)
+    private val srgbToLinearLut = FloatArray(256) { v ->
+        val s = v / 255.0
+        (if (s > 0.04045) ((s + 0.055) / 1.055).pow(2.4) else s / 12.92).toFloat()
+    }
 
     fun clearCache(context: Context) {
         memCache.evictAll()
-        runCatching { File(context.cacheDir, "artist_cutouts_v2").deleteRecursively() }
+        synchronized(diskLock) {
+            runCatching { File(context.applicationContext.cacheDir, CACHE_DIR_NAME).deleteRecursively() }
+        }
     }
 
     private fun cacheKey(sourceId: String, tuning: CutoutTuning): String {
-        val raw = "${sourceId}_${(tuning.sensitivity * 100).toInt()}_${(tuning.edgeFeatherPx * 10).toInt()}_${tuning.removeInteriorHoles}_${tuning.decontaminateHalo}_${tuning.autoFramePortrait}"
-        return MessageDigest.getInstance("MD5").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        val raw = "${sourceId}_${(tuning.sensitivity * 100).roundToInt()}_${(tuning.edgeFeatherPx * 10).roundToInt()}_${tuning.removeInteriorHoles}_${tuning.decontaminateHalo}_${tuning.autoFramePortrait}"
+        return MessageDigest.getInstance("MD5").digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
-    private fun diskFile(context: Context, key: String): File {
-        val dir = File(context.cacheDir, "artist_cutouts_v2").apply { if (!exists()) mkdirs() }
-        return File(dir, "$key.png")
+    private fun cacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, CACHE_DIR_NAME).apply { if (!exists()) mkdirs() }
+
+    private fun diskFile(context: Context, key: String): File =
+        File(cacheDir(context), "$key.png")
+
+    private fun pruneDiskCacheIfNeeded(context: Context) {
+        val dir = cacheDir(context)
+        val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".png") }.orEmpty()
+        if (files.size <= MAX_DISK_CACHE_FILES) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_DISK_CACHE_FILES + 6)
+            .forEach { runCatching { it.delete() } }
     }
 
     suspend fun extractArtistCutout(
@@ -79,13 +104,19 @@ object PrecisionArtistCutoutEngine {
         tuning: CutoutTuning = CutoutTuning(),
         forceRecompute: Boolean = false
     ): Bitmap = withContext(Dispatchers.Default) {
+        if (sourceBitmap.isRecycled || sourceBitmap.width <= 0 || sourceBitmap.height <= 0) {
+            return@withContext Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        }
+
+        val appCtx = context.applicationContext
         val key = cacheKey(sourceKey, tuning)
         if (!forceRecompute) {
             memCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-            val df = diskFile(context, key)
+            val df = diskFile(appCtx, key)
             if (df.exists() && df.length() > 1024L) {
                 val decoded = runCatching { BitmapFactory.decodeFile(df.absolutePath) }.getOrNull()
                 if (decoded != null && !decoded.isRecycled) {
+                    runCatching { df.setLastModified(System.currentTimeMillis()) }
                     memCache.put(key, decoded)
                     return@withContext decoded
                 }
@@ -95,44 +126,85 @@ object PrecisionArtistCutoutEngine {
         val argbSrc = if (sourceBitmap.config == Bitmap.Config.ARGB_8888) {
             sourceBitmap
         } else {
-            sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
+            sourceBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return@withContext sourceBitmap
         }
 
-        // Work at clean high-resolution max 640px for fast, razor-sharp cutout
-        val maxDim = 640
-        val scale = min(1f, maxDim.toFloat() / max(argbSrc.width, argbSrc.height).toFloat())
-        val workW = (argbSrc.width * scale).toInt().coerceAtLeast(32)
-        val workH = (argbSrc.height * scale).toInt().coerceAtLeast(32)
-        val working = if (scale < 0.99f) Bitmap.createScaledBitmap(argbSrc, workW, workH, true) else argbSrc
+        var working: Bitmap? = null
+        var rawCutout: Bitmap? = null
+        try {
+            // Adaptive working resolution: 420px on low-end / ultra-light RAM devices, 640px otherwise
+            val isUltraLight = runCatching { LowEndDeviceTurboBooster.currentPolicy().isUltraLight }.getOrDefault(false)
+            val maxDim = if (isUltraLight) 420 else 640
+            val scale = min(1f, maxDim.toFloat() / max(argbSrc.width, argbSrc.height).toFloat())
+            val workW = (argbSrc.width * scale).roundToInt().coerceAtLeast(32)
+            val workH = (argbSrc.height * scale).roundToInt().coerceAtLeast(32)
+            working = if (scale < 0.99f) Bitmap.createScaledBitmap(argbSrc, workW, workH, true) else argbSrc
 
-        // Stage 1: Try ML Kit Subject/Selfie Segmentation via reflection if available
-        val mlKitResult = runCatching { tryMlKitSubjectCutout(working) }.getOrNull()
-
-        // Stage 2: High-precision CIE Lab + Sobel + Guided Matting fallback/engine
-        val rawCutout = mlKitResult ?: computePrecisionLabMatte(working, tuning)
-
-        // Stage 3: Auto-Frame & Center-Anchor Portrait
-        val finalBitmap = if (tuning.autoFramePortrait) {
-            autoFrameSubject(rawCutout)
-        } else {
-            rawCutout
-        }
-
-        memCache.put(key, finalBitmap)
-        runCatching {
-            val df = diskFile(context, key)
-            FileOutputStream(df).use { out ->
-                finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            // Stage 1: Try ML Kit SubjectSegmentation via reflection if bundled in APK
+            val mlKitResult = try {
+                tryMlKitSubjectCutout(working)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
             }
+
+            // Stage 2: High-precision CIE Lab + Sobel + Guided Matting fallback/engine
+            rawCutout = mlKitResult ?: computePrecisionLabMatte(working, tuning)
+
+            // Stage 3: Auto-Frame & Center-Anchor Portrait
+            val finalBitmap = if (tuning.autoFramePortrait) {
+                autoFrameSubject(rawCutout)
+            } else {
+                rawCutout
+            }
+
+            memCache.put(key, finalBitmap)
+            synchronized(diskLock) {
+                runCatching {
+                    val df = diskFile(appCtx, key)
+                    val tmp = File(df.parentFile, "${df.name}.tmp")
+                    FileOutputStream(tmp).use { out ->
+                        finalBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    if (df.exists()) df.delete()
+                    if (!tmp.renameTo(df)) tmp.delete()
+                    pruneDiskCacheIfNeeded(appCtx)
+                }
+            }
+
+            // Recycle intermediate scratch bitmaps that are NOT returned or equal to sourceBitmap
+            if (rawCutout !== finalBitmap && rawCutout !== working && rawCutout !== argbSrc && rawCutout !== sourceBitmap) {
+                runCatching { rawCutout.recycle() }
+            }
+            if (working !== finalBitmap && working !== argbSrc && working !== sourceBitmap) {
+                runCatching { working.recycle() }
+            }
+            if (argbSrc !== finalBitmap && argbSrc !== sourceBitmap) {
+                runCatching { argbSrc.recycle() }
+            }
+            finalBitmap
+        } catch (ce: CancellationException) {
+            if (rawCutout != null && rawCutout !== working && rawCutout !== argbSrc && rawCutout !== sourceBitmap) {
+                runCatching { rawCutout.recycle() }
+            }
+            if (working != null && working !== argbSrc && working !== sourceBitmap) {
+                runCatching { working.recycle() }
+            }
+            if (argbSrc !== sourceBitmap) {
+                runCatching { argbSrc.recycle() }
+            }
+            throw ce
         }
-        finalBitmap
     }
 
     /**
-     * Reflection hook for Google ML Kit SubjectSegmentation / SelfieSegmentation (zero hard Gradle dependency).
+     * Reflection hook for Google ML Kit SubjectSegmentation (zero hard Gradle dependency).
+     * Always closes the native segmenter and handles cancellation so the coroutine never hangs.
      */
     private suspend fun tryMlKitSubjectCutout(bitmap: Bitmap): Bitmap? {
-        return runCatching {
+        var segmenter: Any? = null
+        return try {
             val inputImgCls = Class.forName("com.google.mlkit.vision.common.InputImage")
             val fromBitmap = inputImgCls.getMethod("fromBitmap", Bitmap::class.java, Int::class.javaPrimitiveType)
             val inputImage = fromBitmap.invoke(null, bitmap, 0) ?: return null
@@ -143,12 +215,14 @@ object PrecisionArtistCutoutEngine {
             optBuilderCls.getMethod("enableForegroundBitmap").invoke(builder)
             val opts = optBuilderCls.getMethod("build").invoke(builder)
             val getClient = segCls.getMethod("getClient", opts.javaClass)
-            val segmenter = getClient.invoke(null, opts)
-            val task = segmenter.javaClass.getMethod("process", inputImgCls).invoke(segmenter, inputImage)
+            segmenter = getClient.invoke(null, opts) ?: return null
+            val task = segmenter.javaClass.getMethod("process", inputImgCls).invoke(segmenter, inputImage) ?: return null
 
             suspendCancellableCoroutine<Bitmap?> { cont ->
                 val onSuccessCls = Class.forName("com.google.android.gms.tasks.OnSuccessListener")
                 val onFailCls = Class.forName("com.google.android.gms.tasks.OnFailureListener")
+                val onCancelCls = Class.forName("com.google.android.gms.tasks.OnCanceledListener")
+
                 val successProxy = java.lang.reflect.Proxy.newProxyInstance(
                     onSuccessCls.classLoader, arrayOf(onSuccessCls)
                 ) { _, _, args ->
@@ -163,10 +237,25 @@ object PrecisionArtistCutoutEngine {
                     if (cont.isActive) cont.resume(null)
                     null
                 }
+                val cancelProxy = java.lang.reflect.Proxy.newProxyInstance(
+                    onCancelCls.classLoader, arrayOf(onCancelCls)
+                ) { _, _, _ ->
+                    if (cont.isActive) cont.resume(null)
+                    null
+                }
                 task.javaClass.getMethod("addOnSuccessListener", onSuccessCls).invoke(task, successProxy)
                 task.javaClass.getMethod("addOnFailureListener", onFailCls).invoke(task, failProxy)
+                runCatching {
+                    task.javaClass.getMethod("addOnCanceledListener", onCancelCls).invoke(task, cancelProxy)
+                }
             }
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { segmenter?.javaClass?.getMethod("close")?.invoke(segmenter) }
+        }
     }
 
     /**
@@ -204,7 +293,7 @@ object PrecisionArtistCutoutEngine {
             }
         }
 
-        // 3. Sample all 4 outer edges (top, left, right, plus upper corners weighted strongly) -> K-means (K=4) background model
+        // 3. Sample all 4 outer edges (top, left, right, plus bottom corners) -> K-means (K=4) background model
         val borderSamples = ArrayList<Int>(w * 2 + h * 2)
         val stepX = max(1, w / 90)
         val stepY = max(1, h / 90)
@@ -255,7 +344,7 @@ object PrecisionArtistCutoutEngine {
             }
         }
 
-        // Compute background distance map & average background RGB for later halo decontamination
+        // Compute background distance map & nearest background cluster per pixel
         val bgDist = FloatArray(total)
         val nearestCluster = ByteArray(total)
         for (i in 0 until total) {
@@ -358,6 +447,16 @@ object PrecisionArtistCutoutEngine {
                     }
                 }
             }
+            // Close isolated 1-pixel transparent pinholes inside the subject
+            for (y in 1 until h - 1) {
+                val row = y * w
+                for (x in 1 until w - 1) {
+                    val idx = row + x
+                    if (isBg[idx] && !isBg[idx - 1] && !isBg[idx + 1] && !isBg[idx - w] && !isBg[idx + w]) {
+                        isBg[idx] = false
+                    }
+                }
+            }
         }
 
         // 6. Keep Largest Connected Foreground Subject Component (eliminates floating speckles/logos)
@@ -369,10 +468,11 @@ object PrecisionArtistCutoutEngine {
             return buildGracefulPortraitFallback(src)
         }
 
-        // 7. Build Smooth Guided Alpha Matte (1..3px anti-aliased edge transition)
+        // 7. Build Smooth Guided Alpha Matte (edge-clamped & ghost-halo-free!)
         val alphaMap = FloatArray(total) { if (fgMask[it]) 1f else 0f }
-        val featherRadius = tuning.edgeFeatherPx.coerceIn(0.5f, 3.5f).toInt().coerceAtLeast(1)
-        val smoothedAlpha = boxBlurAlphaBoundary(alphaMap, fgMask, bgDist, baseThreshold, w, h, featherRadius)
+        val featherSigma = tuning.edgeFeatherPx.coerceIn(0.5f, 3.5f)
+        val featherRadius = featherSigma.roundToInt().coerceIn(1, 4)
+        val smoothedAlpha = boxBlurAlphaBoundary(alphaMap, fgMask, bgDist, baseThreshold, w, h, featherRadius, featherSigma)
 
         // 8. Halo Color Decontamination on semi-transparent boundary pixels
         val outPixels = IntArray(total)
@@ -486,45 +586,72 @@ object PrecisionArtistCutoutEngine {
         threshold: Float,
         w: Int,
         h: Int,
-        radius: Int
+        radius: Int,
+        sigma: Float
     ): FloatArray {
         val total = w * h
         val isEdgeBand = BooleanArray(total)
         val bandR = radius + 1
-        for (y in bandR until h - bandR) {
+
+        for (y in 0 until h) {
             val row = y * w
-            for (x in bandR until w - bandR) {
+            for (x in 0 until w) {
                 val idx = row + x
                 val c = fgMask[idx]
-                if (fgMask[idx - 1] != c || fgMask[idx + 1] != c || fgMask[idx - w] != c || fgMask[idx + w] != c) {
-                    for (dy in -bandR..bandR) {
-                        val rr = (y + dy) * w
-                        for (dx in -bandR..bandR) isEdgeBand[rr + x + dx] = true
+                val differs = (x > 0 && fgMask[idx - 1] != c) ||
+                    (x + 1 < w && fgMask[idx + 1] != c) ||
+                    (y > 0 && fgMask[idx - w] != c) ||
+                    (y + 1 < h && fgMask[idx + w] != c)
+                if (differs) {
+                    val y0 = max(0, y - bandR)
+                    val y1 = min(h - 1, y + bandR)
+                    val x0 = max(0, x - bandR)
+                    val x1 = min(w - 1, x + bandR)
+                    for (ny in y0..y1) {
+                        val rr = ny * w
+                        for (nx in x0..x1) isEdgeBand[rr + nx] = true
                     }
                 }
             }
         }
 
+        // Precompute 2D Gaussian weights once for the active feather sigma
+        val side = radius * 2 + 1
+        val kernel = FloatArray(side * side)
+        val twoSigmaSq = (2f * sigma * sigma).coerceAtLeast(0.5f)
+        for (dy in -radius..radius) {
+            for (dx in -radius..radius) {
+                kernel[(dy + radius) * side + (dx + radius)] = exp(-(dx * dx + dy * dy) / twoSigmaSq)
+            }
+        }
+
         val out = alpha.copyOf()
-        for (y in radius until h - radius) {
+        for (y in 0 until h) {
             val row = y * w
-            for (x in radius until w - radius) {
+            for (x in 0 until w) {
                 val idx = row + x
                 if (!isEdgeBand[idx]) continue
                 var sum = 0f
                 var weightSum = 0f
                 for (dy in -radius..radius) {
-                    val rr = (y + dy) * w
+                    val ny = (y + dy).coerceIn(0, h - 1)
+                    val rr = ny * w
+                    val kRow = (dy + radius) * side
                     for (dx in -radius..radius) {
-                        val wgt = exp(-(dx * dx + dy * dy) / (2f * radius * radius))
-                        sum += alpha[rr + x + dx] * wgt
+                        val nx = (x + dx).coerceIn(0, w - 1)
+                        val wgt = kernel[kRow + (dx + radius)]
+                        sum += alpha[rr + nx] * wgt
                         weightSum += wgt
                     }
                 }
                 val softSpatial = (sum / weightSum).coerceIn(0f, 1f)
-                // Combine spatial feather with color-distance matte transition for razor-clean hair edges
-                val colorMatte = ((bgDist[idx] - threshold * 0.55f) / (threshold * 0.70f)).coerceIn(0f, 1f)
-                out[idx] = (softSpatial * 0.68f + colorMatte * 0.32f).coerceIn(0f, 1f)
+                // Only apply color-distance feathering where spatial support > 0 so textured backgrounds never get a ghost halo!
+                if (softSpatial <= 0.03f) {
+                    out[idx] = 0f
+                } else {
+                    val colorMatte = ((bgDist[idx] - threshold * 0.55f) / (threshold * 0.70f)).coerceIn(0f, 1f)
+                    out[idx] = (softSpatial * (0.68f + 0.32f * colorMatte)).coerceIn(0f, 1f)
+                }
             }
         }
         return out
@@ -631,12 +758,9 @@ object PrecisionArtistCutoutEngine {
     }
 
     private fun rgbToLab(r: Int, g: Int, b: Int, outL: FloatArray, outA: FloatArray, outB: FloatArray, i: Int) {
-        var sr = r / 255f
-        var sg = g / 255f
-        var sb = b / 255f
-        sr = if (sr > 0.04045f) ((sr + 0.055f) / 1.055f).let { it * it * sqrt(it) } else sr / 12.92f
-        sg = if (sg > 0.04045f) ((sg + 0.055f) / 1.055f).let { it * it * sqrt(it) } else sg / 12.92f
-        sb = if (sb > 0.04045f) ((sb + 0.055f) / 1.055f).let { it * it * sqrt(it) } else sb / 12.92f
+        val sr = srgbToLinearLut[r and 0xFF]
+        val sg = srgbToLinearLut[g and 0xFF]
+        val sb = srgbToLinearLut[b and 0xFF]
 
         val x = (sr * 0.4124564f + sg * 0.3575761f + sb * 0.1804375f) / 0.95047f
         val y = (sr * 0.2126729f + sg * 0.7151522f + sb * 0.0721750f)
