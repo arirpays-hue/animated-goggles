@@ -1,5 +1,6 @@
 package com.sonify.app
 
+import android.app.Application
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -402,6 +403,9 @@ internal fun AppViewModel.updateOpenedAndSavedPlaylist(updated: Playlist) {
 // ---------- Playlists, Upgraded Cover Studio, AI Cover API & Folders ----------
 internal fun AppViewModel.savePlaylists(updated: List<Playlist>) {
     prefs.edit().putString("playlists", AppStatePersistence.encodePlaylists(updated)).apply()
+    activePlaylistContext?.let { activePl ->
+        updated.firstOrNull { it.id == activePl.id }?.let { activePlaylistContext = it }
+    }
     _uiState.update { state ->
         val refreshedOpen = state.openedPlaylist?.let { open -> updated.firstOrNull { it.id == open.id } ?: open }
         state.copy(playlists = updated, openedPlaylist = refreshedOpen)
@@ -423,11 +427,55 @@ fun AppViewModel.openRemotePlaylist(remote: RemotePlaylist) {
         )
     }
     viewModelScope.launch {
-        val tracks = repo.fetchPlaylistTracks(remote.id, maxTracks = 100, fallbackCoverUrl = remote.artworkUrl)
+        var tracks = repo.fetchPlaylistTracks(
+            playlistId = remote.id,
+            maxTracks = 100,
+            fallbackCoverUrl = remote.artworkUrl,
+            fallbackArtist = remote.subtitle
+        )
+        if (tracks.isEmpty() && !_uiState.value.settings.offlineMode) {
+            tracks = repo.fetchAlbumTracksByTitleAndArtist(
+                albumTitle = remote.title,
+                artistName = remote.subtitle,
+                settings = _uiState.value.settings,
+                fallbackCoverUrl = remote.artworkUrl
+            )
+        }
         _uiState.update { state ->
             val cur = state.openedPlaylist
             if (cur != null && cur.id == remote.id) state.copy(isLoadingPlaylist = false, openedPlaylist = cur.copy(tracks = tracks))
             else state.copy(isLoadingPlaylist = false)
+        }
+    }
+}
+
+fun AppViewModel.retryLoadOpenedAlbumOrPlaylist(pl: Playlist) {
+    if (_uiState.value.settings.offlineMode) return
+    _uiState.update { it.copy(isLoadingPlaylist = true) }
+    viewModelScope.launch {
+        var tracks = if (!pl.id.startsWith("MPRE_wn_")) {
+            repo.fetchPlaylistTracks(
+                playlistId = pl.id,
+                maxTracks = 100,
+                fallbackCoverUrl = pl.coverUrl,
+                fallbackArtist = pl.creator
+            )
+        } else emptyList()
+        if (tracks.isEmpty()) {
+            tracks = repo.fetchAlbumTracksByTitleAndArtist(
+                albumTitle = pl.name,
+                artistName = pl.creator,
+                settings = _uiState.value.settings,
+                fallbackCoverUrl = pl.coverUrl
+            )
+        }
+        _uiState.update { state ->
+            val cur = state.openedPlaylist
+            if (cur != null && cur.id == pl.id) {
+                state.copy(isLoadingPlaylist = false, openedPlaylist = cur.copy(tracks = tracks))
+            } else {
+                state.copy(isLoadingPlaylist = false)
+            }
         }
     }
 }
@@ -776,6 +824,7 @@ fun AppViewModel.deletePlaylist(playlistId: String) {
     val target = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
     val newDeleted = (listOf(DeletedPlaylistRecord(target)) + _uiState.value.deletedPlaylists).take(15)
     prefs.edit().putString("deleted_playlists", AppStatePersistence.encodeDeletedPlaylists(newDeleted)).apply()
+    if (activePlaylistContext?.id == playlistId) activePlaylistContext = null
     savePlaylists(_uiState.value.playlists.filterNot { it.id == playlistId })
     val prunedRecent = _uiState.value.recentPlaylists.filterNot { it.playlistId == playlistId }
     prefs.edit().putString("recent_playlists", AppStatePersistence.encodeRecentPlaylists(prunedRecent)).apply()
@@ -926,16 +975,30 @@ fun AppViewModel.launchAiDj(config: AiDjConfig) {
                 repo.searchTracks(chosenPrompt, updatedSettings, maxResults = 25)
             }.filterNot { isTrackHiddenOrSnoozed(it.id) }.distinctBy { it.id }.shuffled()
         } else {
-            val seedArtists = (
-                st.followedArtists.toList() +
-                st.stats.artistPlayCounts.entries.sortedByDescending { it.value }.take(12).map { it.key } +
-                st.likedTracks.map { it.artist } +
-                st.recentTracks.map { it.artist }
-            ).filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) && it != "אמן לא ידוע" }.distinct()
-            val randomSeed = seedArtists.shuffled().firstOrNull() ?: "להיטים מובילים 2026"
+            val appCtx = getApplication<Application>()
+            val likedIds = st.likedTracks.map { it.id }.toSet()
+            val skippedIds = PersonalTasteAiEngine.getFrequentlySkippedTrackIds(appCtx, likedIds)
+            val demotedArtists = PersonalTasteAiEngine.getDemotedArtistsToAvoid(appCtx, st.followedArtists)
+            val rankedTasteArtists = PersonalTasteAiEngine.computeRankedTasteArtists(
+                context = appCtx,
+                likedTracks = st.likedTracks,
+                recentTracks = st.recentTracks,
+                followedArtists = st.followedArtists,
+                stats = st.stats,
+                excludedArtists = st.excludedArtistsFromTaste
+            ).map { it.name }
+            val randomSeed = rankedTasteArtists.take(8).shuffled().firstOrNull() ?: "להיטים מובילים 2026"
             val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 20)
-            (st.communityTasteTracks.shuffled().take(12) + fresh + st.trendingSongs.shuffled().take(8) + st.likedTracks.shuffled().take(6) + st.recentTracks.shuffled().take(5))
-                .filterNot { isTrackHiddenOrSnoozed(it.id) }
+            val trueRecentFavs = st.recentTracks.filter { t ->
+                PersonalTasteAiEngine.computeTrackAffinityScore(appCtx, t, likedIds, st.stats.trackPlayCounts[t.id] ?: 0) >= 7.0f
+            }
+            (st.communityTasteTracks.shuffled().take(12) + fresh + st.trendingSongs.shuffled().take(8) + st.likedTracks.shuffled().take(8) + trueRecentFavs.shuffled().take(5))
+                .filterNot { trk ->
+                    isTrackHiddenOrSnoozed(trk.id) ||
+                        trk.id in skippedIds ||
+                        st.excludedArtistsFromTaste.any { ex -> trk.artist.contains(ex, true) } ||
+                        demotedArtists.any { da -> trk.artist.contains(da, true) }
+                }
                 .distinctBy { it.id }
                 .shuffled()
                 .take(30)
