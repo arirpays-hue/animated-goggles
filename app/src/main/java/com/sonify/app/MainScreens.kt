@@ -229,6 +229,36 @@ fun ArtworkImage(
  * Plus user-saved Studio/AI covers, COLLAGE, MINIMAL, and clean 56dp Compact Tiles.
  */
 @Composable
+fun ArtistPortraitCircle(
+    artistName: String,
+    portraitUrl: String,
+    size: Dp = 84.dp,
+    targetSizePx: Int = 220
+) {
+    val cleanUrl = portraitUrl.trim()
+    if (cleanUrl.isNotBlank()) {
+        ArtworkImage(
+            url = cleanUrl,
+            contentDescription = artistName,
+            modifier = Modifier.size(size).clip(CircleShape),
+            targetSizePx = targetSizePx
+        )
+    } else {
+        Box(
+            modifier = Modifier.size(size).clip(CircleShape).background(SpotifyCard),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Person,
+                contentDescription = artistName,
+                tint = SpotifySubtle.copy(alpha = 0.72f),
+                modifier = Modifier.size(size * 0.44f)
+            )
+        }
+    }
+}
+
+@Composable
 fun EnhancedPlaylistCoverArt(
     playlist: Playlist,
     useAiCovers: Boolean = true,
@@ -1090,6 +1120,10 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         .distinctBy { it.artist.lowercase().trim() }
                         .take(10)
                 }
+                val recentArtistNames = remember(recentArtists) { recentArtists.map { it.artist } }
+                LaunchedEffect(recentArtistNames) {
+                    if (recentArtistNames.isNotEmpty()) vm.prefetchArtistPhotos(recentArtistNames)
+                }
                 if (recentArtists.isNotEmpty()) {
                     Spacer(Modifier.height(18.dp))
                     Text(
@@ -1105,11 +1139,17 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(recentArtists, key = { "ra_${it.artist}" }) { trk ->
+                            val realPhotoUrl = vm.getArtistPortraitFromState(trk.artist, state)
                             Column(
-                                modifier = Modifier.width(88.dp).spotifyPressClickable { vm.openArtistPage(trk.artist, trk.artworkUrl) },
+                                modifier = Modifier.width(88.dp).spotifyPressClickable { vm.openArtistPage(trk.artist, realPhotoUrl) },
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                ArtworkImage(trk.artworkUrl, trk.artist, Modifier.size(84.dp).clip(CircleShape), trackId = trk.id, targetSizePx = 180)
+                                ArtistPortraitCircle(
+                                    artistName = trk.artist,
+                                    portraitUrl = realPhotoUrl,
+                                    size = 84.dp,
+                                    targetSizePx = 220
+                                )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = trk.artist,
@@ -2219,13 +2259,23 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 Spacer(Modifier.height(22.dp))
                 Text(str.t("מעריצים אוהבים גם", "Fans also like"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(10.dp))
+                val simNames = remember(artistSimilar) { artistSimilar.map { it.name } }
+                LaunchedEffect(simNames) {
+                    if (simNames.isNotEmpty()) vm.prefetchArtistPhotos(simNames)
+                }
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(artistSimilar, key = { "sim_${it.name}" }) { sa ->
+                        val resolvedSimPhoto = vm.getArtistPortraitFromState(sa.name, state).ifBlank { sa.artworkUrl }
                         Column(
-                            modifier = Modifier.width(106.dp).spotifyPressClickable { vm.openArtistPage(sa.name, sa.artworkUrl, sa.browseId) },
+                            modifier = Modifier.width(106.dp).spotifyPressClickable { vm.openArtistPage(sa.name, resolvedSimPhoto, sa.browseId) },
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            ArtworkImage(sa.artworkUrl, sa.name, Modifier.size(100.dp).clip(CircleShape), targetSizePx = 200)
+                            ArtistPortraitCircle(
+                                artistName = sa.name,
+                                portraitUrl = resolvedSimPhoto,
+                                size = 100.dp,
+                                targetSizePx = 220
+                            )
                             Spacer(Modifier.height(7.dp))
                             Text(sa.name, color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -2885,6 +2935,17 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         Button(onClick = { vm.openLocalFilesPlaylist() }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50)) {
                             Text(str.t("סרוק מכשיר עכשיו", "Scan Device Now"), fontWeight = FontWeight.Bold)
                         }
+                    } else if (isAlbum && !state.settings.offlineMode) {
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = { vm.retryLoadOpenedAlbumOrPlaylist(playlist) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("חפש וטען את שירי האלבום", "Find & Load Album Tracks"), fontWeight = FontWeight.Bold)
+                        }
                     } else if (!isAlbum && !isLikedPlaylist && !state.settings.offlineMode) {
                         Spacer(Modifier.height(4.dp))
                         Text(str.t("חפש שירים להוסיף או תן ל-AI למלא אותו בשבילך.", "Search songs to add or let AI fill it for you."), color = SpotifySubtle, fontSize = 13.sp)
@@ -3454,14 +3515,22 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
 
         if (activeFolder == null && (state.libraryFilter == LibraryFilter.ALL || state.libraryFilter == LibraryFilter.ARTISTS) && state.followedArtists.isNotEmpty()) {
             item(key = "lib_artists") {
+                val followedList = remember(state.followedArtists) { state.followedArtists.toList() }
+                LaunchedEffect(followedList) {
+                    if (followedList.isNotEmpty()) vm.prefetchArtistPhotos(followedList)
+                }
                 Text(str.t("אמנים שאתה עוקב אחריהם", "Followed Artists"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(state.followedArtists.toList()) { artName ->
-                        Column(modifier = Modifier.width(86.dp).spotifyPressClickable { vm.openArtistPage(artName) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(72.dp).clip(CircleShape).background(SpotifyCard), contentAlignment = Alignment.Center) {
-                                Text(artName.firstOrNull()?.uppercase() ?: "A", color = SpotifyGreen, fontSize = 24.sp, fontWeight = FontWeight.Black)
-                            }
-                            Spacer(Modifier.height(4.dp))
+                    items(followedList, key = { "fa_$it" }) { artName ->
+                        val realPhotoUrl = vm.getArtistPortraitFromState(artName, state)
+                        Column(modifier = Modifier.width(86.dp).spotifyPressClickable { vm.openArtistPage(artName, realPhotoUrl) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                            ArtistPortraitCircle(
+                                artistName = artName,
+                                portraitUrl = realPhotoUrl,
+                                size = 76.dp,
+                                targetSizePx = 200
+                            )
+                            Spacer(Modifier.height(5.dp))
                             Text(artName, color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
