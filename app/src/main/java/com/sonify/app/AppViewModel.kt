@@ -226,6 +226,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var infiniteHomeJob: Job? = null
     internal var categoryHubJob: Job? = null
     internal var liveEventsJob: Job? = null
+    internal var deviceAcousticScanJob: Job? = null
     internal var prefetchJob: Job? = null
     internal var lyricsJob: Job? = null
     internal var extrasJob: Job? = null
@@ -320,6 +321,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyAudioLabStore.ensureLoaded(getApplication())
         SonifyStabilityStore.ensureLoaded(getApplication())
         PersonalTasteAiEngine.ensureLoaded(getApplication())
+        DeviceAcousticScannerStore.ensureLoaded(getApplication())
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
@@ -660,6 +662,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+                if (DeviceAcousticScannerStore.ensureLoaded(getApplication()).enabled) {
+                    scanConnectedAudioDevice(forceOnline = false)
+                }
             }
         }
 
@@ -824,7 +829,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isPodcastOrBook = curTrack?.isPodcastOrAudiobook == true,
             learnedPref = learned
         )
-        audioEngine.applySettings(effective)
+        val calibrated = DeviceAcousticScannerEngine.applyCalibrationToSettings(
+            effective = effective,
+            scannerState = DeviceAcousticScannerStore.state.value
+        )
+        audioEngine.applySettings(calibrated)
+    }
+
+    fun setDeviceAcousticScannerEnabled(enabled: Boolean) {
+        DeviceAcousticScannerStore.updatePrefs(getApplication()) { it.copy(enabled = enabled) }
+        val s = _uiState.value.strings
+        if (enabled) {
+            notifyStatus(s.t("סורק אקוסטיקת המכשיר הופעל — סורק חומרה...", "Device Acoustic Scanner ON — scanning..."))
+            scanConnectedAudioDevice(forceOnline = false)
+        } else {
+            deviceAcousticScanJob?.cancel()
+            DeviceAcousticScannerStore.setScanning(false)
+            applyEffectiveAudioSettings()
+            notifyStatus(s.t("סורק אקוסטיקת המכשיר כובה", "Device Acoustic Scanner OFF"))
+        }
+    }
+
+    fun updateDeviceAcousticScannerPrefs(transform: (DeviceAcousticScannerPrefs) -> DeviceAcousticScannerPrefs) {
+        DeviceAcousticScannerStore.updatePrefs(getApplication(), transform)
+        applyEffectiveAudioSettings()
+    }
+
+    fun scanConnectedAudioDevice(forceOnline: Boolean = false, manualModelOverride: String = "") {
+        val ctx = getApplication<Application>()
+        if (!DeviceAcousticScannerStore.ensureLoaded(ctx).enabled) return
+        deviceAcousticScanJob?.cancel()
+        deviceAcousticScanJob = viewModelScope.launch {
+            val s = _uiState.value.strings
+            DeviceAcousticScannerStore.setScanning(true, s.t("סורק התקן שמע...", "Scanning audio device..."))
+            val profile = runCatching {
+                DeviceAcousticScannerEngine.scanAndProfileCurrentDevice(
+                    context = ctx,
+                    settings = _uiState.value.settings,
+                    aiClient = repo.aiClient,
+                    forceOnlineRefresh = forceOnline,
+                    manualModelOverride = manualModelOverride
+                )
+            }.getOrNull()
+            if (profile != null) {
+                DeviceAcousticScannerStore.setActiveProfile(profile)
+                applyEffectiveAudioSettings()
+                if (forceOnline) {
+                    notifyStatus(
+                        s.t(
+                            "כויל עבור ${profile.matchedModelName} (${profile.source.label(false)})",
+                            "Calibrated for ${profile.matchedModelName} (${profile.source.label(true)})"
+                        )
+                    )
+                }
+            } else {
+                DeviceAcousticScannerStore.setScanning(false)
+            }
+        }
     }
 
     // ---------- Lifecycle & Real-Progress Stabilizer ----------
@@ -929,6 +990,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
         aiEnhanceJob?.cancel()
+        deviceAcousticScanJob?.cancel()
         networkReconnectMonitor?.stop()
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
