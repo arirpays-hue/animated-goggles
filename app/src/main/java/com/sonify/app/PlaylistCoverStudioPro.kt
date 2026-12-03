@@ -1492,14 +1492,15 @@ fun PlaylistCoverStudioProSheet(
     LaunchedEffect(recipe, loadedBitmaps, uploadedBitmap) {
         isRendering = true
         delay(110L)
-        val orderedPhotos = buildList {
+        val orderedPhotos = buildList<Bitmap> {
             val customPath = recipe.customUploadedPhotoPath
-            if (customPath.isNotBlank() && recipe.selectedPhotoUrl == customPath) {
-                uploadedBitmap?.let { add(it) }
+            val upBmp = uploadedBitmap
+            if (customPath.isNotBlank() && recipe.selectedPhotoUrl == customPath && upBmp != null) {
+                add(upBmp)
             }
             loadedBitmaps[recipe.selectedPhotoUrl]?.let { if (it !in this) add(it) }
-            if (customPath.isNotBlank() && uploadedBitmap != null && uploadedBitmap !in this) {
-                uploadedBitmap?.let { add(it) }
+            if (customPath.isNotBlank() && upBmp != null && upBmp !in this) {
+                add(upBmp)
             }
             availablePhotoUrls.forEach { u ->
                 if (u != recipe.selectedPhotoUrl) loadedBitmaps[u]?.let { if (it !in this) add(it) }
@@ -1928,14 +1929,15 @@ fun PlaylistCoverStudioProSheet(
                     if (isSaving) return@Button
                     isSaving = true
                     scope.launch {
-                        val orderedPhotos = buildList {
+                        val orderedPhotos = buildList<Bitmap> {
                             val customPath = recipe.customUploadedPhotoPath
+                            val upBmp = uploadedBitmap
                             if (customPath.isNotBlank() && recipe.selectedPhotoUrl == customPath) {
                                 ProCoverStudioRenderer.loadBitmapFromUrl(context, customPath, sizePx = 1024)?.let { add(it) }
                             }
                             loadedBitmaps[recipe.selectedPhotoUrl]?.let { if (it !in this) add(it) }
-                            if (customPath.isNotBlank()) {
-                                uploadedBitmap?.let { if (it !in this) add(it) }
+                            if (customPath.isNotBlank() && upBmp != null && upBmp !in this) {
+                                add(upBmp)
                             }
                             availablePhotoUrls.forEach { u ->
                                 if (u != recipe.selectedPhotoUrl) loadedBitmaps[u]?.let { if (it !in this) add(it) }
