@@ -130,7 +130,7 @@ class LyricsEngine(private val context: Context) {
 
     private val browserUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val androidMusicUa = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip"
-    private val songCacheSuffix = "_v10"
+    private val songCacheSuffix = "_v11"
 
     private data class CachedLyricsPayload(
         val lines: List<LyricLine>,
@@ -224,7 +224,7 @@ class LyricsEngine(private val context: Context) {
      * so cached songs & local audio files keep their lyrics even with zero reception or after app updates.
      */
     private fun getCachedOfflineFallback(track: Track): CachedLyricsPayload? {
-        val suffixes = listOf(songCacheSuffix, "_v8", "_v7", "_v6", "_v5", "")
+        val suffixes = listOf(songCacheSuffix, "_v10", "_v8", "_v7", "_v6", "_v5", "")
         for (suf in suffixes) {
             val hit = getCachedPayload(track.id, suf)
             if (hit != null && hit.lines.isNotEmpty()) return hit
@@ -755,33 +755,54 @@ class LyricsEngine(private val context: Context) {
         fun midSongAnchorMs(lines: List<LyricLine>): Long =
             lines[lines.size / 2].timeMs
 
+        // Pre-compute majority consensus cluster across synced providers so shifted outliers are penalized automatically!
+        val consensusCluster: List<LyricsCandidate> = if (syncedPool.size >= 2) {
+            syncedPool.map { anchor ->
+                val aFirst = firstVerseAnchorMs(anchor.lines)
+                val aMid = midSongAnchorMs(anchor.lines)
+                syncedPool.filter { other ->
+                    abs(firstVerseAnchorMs(other.lines) - aFirst) <= 1_300L &&
+                        abs(midSongAnchorMs(other.lines) - aMid) <= 2_000L
+                }
+            }.maxByOrNull { it.size }.orEmpty()
+        } else emptyList()
+        val hasStrongConsensus = consensusCluster.size >= 2
+        val consensusFirstMs = if (hasStrongConsensus) consensusCluster.map { firstVerseAnchorMs(it.lines) }.sorted()[consensusCluster.size / 2] else 0L
+        val consensusMidMs = if (hasStrongConsensus) consensusCluster.map { midSongAnchorMs(it.lines) }.sorted()[consensusCluster.size / 2] else 0L
+
         fun scoreSyncedCandidate(c: LyricsCandidate): Int {
             var score = c.sourcePriority
             val delta = effectiveDurationDeltaMs(expectedDurMs, c.candidateDurationMs, musicOnlyDurMs)
-            // Exact YouTube videoId match (SimpMusic) is synced directly to THIS exact audio upload!
+            // Exact YouTube videoId match (SimpMusic / Unison) is synced directly to THIS exact audio upload!
             if (c.isVideoIdExact) {
-                score += if (delta <= 2_500L || delta >= 9_000_000L) 85 else 35
+                score += if (delta <= 2_500L || delta >= 9_000_000L) 115 else 45
             }
             score += when {
-                delta <= 600L -> 110
-                delta <= 1_200L -> 86
-                delta <= 2_200L -> 56
-                delta <= 3_500L -> 24
-                delta <= 5_000L -> -10
-                delta < 9_000_000L -> -45
+                delta <= 600L -> 120
+                delta <= 1_200L -> 94
+                delta <= 2_200L -> 62
+                delta <= 3_500L -> 26
+                delta <= 5_000L -> -18
+                delta < 9_000_000L -> -60
+                // Unknown duration on non-videoId source gets a small penalty so duration-verified sources win!
+                !c.isVideoIdExact && expectedDurMs > 30_000L -> -22
                 else -> 0
             }
-            // Cross-source timestamp consensus: if another synced candidate agrees within ±1.2s on start & mid anchors,
-            // reward heavily (automatically rejects 3-6s badly-timed outlier uploads!)
+            // Cross-source timestamp consensus + shifted-outlier rejection
             if (syncedPool.size >= 2) {
                 val myFirst = firstVerseAnchorMs(c.lines)
                 val myMid = midSongAnchorMs(c.lines)
                 val agreeingPeers = syncedPool.count { other ->
                     other !== c &&
-                        abs(firstVerseAnchorMs(other.lines) - myFirst) <= 1_200L &&
+                        abs(firstVerseAnchorMs(other.lines) - myFirst) <= 1_300L &&
                         abs(midSongAnchorMs(other.lines) - myMid) <= 2_000L
                 }
-                if (agreeingPeers >= 1) score += (agreeingPeers * 24).coerceAtMost(48)
+                if (agreeingPeers >= 1) {
+                    score += (agreeingPeers * 35).coerceAtMost(70)
+                } else if (hasStrongConsensus && !c.isVideoIdExact) {
+                    val driftFromConsensus = maxOf(abs(myFirst - consensusFirstMs), abs(myMid - consensusMidMs))
+                    if (driftFromConsensus > 2_500L) score -= 55
+                }
             }
             // Sub-second centisecond precision bonus (studio LRCs have real ms decimals, rough uploads round to .00)
             val preciseLines = c.lines.count { (it.timeMs % 1000L) != 0L }
