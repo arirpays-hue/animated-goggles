@@ -2989,14 +2989,94 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     )
                     val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
 
+                    var rowSwipeOffsetPx by remember(track.id, playlist.id, editOrderMode) { mutableFloatStateOf(0f) }
+                    var rowDismissed by remember(track.id, playlist.id, editOrderMode) { mutableStateOf(false) }
+                    val animatedRowSwipePx by animateFloatAsState(
+                        targetValue = rowSwipeOffsetPx,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "pl_edit_row_swipe_x"
+                    )
+                    val animatedRowAlpha by animateFloatAsState(
+                        targetValue = if (rowDismissed) 0f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "pl_edit_row_alpha"
+                    )
+                    LaunchedEffect(rowDismissed) {
+                        if (rowDismissed) {
+                            kotlinx.coroutines.delay(190L)
+                            vm.removeTrackFromPlaylist(playlist.id, track.id)
+                            rowDismissed = false
+                            rowSwipeOffsetPx = 0f
+                        }
+                    }
+                    val canSwipeRemoveRow = canDragReorderPl && isUserOwned && plDragFromIdx == null && !rowDismissed
+                    val editRowSwipeMod = if (canSwipeRemoveRow) {
+                        Modifier.pointerInput(track.id, playlist.id) {
+                            detectHorizontalDragGestures(
+                                onHorizontalDrag = { _, dragAmount ->
+                                    rowSwipeOffsetPx = (rowSwipeOffsetPx + dragAmount).coerceIn(-420f, 420f)
+                                },
+                                onDragEnd = {
+                                    if (kotlin.math.abs(rowSwipeOffsetPx) >= 135f) {
+                                        rowDismissed = true
+                                        rowSwipeOffsetPx = if (rowSwipeOffsetPx >= 0f) 520f else -520f
+                                    } else {
+                                        rowSwipeOffsetPx = 0f
+                                    }
+                                },
+                                onDragCancel = {
+                                    rowSwipeOffsetPx = 0f
+                                }
+                            )
+                        }
+                    } else Modifier
+
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 8.dp)
+                            .animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
                             .graphicsLayer {
                                 translationY = appliedShiftY
-                                alpha = if (isDraggedPlaceholder) 0f else 1f
+                                alpha = if (isDraggedPlaceholder) 0f else animatedRowAlpha
                             }
                     ) {
+                        if (canDragReorderPl && (kotlin.math.abs(animatedRowSwipePx) > 10f || rowDismissed)) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF4A1D1D))
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = if (animatedRowSwipePx >= 0f) Alignment.CenterStart else Alignment.CenterEnd
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(22.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        str.t("הסר מהרשימה", "Remove"),
+                                        color = Color(0xFFFF8A80),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .graphicsLayer { translationX = animatedRowSwipePx }
+                                .then(editRowSwipeMod)
+                        ) {
                         TrackRowItem(
                             track = track,
                             isOffline = track.id in state.offlineTrackIds,
@@ -3009,7 +3089,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             isEditOrderMode = canDragReorderPl,
                             dragHandleModifier = Modifier,
                             isBeingDragged = false,
-                            onRemoveFromPlaylist = if (isUserOwned) { { if (plDragFromIdx == null) vm.removeTrackFromPlaylist(playlist.id, track.id) } } else null,
+                            onRemoveFromPlaylist = if (isUserOwned) { {
+                                if (plDragFromIdx == null && !rowDismissed) {
+                                    rowDismissed = true
+                                    rowSwipeOffsetPx = 420f
+                                }
+                            } } else null,
                             onKeepSmartClick = if (track.isSmartInjected) { { vm.keepSmartTrackInPlaylist(playlist.id, track) } } else null,
                             onClick = { if (plDragFromIdx == null) vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist) },
                             onDownloadClick = { vm.downloadOffline(track) },
@@ -3019,6 +3104,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             onSwipeQueue = { vm.addToQueue(track) },
                             onSwipeSnooze = { vm.toggleSnoozeTrack(track) }
                         )
+                        }
                     }
                 }
             }
