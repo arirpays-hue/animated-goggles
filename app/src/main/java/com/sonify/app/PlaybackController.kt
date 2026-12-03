@@ -1148,7 +1148,7 @@ internal fun AppViewModel.handleStreamStutterRecovery() {
         resolvedVideoCache.remove(clipId)
         val resumePos = state.positionMs
         retryAttemptForCurrent = (retryAttemptForCurrent + 1).coerceAtMost(4)
-        _uiState.update { it.copy(isWeakNetworkActive = true) }
+        _uiState.update { it.copy(isWeakNetworkActive = true, isResolvingStream = true) }
         resolveAndStartTrack(
             track = track,
             attempt = retryAttemptForCurrent,
@@ -1165,7 +1165,7 @@ internal fun AppViewModel.handleStreamStutterRecovery() {
     SonifyStabilityEventLog.record("STUTTER_HEAL", "Switched source for ${track.title} after buffer stall", countsAsHeal = true)
     val resumePos = state.positionMs
     retryAttemptForCurrent = (retryAttemptForCurrent + 1).coerceAtMost(4)
-    _uiState.update { it.copy(isWeakNetworkActive = true) }
+    _uiState.update { it.copy(isWeakNetworkActive = true, isResolvingStream = true) }
     resolveAndStartTrack(
         track = track,
         attempt = retryAttemptForCurrent,
