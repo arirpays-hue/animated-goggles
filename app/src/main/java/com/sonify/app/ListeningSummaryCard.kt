@@ -10,7 +10,6 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -347,7 +346,7 @@ object ListeningSummaryCardEngine {
                 c.drawText("${i + 1}. ${tLabel.take(38)}", tracksPanel.left + 32f, yPos, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = AndroidColor.WHITE
                     textSize = 28f
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.MEDIUM)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 })
                 c.drawText("${cnt}x", tracksPanel.right - 32f, yPos, rowCountP)
             }
@@ -602,4 +601,4 @@ fun ListeningSummaryCardSheet(
             }
         }
     }
-}
+} 
