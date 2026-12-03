@@ -1071,6 +1071,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppReturnedToForeground() {
         val st = _uiState.value
         audioEngine.onAppForegrounded()
+        AppAutoUpdaterEngine.onAppForegrounded(getApplication())
         val playing = audioEngine.isCurrentlyPlaying()
         _uiState.update { it.copy(isPlaying = playing) }
         val trk = st.currentTrack
