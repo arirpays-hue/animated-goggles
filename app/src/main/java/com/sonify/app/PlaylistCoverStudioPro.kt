@@ -12,14 +12,17 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -74,11 +77,21 @@ import kotlin.random.Random
 
 enum class ProCoverStyle(val labelHe: String, val labelEn: String) {
     ARTIST_CUTOUT_STUDIO("חיתוך אמן (100%)", "Artist Cutout Studio"),
+    CLEAN_CUSTOM_PHOTO("תמונה מלאה נקייה", "Clean Full Photo"),
     SPOTIFY_RADIO_3_CIRCLES("רדיו 3 עיגולים", "Spotify 3-Circle Radio"),
     SPOTIFY_CLEAN_BAR("פס ספוטיפיי נקי", "Spotify Clean Bar"),
     VINYL_RECORD_SLEEVE("עטיפת ויניל", "Vinyl Record Sleeve"),
+    CD_JEWEL_CASE("דיסק CD מבריק", "CD Jewel Case"),
+    CASSETTE_RETRO_TAPE("קלטת רטרו 90s", "Retro Cassette 90s"),
+    AURORA_MESH_GRADIENT("זוהר אורורה", "Aurora Mesh Glow"),
+    VOGUE_MAGAZINE_COVER("שער מגזין", "Editorial Magazine"),
     DUOTONE_MAGAZINE("דו-טון מגזין", "Duotone Magazine"),
     NEON_CYBER_FRAME("מסגרת ניאון", "Neon Glow Frame"),
+    SPLIT_DIAGONAL_DUO("חצוי אלכסוני", "Diagonal Split"),
+    FILM_STRIP_CINEMA("סרט קולנוע 35mm", "35mm Cinema Film"),
+    ARCH_PORTAL_LUXE("קשת יוקרתית", "Luxury Arch Portal"),
+    KINETIC_TYPO_POSTER("טיפוגרפיה חוזרת", "Kinetic Typography"),
+    STICKER_SCRAPBOOK("קולאז' מדבקות", "Scrapbook Collage"),
     POLAROID_GALLERY("פולארויד", "Polaroid Gallery"),
     FOUR_TILE_MOSAIC("קולאז' 4 תמונות", "4-Tile Mosaic"),
     MINIMAL_SWISS_GRID("מינימליסטי", "Swiss Minimal Grid"),
@@ -95,7 +108,11 @@ enum class ProCoverPattern(val labelHe: String, val labelEn: String) {
     DIAGONAL_STRIPES("פסים אלכסוניים", "Diagonal Stripes"),
     GEOMETRIC_GRID("רשת גיאומטרית", "Geometric Grid"),
     HALFTONE_DOTS("נקודות פוסטר", "Halftone Dots"),
-    SOUND_WAVES("קשתות סאונד", "Sound Arcs");
+    SOUND_WAVES("קשתות סאונד", "Sound Arcs"),
+    CONCENTRIC_RINGS("טבעות עיגולים", "Concentric Rings"),
+    STARBURST_RAYS("קרני שמש", "Sunburst Rays"),
+    ZIGZAG_WAVES("גלי זיגזג", "Zigzag Waves"),
+    DIAMOND_MESH("רשת יהלומים", "Diamond Mesh");
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
@@ -137,6 +154,7 @@ data class ProCoverRecipe(
     val textPos: ProCoverTextPos = ProCoverTextPos.BOTTOM,
     val textScale: Float = 1.0f,
     val selectedPhotoUrl: String = "",
+    val customUploadedPhotoPath: String = "",
     val brightness: Float = 0f,      // -0.35 .. +0.35
     val contrast: Float = 1.05f,     // 0.70 .. 1.45
     val vignette: Float = 0.35f,     // 0.0 .. 0.85
@@ -149,7 +167,7 @@ data class ProCoverRecipe(
 )
 
 /**
- * Persistent storage for Pro Studio rendered PNG covers & editable recipes.
+ * Persistent storage for Pro Studio rendered PNG covers, user-uploaded gallery photos & editable recipes.
  */
 object PlaylistProCoverStore {
     private const val PREF_NAME = "sonify_pro_covers_v1"
@@ -157,9 +175,54 @@ object PlaylistProCoverStore {
     val version: StateFlow<Int> = _version.asStateFlow()
 
     fun coverFile(context: Context, playlistId: String): File {
-        val dir = File(context.filesDir, "pro_playlist_covers").apply { if (!exists()) mkdirs() }
+        val dir = File(context.applicationContext.filesDir, "pro_playlist_covers").apply { if (!exists()) mkdirs() }
         val safeId = playlistId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         return File(dir, "$safeId.png")
+    }
+
+    fun uploadsDir(context: Context): File =
+        File(context.applicationContext.filesDir, "pro_playlist_uploads").apply { if (!exists()) mkdirs() }
+
+    /**
+     * Imports a user-selected photo URI from the device gallery into persistent app storage
+     * (auto-rotates via Coil EXIF handling & caps to crisp 1280px so it never loses URI permission after restart).
+     */
+    suspend fun importGalleryPhotoToLocalFile(
+        context: Context,
+        playlistId: String,
+        sourceUri: Uri
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val appCtx = context.applicationContext
+            val req = ImageRequest.Builder(appCtx)
+                .data(sourceUri)
+                .allowHardware(false)
+                .size(1280)
+                .build()
+            val bmp = ((appCtx.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                ?: appCtx.contentResolver.openInputStream(sourceUri)?.use { input ->
+                    BitmapFactory.decodeStream(input)
+                }
+                ?: return@runCatching null
+
+            val safeId = playlistId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val dir = uploadsDir(appCtx)
+            // Clean previous temporary uploads for this playlist so storage stays lean
+            dir.listFiles()?.filter { it.name.startsWith("up_${safeId}_") }?.forEach { runCatching { it.delete() } }
+
+            val target = File(dir, "up_${safeId}_${System.currentTimeMillis()}.png")
+            val tmp = File(dir, "${target.name}.tmp")
+            FileOutputStream(tmp).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+                out.flush()
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                return@runCatching null
+            }
+            target.absolutePath
+        }.getOrNull()
     }
 
     fun hasSavedProCover(context: Context, playlistId: String): Boolean {
@@ -170,9 +233,13 @@ object PlaylistProCoverStore {
     fun saveRenderedCover(context: Context, playlistId: String, bitmap: Bitmap, recipe: ProCoverRecipe): File? {
         return runCatching {
             val f = coverFile(context, playlistId)
-            FileOutputStream(f).use { out ->
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            FileOutputStream(tmp).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.flush()
             }
+            if (f.exists()) f.delete()
+            if (!tmp.renameTo(f)) tmp.delete()
             saveRecipe(context, playlistId, recipe)
             _version.value = _version.value + 1
             f
@@ -200,6 +267,7 @@ object PlaylistProCoverStore {
             put("pos", r.textPos.name)
             put("tScale", r.textScale.toDouble())
             put("photo", r.selectedPhotoUrl)
+            put("upPhoto", r.customUploadedPhotoPath)
             put("bri", r.brightness.toDouble())
             put("con", r.contrast.toDouble())
             put("vig", r.vignette.toDouble())
@@ -227,6 +295,7 @@ object PlaylistProCoverStore {
         }
         return runCatching {
             val j = JSONObject(raw)
+            val savedUpload = j.optString("upPhoto", "").takeIf { it.isNotBlank() && File(it).exists() }.orEmpty()
             ProCoverRecipe(
                 style = runCatching { ProCoverStyle.valueOf(j.optString("style")) }.getOrDefault(ProCoverStyle.ARTIST_CUTOUT_STUDIO),
                 titleText = j.optString("title", playlist.name),
@@ -240,6 +309,7 @@ object PlaylistProCoverStore {
                 textPos = runCatching { ProCoverTextPos.valueOf(j.optString("pos")) }.getOrDefault(ProCoverTextPos.BOTTOM),
                 textScale = j.optDouble("tScale", 1.0).toFloat().coerceIn(0.75f, 1.35f),
                 selectedPhotoUrl = j.optString("photo", playlist.coverUrl),
+                customUploadedPhotoPath = savedUpload,
                 brightness = j.optDouble("bri", 0.0).toFloat().coerceIn(-0.35f, 0.35f),
                 contrast = j.optDouble("con", 1.05).toFloat().coerceIn(0.70f, 1.45f),
                 vignette = j.optDouble("vig", 0.35).toFloat().coerceIn(0f, 0.85f),
@@ -255,8 +325,9 @@ object PlaylistProCoverStore {
 }
 
 /**
- * High-Resolution (up to 1024x1024) Pro Cover Art Renderer supporting all 12 styles,
- * exact artist background removal via PrecisionArtistCutoutEngine, filters, patterns & typography.
+ * High-Resolution (up to 1024x1024) Pro Cover Art Renderer supporting all 22 styles,
+ * gallery-uploaded photos, exact artist background removal via PrecisionArtistCutoutEngine,
+ * 10 patterns, 24 palettes, filters & typography.
  */
 object ProCoverStudioRenderer {
 
@@ -276,14 +347,28 @@ object ProCoverStudioRenderer {
         ProCoverPalette("לילה כהה", 0xFF2B2F42, 0xFF0D0F17, 0xFF1DB954),
         ProCoverPalette("לילך פסטל", 0xFFC5A8F7, 0xFF3E296B, 0xFF140E21),
         ProCoverPalette("ליים גיימינג", 0xFFC6FF00, 0xFF172105, 0xFF101405),
-        ProCoverPalette("יין בורדו", 0xFF9E1B3B, 0xFF1F060D, 0xFFFFCBD8)
+        ProCoverPalette("יין בורדו", 0xFF9E1B3B, 0xFF1F060D, 0xFFFFCBD8),
+        ProCoverPalette("אורורה ניאון", 0xFF00F5A0, 0xFF2B0F54, 0xFF00D9F5),
+        ProCoverPalette("רטרו קלטת", 0xFFFF9F1C, 0xFF1A1423, 0xFFFFF3D6),
+        ProCoverPalette("שמפניה ורוז", 0xFFF2D0C2, 0xFF3B1F2B, 0xFFFFF8F2),
+        ProCoverPalette("כחול אוקיינוס", 0xFF0077B6, 0xFF03045E, 0xFF90E0EF),
+        ProCoverPalette("ירוק אסיד", 0xFF39FF14, 0xFF0B120D, 0xFFE8FFE5),
+        ProCoverPalette("שקיעת מדבר", 0xFFE07A5F, 0xFF2B1D2E, 0xFFF4F1DE),
+        ProCoverPalette("סייברפאנק", 0xFFFF2A85, 0xFF0B0C2A, 0xFF00F0FF),
+        ProCoverPalette("שחור-זהב", 0xFF161618, 0xFF08080A, 0xFFF5C542)
     )
 
-    suspend fun loadBitmapFromUrl(context: Context, url: String, sizePx: Int = 512): Bitmap? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
+    suspend fun loadBitmapFromUrl(context: Context, urlOrPath: String, sizePx: Int = 540): Bitmap? = withContext(Dispatchers.IO) {
+        val clean = urlOrPath.trim()
+        if (clean.isBlank()) return@withContext null
         runCatching {
+            val dataObj: Any = when {
+                clean.startsWith("/") -> File(clean)
+                clean.startsWith("file://") || clean.startsWith("content://") -> Uri.parse(clean)
+                else -> upgradeArtworkUrlGlobal(clean)
+            }
             val req = ImageRequest.Builder(context.applicationContext)
-                .data(upgradeArtworkUrlGlobal(url))
+                .data(dataObj)
                 .allowHardware(false)
                 .size(sizePx)
                 .build()
@@ -306,8 +391,9 @@ object ProCoverStudioRenderer {
         val secondaryColor = recipe.secondaryHex.toInt()
         val accentColor = recipe.accentHex.toInt()
         val mainPhoto = photoBitmaps.firstOrNull()
+        val photoPaint = buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast)
 
-        // Step 1: Draw Style-Specific Background & Imagery
+        // Step 1: Draw Style-Specific Background & Imagery (22 distinct studio designs!)
         when (recipe.style) {
             ProCoverStyle.ARTIST_CUTOUT_STUDIO -> {
                 drawGradientBg(canvas, sz, primaryColor, secondaryColor)
@@ -323,10 +409,9 @@ object ProCoverStudioRenderer {
                     val cutout = PrecisionArtistCutoutEngine.extractArtistCutout(
                         context = context,
                         sourceBitmap = mainPhoto,
-                        sourceKey = recipe.selectedPhotoUrl.ifBlank { recipe.titleText },
+                        sourceKey = recipe.customUploadedPhotoPath.ifBlank { recipe.selectedPhotoUrl.ifBlank { recipe.titleText } },
                         tuning = tuning
                     )
-                    // Subtle studio rim glow behind the extracted artist
                     val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = RadialGradient(
                             sz * 0.5f, sz * 0.54f, sz * 0.48f,
@@ -338,14 +423,24 @@ object ProCoverStudioRenderer {
                     canvas.drawCircle(sz * 0.5f, sz * 0.54f, sz * 0.48f, glowPaint)
 
                     val dst = RectF(sz * 0.04f, sz * 0.07f, sz * 0.96f, sz * 1.0f)
-                    val bmpPaint = buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast)
-                    canvas.drawBitmap(cutout, null, dst, bmpPaint)
+                    canvas.drawBitmap(cutout, null, dst, photoPaint)
                 }
                 drawBottomLegibilityScrim(canvas, sz, secondaryColor)
             }
 
+            ProCoverStyle.CLEAN_CUSTOM_PHOTO -> {
+                if (mainPhoto != null) {
+                    drawCenterCropBitmap(canvas, mainPhoto, RectF(0f, 0f, sz.toFloat(), sz.toFloat()), photoPaint)
+                } else {
+                    drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                }
+                drawBackdropPattern(canvas, sz, recipe.pattern, accentColor)
+                if (recipe.titleText.isNotBlank() || recipe.subtitleText.isNotBlank()) {
+                    drawBottomLegibilityScrim(canvas, sz, AndroidColor.BLACK)
+                }
+            }
+
             ProCoverStyle.SPOTIFY_RADIO_3_CIRCLES -> {
-                // Exact Spotify Radio style (as in screenshot 10787.jpg): soft pastel backdrop + 3 overlapping circular portraits
                 drawGradientBg(canvas, sz, primaryColor, blendColor(primaryColor, secondaryColor, 0.25f))
                 drawBackdropPattern(canvas, sz, recipe.pattern, AndroidColor.WHITE)
 
@@ -355,13 +450,11 @@ object ProCoverStudioRenderer {
                 val cy = sz * 0.46f
                 val sideR = sz * 0.205f
                 val centerR = sz * 0.255f
-                val bmpPaint = buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast)
 
-                pLeft?.let { drawCircularPhoto(canvas, it, sz * 0.16f, cy, sideR, bmpPaint, primaryColor, sz * 0.008f) }
-                pRight?.let { drawCircularPhoto(canvas, it, sz * 0.84f, cy, sideR, bmpPaint, primaryColor, sz * 0.008f) }
-                pCenter?.let { drawCircularPhoto(canvas, it, sz * 0.50f, cy, centerR, bmpPaint, primaryColor, sz * 0.014f) }
+                pLeft?.let { drawCircularPhoto(canvas, it, sz * 0.16f, cy, sideR, photoPaint, primaryColor, sz * 0.008f) }
+                pRight?.let { drawCircularPhoto(canvas, it, sz * 0.84f, cy, sideR, photoPaint, primaryColor, sz * 0.008f) }
+                pCenter?.let { drawCircularPhoto(canvas, it, sz * 0.50f, cy, centerR, photoPaint, primaryColor, sz * 0.014f) }
 
-                // Top-end "רדיו" / custom badge pill
                 val badge = recipe.badgeText.ifBlank { "רדיו" }
                 val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = contrastInkFor(primaryColor)
@@ -374,13 +467,12 @@ object ProCoverStudioRenderer {
 
             ProCoverStyle.SPOTIFY_CLEAN_BAR -> {
                 if (mainPhoto != null) {
-                    drawCenterCropBitmap(canvas, mainPhoto, RectF(0f, 0f, sz.toFloat(), sz.toFloat()), buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast))
+                    drawCenterCropBitmap(canvas, mainPhoto, RectF(0f, 0f, sz.toFloat(), sz.toFloat()), photoPaint)
                 } else {
                     drawGradientBg(canvas, sz, primaryColor, secondaryColor)
                 }
                 drawBackdropPattern(canvas, sz, recipe.pattern, primaryColor)
                 drawBottomLegibilityScrim(canvas, sz, AndroidColor.BLACK)
-                // Spotify Mix vertical side bar + bottom solid label ribbon + bottom color trim
                 val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primaryColor }
                 val barTop = sz * 0.76f
                 val barBot = sz * 0.895f
@@ -393,7 +485,6 @@ object ProCoverStudioRenderer {
                 drawGradientBg(canvas, sz, secondaryColor, AndroidColor.rgb(12, 12, 16))
                 drawBackdropPattern(canvas, sz, recipe.pattern, primaryColor)
 
-                // Realistic grooved vinyl peeking out on the right
                 val vx = sz * 0.68f
                 val vy = sz * 0.47f
                 val vr = sz * 0.30f
@@ -409,14 +500,198 @@ object ProCoverStudioRenderer {
                 canvas.drawCircle(vx, vy, vr * 0.32f, labelPaint)
                 canvas.drawCircle(vx, vy, vr * 0.06f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.BLACK })
 
-                // Square album jacket on the left
                 val sleeveRect = RectF(sz * 0.08f, sz * 0.14f, sz * 0.72f, sz * 0.78f)
                 val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.BLACK, 130) }
                 canvas.drawRoundRect(RectF(sleeveRect.left + 10f, sleeveRect.top + 14f, sleeveRect.right + 10f, sleeveRect.bottom + 14f), sz * 0.03f, sz * 0.03f, shadowPaint)
                 if (mainPhoto != null) {
-                    drawRoundedCropBitmap(canvas, mainPhoto, sleeveRect, sz * 0.03f, buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast))
+                    drawRoundedCropBitmap(canvas, mainPhoto, sleeveRect, sz * 0.03f, photoPaint)
                 } else {
                     canvas.drawRoundRect(sleeveRect, sz * 0.03f, sz * 0.03f, labelPaint)
+                }
+            }
+
+            ProCoverStyle.CD_JEWEL_CASE -> {
+                drawGradientBg(canvas, sz, blendColor(secondaryColor, AndroidColor.BLACK, 0.4f), AndroidColor.rgb(14, 15, 22))
+                drawBackdropPattern(canvas, sz, recipe.pattern, primaryColor)
+
+                // Iridescent holographic CD disc peeking from right
+                val dx = sz * 0.69f
+                val dy = sz * 0.47f
+                val dr = sz * 0.285f
+                val cdPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = SweepGradient(
+                        dx, dy,
+                        intArrayOf(
+                            AndroidColor.rgb(215, 222, 232),
+                            primaryColor,
+                            AndroidColor.rgb(255, 190, 230),
+                            AndroidColor.rgb(145, 235, 255),
+                            AndroidColor.rgb(225, 230, 240)
+                        ),
+                        null
+                    )
+                }
+                canvas.drawCircle(dx, dy, dr, cdPaint)
+                canvas.drawCircle(dx, dy, dr * 0.98f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(AndroidColor.WHITE, 95); style = Paint.Style.STROKE; strokeWidth = sz * 0.005f
+                })
+                canvas.drawCircle(dx, dy, dr * 0.30f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.WHITE, 140) })
+                canvas.drawCircle(dx, dy, dr * 0.14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(18, 18, 24) })
+
+                // Transparent Jewel Case + Ribbed Plastic Spine on left
+                val caseRect = RectF(sz * 0.07f, sz * 0.13f, sz * 0.72f, sz * 0.78f)
+                val spineRect = RectF(caseRect.left, caseRect.top, caseRect.left + sz * 0.068f, caseRect.bottom)
+                val artRect = RectF(spineRect.right, caseRect.top, caseRect.right, caseRect.bottom)
+                canvas.drawRoundRect(
+                    RectF(caseRect.left + 8f, caseRect.top + 14f, caseRect.right + 10f, caseRect.bottom + 14f),
+                    sz * 0.02f, sz * 0.02f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.BLACK, 140) }
+                )
+                if (mainPhoto != null) {
+                    drawRoundedCropBitmap(canvas, mainPhoto, artRect, sz * 0.012f, photoPaint)
+                } else {
+                    canvas.drawRect(artRect, Paint().apply { color = primaryColor })
+                }
+                canvas.drawRect(spineRect, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.WHITE, 36) })
+                val ribPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.WHITE, 55); strokeWidth = sz * 0.003f }
+                var ry = spineRect.top + sz * 0.02f
+                while (ry < spineRect.bottom - sz * 0.02f) {
+                    canvas.drawLine(spineRect.left + sz * 0.01f, ry, spineRect.right - sz * 0.01f, ry, ribPaint)
+                    ry += sz * 0.018f
+                }
+                // Diagonal plastic specular highlight
+                val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(caseRect.left, caseRect.top, caseRect.right, caseRect.bottom,
+                        intArrayOf(withAlpha(AndroidColor.WHITE, 68), AndroidColor.TRANSPARENT, withAlpha(AndroidColor.WHITE, 28)),
+                        floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP)
+                }
+                canvas.drawRoundRect(caseRect, sz * 0.02f, sz * 0.02f, sheen)
+                canvas.drawRoundRect(caseRect, sz * 0.02f, sz * 0.02f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(AndroidColor.WHITE, 110); style = Paint.Style.STROKE; strokeWidth = sz * 0.006f
+                })
+            }
+
+            ProCoverStyle.CASSETTE_RETRO_TAPE -> {
+                drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                drawBackdropPattern(canvas, sz, recipe.pattern, AndroidColor.WHITE)
+
+                val shell = RectF(sz * 0.07f, sz * 0.16f, sz * 0.93f, sz * 0.72f)
+                canvas.drawRoundRect(
+                    RectF(shell.left + 8f, shell.top + 14f, shell.right + 8f, shell.bottom + 14f),
+                    sz * 0.045f, sz * 0.045f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.BLACK, 120) }
+                )
+                canvas.drawRoundRect(shell, sz * 0.045f, sz * 0.045f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(26, 26, 30) })
+
+                // Retro paper sticker label inside cassette
+                val sticker = RectF(shell.left + sz * 0.045f, shell.top + sz * 0.045f, shell.right - sz * 0.045f, shell.bottom - sz * 0.125f)
+                canvas.drawRoundRect(sticker, sz * 0.024f, sz * 0.024f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(248, 244, 232) })
+                canvas.drawRoundRect(
+                    RectF(sticker.left, sticker.top, sticker.right, sticker.top + sz * 0.07f),
+                    sz * 0.024f, sz * 0.024f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primaryColor }
+                )
+
+                // Center tape window showing the user's photo behind the two reels
+                val win = RectF(shell.left + sz * 0.14f, shell.top + sz * 0.17f, shell.right - sz * 0.14f, shell.top + sz * 0.34f)
+                if (mainPhoto != null) {
+                    drawRoundedCropBitmap(canvas, mainPhoto, win, sz * 0.08f, photoPaint)
+                    canvas.drawRoundRect(win, sz * 0.08f, sz * 0.08f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.BLACK, 90) })
+                } else {
+                    canvas.drawRoundRect(win, sz * 0.08f, sz * 0.08f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(18, 18, 22) })
+                }
+
+                // Dual cassette tape reels
+                val reelY = win.centerY()
+                val reelR = sz * 0.056f
+                for (rx in listOf(win.left + sz * 0.11f, win.right - sz * 0.11f)) {
+                    canvas.drawCircle(rx, reelY, reelR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE })
+                    canvas.drawCircle(rx, reelY, reelR * 0.45f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(28, 28, 32) })
+                }
+                // Corner screws + bottom trapezoid deck lip
+                val screwP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(110, 110, 118) }
+                for ((sx, sy) in listOf(
+                    shell.left + sz * 0.032f to shell.top + sz * 0.032f,
+                    shell.right - sz * 0.032f to shell.top + sz * 0.032f,
+                    shell.left + sz * 0.032f to shell.bottom - sz * 0.032f,
+                    shell.right - sz * 0.032f to shell.bottom - sz * 0.032f
+                )) canvas.drawCircle(sx, sy, sz * 0.011f, screwP)
+
+                val badge = recipe.badgeText.ifBlank { "SIDE A • 90" }
+                canvas.drawText(badge, sticker.centerX(), sticker.top + sz * 0.048f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = contrastInkFor(primaryColor)
+                    textSize = sz * 0.033f
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                })
+            }
+
+            ProCoverStyle.AURORA_MESH_GRADIENT -> {
+                canvas.drawColor(blendColor(secondaryColor, AndroidColor.BLACK, 0.55f))
+                val orbs = listOf(
+                    Triple(0.18f, 0.20f, primaryColor),
+                    Triple(0.84f, 0.28f, accentColor),
+                    Triple(0.50f, 0.78f, blendColor(primaryColor, accentColor, 0.5f)),
+                    Triple(0.16f, 0.84f, secondaryColor)
+                )
+                orbs.forEach { (ox, oy, col) ->
+                    val op = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            sz * ox, sz * oy, sz * 0.62f,
+                            withAlpha(col, 195),
+                            AndroidColor.TRANSPARENT,
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawCircle(sz * ox, sz * oy, sz * 0.62f, op)
+                }
+                drawBackdropPattern(canvas, sz, recipe.pattern, AndroidColor.WHITE)
+
+                val card = RectF(sz * 0.16f, sz * 0.12f, sz * 0.84f, sz * 0.72f)
+                canvas.drawRoundRect(
+                    RectF(card.left - sz * 0.016f, card.top - sz * 0.016f, card.right + sz * 0.016f, card.bottom + sz * 0.016f),
+                    sz * 0.075f, sz * 0.075f,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.WHITE, 52) }
+                )
+                if (mainPhoto != null) {
+                    drawRoundedCropBitmap(canvas, mainPhoto, card, sz * 0.062f, photoPaint)
+                }
+            }
+
+            ProCoverStyle.VOGUE_MAGAZINE_COVER -> {
+                if (mainPhoto != null) {
+                    drawCenterCropBitmap(canvas, mainPhoto, RectF(0f, 0f, sz.toFloat(), sz.toFloat()), photoPaint)
+                } else {
+                    drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                }
+                drawBackdropPattern(canvas, sz, recipe.pattern, accentColor)
+                // Top & bottom editorial scrims
+                canvas.drawRect(0f, 0f, sz.toFloat(), sz * 0.34f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(0f, 0f, 0f, sz * 0.34f, withAlpha(AndroidColor.BLACK, 185), AndroidColor.TRANSPARENT, Shader.TileMode.CLAMP)
+                })
+                drawBottomLegibilityScrim(canvas, sz, AndroidColor.BLACK)
+
+                // Editorial Magazine Masthead at top
+                val masthead = recipe.badgeText.ifBlank { "SONIFY" }.uppercase()
+                val mhPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentColor
+                    textSize = sz * 0.145f
+                    typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                    letterSpacing = 0.12f
+                }
+                while (mhPaint.measureText(masthead) > sz * 0.88f && mhPaint.textSize > sz * 0.06f) {
+                    mhPaint.textSize *= 0.92f
+                }
+                canvas.drawText(masthead, sz * 0.5f, sz * 0.185f, mhPaint)
+
+                // Thin editorial magazine border & mini barcode on bottom-right
+                canvas.drawRect(sz * 0.04f, sz * 0.04f, sz * 0.96f, sz * 0.96f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(accentColor, 170); style = Paint.Style.STROKE; strokeWidth = sz * 0.005f
+                })
+                val bcX = sz * 0.78f
+                val bcY = sz * 0.875f
+                val bcP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.WHITE, 210) }
+                for (i in 0 until 12) {
+                    val bw = if (i % 3 == 0) sz * 0.008f else sz * 0.004f
+                    canvas.drawRect(bcX + i * sz * 0.011f, bcY, bcX + i * sz * 0.011f + bw, bcY + sz * 0.055f, bcP)
                 }
             }
 
@@ -428,7 +703,6 @@ object ProCoverStudioRenderer {
                     drawGradientBg(canvas, sz, primaryColor, secondaryColor)
                 }
                 drawBackdropPattern(canvas, sz, recipe.pattern, accentColor)
-                // Editorial corner frame lines
                 val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = withAlpha(accentColor, 185)
                     style = Paint.Style.STROKE
@@ -442,7 +716,6 @@ object ProCoverStudioRenderer {
                 drawGradientBg(canvas, sz, AndroidColor.rgb(9, 10, 18), secondaryColor)
                 drawBackdropPattern(canvas, sz, recipe.pattern, primaryColor)
                 val inner = RectF(sz * 0.12f, sz * 0.12f, sz * 0.88f, sz * 0.74f)
-                // Multi-pass neon outer bloom
                 for (pass in listOf(0.036f to 42, 0.022f to 85, 0.011f to 220)) {
                     val np = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = LinearGradient(inner.left, inner.top, inner.right, inner.bottom, primaryColor, accentColor, Shader.TileMode.CLAMP)
@@ -453,8 +726,180 @@ object ProCoverStudioRenderer {
                     canvas.drawRoundRect(inner, sz * 0.045f, sz * 0.045f, np)
                 }
                 if (mainPhoto != null) {
-                    drawRoundedCropBitmap(canvas, mainPhoto, inner, sz * 0.04f, buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast))
+                    drawRoundedCropBitmap(canvas, mainPhoto, inner, sz * 0.04f, photoPaint)
                 }
+            }
+
+            ProCoverStyle.SPLIT_DIAGONAL_DUO -> {
+                drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                drawBackdropPattern(canvas, sz, recipe.pattern, accentColor)
+                val diagClip = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(sz.toFloat(), 0f)
+                    lineTo(sz.toFloat(), sz * 0.56f)
+                    lineTo(0f, sz * 0.78f)
+                    close()
+                }
+                val save = canvas.save()
+                canvas.clipPath(diagClip)
+                if (mainPhoto != null) {
+                    drawCenterCropBitmap(canvas, mainPhoto, RectF(0f, 0f, sz.toFloat(), sz * 0.80f), photoPaint)
+                } else {
+                    drawGradientBg(canvas, sz, secondaryColor, primaryColor)
+                }
+                canvas.restoreToCount(save)
+                // Razor diagonal accent slash
+                canvas.drawLine(0f, sz * 0.78f, sz.toFloat(), sz * 0.56f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentColor
+                    strokeWidth = sz * 0.018f
+                })
+            }
+
+            ProCoverStyle.FILM_STRIP_CINEMA -> {
+                canvas.drawColor(AndroidColor.rgb(14, 14, 16))
+                val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(34, 34, 40) }
+                val holeW = sz * 0.052f
+                val holeH = sz * 0.042f
+                var hy = sz * 0.03f
+                while (hy < sz) {
+                    canvas.drawRoundRect(RectF(sz * 0.025f, hy, sz * 0.025f + holeW, hy + holeH), sz * 0.008f, sz * 0.008f, holePaint)
+                    canvas.drawRoundRect(RectF(sz - sz * 0.025f - holeW, hy, sz - sz * 0.025f, hy + holeH), sz * 0.008f, sz * 0.008f, holePaint)
+                    hy += sz * 0.095f
+                }
+
+                val topFrame = RectF(sz * 0.11f, sz * 0.06f, sz * 0.89f, sz * 0.50f)
+                val botFrame = RectF(sz * 0.11f, sz * 0.54f, sz * 0.89f, sz * 0.78f)
+                if (mainPhoto != null) {
+                    drawRoundedCropBitmap(canvas, mainPhoto, topFrame, sz * 0.016f, photoPaint)
+                    val secondPhoto = photoBitmaps.getOrNull(1) ?: mainPhoto
+                    drawRoundedCropBitmap(canvas, secondPhoto, botFrame, sz * 0.016f, buildAdjustedPhotoPaint(recipe.brightness - 0.08f, recipe.contrast))
+                } else {
+                    canvas.drawRoundRect(topFrame, sz * 0.016f, sz * 0.016f, Paint().apply { color = primaryColor })
+                    canvas.drawRoundRect(botFrame, sz * 0.016f, sz * 0.016f, Paint().apply { color = secondaryColor })
+                }
+
+                // Golden 35mm film timestamp code
+                val codeText = recipe.badgeText.ifBlank { "35MM • 24FPS • 01" }
+                canvas.drawText(codeText, sz * 0.87f, sz * 0.475f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AndroidColor.rgb(255, 196, 61)
+                    textSize = sz * 0.026f
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    textAlign = Paint.Align.RIGHT
+                })
+            }
+
+            ProCoverStyle.ARCH_PORTAL_LUXE -> {
+                drawGradientBg(canvas, sz, secondaryColor, blendColor(secondaryColor, AndroidColor.BLACK, 0.5f))
+                drawBackdropPattern(canvas, sz, recipe.pattern, primaryColor)
+                val archRect = RectF(sz * 0.15f, sz * 0.09f, sz * 0.85f, sz * 0.78f)
+                val archPath = Path().apply {
+                    val r = archRect.width() / 2f
+                    moveTo(archRect.left, archRect.bottom)
+                    lineTo(archRect.left, archRect.top + r)
+                    arcTo(RectF(archRect.left, archRect.top, archRect.right, archRect.top + archRect.width()), 180f, 180f, false)
+                    lineTo(archRect.right, archRect.bottom)
+                    close()
+                }
+                val save = canvas.save()
+                canvas.clipPath(archPath)
+                if (mainPhoto != null) {
+                    drawCenterCropBitmap(canvas, mainPhoto, archRect, photoPaint)
+                } else {
+                    drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                }
+                canvas.restoreToCount(save)
+
+                // Double metallic architectural arch rim
+                val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = primaryColor; style = Paint.Style.STROKE; strokeWidth = sz * 0.012f
+                }
+                canvas.drawPath(archPath, rimP)
+                val outerArch = RectF(archRect.left - sz * 0.024f, archRect.top - sz * 0.024f, archRect.right + sz * 0.024f, archRect.bottom + sz * 0.024f)
+                val outerPath = Path().apply {
+                    val r = outerArch.width() / 2f
+                    moveTo(outerArch.left, outerArch.bottom)
+                    lineTo(outerArch.left, outerArch.top + r)
+                    arcTo(RectF(outerArch.left, outerArch.top, outerArch.right, outerArch.top + outerArch.width()), 180f, 180f, false)
+                    lineTo(outerArch.right, outerArch.bottom)
+                    close()
+                }
+                canvas.drawPath(outerPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = withAlpha(accentColor, 150); style = Paint.Style.STROKE; strokeWidth = sz * 0.004f
+                })
+            }
+
+            ProCoverStyle.KINETIC_TYPO_POSTER -> {
+                drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                val word = recipe.titleText.ifBlank { "SONIFY" }.uppercase()
+                val bgTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    textSize = sz * 0.145f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                for (row in 0 until 7) {
+                    val y = sz * (0.14f + row * 0.135f)
+                    if (row % 2 == 0) {
+                        bgTextPaint.style = Paint.Style.STROKE
+                        bgTextPaint.strokeWidth = sz * 0.005f
+                        bgTextPaint.color = withAlpha(accentColor, 115)
+                    } else {
+                        bgTextPaint.style = Paint.Style.FILL
+                        bgTextPaint.color = withAlpha(AndroidColor.BLACK, 55)
+                    }
+                    canvas.drawText("$word  $word", sz * 0.5f, y, bgTextPaint)
+                }
+                val centerCard = RectF(sz * 0.18f, sz * 0.16f, sz * 0.82f, sz * 0.76f)
+                canvas.drawRoundRect(
+                    RectF(centerCard.left + 10f, centerCard.top + 14f, centerCard.right + 10f, centerCard.bottom + 14f),
+                    sz * 0.03f, sz * 0.03f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.BLACK, 130) }
+                )
+                if (mainPhoto != null) {
+                    drawRoundedCropBitmap(canvas, mainPhoto, centerCard, sz * 0.03f, photoPaint)
+                } else {
+                    canvas.drawRoundRect(centerCard, sz * 0.03f, sz * 0.03f, Paint().apply { color = secondaryColor })
+                }
+                canvas.drawRoundRect(centerCard, sz * 0.03f, sz * 0.03f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentColor; style = Paint.Style.STROKE; strokeWidth = sz * 0.008f
+                })
+                drawBottomLegibilityScrim(canvas, sz, secondaryColor)
+            }
+
+            ProCoverStyle.STICKER_SCRAPBOOK -> {
+                drawGradientBg(canvas, sz, primaryColor, secondaryColor)
+                drawBackdropPattern(canvas, sz, recipe.pattern, AndroidColor.WHITE)
+
+                val p2 = photoBitmaps.getOrNull(1) ?: mainPhoto
+                val p3 = photoBitmaps.getOrNull(2) ?: p2
+                // Back-left angled snapshot
+                if (p2 != null) {
+                    canvas.save()
+                    canvas.rotate(-11f, sz * 0.30f, sz * 0.42f)
+                    val r2 = RectF(sz * 0.08f, sz * 0.18f, sz * 0.56f, sz * 0.66f)
+                    canvas.drawRoundRect(RectF(r2.left - 12f, r2.top - 12f, r2.right + 12f, r2.bottom + 12f), sz * 0.02f, sz * 0.02f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE })
+                    drawRoundedCropBitmap(canvas, p2, r2, sz * 0.012f, photoPaint)
+                    canvas.restore()
+                }
+                // Back-right angled snapshot
+                if (p3 != null) {
+                    canvas.save()
+                    canvas.rotate(10f, sz * 0.70f, sz * 0.44f)
+                    val r3 = RectF(sz * 0.44f, sz * 0.20f, sz * 0.92f, sz * 0.68f)
+                    canvas.drawRoundRect(RectF(r3.left - 12f, r3.top - 12f, r3.right + 12f, r3.bottom + 12f), sz * 0.02f, sz * 0.02f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE })
+                    drawRoundedCropBitmap(canvas, p3, r3, sz * 0.012f, photoPaint)
+                    canvas.restore()
+                }
+                // Center hero card with masking tape strips
+                val r1 = RectF(sz * 0.22f, sz * 0.14f, sz * 0.78f, sz * 0.70f)
+                canvas.save()
+                canvas.rotate(-2.5f, r1.centerX(), r1.centerY())
+                canvas.drawRoundRect(RectF(r1.left - 14f, r1.top - 14f, r1.right + 14f, r1.bottom + 14f), sz * 0.024f, sz * 0.024f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.WHITE })
+                if (mainPhoto != null) {
+                    drawRoundedCropBitmap(canvas, mainPhoto, r1, sz * 0.014f, photoPaint)
+                }
+                // Translucent masking tape at top
+                canvas.drawRect(r1.centerX() - sz * 0.11f, r1.top - sz * 0.042f, r1.centerX() + sz * 0.11f, r1.top + sz * 0.018f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.rgb(255, 240, 185), 210) })
+                canvas.restore()
+                drawBottomLegibilityScrim(canvas, sz, secondaryColor)
             }
 
             ProCoverStyle.POLAROID_GALLERY -> {
@@ -471,7 +916,7 @@ object ProCoverStudioRenderer {
                 canvas.drawRoundRect(cardRect, sz * 0.02f, sz * 0.02f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.rgb(248, 247, 242) })
                 val photoRect = RectF(cardRect.left + sz * 0.045f, cardRect.top + sz * 0.045f, cardRect.right - sz * 0.045f, cardRect.bottom - sz * 0.16f)
                 if (mainPhoto != null) {
-                    drawRoundedCropBitmap(canvas, mainPhoto, photoRect, sz * 0.01f, buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast))
+                    drawRoundedCropBitmap(canvas, mainPhoto, photoRect, sz * 0.01f, photoPaint)
                 } else {
                     canvas.drawRect(photoRect, Paint().apply { color = secondaryColor })
                 }
@@ -482,7 +927,6 @@ object ProCoverStudioRenderer {
                 val half = sz / 2f
                 val gap = sz * 0.014f
                 drawGradientBg(canvas, sz, secondaryColor, AndroidColor.BLACK)
-                val bmpPaint = buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast)
                 val rects = listOf(
                     RectF(0f, 0f, half - gap / 2f, half - gap / 2f),
                     RectF(half + gap / 2f, 0f, sz.toFloat(), half - gap / 2f),
@@ -491,7 +935,7 @@ object ProCoverStudioRenderer {
                 )
                 rects.forEachIndexed { i, r ->
                     val b = photoBitmaps.getOrNull(i % photoBitmaps.size.coerceAtLeast(1))
-                    if (b != null) drawCenterCropBitmap(canvas, b, r, bmpPaint)
+                    if (b != null) drawCenterCropBitmap(canvas, b, r, photoPaint)
                     else canvas.drawRect(r, Paint().apply { color = if (i % 2 == 0) primaryColor else secondaryColor })
                 }
                 drawBottomLegibilityScrim(canvas, sz, AndroidColor.BLACK)
@@ -500,7 +944,6 @@ object ProCoverStudioRenderer {
             ProCoverStyle.MINIMAL_SWISS_GRID -> {
                 drawGradientBg(canvas, sz, primaryColor, secondaryColor)
                 drawBackdropPattern(canvas, sz, recipe.pattern, accentColor)
-                // Clean Swiss diagonal geometric accent blocks
                 val shapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(accentColor, 46) }
                 canvas.drawCircle(sz * 0.78f, sz * 0.26f, sz * 0.24f, shapePaint)
                 canvas.drawRoundRect(RectF(sz * 0.08f, sz * 0.12f, sz * 0.42f, sz * 0.155f), sz * 0.02f, sz * 0.02f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor })
@@ -521,7 +964,7 @@ object ProCoverStudioRenderer {
                     Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(AndroidColor.WHITE, 42) }
                 )
                 if (mainPhoto != null) {
-                    drawRoundedCropBitmap(canvas, mainPhoto, glassRect, sz * 0.045f, buildAdjustedPhotoPaint(recipe.brightness, recipe.contrast))
+                    drawRoundedCropBitmap(canvas, mainPhoto, glassRect, sz * 0.045f, photoPaint)
                 }
             }
 
@@ -581,7 +1024,7 @@ object ProCoverStudioRenderer {
         }
 
         // Step 3: Crisp Brand Emblem (Top-Start)
-        if (recipe.showSonifyMark) {
+        if (recipe.showSonifyMark && recipe.style != ProCoverStyle.CLEAN_CUSTOM_PHOTO && recipe.style != ProCoverStyle.VOGUE_MAGAZINE_COVER) {
             drawSonifyBrandDot(canvas, sz, recipe.style, primaryColor)
         }
 
@@ -658,6 +1101,58 @@ object ProCoverStudioRenderer {
                 p.strokeWidth = sz * 0.008f
                 for (r in listOf(0.24f, 0.38f, 0.52f, 0.66f)) {
                     canvas.drawCircle(sz * 0.5f, sz * 0.48f, sz * r, p)
+                }
+            }
+            ProCoverPattern.CONCENTRIC_RINGS -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = sz * 0.004f
+                for (i in 1..9) {
+                    canvas.drawCircle(sz * 0.5f, sz * 0.5f, sz * (0.08f * i), p)
+                }
+            }
+            ProCoverPattern.STARBURST_RAYS -> {
+                val cx = sz * 0.5f
+                val cy = sz * 0.45f
+                val radius = sz * 0.9f
+                val rays = 16
+                for (i in 0 until rays) {
+                    val a1 = (i * 2.0 * Math.PI) / rays
+                    val a2 = ((i + 0.45) * 2.0 * Math.PI) / rays
+                    val path = Path().apply {
+                        moveTo(cx, cy)
+                        lineTo(cx + (cos(a1) * radius).toFloat(), cy + (sin(a1) * radius).toFloat())
+                        lineTo(cx + (cos(a2) * radius).toFloat(), cy + (sin(a2) * radius).toFloat())
+                        close()
+                    }
+                    canvas.drawPath(path, p)
+                }
+            }
+            ProCoverPattern.ZIGZAG_WAVES -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = sz * 0.006f
+                val stepX = sz / 12f
+                val amp = sz * 0.025f
+                for (row in 0..9) {
+                    val baseY = sz * (0.06f + row * 0.105f)
+                    val path = Path().apply {
+                        moveTo(0f, baseY)
+                        for (c in 1..12) {
+                            val py = if (c % 2 == 0) baseY else baseY + amp
+                            lineTo(c * stepX, py)
+                        }
+                    }
+                    canvas.drawPath(path, p)
+                }
+            }
+            ProCoverPattern.DIAMOND_MESH -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = sz * 0.0035f
+                val step = sz / 8f
+                var offset = -sz.toFloat()
+                while (offset <= sz * 2f) {
+                    canvas.drawLine(offset, 0f, offset + sz, sz.toFloat(), p)
+                    canvas.drawLine(offset, sz.toFloat(), offset + sz, 0f, p)
+                    offset += step
                 }
             }
             ProCoverPattern.NONE -> Unit
@@ -761,12 +1256,14 @@ object ProCoverStudioRenderer {
             ProCoverStyle.SPOTIFY_CLEAN_BAR -> contrastInkFor(primaryColor)
             ProCoverStyle.SPOTIFY_RADIO_3_CIRCLES -> contrastInkFor(primaryColor)
             ProCoverStyle.POLAROID_GALLERY -> AndroidColor.rgb(24, 24, 28)
+            ProCoverStyle.CLEAN_CUSTOM_PHOTO -> AndroidColor.WHITE
             else -> accentColor
         }
 
         val baseSize = when (recipe.style) {
             ProCoverStyle.SPOTIFY_CLEAN_BAR -> sz * 0.072f
             ProCoverStyle.POLAROID_GALLERY -> sz * 0.062f
+            ProCoverStyle.VOGUE_MAGAZINE_COVER -> sz * 0.082f
             else -> sz * 0.095f
         } * recipe.textScale.coerceIn(0.75f, 1.35f)
 
@@ -780,7 +1277,6 @@ object ProCoverStudioRenderer {
             }
         }
 
-        // Auto-fit text width cleanly inside margins
         val maxTextW = if (recipe.style == ProCoverStyle.SPOTIFY_CLEAN_BAR) sz * 0.78f else sz * 0.84f
         while (paint.measureText(title) > maxTextW && paint.textSize > sz * 0.042f) {
             paint.textSize *= 0.92f
@@ -790,6 +1286,9 @@ object ProCoverStudioRenderer {
             recipe.style == ProCoverStyle.SPOTIFY_CLEAN_BAR -> sz * 0.855f
             recipe.style == ProCoverStyle.SPOTIFY_RADIO_3_CIRCLES -> sz * 0.895f
             recipe.style == ProCoverStyle.POLAROID_GALLERY -> sz * 0.79f
+            recipe.style == ProCoverStyle.CASSETTE_RETRO_TAPE -> sz * 0.855f
+            recipe.style == ProCoverStyle.FILM_STRIP_CINEMA -> sz * 0.885f
+            recipe.style == ProCoverStyle.VOGUE_MAGAZINE_COVER -> sz * 0.845f
             recipe.textPos == ProCoverTextPos.TOP -> sz * 0.22f
             recipe.textPos == ProCoverTextPos.CENTER -> sz * 0.54f
             else -> sz * 0.86f
@@ -916,8 +1415,8 @@ fun ProSavedPlaylistCoverImage(
 
 /**
  * Full Interactive Playlist Cover Studio Pro Editor Sheet:
- * 12 Cover Styles + 100% Precision Artist Cutout Controls + 16 Studio Palettes +
- * Photo Picker + Patterns + Typography + Image Filters + 1024px PNG Export.
+ * 22 Cover Styles + Upload Your Own Gallery Photo + 100% Precision Artist Cutout Controls +
+ * 24 Studio Palettes + 10 Patterns + Typography + Image Filters + 1024px PNG Export.
  */
 @Composable
 fun PlaylistCoverStudioProSheet(
@@ -932,10 +1431,35 @@ fun PlaylistCoverStudioProSheet(
     val scope = rememberCoroutineScope()
 
     var recipe by remember(playlist.id) { mutableStateOf(PlaylistProCoverStore.loadRecipe(context, playlist)) }
-    var editorTab by remember { mutableIntStateOf(0) } // 0=Style, 1=Colors/Pattern, 2=Photo/Cutout, 3=Text/FX
+    var editorTab by remember { mutableIntStateOf(0) } // 0=Style, 1=Colors/Pattern, 2=Photo/Upload/Cutout, 3=Text/FX
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isRendering by remember { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
+    var isImportingPhoto by remember { mutableStateOf(false) }
+    var uploadedBitmap by remember(playlist.id) { mutableStateOf<Bitmap?>(null) }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            isImportingPhoto = true
+            scope.launch {
+                val savedPath = PlaylistProCoverStore.importGalleryPhotoToLocalFile(context, playlist.id, pickedUri)
+                if (!savedPath.isNullOrBlank()) {
+                    val decoded = ProCoverStudioRenderer.loadBitmapFromUrl(context, savedPath, sizePx = 720)
+                    uploadedBitmap = decoded
+                    recipe = recipe.copy(
+                        customUploadedPhotoPath = savedPath,
+                        selectedPhotoUrl = savedPath
+                    )
+                    vm.notifyStatus(str.t("התמונה הועלתה בהצלחה!", "Photo uploaded!"))
+                } else {
+                    vm.notifyStatus(str.t("לא ניתן היה לטעון את התמונה", "Could not load selected photo"))
+                }
+                isImportingPhoto = false
+            }
+        }
+    }
 
     val availablePhotoUrls = remember(playlist.id, playlist.tracks) {
         buildList {
@@ -945,6 +1469,15 @@ fun PlaylistCoverStudioProSheet(
     }
 
     var loadedBitmaps by remember(playlist.id) { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+
+    LaunchedEffect(recipe.customUploadedPhotoPath) {
+        val upPath = recipe.customUploadedPhotoPath
+        if (upPath.isNotBlank() && File(upPath).exists()) {
+            uploadedBitmap = ProCoverStudioRenderer.loadBitmapFromUrl(context, upPath, sizePx = 720)
+        } else if (upPath.isBlank()) {
+            uploadedBitmap = null
+        }
+    }
 
     LaunchedEffect(availablePhotoUrls) {
         val fetched = coroutineScope {
@@ -956,13 +1489,20 @@ fun PlaylistCoverStudioProSheet(
     }
 
     // Live debounced high-speed preview re-render whenever recipe or photos change
-    LaunchedEffect(recipe, loadedBitmaps) {
+    LaunchedEffect(recipe, loadedBitmaps, uploadedBitmap) {
         isRendering = true
-        delay(120L)
+        delay(110L)
         val orderedPhotos = buildList {
-            loadedBitmaps[recipe.selectedPhotoUrl]?.let { add(it) }
+            val customPath = recipe.customUploadedPhotoPath
+            if (customPath.isNotBlank() && recipe.selectedPhotoUrl == customPath) {
+                uploadedBitmap?.let { add(it) }
+            }
+            loadedBitmaps[recipe.selectedPhotoUrl]?.let { if (it !in this) add(it) }
+            if (customPath.isNotBlank() && uploadedBitmap != null && uploadedBitmap !in this) {
+                uploadedBitmap?.let { add(it) }
+            }
             availablePhotoUrls.forEach { u ->
-                if (u != recipe.selectedPhotoUrl) loadedBitmaps[u]?.let { add(it) }
+                if (u != recipe.selectedPhotoUrl) loadedBitmaps[u]?.let { if (it !in this) add(it) }
             }
         }
         previewBitmap = ProCoverStudioRenderer.renderCoverBitmap(
@@ -992,29 +1532,54 @@ fun PlaylistCoverStudioProSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.AutoFixHigh, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(str.t("סטודיו עטיפות Pro (12 סגנונות)", "Cover Studio Pro (12 Styles)"), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    Text(
+                        str.t("סטודיו עטיפות Pro (${ProCoverStyle.entries.size} סגנונות)", "Cover Studio Pro (${ProCoverStyle.entries.size} Styles)"),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                TextButton(
-                    onClick = {
-                        PlaylistProCoverStore.deleteSavedProCover(context, playlist.id)
-                        vm.notifyStatus(str.t("העטיפה אופסה לברירת המחדל", "Cover reset to default"))
-                        onDismiss()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val randStyle = ProCoverStyle.entries.random()
+                            val randPal = ProCoverStudioRenderer.curatedPalettes.random()
+                            val randPat = ProCoverPattern.entries.random()
+                            recipe = recipe.copy(
+                                style = randStyle,
+                                primaryHex = randPal.primaryHex,
+                                secondaryHex = randPal.secondaryHex,
+                                accentHex = randPal.accentHex,
+                                pattern = randPat
+                            )
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.Casino, str.t("אקראי", "Randomize"), tint = SpotifyGreen, modifier = Modifier.size(20.dp))
                     }
-                ) {
-                    Text(str.t("איפוס", "Reset"), color = Color(0xFFFF8A80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    TextButton(
+                        onClick = {
+                            PlaylistProCoverStore.deleteSavedProCover(context, playlist.id)
+                            vm.notifyStatus(str.t("העטיפה אופסה לברירת המחדל", "Cover reset to default"))
+                            onDismiss()
+                        }
+                    ) {
+                        Text(str.t("איפוס", "Reset"), color = Color(0xFFFF8A80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Live Square Cover Preview
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .size(218.dp)
+                    .size(214.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(SpotifyCard),
                 contentAlignment = Alignment.Center
@@ -1027,9 +1592,9 @@ fun PlaylistCoverStudioProSheet(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                if (isRendering) {
+                if (isRendering || isImportingPhoto) {
                     Box(
-                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)),
+                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f)),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
@@ -1037,11 +1602,64 @@ fun PlaylistCoverStudioProSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+
+            // Quick 1-Tap Upload My Own Photo Bar (always accessible from any tab!)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        galleryPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = !isImportingPhoto,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.2.dp, SpotifyGreen.copy(alpha = 0.75f)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (recipe.customUploadedPhotoPath.isNotBlank()) {
+                            str.t("החלף תמונה מהגלריה", "Change Gallery Photo")
+                        } else {
+                            str.t("העלה תמונה משלי מהגלריה", "Upload My Own Photo")
+                        },
+                        color = SpotifyWhite,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (recipe.customUploadedPhotoPath.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            uploadedBitmap = null
+                            recipe = recipe.copy(
+                                customUploadedPhotoPath = "",
+                                selectedPhotoUrl = availablePhotoUrls.firstOrNull().orEmpty()
+                            )
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color(0xFFFF8A80).copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Close, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             // 4 Editor Section Tabs
             val tabs = listOf(
-                str.t("סגנון (12)", "Style (12)"),
+                str.t("עיצובים (${ProCoverStyle.entries.size})", "Styles (${ProCoverStyle.entries.size})"),
                 str.t("צבע ורקע", "Colors"),
                 str.t("תמונה וחיתוך", "Photo & Cutout"),
                 str.t("טקסט ופילטרים", "Text & FX")
@@ -1065,7 +1683,7 @@ fun PlaylistCoverStudioProSheet(
 
             when (editorTab) {
                 0 -> {
-                    // 12 Cover Art Styles Grid
+                    // All 22 Cover Art Styles Grid
                     ProCoverStyle.entries.chunked(3).forEach { row ->
                         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             row.forEach { st ->
@@ -1082,7 +1700,7 @@ fun PlaylistCoverStudioProSheet(
                                     Text(
                                         text = st.label(isEn),
                                         color = if (sel) Color.Black else SpotifyWhite,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.8.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1095,8 +1713,8 @@ fun PlaylistCoverStudioProSheet(
                 }
 
                 1 -> {
-                    // 16 Curated Palettes
-                    Text(str.t("פלטת צבעים:", "Color Palette:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    // 24 Curated Palettes
+                    Text(str.t("פלטת צבעים (${ProCoverStudioRenderer.curatedPalettes.size}):", "Color Palette (${ProCoverStudioRenderer.curatedPalettes.size}):"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(ProCoverStudioRenderer.curatedPalettes) { pal ->
@@ -1118,7 +1736,7 @@ fun PlaylistCoverStudioProSheet(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Text(str.t("תבנית רקע:", "Background Pattern:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(str.t("תבנית רקע (${ProCoverPattern.entries.size}):", "Background Pattern (${ProCoverPattern.entries.size}):"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ProCoverPattern.entries) { pat ->
@@ -1132,24 +1750,66 @@ fun PlaylistCoverStudioProSheet(
                 }
 
                 2 -> {
-                    // Photo Picker from Playlist Tracks
-                    Text(str.t("בחר תמונת אמן / שיר מהפלייליסט:", "Choose Track / Artist Photo:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    // Photo Picker: Custom Uploaded Photo + Track Artwork
+                    Text(str.t("בחר תמונה מהגלריה או משירי הפלייליסט:", "Choose Gallery Photo or Track Artwork:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
-                    if (availablePhotoUrls.isEmpty()) {
-                        Text(str.t("הוסף שירים לפלייליסט כדי לבחור תמונה.", "Add tracks to the playlist to select artwork."), color = SpotifyMuted, fontSize = 12.sp)
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(availablePhotoUrls) { url ->
-                                val sel = recipe.selectedPhotoUrl == url
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(key = "upload_tile") {
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SpotifyGreen.copy(alpha = 0.18f))
+                                    .border(1.5.dp, SpotifyGreen, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        galleryPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(Icons.Rounded.AddPhotoAlternate, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                                    Text(str.t("העלה", "Upload"), color = SpotifyGreen, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        }
+                        if (recipe.customUploadedPhotoPath.isNotBlank() && uploadedBitmap != null) {
+                            item(key = "custom_uploaded_preview") {
+                                val sel = recipe.selectedPhotoUrl == recipe.customUploadedPhotoPath
                                 Box(
                                     modifier = Modifier
-                                        .size(58.dp)
+                                        .size(62.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .then(if (sel) Modifier.border(2.5.dp, SpotifyGreen, RoundedCornerShape(10.dp)) else Modifier)
-                                        .clickable { recipe = recipe.copy(selectedPhotoUrl = url) }
+                                        .clickable { recipe = recipe.copy(selectedPhotoUrl = recipe.customUploadedPhotoPath) }
                                 ) {
-                                    ArtworkImage(url, null, Modifier.fillMaxSize(), targetSizePx = 140)
+                                    uploadedBitmap?.let { bmp ->
+                                        Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .padding(vertical = 1.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(str.t("שלי", "Mine"), color = SpotifyGreen, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
+                            }
+                        }
+                        items(availablePhotoUrls) { url ->
+                            val sel = recipe.selectedPhotoUrl == url
+                            Box(
+                                modifier = Modifier
+                                    .size(62.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(if (sel) Modifier.border(2.5.dp, SpotifyGreen, RoundedCornerShape(10.dp)) else Modifier)
+                                    .clickable { recipe = recipe.copy(selectedPhotoUrl = url) }
+                            ) {
+                                ArtworkImage(url, null, Modifier.fillMaxSize(), targetSizePx = 140)
                             }
                         }
                     }
@@ -1160,7 +1820,7 @@ fun PlaylistCoverStudioProSheet(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.ContentCut, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(str.t("כיוונון חיתוך אמן מרקע (Precision Cutout)", "Precision Artist Cutout Tuning"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(str.t("כיוונון חיתוך דמות מרקע (Precision Cutout)", "Precision Subject Cutout Tuning"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1212,7 +1872,7 @@ fun PlaylistCoverStudioProSheet(
                     OutlinedTextField(
                         value = recipe.titleText,
                         onValueChange = { recipe = recipe.copy(titleText = it) },
-                        label = { Text(str.t("כותרת על העטיפה", "Cover Title")) },
+                        label = { Text(str.t("כותרת על העטיפה (השאר ריק לתמונה נקייה)", "Cover Title (blank for pure photo)")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1228,7 +1888,7 @@ fun PlaylistCoverStudioProSheet(
                         OutlinedTextField(
                             value = recipe.badgeText,
                             onValueChange = { recipe = recipe.copy(badgeText = it) },
-                            label = { Text(str.t("תג (למשל רדיו)", "Badge")) },
+                            label = { Text(str.t("תג / כותרת מגזין", "Badge / Masthead")) },
                             singleLine = true,
                             modifier = Modifier.weight(0.9f)
                         )
@@ -1246,6 +1906,14 @@ fun PlaylistCoverStudioProSheet(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(str.t("הצג סמל מותג בפינה", "Show Corner Brand Mark"), color = SpotifyWhite, fontSize = 12.5.sp)
+                        Switch(
+                            checked = recipe.showSonifyMark,
+                            onCheckedChange = { recipe = recipe.copy(showSonifyMark = it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        )
+                    }
                     StudioSliderRow(str.t("גודל טקסט", "Text Size"), recipe.textScale, 0.75f..1.35f) { recipe = recipe.copy(textScale = it) }
                     StudioSliderRow(str.t("בהירות", "Brightness"), recipe.brightness, -0.30f..0.30f) { recipe = recipe.copy(brightness = it) }
                     StudioSliderRow(str.t("ניגודיות", "Contrast"), recipe.contrast, 0.75f..1.40f) { recipe = recipe.copy(contrast = it) }
@@ -1261,9 +1929,16 @@ fun PlaylistCoverStudioProSheet(
                     isSaving = true
                     scope.launch {
                         val orderedPhotos = buildList {
-                            loadedBitmaps[recipe.selectedPhotoUrl]?.let { add(it) }
+                            val customPath = recipe.customUploadedPhotoPath
+                            if (customPath.isNotBlank() && recipe.selectedPhotoUrl == customPath) {
+                                ProCoverStudioRenderer.loadBitmapFromUrl(context, customPath, sizePx = 1024)?.let { add(it) }
+                            }
+                            loadedBitmaps[recipe.selectedPhotoUrl]?.let { if (it !in this) add(it) }
+                            if (customPath.isNotBlank()) {
+                                uploadedBitmap?.let { if (it !in this) add(it) }
+                            }
                             availablePhotoUrls.forEach { u ->
-                                if (u != recipe.selectedPhotoUrl) loadedBitmaps[u]?.let { add(it) }
+                                if (u != recipe.selectedPhotoUrl) loadedBitmaps[u]?.let { if (it !in this) add(it) }
                             }
                         }
                         val hdBitmap = ProCoverStudioRenderer.renderCoverBitmap(
@@ -1278,7 +1953,7 @@ fun PlaylistCoverStudioProSheet(
                         onDismiss()
                     }
                 },
-                enabled = !isSaving,
+                enabled = !isSaving && !isImportingPhoto,
                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
