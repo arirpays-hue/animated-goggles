@@ -9,11 +9,9 @@ import android.media.AudioManager
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -47,7 +45,6 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 enum class AcousticProfileSource(val labelHe: String, val labelEn: String) {
     AUTOEQ_ONLINE("מדידת מעבדה AutoEQ", "AutoEQ Lab Online"),
@@ -315,7 +312,9 @@ object DeviceAcousticScannerEngine {
     fun scanHardwareCapabilities(context: Context, manualOverrideName: String = ""): ScannedHardwareCapabilities {
         val appCtx = context.applicationContext
         val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
+        val devices: List<AudioDeviceInfo> = runCatching {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.filterNotNull()
+        }.getOrNull().orEmpty()
 
         val selectedPair: Pair<DetectedAudioOutputType, AudioDeviceInfo?> = selectPrimaryAudioDeviceInfo(devices)
         val type = selectedPair.first
@@ -421,7 +420,7 @@ object DeviceAcousticScannerEngine {
         )
     }
 
-    private fun selectPrimaryAudioDeviceInfo(devices: Array<AudioDeviceInfo>): Pair<DetectedAudioOutputType, AudioDeviceInfo?> {
+    private fun selectPrimaryAudioDeviceInfo(devices: List<AudioDeviceInfo>): Pair<DetectedAudioOutputType, AudioDeviceInfo?> {
         devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }?.let { return DetectedAudioOutputType.USB_DAC to it }
