@@ -47,6 +47,7 @@ import org.json.JSONArray
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sqrt
 
@@ -153,6 +154,7 @@ data class SonifyAudioLabPrefs(
     val customSeekJumpSec: Int = 10,
     val shakeToSkipEnabled: Boolean = false,
     val shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,
+    val flipToPauseEnabled: Boolean = false,
     val autoResumeOnBluetoothConnect: Boolean = false,
     val pauseOnHeadsetDisconnectToSpeaker: Boolean = true,
     val sponsorBlockAutoSkipEnabled: Boolean = false,
@@ -211,6 +213,7 @@ object SonifyAudioLabStore {
                 customSeekJumpSec = p.getInt("seek_jump_sec", 10).let { if (it in listOf(5, 10, 15, 30)) it else 10 },
                 shakeToSkipEnabled = p.getBoolean("shake_skip", false),
                 shakeSensitivity = ShakeSensitivity.fromCode(p.getString("shake_sens", ShakeSensitivity.MEDIUM.code)),
+                flipToPauseEnabled = p.getBoolean("flip_to_pause", false),
                 autoResumeOnBluetoothConnect = p.getBoolean("bt_auto_resume", false),
                 pauseOnHeadsetDisconnectToSpeaker = p.getBoolean("pause_on_bt_disconnect", true),
                 sponsorBlockAutoSkipEnabled = p.getBoolean("sb_auto_skip", false),
@@ -241,6 +244,7 @@ object SonifyAudioLabStore {
             .putInt("seek_jump_sec", next.customSeekJumpSec)
             .putBoolean("shake_skip", next.shakeToSkipEnabled)
             .putString("shake_sens", next.shakeSensitivity.code)
+            .putBoolean("flip_to_pause", next.flipToPauseEnabled)
             .putBoolean("bt_auto_resume", next.autoResumeOnBluetoothConnect)
             .putBoolean("pause_on_bt_disconnect", next.pauseOnHeadsetDisconnectToSpeaker)
             .putBoolean("sb_auto_skip", next.sponsorBlockAutoSkipEnabled)
@@ -527,6 +531,205 @@ object BackgroundShakeDetector {
         gravityInitialized = false
         peakCount = 0
         _livePeakLinearG.value = 0f
+    }
+}
+
+/**
+ * Battery-safe Flip-to-Pause Hardware Gravity Detector (works foreground, background & screen-off):
+ * - Arms ONLY while `flipToPauseEnabled == true` AND music is actively playing (auto-stops on pause).
+ * - Requires observing the phone NOT face-down first (prevents immediate pause if user starts playback
+ *   from Bluetooth while the phone is already resting face-down).
+ * - Triggers pause only after the phone is held flat face-down (Z <= -8.2 m/s^2) steadily for 380ms,
+ *   ignoring brief bumps or pocket movements.
+ */
+object BackgroundFlipToPauseDetector {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    private var appContext: Context? = null
+    private var sensorManager: SensorManager? = null
+    private var sensorThread: HandlerThread? = null
+    private var sensorHandler: Handler? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    private var isRegistered: Boolean = false
+
+    @Volatile private var onFlipPauseCallback: (() -> Unit)? = null
+
+    private var gravityInit = false
+    private var gravX = 0f
+    private var gravY = 0f
+    private var gravZ = 0f
+    private var notFaceDownSinceMs = 0L
+    private var armedAfterNotFaceDown = false
+    private var faceDownSinceMs = 0L
+    private var lastTriggerMs = 0L
+
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val vals = event?.values ?: return
+            if (vals.size < 3) return
+
+            val x = vals[0]
+            val y = vals[1]
+            val z = vals[2]
+            if (!gravityInit) {
+                gravX = x
+                gravY = y
+                gravZ = z
+                gravityInit = true
+                return
+            }
+
+            // Smooth low-pass filter to isolate steady gravity orientation
+            val alpha = 0.72f
+            gravX = alpha * gravX + (1f - alpha) * x
+            gravY = alpha * gravY + (1f - alpha) * y
+            gravZ = alpha * gravZ + (1f - alpha) * z
+
+            val now = System.currentTimeMillis()
+            if (now - lastTriggerMs < 2_000L) return
+
+            val isFaceDownFlat = gravZ <= -8.15f && abs(gravX) <= 3.7f && abs(gravY) <= 3.7f
+            val isClearlyNotFaceDown = gravZ >= -5.5f
+
+            if (!armedAfterNotFaceDown) {
+                if (isClearlyNotFaceDown) {
+                    if (notFaceDownSinceMs == 0L) notFaceDownSinceMs = now
+                    if (now - notFaceDownSinceMs >= 250L) {
+                        armedAfterNotFaceDown = true
+                    }
+                } else {
+                    notFaceDownSinceMs = 0L
+                }
+                return
+            }
+
+            if (isFaceDownFlat) {
+                if (faceDownSinceMs == 0L) faceDownSinceMs = now
+                if (now - faceDownSinceMs >= 380L) {
+                    lastTriggerMs = now
+                    armedAfterNotFaceDown = false
+                    notFaceDownSinceMs = 0L
+                    faceDownSinceMs = 0L
+                    val cb = onFlipPauseCallback
+                    if (cb != null) {
+                        mainHandler.post { cb() }
+                    }
+                }
+            } else {
+                faceDownSinceMs = 0L
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    fun sync(
+        context: Context,
+        shouldListen: Boolean,
+        onFlipToPause: () -> Unit
+    ) {
+        synchronized(lock) {
+            appContext = context.applicationContext
+            onFlipPauseCallback = onFlipToPause
+            if (shouldListen) {
+                startLocked(context.applicationContext)
+            } else {
+                stopLocked()
+            }
+        }
+    }
+
+    fun stop(context: Context? = null) {
+        synchronized(lock) {
+            if (context != null) appContext = context.applicationContext
+            onFlipPauseCallback = null
+            stopLocked()
+        }
+    }
+
+    private fun startLocked(ctx: Context) {
+        if (isRegistered) return
+        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sensorManager = sm
+
+        val thread = HandlerThread("SonifyBgFlipThread").apply { start() }
+        val handler = Handler(thread.looper)
+        sensorThread = thread
+        sensorHandler = handler
+
+        gravityInit = false
+        notFaceDownSinceMs = 0L
+        armedAfterNotFaceDown = false
+        faceDownSinceMs = 0L
+
+        registerAccelLocked(sm, accel, handler)
+        registerScreenReceiverLocked(ctx)
+        isRegistered = true
+    }
+
+    private fun registerAccelLocked(sm: SensorManager, accel: Sensor, handler: Handler) {
+        runCatching {
+            sm.registerListener(sensorListener, accel, SensorManager.SENSOR_DELAY_NORMAL, 0, handler)
+        }.onFailure {
+            runCatching {
+                sm.registerListener(sensorListener, accel, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        }
+    }
+
+    private fun registerScreenReceiverLocked(ctx: Context) {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                val act = intent?.action ?: return
+                if (act == Intent.ACTION_SCREEN_OFF || act == Intent.ACTION_SCREEN_ON) {
+                    mainHandler.postDelayed({
+                        synchronized(lock) {
+                            if (!isRegistered) return@synchronized
+                            val sm = sensorManager ?: return@synchronized
+                            val handler = sensorHandler ?: return@synchronized
+                            val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return@synchronized
+                            runCatching { sm.unregisterListener(sensorListener) }
+                            registerAccelLocked(sm, accel, handler)
+                        }
+                    }, 180L)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(receiver, filter)
+            }
+            screenReceiver = receiver
+        }
+    }
+
+    private fun stopLocked() {
+        if (isRegistered) {
+            runCatching { sensorManager?.unregisterListener(sensorListener) }
+            isRegistered = false
+        }
+        screenReceiver?.let { r ->
+            runCatching { appContext?.unregisterReceiver(r) }
+        }
+        screenReceiver = null
+        sensorHandler?.removeCallbacksAndMessages(null)
+        sensorHandler = null
+        runCatching { sensorThread?.quitSafely() }
+        sensorThread = null
+        gravityInit = false
+        notFaceDownSinceMs = 0L
+        armedAfterNotFaceDown = false
+        faceDownSinceMs = 0L
     }
 }
 
@@ -866,6 +1069,14 @@ fun AudioLabAndAutomationSettingsCard(
                             Spacer(Modifier.height(6.dp))
                         }
                     }
+
+                    HorizontalDivider(color = SpotifyDarkSurface)
+
+                    AudioLabSwitchRow(
+                        title = str.t("עצירה אוטומטית בהפיכת המסך כלפי מטה (Flip-to-Pause)", "Flip Screen Down to Pause (Flip-to-Pause)"),
+                        subtitle = str.t("הנחת הטלפון עם המסך כלפי מטה עוצרת את הניגון מיד • פעיל רק בזמן השמעה ונכבה אוטומטית בעצירה", "Placing the phone face-down pauses playback immediately • active only while playing"),
+                        checked = lab.flipToPauseEnabled
+                    ) { v -> SonifyAudioLabStore.update(context) { it.copy(flipToPauseEnabled = v) } }
 
                     HorizontalDivider(color = SpotifyDarkSurface)
 
