@@ -693,6 +693,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Global Flip-to-Pause detector (auto-arms ONLY when enabled AND music is actively playing!)
+        viewModelScope.launch {
+            combine(SonifyAudioLabStore.prefs, _uiState) { labPrefs, st ->
+                (labPrefs.flipToPauseEnabled && st.isPlaying && st.currentTrack != null && st.samplesFeed == null) to st.strings.isEn
+            }.collect { (shouldListen, isEn) ->
+                BackgroundFlipToPauseDetector.sync(
+                    context = getApplication(),
+                    shouldListen = shouldListen,
+                    onFlipToPause = {
+                        if (_uiState.value.isPlaying || audioEngine.isCurrentlyPlaying()) {
+                            setPlayingExplicit(false)
+                            notifyStatus(
+                                if (isEn) "Flipped face-down • Playback paused"
+                                else "המסך הופך כלפי מטה • ההשמעה הושהתה"
+                            )
+                        }
+                    }
+                )
+            }
+        }
+
         // Smart Auto-Offline: automatically downloads newly liked songs on Wi-Fi when battery >= 20%
         viewModelScope.launch {
             var prevLikedIds: Set<String>? = null
@@ -1022,6 +1043,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AmbientSoundscapeEngine.stop()
         PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = false)
         BackgroundShakeDetector.stop(getApplication())
+        BackgroundFlipToPauseDetector.stop(getApplication())
         AbLoopManager.clear()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
