@@ -22,6 +22,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.net.Uri
 import android.util.Base64
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -55,6 +56,10 @@ enum class SpotifyCoverStyle(
     DIAGONAL_STRIPES("DIAGONAL_STRIPES", "נישה גיאומטרי (Niche Mix)", "Niche Geometric"),
     DUOTONE_POP("DUOTONE_POP", "דואו-טון ספוטיפיי", "Duotone Pop"),
     EDITORIAL_HALO("EDITORIAL_HALO", "פוסטר עם הילה", "Editorial Halo"),
+    CLEAN_PHOTO("CLEAN_PHOTO", "תמונה מלאה נקייה", "Clean Full Photo"),
+    VINYL_CLASSIC("VINYL_CLASSIC", "עטיפת ויניל", "Vinyl Sleeve"),
+    AURORA_GLOW("AURORA_GLOW", "זוהר אורורה", "Aurora Mesh Glow"),
+    NEON_POSTER("NEON_POSTER", "מסגרת ניאון", "Neon Glow Frame"),
     MINIMAL_TYPE("MINIMAL_TYPE", "טיפוגרפיה נקייה", "Minimal Type"),
     AI_API("AI_API", "יצירת עטיפה ב-AI", "AI API Artwork");
 
@@ -448,13 +453,29 @@ object SpotifyCoverRenderer {
             SpotifyCoverStyle.EDITORIAL_HALO -> {
                 drawEditorialHaloCover(canvas, playlistName, cutout, accentColor, darkerAccent, lighterAccent, sticker)
             }
+            SpotifyCoverStyle.CLEAN_PHOTO -> {
+                cornerTint = Color.WHITE
+                drawCleanFullPhotoCover(canvas, playlistName, artistSourceBitmap, accentColor, darkerAccent, sticker)
+            }
+            SpotifyCoverStyle.VINYL_CLASSIC -> {
+                cornerTint = Color.WHITE
+                drawVinylClassicCover(canvas, playlistName, artistSourceBitmap, accentColor, darkerAccent)
+            }
+            SpotifyCoverStyle.AURORA_GLOW -> {
+                cornerTint = Color.WHITE
+                drawAuroraGlowCover(canvas, playlistName, artistSourceBitmap, accentColor, darkerAccent, lighterAccent)
+            }
+            SpotifyCoverStyle.NEON_POSTER -> {
+                cornerTint = lighterAccent
+                drawNeonPosterCover(canvas, playlistName, artistSourceBitmap, accentColor, darkerAccent, lighterAccent)
+            }
             SpotifyCoverStyle.MINIMAL_TYPE, SpotifyCoverStyle.AI_API -> {
                 cornerTint = Color.WHITE
                 drawMinimalTypeCover(canvas, playlistName, accentColor, darkerAccent, lighterAccent, sticker)
             }
         }
 
-        drawCornerSonifyMark(canvas, cornerTint)
+        if (style != SpotifyCoverStyle.CLEAN_PHOTO) drawCornerSonifyMark(canvas, cornerTint)
 
         cutout?.recycle()
         return out
@@ -923,6 +944,140 @@ object SpotifyCoverRenderer {
         canvas.drawRect(0f, SIZE - 16f, SIZE.toFloat(), SIZE.toFloat(), Paint().apply { color = light })
     }
 
+    private fun drawCleanFullPhotoCover(
+        canvas: Canvas,
+        title: String,
+        sourceBitmap: Bitmap?,
+        accent: Int,
+        dark: Int,
+        sticker: String
+    ) {
+        if (sourceBitmap != null) {
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, SIZE, SIZE)
+            canvas.drawBitmap(cropped, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+        } else {
+            val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), accent, dark, Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bg)
+        }
+        val cleanTitle = title.trim()
+        if (cleanTitle.isNotBlank()) {
+            val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, SIZE * 0.64f, 0f, SIZE.toFloat(), Color.TRANSPARENT, Color.argb(190, 0, 0, 0), Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, SIZE * 0.64f, SIZE.toFloat(), SIZE.toFloat(), scrim)
+            drawBannerText(canvas, cleanTitle, 44f, SIZE - 44f, SIZE * 0.875f, Color.WHITE, 56f, centered = true)
+        }
+        if (sticker.isNotBlank()) drawCenterSticker(canvas, sticker, alpha = 230)
+    }
+
+    private fun drawVinylClassicCover(
+        canvas: Canvas,
+        title: String,
+        sourceBitmap: Bitmap?,
+        accent: Int,
+        dark: Int
+    ) {
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), dark, Color.rgb(12, 12, 16), Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bg)
+
+        val vx = SIZE * 0.69f
+        val vy = SIZE * 0.46f
+        val vr = SIZE * 0.30f
+        canvas.drawCircle(vx, vy, vr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(18, 18, 22) })
+        val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(30, 255, 255, 255); style = Paint.Style.STROKE; strokeWidth = 3f }
+        for (f in listOf(0.88f, 0.75f, 0.62f, 0.50f)) canvas.drawCircle(vx, vy, vr * f, gp)
+        canvas.drawCircle(vx, vy, vr * 0.32f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
+        canvas.drawCircle(vx, vy, vr * 0.06f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK })
+
+        val sleeve = RectF(SIZE * 0.07f, SIZE * 0.13f, SIZE * 0.71f, SIZE * 0.77f)
+        canvas.drawRoundRect(RectF(sleeve.left + 10f, sleeve.top + 14f, sleeve.right + 10f, sleeve.bottom + 14f), 20f, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(130, 0, 0, 0) })
+        val save = canvas.save()
+        val clip = Path().apply { addRoundRect(sleeve, 20f, 20f, Path.Direction.CW) }
+        canvas.clipPath(clip)
+        if (sourceBitmap != null) {
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, sleeve.width().toInt(), sleeve.height().toInt())
+            canvas.drawBitmap(cropped, sleeve.left, sleeve.top, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+        } else {
+            canvas.drawRect(sleeve, Paint().apply { color = accent })
+        }
+        canvas.restoreToCount(save)
+        drawBannerText(canvas, title, 40f, SIZE - 40f, SIZE * 0.885f, Color.WHITE, 54f, centered = true)
+    }
+
+    private fun drawAuroraGlowCover(
+        canvas: Canvas,
+        title: String,
+        sourceBitmap: Bitmap?,
+        accent: Int,
+        dark: Int,
+        light: Int
+    ) {
+        canvas.drawColor(Color.rgb(10, 11, 20))
+        val orbs = listOf(
+            Triple(0.20f, 0.22f, accent),
+            Triple(0.82f, 0.28f, light),
+            Triple(0.50f, 0.78f, dark)
+        )
+        orbs.forEach { (ox, oy, c) ->
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(SIZE * ox, SIZE * oy, SIZE * 0.62f, Color.argb(190, Color.red(c), Color.green(c), Color.blue(c)), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            }
+            canvas.drawCircle(SIZE * ox, SIZE * oy, SIZE * 0.62f, p)
+        }
+        val card = RectF(SIZE * 0.16f, SIZE * 0.12f, SIZE * 0.84f, SIZE * 0.72f)
+        canvas.drawRoundRect(RectF(card.left - 12f, card.top - 12f, card.right + 12f, card.bottom + 12f), 46f, 46f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(56, 255, 255, 255) })
+        val save = canvas.save()
+        canvas.clipPath(Path().apply { addRoundRect(card, 38f, 38f, Path.Direction.CW) })
+        if (sourceBitmap != null) {
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, card.width().toInt(), card.height().toInt())
+            canvas.drawBitmap(cropped, card.left, card.top, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+        } else {
+            canvas.drawRect(card, Paint().apply { color = accent })
+        }
+        canvas.restoreToCount(save)
+        drawBannerText(canvas, title, 40f, SIZE - 40f, SIZE * 0.86f, Color.WHITE, 56f, centered = true)
+    }
+
+    private fun drawNeonPosterCover(
+        canvas: Canvas,
+        title: String,
+        sourceBitmap: Bitmap?,
+        accent: Int,
+        dark: Int,
+        light: Int
+    ) {
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), Color.rgb(9, 10, 18), dark, Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bg)
+        val inner = RectF(SIZE * 0.12f, SIZE * 0.12f, SIZE * 0.88f, SIZE * 0.74f)
+        for ((sw, a) in listOf(26f to 45, 16f to 95, 8f to 235)) {
+            val np = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(inner.left, inner.top, inner.right, inner.bottom, accent, light, Shader.TileMode.CLAMP)
+                style = Paint.Style.STROKE
+                strokeWidth = sw
+                alpha = a
+            }
+            canvas.drawRoundRect(inner, 32f, 32f, np)
+        }
+        if (sourceBitmap != null) {
+            val save = canvas.save()
+            canvas.clipPath(Path().apply { addRoundRect(inner, 28f, 28f, Path.Direction.CW) })
+            val cropped = ArtistCutoutProcessor.scaleCenterCrop(sourceBitmap, inner.width().toInt(), inner.height().toInt())
+            canvas.drawBitmap(cropped, inner.left, inner.top, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            if (cropped !== sourceBitmap) cropped.recycle()
+            canvas.restoreToCount(save)
+        }
+        drawBannerText(canvas, title, 40f, SIZE - 40f, SIZE * 0.865f, Color.WHITE, 56f, centered = true)
+    }
+
     private fun drawCutoutWithDropShadow(
         canvas: Canvas,
         cutout: Bitmap,
@@ -1173,12 +1328,18 @@ object SpotifyCoverEngine {
     }
 
     suspend fun loadBitmapFromUrl(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
+        val clean = url.trim()
+        if (clean.isBlank()) return@withContext null
         runCatching {
+            val dataObj: Any = when {
+                clean.startsWith("/") -> File(clean)
+                clean.startsWith("file://") || clean.startsWith("content://") -> Uri.parse(clean)
+                else -> upgradeArtworkUrlGlobal(clean)
+            }
             val req = ImageRequest.Builder(context.applicationContext)
-                .data(upgradeArtworkUrlGlobal(url))
+                .data(dataObj)
                 .allowHardware(false)
-                .size(540)
+                .size(720)
                 .build()
             ((context.applicationContext.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }.getOrNull()
