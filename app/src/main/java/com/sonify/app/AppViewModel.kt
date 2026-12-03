@@ -325,6 +325,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         DeviceAcousticScannerStore.ensureLoaded(getApplication())
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
+        AppAutoUpdaterEngine.startPeriodicChecks(getApplication(), this)
         networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
             viewModelScope.launch(Dispatchers.Main) {
                 val stab = SonifyStabilityStore.ensureLoaded(getApplication())
@@ -1037,6 +1038,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sampleWatchdogJob?.cancel()
         aiEnhanceJob?.cancel()
         deviceAcousticScanJob?.cancel()
+        AppAutoUpdaterEngine.stopPeriodicChecks()
         networkReconnectMonitor?.stop()
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
