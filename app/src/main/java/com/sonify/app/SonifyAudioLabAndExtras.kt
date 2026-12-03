@@ -2,13 +2,20 @@
 
 package com.sonify.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -43,12 +50,79 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 import kotlin.math.sqrt
 
-enum class ShakeSensitivity(val code: String, val thresholdG: Float, val labelHe: String, val labelEn: String) {
-    LOW("LOW", 2.95f, "חזק (מניעת לחיצות שווא)", "Firm"),
-    MEDIUM("MEDIUM", 2.35f, "בינוני (מומלץ)", "Medium"),
-    HIGH("HIGH", 1.85f, "רגיש (קל)", "Light");
+/**
+ * 4 Widely-Separated Shake Intensities measured on net linear acceleration (gravity removed):
+ * - HIGH   (Light):      0.72g × 1 flick  -> effortless quick wrist flick
+ * - MEDIUM (Balanced):   1.55g × 2 shakes -> deliberate back-and-forth shake
+ * - LOW    (Firm):       2.65g × 2 shakes -> strong energetic shake (prevents accidental skips)
+ * - HARD   (Very Hard):  3.85g × 3 shakes -> vigorous triple shake (safe for running / pocket)
+ */
+enum class ShakeSensitivity(
+    val code: String,
+    val linearThresholdG: Float,
+    val requiredPeaks: Int,
+    val peakWindowMs: Long,
+    val minPeakSpacingMs: Long,
+    val cooldownMs: Long,
+    val shortHe: String,
+    val shortEn: String,
+    val descHe: String,
+    val descEn: String
+) {
+    HIGH(
+        code = "HIGH",
+        linearThresholdG = 0.72f,
+        requiredPeaks = 1,
+        peakWindowMs = 450L,
+        minPeakSpacingMs = 70L,
+        cooldownMs = 1_250L,
+        shortHe = "עדין",
+        shortEn = "Light",
+        descHe = "ניעור קליל ביד אחת (0.72g • תנועה 1)",
+        descEn = "Quick light wrist flick (0.72g • 1 flick)"
+    ),
+    MEDIUM(
+        code = "MEDIUM",
+        linearThresholdG = 1.55f,
+        requiredPeaks = 2,
+        peakWindowMs = 560L,
+        minPeakSpacingMs = 85L,
+        cooldownMs = 1_650L,
+        shortHe = "בינוני",
+        shortEn = "Medium",
+        descHe = "ניעור ברור הלוך-חזור (1.55g • 2 תנועות)",
+        descEn = "Deliberate back-and-forth shake (1.55g • 2 shakes)"
+    ),
+    LOW(
+        code = "LOW",
+        linearThresholdG = 2.65f,
+        requiredPeaks = 2,
+        peakWindowMs = 520L,
+        minPeakSpacingMs = 90L,
+        cooldownMs = 1_900L,
+        shortHe = "חזק",
+        shortEn = "Firm",
+        descHe = "ניעור נמרץ וחזק למניעת הפעלות שווא (2.65g • 2 תנועות)",
+        descEn = "Firm deliberate shake, anti-accidental (2.65g • 2 shakes)"
+    ),
+    HARD(
+        code = "HARD",
+        linearThresholdG = 3.85f,
+        requiredPeaks = 3,
+        peakWindowMs = 700L,
+        minPeakSpacingMs = 80L,
+        cooldownMs = 2_150L,
+        shortHe = "חזק מאוד",
+        shortEn = "Extreme",
+        descHe = "ניעור עוצמתי במיוחד לריצה ובכיס (3.85g • 3 תנועות)",
+        descEn = "Vigorous shake for running & pocket (3.85g • 3 shakes)"
+    );
 
-    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+    val thresholdG: Float get() = 1.0f + linearThresholdG
+
+    fun shortLabel(isEn: Boolean): String = if (isEn) shortEn else shortHe
+    fun label(isEn: Boolean): String = if (isEn) "$shortEn ($descEn)" else "$shortHe ($descHe)"
+    fun desc(isEn: Boolean): String = if (isEn) descEn else descHe
 
     companion object {
         fun fromCode(raw: String?): ShakeSensitivity =
@@ -102,7 +176,7 @@ data class SponsorBlockIntroRange(
  * - Real ExoPlayer Skip Silence + Live Semitone Pitch Shifter
  * - Smooth Pause/Resume Micro-Fade
  * - Double-Tap Album Cover Seek (±5/10/15/30s)
- * - Hardware Accelerometer Shake-to-Skip
+ * - Global + Screen-Off Hardware Accelerometer Shake-to-Skip
  * - Auto-Resume on Bluetooth / Headphones Connect
  * - SponsorBlock Auto-Skip Non-Music Intros on YouTube + Podcast Auto-Skip Intro
  */
@@ -218,9 +292,247 @@ object SonifyAudioLabStore {
 }
 
 /**
- * Battery-safe Hardware Accelerometer Shake-to-Skip listener:
- * - Only registers SensorManager while `enabled == true` and Composable is mounted.
- * - Enforces a strict 1,800ms cooldown so a single shake skips exactly 1 track.
+ * Global + Background + Screen-Off Hardware Accelerometer Shake-to-Skip Engine:
+ * 1. Runs on a dedicated background HandlerThread (NEVER stops when switching tabs, minimizing app, or turning screen OFF!).
+ * 2. Uses a high-pass gravity filter (`alpha = 0.80f`) to isolate pure linear shake G-force regardless of phone angle.
+ * 3. Counts distinct shake peaks within `peakWindowMs` so each of the 4 sensitivity tiers feels dramatically different.
+ * 4. Re-registers with `maxReportLatencyUs = 0` on `ACTION_SCREEN_OFF` + holds a lightweight `PARTIAL_WAKE_LOCK`
+ *    ONLY while music is actively playing & shake-to-skip is ON (fixes Xiaomi HyperOS / Android screen-off sensor pause!).
+ */
+object BackgroundShakeDetector {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    private var appContext: Context? = null
+    private var sensorManager: SensorManager? = null
+    private var sensorThread: HandlerThread? = null
+    private var sensorHandler: Handler? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    private var isRegistered: Boolean = false
+
+    @Volatile private var activeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM
+    @Volatile private var onShakeCallback: (() -> Unit)? = null
+
+    // Gravity isolation + multi-peak shake detection state (accessed on sensorThread)
+    private var gravityInitialized = false
+    private var gravX = 0f
+    private var gravY = 0f
+    private var gravZ = 0f
+    private var peakCount = 0
+    private var firstPeakMs = 0L
+    private var lastPeakMs = 0L
+    private var lastTriggerMs = 0L
+    private var lastMeterEmitMs = 0L
+
+    private val _livePeakLinearG = MutableStateFlow(0f)
+    val livePeakLinearG: StateFlow<Float> = _livePeakLinearG.asStateFlow()
+
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val vals = event?.values ?: return
+            if (vals.size < 3) return
+
+            val x = vals[0]
+            val y = vals[1]
+            val z = vals[2]
+
+            if (!gravityInitialized) {
+                gravX = x
+                gravY = y
+                gravZ = z
+                gravityInitialized = true
+                return
+            }
+
+            // High-pass filter cleanly removes 1g gravity regardless of portrait/landscape/pocket tilt
+            val alpha = 0.80f
+            gravX = alpha * gravX + (1f - alpha) * x
+            gravY = alpha * gravY + (1f - alpha) * y
+            gravZ = alpha * gravZ + (1f - alpha) * z
+
+            val linX = (x - gravX) / SensorManager.GRAVITY_EARTH
+            val linY = (y - gravY) / SensorManager.GRAVITY_EARTH
+            val linZ = (z - gravZ) / SensorManager.GRAVITY_EARTH
+            val linearG = sqrt((linX * linX + linY * linY + linZ * linZ).toDouble()).toFloat()
+
+            val now = System.currentTimeMillis()
+            if (linearG > _livePeakLinearG.value || (now - lastMeterEmitMs) >= 180L) {
+                lastMeterEmitMs = now
+                _livePeakLinearG.value = if (linearG >= 0.15f) linearG else 0f
+            }
+
+            val sens = activeSensitivity
+            if (now - lastTriggerMs < sens.cooldownMs) return
+
+            if (linearG >= sens.linearThresholdG) {
+                if (peakCount == 0 || (now - firstPeakMs) > sens.peakWindowMs) {
+                    peakCount = 1
+                    firstPeakMs = now
+                    lastPeakMs = now
+                } else if ((now - lastPeakMs) >= sens.minPeakSpacingMs) {
+                    peakCount++
+                    lastPeakMs = now
+                }
+
+                if (peakCount >= sens.requiredPeaks) {
+                    peakCount = 0
+                    firstPeakMs = 0L
+                    lastPeakMs = 0L
+                    lastTriggerMs = now
+                    val cb = onShakeCallback
+                    if (cb != null) {
+                        mainHandler.post { cb() }
+                    }
+                }
+            } else if (peakCount > 0 && (now - firstPeakMs) > sens.peakWindowMs) {
+                peakCount = 0
+                firstPeakMs = 0L
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    fun sync(
+        context: Context,
+        shouldListen: Boolean,
+        sensitivity: ShakeSensitivity,
+        onShake: () -> Unit
+    ) {
+        synchronized(lock) {
+            appContext = context.applicationContext
+            activeSensitivity = sensitivity
+            onShakeCallback = onShake
+            if (shouldListen) {
+                startLocked(context.applicationContext)
+            } else {
+                stopLocked()
+            }
+        }
+    }
+
+    fun stop(context: Context? = null) {
+        synchronized(lock) {
+            if (context != null) appContext = context.applicationContext
+            onShakeCallback = null
+            stopLocked()
+        }
+    }
+
+    private fun startLocked(ctx: Context) {
+        if (isRegistered) {
+            ensureWakeLockHeldLocked(ctx)
+            return
+        }
+        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sensorManager = sm
+
+        val thread = HandlerThread("SonifyBgShakeThread").apply { start() }
+        val handler = Handler(thread.looper)
+        sensorThread = thread
+        sensorHandler = handler
+
+        gravityInitialized = false
+        peakCount = 0
+        firstPeakMs = 0L
+        lastPeakMs = 0L
+
+        registerAccelerometerLocked(sm, accel, handler)
+        ensureWakeLockHeldLocked(ctx)
+        registerScreenStateReceiverLocked(ctx)
+        isRegistered = true
+    }
+
+    private fun registerAccelerometerLocked(sm: SensorManager, accel: Sensor, handler: Handler) {
+        runCatching {
+            // maxReportLatencyUs = 0 disables hardware FIFO batching so shakes fire immediately even with screen OFF!
+            sm.registerListener(sensorListener, accel, SensorManager.SENSOR_DELAY_GAME, 0, handler)
+        }.onFailure {
+            runCatching {
+                sm.registerListener(sensorListener, accel, SensorManager.SENSOR_DELAY_GAME)
+            }
+        }
+    }
+
+    private fun ensureWakeLockHeldLocked(ctx: Context) {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sonify:BgShakeWakeLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(180L * 60L * 1000L)
+            }
+        }
+    }
+
+    private fun registerScreenStateReceiverLocked(ctx: Context) {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                val act = intent?.action ?: return
+                if (act == Intent.ACTION_SCREEN_OFF || act == Intent.ACTION_SCREEN_ON) {
+                    // Re-arm sensor listener right after screen off (critical for Xiaomi HyperOS & Samsung Doze!)
+                    mainHandler.postDelayed({
+                        synchronized(lock) {
+                            if (!isRegistered) return@synchronized
+                            val sm = sensorManager ?: return@synchronized
+                            val handler = sensorHandler ?: return@synchronized
+                            val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return@synchronized
+                            runCatching { sm.unregisterListener(sensorListener) }
+                            gravityInitialized = false
+                            peakCount = 0
+                            registerAccelerometerLocked(sm, accel, handler)
+                            appContext?.let { ensureWakeLockHeldLocked(it) }
+                        }
+                    }, 180L)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(receiver, filter)
+            }
+            screenReceiver = receiver
+        }
+    }
+
+    private fun stopLocked() {
+        if (isRegistered) {
+            runCatching { sensorManager?.unregisterListener(sensorListener) }
+            isRegistered = false
+        }
+        screenReceiver?.let { r ->
+            runCatching { appContext?.unregisterReceiver(r) }
+        }
+        screenReceiver = null
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        sensorHandler?.removeCallbacksAndMessages(null)
+        sensorHandler = null
+        runCatching { sensorThread?.quitSafely() }
+        sensorThread = null
+        gravityInitialized = false
+        peakCount = 0
+        _livePeakLinearG.value = 0f
+    }
+}
+
+/**
+ * Backwards-compatible stub: Shake-to-Skip now runs globally (foreground, background & screen OFF)
+ * via `BackgroundShakeDetector` in `AppViewModel`, preventing double-skips when NowPlaying is open.
  */
 @Composable
 fun ShakeToSkipEffect(
@@ -228,45 +540,7 @@ fun ShakeToSkipEffect(
     sensitivity: ShakeSensitivity,
     onShakeDetected: () -> Unit
 ) {
-    val context = LocalContext.current
-    val latestOnShake by rememberUpdatedState(onShakeDetected)
-    val latestThreshold by rememberUpdatedState(sensitivity.thresholdG)
-
-    DisposableEffect(enabled, context) {
-        if (!enabled) {
-            return@DisposableEffect onDispose {}
-        }
-        val sm = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        if (sm == null || accel == null) {
-            return@DisposableEffect onDispose {}
-        }
-        var lastTriggerMs = 0L
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent?) {
-                val vals = event?.values ?: return
-                if (vals.size < 3) return
-                val gx = vals[0] / SensorManager.GRAVITY_EARTH
-                val gy = vals[1] / SensorManager.GRAVITY_EARTH
-                val gz = vals[2] / SensorManager.GRAVITY_EARTH
-                val gForce = sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
-                if (gForce >= latestThreshold) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastTriggerMs >= 1_800L) {
-                        lastTriggerMs = now
-                        latestOnShake()
-                    }
-                }
-            }
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-        }
-        runCatching {
-            sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
-        }
-        onDispose {
-            runCatching { sm.unregisterListener(listener) }
-        }
-    }
+    // Handled globally by BackgroundShakeDetector so it stays active across all tabs & screen-off.
 }
 
 /**
@@ -372,7 +646,7 @@ fun AudioLabQuickControlsSection(
 
 /**
  * Settings Card: Audio Lab (Pitch, Skip Silence, Smooth Pause Fade) & Smart Playback Automation
- * (Double-Tap Cover Seek, Shake-to-Skip, Bluetooth Auto-Resume, SponsorBlock Non-Music Skip, Podcast Intro Skip).
+ * (Double-Tap Cover Seek, Background/Screen-Off Shake-to-Skip, Bluetooth Auto-Resume, SponsorBlock, Podcast Intro Skip).
  */
 @Composable
 fun AudioLabAndAutomationSettingsCard(
@@ -384,6 +658,7 @@ fun AudioLabAndAutomationSettingsCard(
     val str = state.strings
     val isEn = str.isEn
     val lab by SonifyAudioLabStore.prefs.collectAsState()
+    val liveShakeG by BackgroundShakeDetector.livePeakLinearG.collectAsState()
     LaunchedEffect(Unit) { SonifyAudioLabStore.ensureLoaded(context) }
 
     Card(
@@ -410,7 +685,7 @@ fun AudioLabAndAutomationSettingsCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        str.t("דילוג שקט • Pitch/Nightcore • ניעור לדילוג • Bluetooth • SponsorBlock", "Skip Silence • Pitch/Nightcore • Shake-to-Skip • Bluetooth • SponsorBlock"),
+                        str.t("דילוג שקט • Pitch/Nightcore • ניעור גם במסך כבוי • Bluetooth", "Skip Silence • Pitch/Nightcore • Screen-Off Shake • Bluetooth"),
                         color = SpotifySubtle,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -529,30 +804,66 @@ fun AudioLabAndAutomationSettingsCard(
                     HorizontalDivider(color = SpotifyDarkSurface)
 
                     AudioLabSwitchRow(
-                        title = str.t("ניעור הטלפון למעבר לשיר הבא (Shake-to-Skip)", "Shake Phone to Skip Track"),
-                        subtitle = str.t("שימושי באימון או הליכה בלי להסתכל במסך (עם הגנת המתנה 1.8s)", "Great for workouts/walking hands-free (1.8s anti-accidental cooldown)"),
+                        title = str.t("ניעור הטלפון למעבר לשיר הבא (פועל גם במסך כבוי)", "Shake Phone to Skip Track (Works Screen-Off)"),
+                        subtitle = str.t("פועל ברקע וגם כשהמסך כבוי בזמן שמוזיקה מתנגנת — נכבה אוטומטית בעצירה לחיסכון בסוללה", "Active in background & when screen is OFF during playback — auto-sleeps on pause"),
                         checked = lab.shakeToSkipEnabled
                     ) { v -> SonifyAudioLabStore.update(context) { it.copy(shakeToSkipEnabled = v) } }
 
                     if (lab.shakeToSkipEnabled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Spacer(Modifier.height(4.dp))
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(str.t("רגישות:", "Sensitivity:"), color = SpotifySubtle, fontSize = 11.5.sp)
-                            ShakeSensitivity.entries.forEach { sens ->
+                            items(ShakeSensitivity.entries) { sens ->
                                 val sel = lab.shakeSensitivity == sens
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
                                         .clickable { SonifyAudioLabStore.update(context) { it.copy(shakeSensitivity = sens) } }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
                                 ) {
-                                    Text(sens.label(isEn).substringBefore(" "), color = if (sel) Color.Black else SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = sens.shortLabel(isEn),
+                                        color = if (sel) Color.Black else SpotifyWhite,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            text = lab.shakeSensitivity.desc(isEn),
+                            color = SpotifyGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (state.isPlaying) {
+                            val thresh = lab.shakeSensitivity.linearThresholdG
+                            val progress = (liveShakeG / thresh).coerceIn(0f, 1f)
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(50)),
+                                    color = if (progress >= 0.95f) Color(0xFFFFD54F) else SpotifyGreen,
+                                    trackColor = SpotifyDarkSurface
+                                )
+                                Text(
+                                    text = "${String.format(Locale.US, "%.1f", liveShakeG)} / ${String.format(Locale.US, "%.2f", thresh)}g",
+                                    color = SpotifySubtle,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.height(6.dp))
                         }
                     }
 
