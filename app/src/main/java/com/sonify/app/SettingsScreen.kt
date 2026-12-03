@@ -99,7 +99,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed),
             SettingsSearchEntry("טורבו למכשירים חלשים והאצת טעינה (RAM, RGB_565, DNS Pre-Warm)", "Low-End Device Turbo & Fast Loader (RAM Guard, RGB_565)", "מכשיר חלש מהירות טעינה איטי ram זיכרון rgb565 dns prewarm turbo low end boost", SettingsSection.UI_LANGUAGE, Icons.Rounded.Bolt),
             SettingsSearchEntry("מעבדת ניגון: Pitch/Nightcore, ניעור לדילוג, עצירה בהפיכת מסך, Bluetooth ו-SponsorBlock", "Audio Lab: Pitch/Nightcore, Shake-to-Skip, Flip-to-Pause, Bluetooth & SponsorBlock", "pitch nightcore slowed skip silence דילוג שקט סולם גובה צליל ניעור shake הפיכת מסך הפוך פנים למטה עצירה flip pause bluetooth auto resume disconnect speaker ניתוק אוזניות רמקול השהיה sponsorblock פתיח פודקאסט double tap עמעום micro fade", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.GraphicEq),
-            SettingsSearchEntry("מגן יציבות, התאוששות מרשת, הגנת ווליום רמקול וזיכרון ווליום לכל מכשיר", "Stability Shield, Network Recovery, Speaker Safe Volume & Per-Device Volume Memory", "יציבות התאוששות אינטרנט מנהרה 4g שיר שבור דילוג אוטומטי הגנת ווליום רמקול זיכרון ווליום מכשיר יומן יציבות stability network recover speaker safe volume memory log", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Shield)
+            SettingsSearchEntry("מגן יציבות, התאוששות מרשת, הגנת ווליום רמקול וזיכרון ווליום לכל מכשיר", "Stability Shield, Network Recovery, Speaker Safe Volume & Per-Device Volume Memory", "יציבות התאוששות אינטרנט מנהרה 4g שיר שבור דילוג אוטומטי הגנת ווליום רמקול זיכרון ווליום מכשיר יומן יציבות stability network recover speaker safe volume memory log", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Shield),
+            SettingsSearchEntry("התראות והורדת עדכונים לאפליקציה (GitHub APK)", "App Update Alerts & APK Downloader (GitHub)", "עדכון עדכונים גרסה חדשה הורדת apk github releases update auto updater", SettingsSection.ROOT, Icons.Rounded.SystemUpdate)
         )
     }
 
@@ -270,6 +271,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
                         }
 
+                        AppAutoUpdaterSettingsCard(state = state, vm = vm)
+
                         AppDiagnosticsSettingsCard(state = state, vm = vm)
 
                         Spacer(Modifier.height(4.dp))
@@ -283,7 +286,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("אפס הגדרות לברירת מחדל", "Reset Settings to Defaults"), color = SpotifySubtle, fontSize = 13.sp)
                         }
-                        Text("Sonify v12.2 • Multi-Provider Lyrics, Stability Shield & Adaptive Audio", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Text("Sonify v${AppAutoUpdaterEngine.installedVersionName(context)} • Multi-Provider Lyrics, Stability Shield & Adaptive Audio", color = SpotifyMuted, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
 
