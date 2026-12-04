@@ -63,6 +63,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -3217,19 +3218,42 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         val queueScope = rememberCoroutineScope()
         val queueListState = rememberLazyListState()
 
-        val keyedQueue = remember(state.queue) {
+        var localQueue by remember { mutableStateOf(state.queue) }
+        var queueOptimisticLockUntilMs by remember { mutableLongStateOf(0L) }
+        var dragFromIdx by remember { mutableStateOf<Int?>(null) }
+        var dragItemKey by remember { mutableStateOf<Any?>(null) }
+        var dragTargetIdx by remember { mutableIntStateOf(-1) }
+        var isSettlingDrop by remember { mutableStateOf(false) }
+
+        LaunchedEffect(state.queue, dragFromIdx, isSettlingDrop) {
+            if (dragFromIdx != null || isSettlingDrop) return@LaunchedEffect
+            val nowMs = System.currentTimeMillis()
+            val sameOrder = state.queue.size == localQueue.size &&
+                state.queue.indices.all { i -> state.queue[i].id == localQueue[i].id }
+            if (sameOrder || nowMs >= queueOptimisticLockUntilMs) {
+                localQueue = state.queue
+                if (sameOrder) queueOptimisticLockUntilMs = 0L
+            } else {
+                val waitMs = (queueOptimisticLockUntilMs - nowMs).coerceIn(40L, 450L)
+                delay(waitMs)
+                if (dragFromIdx == null && !isSettlingDrop) {
+                    localQueue = state.queue
+                    queueOptimisticLockUntilMs = 0L
+                }
+            }
+        }
+
+        val keyedQueue = remember(localQueue) {
             val counts = HashMap<String, Int>()
-            state.queue.map { trk ->
+            localQueue.map { trk ->
                 val occ = counts.getOrDefault(trk.id, 0)
                 counts[trk.id] = occ + 1
                 "${trk.id}#$occ" to trk
             }
         }
         val latestKeyedQueue by rememberUpdatedState(keyedQueue)
+        val latestLocalQueue by rememberUpdatedState(localQueue)
 
-        var dragFromIdx by remember { mutableStateOf<Int?>(null) }
-        var dragTargetIdx by remember { mutableIntStateOf(-1) }
-        var isSettlingDrop by remember { mutableStateOf(false) }
         var dragItemHeightPx by remember { mutableFloatStateOf(with(density) { 58.dp.toPx() }) }
         var dragPointerY by remember { mutableFloatStateOf(0f) }
         var dragGrabOffsetY by remember { mutableFloatStateOf(0f) }
@@ -3241,12 +3265,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
         val handleZonePx = remember(density) { with(density) { 56.dp.toPx() } }
         val edgeScrollZonePx = remember(density) { with(density) { 58.dp.toPx() } }
+        val queueSwipeDismissThresholdPx = remember(density) { with(density) { 84.dp.toPx() } }
 
         // Guard against external queue size changes during a drag
         LaunchedEffect(keyedQueue.size) {
             val activeFrom = dragFromIdx
             if (activeFrom != null && activeFrom !in keyedQueue.indices) {
                 dragFromIdx = null
+                dragItemKey = null
                 dragTargetIdx = -1
                 isSettlingDrop = false
             }
@@ -3301,6 +3327,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         ModalBottomSheet(
             onDismissRequest = {
                 dragFromIdx = null
+                dragItemKey = null
                 dragTargetIdx = -1
                 isSettlingDrop = false
                 showQueueSheet = false
@@ -3310,8 +3337,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${str.queue} (${state.queue.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(str.t("החזק ≡ וגרור לסידור", "Drag ≡ to reorder"), color = SpotifySubtle, fontSize = 11.5.sp)
+                    Text("${str.queue} (${localQueue.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(str.t("גרור ≡ לסידור • החלק למחיקה", "Drag ≡ to reorder • Swipe to remove"), color = SpotifySubtle, fontSize = 11.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3411,6 +3438,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 dragGrabOffsetY = (down.position.y - itemTopY).coerceIn(0f, dragItemHeightPx)
                                 dragPointerY = down.position.y
                                 dragFromIdx = startIdx
+                                dragItemKey = hitInfo.key
                                 dragTargetIdx = startIdx
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 dragFloatingY = itemTopY
@@ -3442,7 +3470,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                     }
                                 }
 
-                                // Smooth settle animation into exact open slot, then atomic commit!
+                                // Smooth settle animation into exact open slot, then 0-frame atomic commit!
                                 val finalFrom = dragFromIdx ?: startIdx
                                 val finalTo = dragTargetIdx.coerceIn(0, latestKeyedQueue.lastIndex.coerceAtLeast(0))
                                 isSettlingDrop = true
@@ -3463,12 +3491,24 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                         destY,
                                         spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
                                     )
-                                    if (finalFrom != finalTo && finalFrom in latestKeyedQueue.indices && finalTo in latestKeyedQueue.indices) {
+                                    val curQ = latestLocalQueue
+                                    val didMove = finalFrom != finalTo && finalFrom in curQ.indices && finalTo in curQ.indices
+                                    Snapshot.withMutableSnapshot {
+                                        if (didMove) {
+                                            val nextQ = curQ.toMutableList()
+                                            val moved = nextQ.removeAt(finalFrom)
+                                            nextQ.add(finalTo, moved)
+                                            localQueue = nextQ
+                                            queueOptimisticLockUntilMs = System.currentTimeMillis() + 450L
+                                        }
+                                        dragFromIdx = null
+                                        dragItemKey = null
+                                        dragTargetIdx = -1
+                                        isSettlingDrop = false
+                                    }
+                                    if (didMove) {
                                         vm.moveQueueItem(finalFrom, finalTo)
                                     }
-                                    dragFromIdx = null
-                                    dragTargetIdx = -1
-                                    isSettlingDrop = false
                                 }
                             }
                         }
@@ -3478,27 +3518,105 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         userScrollEnabled = dragFromIdx == null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(keyedQueue, key = { _, pair -> pair.first }) { idx, (_, item) ->
+                        itemsIndexed(keyedQueue, key = { _, pair -> pair.first }) { idx, (itemKey, item) ->
                             val activeFrom = dragFromIdx
                             val activeTo = dragTargetIdx
-                            val isDraggedPlaceholder = activeFrom == idx
+                            val isDraggedPlaceholder = dragItemKey != null && dragItemKey == itemKey
+                            val isCurrentQueueTrack = item.id == state.currentTrack?.id && idx == state.currentIndex
 
-                            // Every neighbor smoothly springs into its new slot while dragging!
+                            // Every neighbor smoothly glides into its new slot while dragging (with zero clipping!)
                             val rawShiftY = when {
                                 activeFrom == null || activeTo < 0 || isDraggedPlaceholder -> 0f
                                 activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> -dragItemHeightPx
                                 activeFrom > activeTo && idx in activeTo until activeFrom -> dragItemHeightPx
                                 else -> 0f
                             }
-                            val smoothShiftY by animateFloatAsState(
-                                targetValue = rawShiftY,
+                            val qShiftYAnim = remember(itemKey) { Animatable(0f) }
+                            LaunchedEffect(activeFrom != null, rawShiftY) {
+                                if (activeFrom == null) {
+                                    qShiftYAnim.snapTo(0f)
+                                } else {
+                                    qShiftYAnim.animateTo(
+                                        targetValue = rawShiftY,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    )
+                                }
+                            }
+                            val appliedShiftY = if (activeFrom != null) qShiftYAnim.value else 0f
+
+                            // Spotify-style horizontal swipe-to-remove for non-playing queue tracks
+                            var qSwipeOffsetPx by remember(itemKey) { mutableFloatStateOf(0f) }
+                            var qDraggingHoriz by remember(itemKey) { mutableStateOf(false) }
+                            var qDismissed by remember(itemKey) { mutableStateOf(false) }
+                            val animatedQSwipePx by animateFloatAsState(
+                                targetValue = qSwipeOffsetPx,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                ),
+                                label = "queue_swipe_x"
+                            )
+                            val displayQSwipePx = if (qDraggingHoriz) qSwipeOffsetPx else animatedQSwipePx
+                            val animatedQAlpha by animateFloatAsState(
+                                targetValue = if (qDismissed) 0f else 1f,
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow
                                 ),
-                                label = "queue_swap_shift"
+                                label = "queue_swipe_alpha"
                             )
-                            val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
+                            val latestQueueIdx by rememberUpdatedState(idx)
+                            LaunchedEffect(qDismissed) {
+                                if (qDismissed) {
+                                    delay(200L)
+                                    val removeAt = latestQueueIdx
+                                    val curQ = latestLocalQueue
+                                    if (removeAt in curQ.indices && removeAt != state.currentIndex) {
+                                        Snapshot.withMutableSnapshot {
+                                            val nextQ = curQ.toMutableList()
+                                            nextQ.removeAt(removeAt)
+                                            localQueue = nextQ
+                                            queueOptimisticLockUntilMs = System.currentTimeMillis() + 450L
+                                        }
+                                        vm.removeFromQueue(removeAt)
+                                    }
+                                    qDismissed = false
+                                    qSwipeOffsetPx = 0f
+                                    qDraggingHoriz = false
+                                }
+                            }
+
+                            val canSwipeQueueRow = !isCurrentQueueTrack && activeFrom == null && !qDismissed
+                            val qSwipeMod = if (canSwipeQueueRow) {
+                                Modifier.pointerInput(itemKey) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { qDraggingHoriz = true },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val maxDrag = listBoxWidthPx.coerceAtLeast(360f)
+                                            qSwipeOffsetPx = (qSwipeOffsetPx + dragAmount).coerceIn(-maxDrag, maxDrag)
+                                        },
+                                        onDragEnd = {
+                                            qDraggingHoriz = false
+                                            if (kotlin.math.abs(qSwipeOffsetPx) >= queueSwipeDismissThresholdPx) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                qDismissed = true
+                                                val exitX = listBoxWidthPx.coerceAtLeast(480f) * 1.05f
+                                                qSwipeOffsetPx = if (qSwipeOffsetPx >= 0f) exitX else -exitX
+                                            } else {
+                                                qSwipeOffsetPx = 0f
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            qDraggingHoriz = false
+                                            qSwipeOffsetPx = 0f
+                                        }
+                                    )
+                                }
+                            } else Modifier
 
                             // Live preview slot number while neighbors glide past
                             val displayNumber = when {
@@ -3508,36 +3626,75 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 else -> idx + 1
                             }
 
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .graphicsLayer {
                                         translationY = appliedShiftY
-                                        alpha = if (isDraggedPlaceholder) 0f else 1f
+                                        alpha = if (isDraggedPlaceholder) 0f else animatedQAlpha
                                     }
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = activeFrom == null) { vm.playTrack(item, state.queue) }
-                                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .then(qSwipeMod)
                             ) {
-                                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.DragHandle, "Drag", tint = SpotifySubtle, modifier = Modifier.size(22.dp))
+                                if (!isCurrentQueueTrack && (kotlin.math.abs(displayQSwipePx) > 8f || qDismissed)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF4A1D1D))
+                                            .padding(horizontal = 18.dp),
+                                        contentAlignment = if (displayQSwipePx >= 0f) Alignment.CenterStart else Alignment.CenterEnd
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                str.t("הסר מהתור", "Remove"),
+                                                color = Color(0xFFFF8A80),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
                                 }
-                                Spacer(Modifier.width(4.dp))
-                                Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                                    if (idx == state.currentIndex) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
-                                    else Text("$displayNumber", color = SpotifySubtle, fontSize = 12.sp)
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                ArtworkImage(item.artworkUrl, item.title, Modifier.size(40.dp), trackId = item.id, targetSizePx = 120)
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.title, color = if (idx == state.currentIndex) SpotifyGreen else SpotifyWhite, fontWeight = if (idx == state.currentIndex) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                                    Text(if (item.isSmartInjected) "${item.artist} • Smart Shuffle" else item.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1)
-                                }
-                                if (idx != state.currentIndex) {
-                                    IconButton(onClick = { if (activeFrom == null) vm.removeFromQueue(idx) }, modifier = Modifier.size(34.dp)) {
-                                        Icon(Icons.Rounded.Close, "Remove", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer { translationX = displayQSwipePx }
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SpotifyDarkSurface)
+                                        .clickable(enabled = activeFrom == null && !qDismissed) { vm.playTrack(item, localQueue) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.DragHandle, "Drag", tint = SpotifySubtle, modifier = Modifier.size(22.dp))
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                                        if (isCurrentQueueTrack) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
+                                        else Text("$displayNumber", color = SpotifySubtle, fontSize = 12.sp)
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    ArtworkImage(item.artworkUrl, item.title, Modifier.size(40.dp), trackId = item.id, targetSizePx = 120)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.title, color = if (isCurrentQueueTrack) SpotifyGreen else SpotifyWhite, fontWeight = if (isCurrentQueueTrack) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                                        Text(if (item.isSmartInjected) "${item.artist} • Smart Shuffle" else item.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1)
+                                    }
+                                    if (!isCurrentQueueTrack) {
+                                        IconButton(
+                                            onClick = {
+                                                if (activeFrom == null && !qDismissed) {
+                                                    qDismissed = true
+                                                    val exitX = listBoxWidthPx.coerceAtLeast(480f) * 1.05f
+                                                    qSwipeOffsetPx = if (isRtlLayout) -exitX else exitX
+                                                }
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Close, "Remove", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
