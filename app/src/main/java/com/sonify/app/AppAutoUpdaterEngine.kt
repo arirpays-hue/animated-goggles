@@ -2,9 +2,6 @@
 
 package com.sonify.app
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -33,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,8 +119,6 @@ class AppUpdateInstalledReceiver : BroadcastReceiver() {
  */
 object AppAutoUpdaterEngine {
     private const val PREF_NAME = "sonify_auto_updater_v1"
-    private const val UPDATE_CHANNEL_ID = "sonify_app_updates_channel"
-    private const val UPDATE_NOTIF_ID = 11099
     private const val REPO_OWNER = "arirpays-hue"
     private const val REPO_NAME = "animated-goggles"
     private const val PARALLEL_PARTS = 60
@@ -1055,34 +1049,11 @@ object AppAutoUpdaterEngine {
         Regex("\\d+").findAll(raw).mapNotNull { it.value.toIntOrNull() }.take(3).toList()
 
     private fun postUpdateNotification(appCtx: Context, info: AppReleaseUpdateInfo) {
-        runCatching {
-            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val ch = NotificationChannel(
-                    UPDATE_CHANNEL_ID,
-                    "Sonify App Updates",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                )
-                nm.createNotificationChannel(ch)
-            }
-            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val pi = PendingIntent.getActivity(
-                appCtx,
-                UPDATE_NOTIF_ID,
-                openIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val notif = NotificationCompat.Builder(appCtx, UPDATE_CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("עדכון חדש ל-Sonify (${info.tagName})")
-                .setContentText(info.releaseNotes.ifBlank { "גרסה חדשה זמינה להורדה והתקנה" })
-                .setAutoCancel(true)
-                .setContentIntent(pi)
-                .build()
-            nm.notify(UPDATE_NOTIF_ID, notif)
-        }
+        SonifyNotificationsEngine.postAppUpdateNotification(
+            appCtx = appCtx,
+            title = "עדכון חדש ל-Sonify (${info.tagName})",
+            body = info.releaseNotes.ifBlank { "גרסה חדשה זמינה להורדה והתקנה" }
+        )
     }
 }
 
@@ -1098,12 +1069,22 @@ fun AppAutoUpdaterSettingsCard(
     val str = state.strings
     val isEn = str.isEn
     val upState by AppAutoUpdaterEngine.state.collectAsState()
+    val notifState by SonifyNotificationsEngine.state.collectAsState()
     val prefs = upState.prefs
     val installedVer = remember(context) { AppAutoUpdaterEngine.installedVersionName(context) }
+    val requestNotifPermission = rememberSonifyNotificationPermissionRequester { granted ->
+        if (granted) {
+            vm.notifyStatus(str.t("הרשאת התראות אושרה — תקבל התראה בכל עדכון חדש", "Notification permission granted for app updates"))
+        } else {
+            vm.notifyStatus(str.t("יש לאשר הרשאת התראות כדי לקבל התראת עדכון", "Grant notification permission to receive update alerts"))
+        }
+    }
 
     LaunchedEffect(Unit) {
         AppAutoUpdaterEngine.ensureLoaded(context)
         AppAutoUpdaterEngine.onAppForegrounded(context)
+        SonifyNotificationsEngine.ensureLoaded(context)
+        SonifyNotificationsEngine.refreshPermissionStatus(context)
     }
 
     Card(
@@ -1161,6 +1142,9 @@ fun AppAutoUpdaterSettingsCard(
                     checked = prefs.notifyOnUpdateEnabled,
                     onCheckedChange = { v ->
                         AppAutoUpdaterEngine.updatePrefs(context) { it.copy(notifyOnUpdateEnabled = v) }
+                        if (v && !SonifyNotificationsEngine.canPostNotifications(context)) {
+                            requestNotifPermission()
+                        }
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
                 )
@@ -1218,6 +1202,27 @@ fun AppAutoUpdaterSettingsCard(
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
                 )
+            }
+
+            if (prefs.notifyOnUpdateEnabled && !notifState.canPostNotifications) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { requestNotifPermission() },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.75f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.NotificationsActive, null, tint = SpotifyGreen, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        str.t("אשר הרשאת התראות כדי לקבל התראת עדכון", "Grant Notification Permission for Update Alerts"),
+                        color = SpotifyWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (!upState.hasInstallPermission) {
