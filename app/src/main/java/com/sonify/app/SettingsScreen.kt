@@ -7,6 +7,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,7 +29,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -34,6 +41,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 private data class SettingsSearchEntry(
     val titleHe: String,
@@ -41,6 +49,7 @@ private data class SettingsSearchEntry(
     val keywords: String,
     val section: SettingsSection,
     val icon: ImageVector,
+    val targetKey: String = "",
     val isDeveloperSupportEmail: Boolean = false
 )
 
@@ -56,6 +65,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     }
     var settingsSearch by remember { mutableStateOf("") }
     var showResetConfirm by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val settingsScrollState = rememberScrollState()
+    val anchorYMap = remember { mutableStateMapOf<String, Int>() }
+    var pendingScrollTarget by remember { mutableStateOf<Pair<SettingsSection, String>?>(null) }
+    var highlightedAnchorKey by remember { mutableStateOf<String?>(null) }
     var showReceiptStreakSheet by remember { mutableStateOf(false) }
     var showAmbientSoundscapesSheet by remember { mutableStateOf(false) }
     var showAutomixStudioSheet by remember { mutableStateOf(false) }
@@ -72,36 +87,87 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 icon = Icons.Rounded.Email,
                 isDeveloperSupportEmail = true
             ),
-            SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome),
-            SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune),
-            SettingsSearchEntry("איתור חכם של קליפים רשמיים דרך API", "API-Powered Official Music Video Finder", "קליפ רשמי וידאו api itunes ai official clip music video", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
-            SettingsSearchEntry("מצב צמצום קריאות API (מונע שגיאות 429)", "API Quota Saver Mode (Prevents 429)", "צמצום קריאות api 429 מכסה quota saver חיסכון חריגה", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Shield),
-            SettingsSearchEntry("האצת טעינה בדגימות שירים", "Fast Song Samples Preloader", "דגימות שיר טעינה מהירה samples speed prewarm", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Bolt),
-            SettingsSearchEntry("ספק AI, מפתח API, מודלים ועטיפות AI", "AI Provider, API Key, Models & AI Covers", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית תרגום מילים dj עטיפות תמונות imagen dalle", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome),
-            SettingsSearchEntry("מקור שמע (YouTube / שרת / קבצים)", "Stream Source (YouTube / Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת איכות wifi סלולר", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality),
-            SettingsSearchEntry("אחסון, אופליין, דיסק השמעה ושיטות הורדה", "Storage, Offline, Playback Disk & Downloads", "אופליין הורדה שיטת הורדה דיסק השמעה hls turbo micro burst ytdlp proxy אחסון מטמון cache מילים סריקת קבצים ייבוא שחזור offline download disk", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage),
-            SettingsSearchEntry("התאמת סאונד למכשיר, מהירות, Crossfade ורשת", "Adaptive Device Sound, Speed, Crossfade & Buffer", "אוזניות bluetooth רמקול dac בס בהירות סאונד שטוח מאסטרינג התאמת מכשיר מהירות speed crossfade gapless automix autoplay mono איזון canvas קליפ וידאו wakelock buffer", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline),
-            SettingsSearchEntry("אקולייזר 10 ערוצים והתאמת אוזניות (EQ)", "10-Band Equalizer & Device Mastering (EQ)", "אקולייזר באס bass vocal pop rock eq flat צליל אוזניות bluetooth רמקול", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer),
-            SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט וקישורי שיתוף", "Live Jam, Display Name, Chat & Share Links", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay שיתוף קישורים פתיחה אוטומטית", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups),
-            SettingsSearchEntry("שפה, ממשק, פס עליון וסגנון עטיפות (ישן/חדש)", "Language, UI, Top Pill & Cover Style (Classic/New)", "שפה עברית אנגלית ממשק פס עליון hyperisland now bar pill קפסולה נהיגה car עטיפות פיד כפתור יצירה סגנון ישן קלאסי חיתוך", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate),
-            SettingsSearchEntry("התאמת ממשק למכשיר (Material You / Pixel / HyperOS / One UI)", "Device & OS Interface Adaptation (Pixel / HyperOS / One UI)", "ממשק מכשיר pixel aosp material you hyperos one ui oxygenos nothing טאבלט התאמה", SettingsSection.UI_LANGUAGE, Icons.Rounded.DevicesOther),
-            SettingsSearchEntry("רשימת סימון למסך השיר (הסתר/הצג כפתורים וכרטיסים)", "Now Playing Screen Checklist (Show/Hide Optional Controls)", "רשימת סימון מסך שיר נגן הסתר הצג צלילי רקע לופ קריוקי דירוג כוכבים הערות סימניות כרטיסים מינימליסטי", SettingsSection.UI_LANGUAGE, Icons.Rounded.Checklist),
-            SettingsSearchEntry("מצב נהיגה ואימון מהיר (Quick-Deck, נעילת כיס, ±15s/±30s)", "Workout & Commute Quick-Deck (Pocket Lock, ±15s/±30s)", "נהיגה אימון כושר נסיעה quick deck כיס נעילה לחיצות שגויות כפתורים גדולים 15 30 דילוג workout commute car", SettingsSection.UI_LANGUAGE, Icons.Rounded.DirectionsCar),
-            SettingsSearchEntry("גיבוי ושחזור מלא בקובץ JSON + שחזור סשן אוטומטי", "Full 1-Click Backup & Restore (JSON) + Session Restore", "גיבוי שחזור json backup restore סשן session אוטומטי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Backup),
-            SettingsSearchEntry("עיצוב כפתור לייק (לב/+), מחוות החלקה וביצועים (60fps)", "Like Button Style, Swipe Actions & Performance Profile", "לייק לב favorite swipe החלקה מחוות ביצועים אנימציות סוללה 60fps אופליין חכם", SettingsSection.UI_LANGUAGE, Icons.Rounded.Favorite),
-            SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety),
-            SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze ופרופיל טעם", "Privacy, Explicit, Snooze & Taste Profile", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים טעם", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock),
-            SettingsSearchEntry("AI חכם לטעם אישי (סינון דילוגים ומשקל האזנה חד-פעמית)", "Smart Personal Taste AI (Skip-Aware & 1-Time Weight)", "טעם אישי ai דילוג דילוגים האזנה חד פעמית פעם אחת מעביר שיר לרגע taste skip learning", SettingsSection.PRIVACY_TASTE, Icons.Rounded.AutoAwesome),
-            SettingsSearchEntry("סנכרון מילים, קיזוז זמן (±0.2s) וקפיצה באמצע שיר", "Synced Lyrics Offset (±0.2s) & Mid-Song Snap", "מילים סנכרון סינכרון קיזוז אופסט דיליי עיכוב תזמון שורה אמצע שיר lyrics sync offset delay ms", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Timer),
-            SettingsSearchEntry("עדיפות לספק מילות השיר (Better Lyrics, LrcLib, KuGou, Paxsenix, LyricsPlus)", "Lyrics Provider Priority (Better Lyrics, LrcLib, KuGou, Paxsenix, LyricsPlus)", "better lyrics lrclib kugou paxsenix lyricsplus simpmusic netease עדיפות ספק מילים ספקי מילות שיר lyrics provider priority", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.QueueMusic),
-            SettingsSearchEntry("וידאו, קליפים, H.264 30fps, השארת מסך דולק וקליטה חלשה", "Video Clips, H.264 30fps, Keep Screen Awake & Weak-Signal Shield", "קליפ קליפים וידאו רזולוציה 720p 480p 360p h264 30fps מסך דולק קטיעות קליטה חלשה חיסכון בנתונים תג איכות זכור קליפ video clip resolution weak signal", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo),
-            SettingsSearchEntry("דיאגנוסטיקת הורדות, טעינה/סוללה ובדיקת תקינות אופליין", "Download Diagnostics, Battery/Charging Rules & Offline Integrity Check", "דיאגנוסטיקה הורדות מהירות מקור הורדה טעינה מטען סוללה תקינות קובץ פגום שאריות ניקוי integrity telemetry battery charging", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Verified),
-            SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed),
-            SettingsSearchEntry("טורבו למכשירים חלשים והאצת טעינה (RAM, RGB_565, DNS Pre-Warm)", "Low-End Device Turbo & Fast Loader (RAM Guard, RGB_565)", "מכשיר חלש מהירות טעינה איטי ram זיכרון rgb565 dns prewarm turbo low end boost", SettingsSection.UI_LANGUAGE, Icons.Rounded.Bolt),
-            SettingsSearchEntry("מעבדת ניגון: Pitch/Nightcore, ניעור לדילוג, עצירה בהפיכת מסך, Bluetooth ו-SponsorBlock", "Audio Lab: Pitch/Nightcore, Shake-to-Skip, Flip-to-Pause, Bluetooth & SponsorBlock", "pitch nightcore slowed skip silence דילוג שקט סולם גובה צליל ניעור shake הפיכת מסך הפוך פנים למטה עצירה flip pause bluetooth auto resume disconnect speaker ניתוק אוזניות רמקול השהיה sponsorblock פתיח פודקאסט double tap עמעום micro fade", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.GraphicEq),
-            SettingsSearchEntry("מגן יציבות, התאוששות מרשת, הגנת ווליום רמקול וזיכרון ווליום לכל מכשיר", "Stability Shield, Network Recovery, Speaker Safe Volume & Per-Device Volume Memory", "יציבות התאוששות אינטרנט מנהרה 4g שיר שבור דילוג אוטומטי הגנת ווליום רמקול זיכרון ווליום מכשיר יומן יציבות stability network recover speaker safe volume memory log", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Shield),
-            SettingsSearchEntry("התראות והורדת עדכונים לאפליקציה", "App Update Alerts & Auto-Download", "עדכון עדכונים גרסה חדשה הורדת apk הרשאת התקנה update auto updater", SettingsSection.ROOT, Icons.Rounded.SystemUpdate)
+            SettingsSearchEntry("התראות והורדת עדכונים לאפליקציה", "App Update Alerts & Auto-Download", "עדכון עדכונים גרסה חדשה הורדת apk הרשאת התקנה update auto updater", SettingsSection.ROOT, Icons.Rounded.SystemUpdate, "root_updater"),
+            SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome, "eq_ai_enhance"),
+            SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune, "eq_ai_lab"),
+            SettingsSearchEntry("אקולייזר 10 ערוצים (EQ ידני)", "10-Band Equalizer (Manual EQ)", "אקולייזר באס bass vocal pop rock eq flat תדרים 10 ערוצים", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer, "eq_10band"),
+            SettingsSearchEntry("מצב צמצום קריאות API (מונע שגיאות 429)", "API Quota Saver Mode (Prevents 429)", "צמצום קריאות api 429 מכסה quota saver חיסכון חריגה", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Shield, "ai_quota"),
+            SettingsSearchEntry("ספק AI, מפתח API ומודלים", "AI Provider, API Key & Models", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome, "ai_provider"),
+            SettingsSearchEntry("משיכת עטיפות פלייליסטים מה-AI דרך API", "AI Playlist Covers via API", "עטיפות תמונות imagen dalle ai covers api", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Image, "ai_covers"),
+            SettingsSearchEntry("תרגום מילים וקריינות AI DJ", "Lyrics Translation & AI DJ Voice", "תרגום מילים קריינות dj קול שפת יעד translate voice", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Translate, "ai_lyrics_dj"),
+            SettingsSearchEntry("עדיפות לספק מילות השיר (Better Lyrics, LrcLib, KuGou, Paxsenix)", "Lyrics Provider Priority (Better Lyrics, LrcLib, KuGou, Paxsenix)", "better lyrics lrclib kugou paxsenix lyricsplus simpmusic netease עדיפות ספק מילים ספקי מילות שיר lyrics provider priority", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.QueueMusic, "ai_lyrics_providers"),
+            SettingsSearchEntry("סנכרון מילים, קיזוז זמן (±0.2s) וקפיצה באמצע שיר", "Synced Lyrics Offset (±0.2s) & Mid-Song Snap", "מילים סנכרון סינכרון קיזוז אופסט דיליי עיכוב תזמון שורה אמצע שיר lyrics sync offset delay ms", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Timer, "ai_lyrics_sync"),
+            SettingsSearchEntry("התראות (שחרורים, הופעות ופודקאסטים)", "Notifications (New Releases, Concerts & Podcasts)", "התראות שחרורים חדשים הופעות פודקאסטים notifications alerts", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Notifications, "ai_notifications"),
+            SettingsSearchEntry("גיבוי ושחזור מלא בקובץ JSON + שחזור סשן אוטומטי", "Full 1-Click Backup & Restore (JSON) + Session Restore", "גיבוי שחזור json backup restore סשן session אוטומטי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Backup, "st_backup"),
+            SettingsSearchEntry("דיאגנוסטיקת הורדות, טעינה/סוללה ובדיקת תקינות אופליין", "Download Diagnostics, Battery/Charging Rules & Offline Integrity Check", "דיאגנוסטיקה הורדות מהירות מקור הורדה טעינה מטען סוללה תקינות קובץ פגום שאריות ניקוי integrity telemetry battery charging", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Verified, "st_dl_diag"),
+            SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety, "st_app_diag"),
+            SettingsSearchEntry("שיטת הורדת אודיו וחיבורים מקבילים", "Audio Download Method & Parallel Speed", "הורדה שיטת הורדה שיטות הורדה hls turbo micro burst ytdlp proxy הורדות מקבילות download method", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Download, "st_dl_method"),
+            SettingsSearchEntry("מצב אופליין, חיסכון בנתונים והורדה בסלולר", "Offline Mode, Data Saver & Cellular Downloads", "אופליין offline חיסכון נתונים data saver סלולר הורדה", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CloudOff, "st_offline_data"),
+            SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
+            SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
+            SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
+            SettingsSearchEntry("מקור שמע (YouTube / שרת Subsonic / קבצי מכשיר)", "Stream Source (YouTube / Subsonic Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_source"),
+            SettingsSearchEntry("מנוע הזרמה של YouTube", "YouTube Engine Mode", "מנוע הזרמה youtube engine web exoplayer", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayArrow, "sq_yt_engine"),
+            SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
+            SettingsSearchEntry("איכות שמע והורדות (Wi-Fi / סלולר / אופליין)", "Audio & Download Quality (Wi-Fi / Cellular / Offline)", "איכות שמע wifi סלולר איכות הורדה bitrate quality", SettingsSection.STREAM_QUALITY, Icons.Rounded.GraphicEq, "sq_quality"),
+            SettingsSearchEntry("התאמת סאונד חכמה למכשיר המחובר (אוזניות / Bluetooth / DAC)", "Adaptive Device Sound Mastering (Headphones / Bluetooth / DAC)", "אוזניות bluetooth רמקול dac בס בהירות סאונד שטוח מאסטרינג התאמת מכשיר", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Headphones, "pb_adaptive"),
+            SettingsSearchEntry("סורק אקוסטיקת המכשיר והאוזניות (AutoEQ)", "Device Acoustic Scanner & AutoEQ Calibration", "סורק אקוסטיקה אוזניות דגם autoeq כיול מכשיר", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Radar, "pb_scanner"),
+            SettingsSearchEntry("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Preloader", "דגימות שיר טעינה מהירה samples speed prewarm", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Bolt, "pb_samples"),
+            SettingsSearchEntry("מהירות ניגון", "Playback Speed", "מהירות ניגון speed 1.5x 2x קצב", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Speed, "pb_speed"),
+            SettingsSearchEntry("הגנת רשת חלשה, Buffer ו-WakeLock", "Weak-Network Shield, Buffer & WakeLock", "buffer wakelock קטיעות כיבוי מסך רשת חלשה", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.NetworkCheck, "pb_buffer"),
+            SettingsSearchEntry("עוצמה, נרמול, Crossfade, Automix, Autoplay ו-Canvas", "Volume, Normalization, Crossfade, Automix, Autoplay & Canvas", "crossfade gapless automix autoplay mono איזון canvas נרמול עוצמה מעברים", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline, "pb_volume_trans"),
+            SettingsSearchEntry("מעבדת ניגון: Pitch/Nightcore, ניעור לדילוג, עצירה בהפיכת מסך, Bluetooth ו-SponsorBlock", "Audio Lab: Pitch/Nightcore, Shake-to-Skip, Flip-to-Pause, Bluetooth & SponsorBlock", "pitch nightcore slowed skip silence דילוג שקט סולם גובה צליל ניעור shake הפיכת מסך הפוך פנים למטה עצירה flip pause bluetooth auto resume disconnect speaker ניתוק אוזניות רמקול השהיה sponsorblock פתיח פודקאסט double tap עמעום micro fade", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.GraphicEq, "pb_audio_lab"),
+            SettingsSearchEntry("מגן יציבות, התאוששות מרשת, הגנת ווליום רמקול וזיכרון ווליום לכל מכשיר", "Stability Shield, Network Recovery, Speaker Safe Volume & Per-Device Volume Memory", "יציבות התאוששות אינטרנט מנהרה 4g שיר שבור דילוג אוטומטי הגנת ווליום רמקול זיכרון ווליום מכשיר יומן יציבות stability network recover speaker safe volume memory log", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Shield, "pb_stability"),
+            SettingsSearchEntry("וידאו, קליפים, H.264 30fps, השארת מסך דולק וקליטה חלשה", "Video Clips, H.264 30fps, Keep Screen Awake & Weak-Signal Shield", "קליפ קליפים וידאו רזולוציה 720p 480p 360p h264 30fps מסך דולק קטיעות קליטה חלשה חיסכון בנתונים תג איכות זכור קליפ video clip resolution weak signal", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.OndemandVideo, "pb_video_clips"),
+            SettingsSearchEntry("איתור חכם של קליפים רשמיים דרך API", "API-Powered Official Music Video Finder", "קליפ רשמי וידאו api itunes ai official clip music video", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Movie, "pb_official_clip"),
+            SettingsSearchEntry("טורבו למכשירים חלשים והאצת טעינה (RAM, RGB_565, DNS Pre-Warm)", "Low-End Device Turbo & Fast Loader (RAM Guard, RGB_565)", "מכשיר חלש מהירות טעינה איטי ram זיכרון rgb565 dns prewarm turbo low end boost", SettingsSection.UI_LANGUAGE, Icons.Rounded.Bolt, "ui_turbo"),
+            SettingsSearchEntry("עיצוב כפתור לייק (לב/+), מחוות החלקה וביצועים (60fps)", "Like Button Style, Swipe Actions & Performance Profile", "לייק לב favorite swipe החלקה מחוות ביצועים אנימציות סוללה 60fps אופליין חכם", SettingsSection.UI_LANGUAGE, Icons.Rounded.Favorite, "ui_smart_ux"),
+            SettingsSearchEntry("מצב נהיגה ואימון מהיר (Quick-Deck, נעילת כיס, ±15s/±30s)", "Workout & Commute Quick-Deck (Pocket Lock, ±15s/±30s)", "נהיגה אימון כושר נסיעה quick deck כיס נעילה לחיצות שגויות כפתורים גדולים 15 30 דילוג workout commute car", SettingsSection.UI_LANGUAGE, Icons.Rounded.DirectionsCar, "ui_workout_commute"),
+            SettingsSearchEntry("רשימת סימון למסך השיר (הסתר/הצג כפתורים וכרטיסים)", "Now Playing Screen Checklist (Show/Hide Optional Controls)", "רשימת סימון מסך שיר נגן הסתר הצג צלילי רקע לופ קריוקי דירוג כוכבים הערות סימניות כרטיסים מינימליסטי", SettingsSection.UI_LANGUAGE, Icons.Rounded.Checklist, "ui_np_checklist"),
+            SettingsSearchEntry("התאמת ממשק למכשיר (Material You / Pixel / HyperOS / One UI)", "Device & OS Interface Adaptation (Pixel / HyperOS / One UI)", "ממשק מכשיר pixel aosp material you hyperos one ui oxygenos nothing טאבלט התאמה", SettingsSection.UI_LANGUAGE, Icons.Rounded.DevicesOther, "ui_device_adapt"),
+            SettingsSearchEntry("שפת האפליקציה (עברית / English)", "App Language (Hebrew / English)", "שפה עברית אנגלית language hebrew english", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate, "ui_language"),
+            SettingsSearchEntry("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)", "עטיפות סגנון ישן קלאסי חיתוך תמונות פלייליסטים covers", SettingsSection.UI_LANGUAGE, Icons.Rounded.Palette, "ui_cover_style"),
+            SettingsSearchEntry("פס שליטה עליון חי וממשק (HyperIsland / Now Bar / כפתור +)", "Live Top Media Pill & Interface (HyperIsland / Now Bar)", "פס עליון hyperisland now bar pill קפסולה פיד כפתור יצירה מצב נהיגה שירים לא זמינים", SettingsSection.UI_LANGUAGE, Icons.Rounded.ViewAgenda, "ui_top_pill"),
+            SettingsSearchEntry("AI חכם לטעם אישי (סינון דילוגים ומשקל האזנה חד-פעמית)", "Smart Personal Taste AI (Skip-Aware & 1-Time Weight)", "טעם אישי ai דילוג דילוגים האזנה חד פעמית פעם אחת מעביר שיר לרגע taste skip learning", SettingsSection.PRIVACY_TASTE, Icons.Rounded.AutoAwesome, "pr_taste_ai"),
+            SettingsSearchEntry("פרטיות, תוכן בוטה, Snooze, היסטוריה ושירים מוסתרים", "Privacy, Explicit, Snooze, History & Hidden Songs", "פרטיות סשן פרטי explicit מוסתרים מושהים snooze היסטוריה אמנים אחרונים", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock, "pr_privacy"),
+            SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט ושרת Relay", "Live Jam, Display Name, Chat & Relay Server", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups, "jam_profile"),
+            SettingsSearchEntry("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify", "שיתוף קישורים פתיחה אוטומטית deep links ברירת מחדל", SettingsSection.JAM_SOCIAL, Icons.Rounded.Link, "jam_links")
         )
+    }
+
+    // Reset scroll to top on ordinary section switches (when not jumping to a search target)
+    LaunchedEffect(state.settingsSection) {
+        val target = pendingScrollTarget
+        if (target == null || target.first != state.settingsSection) {
+            settingsScrollState.scrollTo(0)
+        }
+    }
+
+    // Precision scroll + highlight when arriving at a searched setting
+    LaunchedEffect(pendingScrollTarget, state.settingsSection, settingsSearch) {
+        val target = pendingScrollTarget ?: return@LaunchedEffect
+        if (target.first != state.settingsSection) return@LaunchedEffect
+        if (state.settingsSection == SettingsSection.ROOT && settingsSearch.isNotBlank()) return@LaunchedEffect
+        val fullKey = "${target.first.name}:${target.second}"
+        var targetY: Int? = null
+        repeat(15) {
+            targetY = anchorYMap[fullKey]
+            if (targetY != null) return@repeat
+            delay(35L)
+        }
+        val y = targetY
+        if (y != null) {
+            val topPadPx = with(density) { 10.dp.roundToPx() }
+            settingsScrollState.animateScrollTo((y - topPadPx).coerceAtLeast(0))
+            highlightedAnchorKey = fullKey
+            pendingScrollTarget = null
+            delay(2_200L)
+            if (highlightedAnchorKey == fullKey) {
+                highlightedAnchorKey = null
+            }
+        } else {
+            pendingScrollTarget = null
+        }
     }
 
     Column(
@@ -153,7 +219,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(settingsScrollState)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -219,10 +285,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                     if (hit.isDeveloperSupportEmail) "graphicsar21@gmail.com" else "",
                                     isEn
                                 ) {
+                                    focusManager.clearFocus()
                                     settingsSearch = ""
                                     if (hit.isDeveloperSupportEmail) {
                                         openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
                                     } else {
+                                        if (hit.targetKey.isNotBlank()) {
+                                            pendingScrollTarget = hit.section to hit.targetKey
+                                        }
                                         vm.setSettingsSection(hit.section)
                                     }
                                 }
@@ -271,7 +341,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
                         }
 
-                        AppAutoUpdaterSettingsCard(state = state, vm = vm)
+                        SettingsAnchorBox("ROOT:root_updater", anchorYMap, highlightedAnchorKey) {
+                            AppAutoUpdaterSettingsCard(state = state, vm = vm)
+                        }
 
                         AppDiagnosticsSettingsCard(state = state, vm = vm)
 
@@ -291,7 +363,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.AI_NOTIFICATIONS -> {
-                    AiQuotaSaverSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("AI_NOTIFICATIONS:ai_quota", anchorYMap, highlightedAnchorKey) {
+                        AiQuotaSaverSettingsCard(state = state, vm = vm)
+                    }
 
                     val clipboard = LocalClipboardManager.current
                     var showKey by remember { mutableStateOf(false) }
@@ -301,7 +375,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     var apiKeyInput by remember(s.geminiApiKey) { mutableStateOf(s.geminiApiKey) }
                     var modelFilter by remember { mutableStateOf("") }
 
-                    SettingsSectionCard(str.t("ספק AI ומודלים (לפלייליסטים, תרגום מילים ופיד חכם)", "AI Provider & Models (Playlists, Lyrics & Taste)")) {
+                    SettingsSectionCard(str.t("ספק AI ומודלים (לפלייליסטים, תרגום מילים ופיד חכם)", "AI Provider & Models (Playlists, Lyrics & Taste)"), anchorFullKey = "AI_NOTIFICATIONS:ai_provider", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Text(str.t("בחר ספק API:", "Select AI Provider:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -457,7 +531,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("משיכת עטיפות פלייליסטים מה-AI דרך ה-API", "AI Playlist Covers via API")) {
+                    SettingsSectionCard(str.t("משיכת עטיפות פלייליסטים מה-AI דרך ה-API", "AI Playlist Covers via API"), anchorFullKey = "AI_NOTIFICATIONS:ai_covers", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(
                             title = str.t("צור עטיפות פלייליסטים מה-AI דרך ה-API", "Generate Playlist Covers via AI API"),
                             subtitle = str.t(
@@ -503,7 +577,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("תרגום מילים וקריינות AI DJ", "Lyrics Translation & AI DJ Voice")) {
+                    SettingsSectionCard(str.t("תרגום מילים וקריינות AI DJ", "Lyrics Translation & AI DJ Voice"), anchorFullKey = "AI_NOTIFICATIONS:ai_lyrics_dj", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Text(str.t("שפת יעד לתרגום מילות שירים:", "Lyrics translation target language:"), color = SpotifySubtle, fontSize = 12.sp)
                         Spacer(Modifier.height(6.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -516,13 +590,17 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("קריינות AI בין שירים", "AI DJ Voice Between Tracks"), "", s.djBetweenTracksVoice) { vm.updateSettings(s.copy(djBetweenTracksVoice = it, djVoiceEnabled = it || s.djIntroVoice)) }
                     }
 
-                    LyricsProvidersPrioritySettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("AI_NOTIFICATIONS:ai_lyrics_providers", anchorYMap, highlightedAnchorKey) {
+                        LyricsProvidersPrioritySettingsCard(state = state, vm = vm)
+                    }
 
-                    LyricsSyncSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("AI_NOTIFICATIONS:ai_lyrics_sync", anchorYMap, highlightedAnchorKey) {
+                        LyricsSyncSettingsCard(state = state, vm = vm)
+                    }
 
                     OfficialClipApiSettingsCard(state = state, vm = vm)
 
-                    SettingsSectionCard(str.t("התראות", "Notifications")) {
+                    SettingsSectionCard(str.t("התראות", "Notifications"), anchorFullKey = "AI_NOTIFICATIONS:ai_notifications", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(str.t("שחרורים חדשים מאמנים נעקבים", "New Releases"), str.t("מתריע כשמופיע שיר חדש מאמן שאתה עוקב אחריו", "Notifies when followed artists drop new tracks"), s.notifyNewReleases) { vm.updateSettings(s.copy(notifyNewReleases = it)) }
                         SettingsSwitchRow(str.t("הופעות קרובות", "Concerts"), str.t("התראה על אירועים של האמנים המובילים שלך", "Alerts for live events by your top artists"), s.notifyConcerts) { vm.updateSettings(s.copy(notifyConcerts = it)) }
                         SettingsSwitchRow(str.t("פרקי פודקאסט חדשים", "Podcast Episodes"), str.t("מתריע על פרקים חדשים מומלצים", "Notifies about new recommended episodes"), s.notifyPodcasts) { vm.updateSettings(s.copy(notifyPodcasts = it)) }
@@ -530,17 +608,23 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.STORAGE_OFFLINE -> {
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_backup", anchorYMap, highlightedAnchorKey) {
                     FullBackupRestoreSettingsCard(
                         state = state,
                         vm = vm,
                         onReloadAllStores = { vm.reloadAllStateAfterBackupRestore() }
                     )
+                    }
 
-                    DownloadDiagnosticsAndIntegrityCard(state = state, vm = vm)
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_dl_diag", anchorYMap, highlightedAnchorKey) {
+                        DownloadDiagnosticsAndIntegrityCard(state = state, vm = vm)
+                    }
 
-                    AppDiagnosticsSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_app_diag", anchorYMap, highlightedAnchorKey) {
+                        AppDiagnosticsSettingsCard(state = state, vm = vm)
+                    }
 
-                    SettingsSectionCard(str.t("שיטת הורדת אודיו (בחר את המהירה ביותר ברשת שלך)", "Audio Download Method (Pick Fastest for Your Network)")) {
+                    SettingsSectionCard(str.t("שיטת הורדת אודיו (בחר את המהירה ביותר ברשת שלך)", "Audio Download Method (Pick Fastest for Your Network)"), anchorFullKey = "STORAGE_OFFLINE:st_dl_method", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         DownloadMethod.entries.forEach { method ->
                             val selected = s.downloadMethod == method
                             Row(
@@ -572,13 +656,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("אופליין ונתונים", "Offline & Data")) {
+                    SettingsSectionCard(str.t("אופליין ונתונים", "Offline & Data"), anchorFullKey = "STORAGE_OFFLINE:st_offline_data", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(str.t("מצב אופליין", "Offline Mode"), str.t("מנגן רק הורדות וקבצי מכשיר • חוסם קליפים ושימוש ברשת", "Plays downloaded & local files only • disables videos"), s.offlineMode) { vm.updateSettings(s.copy(offlineMode = it)) }
                         SettingsSwitchRow(str.t("חיסכון בנתונים", "Data Saver"), str.t("מוריד איכות שמע ומכבה אנימציות Canvas", "Lowers audio bitrate & disables Canvas"), s.dataSaver) { vm.updateSettings(s.copy(dataSaver = it)) }
                         SettingsSwitchRow(str.t("הורדה דרך רשת סלולרית", "Download over Cellular"), str.t("מאפשר הורדות גם ללא Wi-Fi", "Allows downloads without Wi-Fi"), s.downloadUsingCellular) { vm.updateSettings(s.copy(downloadUsingCellular = it)) }
                     }
 
-                    SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)")) {
+                    SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)"), anchorFullKey = "STORAGE_OFFLINE:st_playback_disk", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         val diskStats = remember(state.storageRefreshKey, s.playbackDiskLimitMb) { vm.getPlaybackDiskStats() }
                         val limitLabel = if (s.playbackDiskLimitMb >= 1024) {
                             "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)} GB"
@@ -638,7 +722,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("ניהול אחסון ומטמונים", "Storage & Cache Management")) {
+                    SettingsSectionCard(str.t("ניהול אחסון ומטמונים", "Storage & Cache Management"), anchorFullKey = "STORAGE_OFFLINE:st_cache_mgmt", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         val cacheMb = remember(state.storageRefreshKey) { vm.repo.getCacheSizeMb() }
                         val offlineMb = remember(state.storageRefreshKey, state.offlineTrackIds.size) { vm.repo.getOfflineSizeMb() }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -677,7 +761,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("פלייליסטים — שחזור וייבוא", "Playlists — Recover & Import")) {
+                    SettingsSectionCard(str.t("פלייליסטים — שחזור וייבוא", "Playlists — Recover & Import"), anchorFullKey = "STORAGE_OFFLINE:st_recover_import", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(onClick = { vm.setShowRecoverSheet(true) }, shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.Restore, null, tint = SpotifyWhite, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(5.dp)); Text(str.t("שחזור", "Recover"), color = SpotifyWhite)
@@ -690,7 +774,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.STREAM_QUALITY -> {
-                    SettingsSectionCard(str.t("מקור המוזיקה הראשי", "Primary Stream Source")) {
+                    SettingsSectionCard(str.t("מקור המוזיקה הראשי", "Primary Stream Source"), anchorFullKey = "STREAM_QUALITY:sq_source", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         StreamSource.entries.forEach { src ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -710,7 +794,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
 
                     if (s.streamSource == StreamSource.YOUTUBE) {
-                        SettingsSectionCard(str.t("מנוע הזרמה של YouTube", "YouTube Engine Mode")) {
+                        SettingsSectionCard(str.t("מנוע הזרמה של YouTube", "YouTube Engine Mode"), anchorFullKey = "STREAM_QUALITY:sq_yt_engine", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                             YouTubeEngineMode.entries.forEach { mode ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -730,12 +814,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
 
                         Spacer(Modifier.height(10.dp))
-                        InnerTubeStreamSourcesCard(str = str, vm = vm)
+                        SettingsAnchorBox("STREAM_QUALITY:sq_innertube", anchorYMap, highlightedAnchorKey) {
+                            InnerTubeStreamSourcesCard(str = str, vm = vm)
+                        }
                     }
 
                     val quals = s.streamSource.supportedQualities()
                     if (quals.isNotEmpty()) {
-                        SettingsSectionCard(str.t("איכות שמע והורדות", "Audio & Download Quality")) {
+                        SettingsSectionCard(str.t("איכות שמע והורדות", "Audio & Download Quality"), anchorFullKey = "STREAM_QUALITY:sq_quality", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                             QualityRow(str.t("הזרמה ב-Wi-Fi", "Wi-Fi Streaming"), quals, s.wifiQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(wifiQuality = it)) }
                             QualityRow(str.t("הזרמה בסלולר", "Cellular Streaming"), quals, s.cellularQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(cellularQuality = it)) }
                             QualityRow(str.t("איכות הורדה לאופליין (~2–4.5MB לשיר)", "Offline Download Quality (~2–4.5MB/song)"), quals, s.downloadQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(downloadQuality = it)) }
@@ -771,7 +857,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     AiMusicEnhanceSettingsCard(state = state, vm = vm)
 
-                    SettingsSectionCard(str.t("התאמת סאונד חכמה למכשיר המחובר (מונע צליל שטוח)", "Adaptive Device Sound Mastering (Fixes Flat Audio)")) {
+                    SettingsSectionCard(str.t("התאמת סאונד חכמה למכשיר המחובר (מונע צליל שטוח)", "Adaptive Device Sound Mastering (Fixes Flat Audio)"), anchorFullKey = "PLAYBACK_AUDIO:pb_adaptive", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                 .background(Color(0xFF1A3A2E)).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -969,13 +1055,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_scanner", anchorYMap, highlightedAnchorKey) {
                     DeviceAcousticScannerSettingsCard(
                         state = state,
                         vm = vm,
                         adaptiveAudioState = adaptiveAudioState
                     )
+                    }
 
-                    SettingsSectionCard(str.t("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Loading")) {
+                    SettingsSectionCard(str.t("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Loading"), anchorFullKey = "PLAYBACK_AUDIO:pb_samples", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SampleLoadMode.entries.forEach { m ->
                             val sel = sampleLoadMode == m
                             Row(
@@ -998,7 +1086,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("מהירות ניגון", "Playback Speed")) {
+                    SettingsSectionCard(str.t("מהירות ניגון", "Playback Speed"), anchorFullKey = "PLAYBACK_AUDIO:pb_speed", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f, 3.5f)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(speeds) { spd ->
@@ -1011,7 +1099,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("הגנת רשת חלשה ודיסק השמעה", "Weak-Network Shield & Disk Buffer")) {
+                    SettingsSectionCard(str.t("הגנת רשת חלשה ודיסק השמעה", "Weak-Network Shield & Disk Buffer"), anchorFullKey = "PLAYBACK_AUDIO:pb_buffer", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(AudioBufferProfile.entries) { p ->
                                 FilterChip(selected = s.audioBufferProfile == p, onClick = { vm.updateSettings(s.copy(audioBufferProfile = p)) }, label = { Text(p.label(isEn), fontSize = 12.sp) })
@@ -1020,7 +1108,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("שמור WakeLock בניגון ברקע", "Keep WakeLock in Background"), str.t("מונע קטיעות בכיבוי מסך", "Prevents screen-off stutters"), s.keepWakeLockAudio) { vm.updateSettings(s.copy(keepWakeLockAudio = it)) }
                     }
 
-                    SettingsSectionCard(str.t("עוצמה ומעברים", "Volume & Transitions")) {
+                    SettingsSectionCard(str.t("עוצמה ומעברים", "Volume & Transitions"), anchorFullKey = "PLAYBACK_AUDIO:pb_volume_trans", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(str.t("נרמול עוצמת קול", "Normalize Volume"), "", s.normalizeVolume) { vm.updateSettings(s.copy(normalizeVolume = it)) }
                         if (s.normalizeVolume) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1042,13 +1130,21 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("אודיו בלבד בפודקאסטים", "Audio-only Podcasts"), "", s.audioOnlyPodcasts) { vm.updateSettings(s.copy(audioOnlyPodcasts = it)) }
                     }
 
-                    AudioLabAndAutomationSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_audio_lab", anchorYMap, highlightedAnchorKey) {
+                        AudioLabAndAutomationSettingsCard(state = state, vm = vm)
+                    }
 
-                    StabilityAndResilienceSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_stability", anchorYMap, highlightedAnchorKey) {
+                        StabilityAndResilienceSettingsCard(state = state, vm = vm)
+                    }
 
-                    VideoClipsAndWeakSignalSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_video_clips", anchorYMap, highlightedAnchorKey) {
+                        VideoClipsAndWeakSignalSettingsCard(state = state, vm = vm)
+                    }
 
-                    OfficialClipApiSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_official_clip", anchorYMap, highlightedAnchorKey) {
+                        OfficialClipApiSettingsCard(state = state, vm = vm)
+                    }
                 }
 
                 SettingsSection.EQUALIZER -> {
@@ -1063,9 +1159,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     )
                     val freqs = listOf("31Hz", "62Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
 
-                    AiMusicEnhanceSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("EQUALIZER:eq_ai_enhance", anchorYMap, highlightedAnchorKey) {
+                        AiMusicEnhanceSettingsCard(state = state, vm = vm)
+                    }
 
-                    AiSoundLabAdvancedSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("EQUALIZER:eq_ai_lab", anchorYMap, highlightedAnchorKey) {
+                        AiSoundLabAdvancedSettingsCard(state = state, vm = vm)
+                    }
 
                     SettingsSectionCard(str.t("פרופיל מכשיר פעיל", "Active Device Mastering")) {
                         Row(
@@ -1079,7 +1179,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                         }
                     }
-                    SettingsSectionCard(str.t("אקולייזר 10 ערוצים (מצטרף לפרופיל המכשיר)", "10-Band Equalizer (Layered on Device Profile)")) {
+                    SettingsSectionCard(str.t("אקולייזר 10 ערוצים (מצטרף לפרופיל המכשיר)", "10-Band Equalizer (Layered on Device Profile)"), anchorFullKey = "EQUALIZER:eq_10band", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(str.t("הפעל אקולייזר ידני", "Enable Manual Equalizer"), "", s.eqEnabled) { vm.updateSettings(s.copy(eqEnabled = it)) }
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1123,22 +1223,32 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.UI_LANGUAGE -> {
-                    LowEndDeviceTurboSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("UI_LANGUAGE:ui_turbo", anchorYMap, highlightedAnchorKey) {
+                        LowEndDeviceTurboSettingsCard(state = state, vm = vm)
+                    }
 
-                    SonifySmartUxSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("UI_LANGUAGE:ui_smart_ux", anchorYMap, highlightedAnchorKey) {
+                        SonifySmartUxSettingsCard(state = state, vm = vm)
+                    }
 
+                    SettingsAnchorBox("UI_LANGUAGE:ui_workout_commute", anchorYMap, highlightedAnchorKey) {
                     WorkoutCommuteSettingsCard(
                         state = state,
                         vm = vm,
                         onOpenQuickDeck = { mode -> quickDeckLaunchMode = mode },
                         onOpenAutomix = { showAutomixStudioSheet = true }
                     )
+                    }
 
-                    NowPlayingVisibilityChecklistCard(state = state, vm = vm)
+                    SettingsAnchorBox("UI_LANGUAGE:ui_np_checklist", anchorYMap, highlightedAnchorKey) {
+                        NowPlayingVisibilityChecklistCard(state = state, vm = vm)
+                    }
 
-                    DeviceInterfaceAdaptationSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("UI_LANGUAGE:ui_device_adapt", anchorYMap, highlightedAnchorKey) {
+                        DeviceInterfaceAdaptationSettingsCard(state = state, vm = vm)
+                    }
 
-                    SettingsSectionCard(str.t("שפה", "Language")) {
+                    SettingsSectionCard(str.t("שפה", "Language"), anchorFullKey = "UI_LANGUAGE:ui_language", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             AppLanguage.entries.forEach { lang ->
                                 FilterChip(selected = s.language == lang, onClick = { vm.updateSettings(s.copy(language = lang)) }, label = { Text(lang.label) })
@@ -1146,7 +1256,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)")) {
+                    SettingsSectionCard(str.t("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)"), anchorFullKey = "UI_LANGUAGE:ui_cover_style", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         PlaylistCoverStyleMode.entries.forEach { mode ->
                             val selected = s.playlistCoverStyle == mode
                             Row(
@@ -1184,7 +1294,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("פס שליטה עליון חי וממשק", "Live Top Media Pill & Interface")) {
+                    SettingsSectionCard(str.t("פס שליטה עליון חי וממשק", "Live Top Media Pill & Interface"), anchorFullKey = "UI_LANGUAGE:ui_top_pill", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(
                             title = str.t("פס שליטה עליון חי (HyperIsland / Now Bar)", "Live Top Media Pill (HyperIsland / Now Bar)"),
                             subtitle = str.t("מציג את השיר, העטיפה וגלי הקול בקפסולה העליונה ובמסך הנעילה", "Shows artwork, waveform & playback controls in the top pill & lockscreen"),
@@ -1199,9 +1309,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.PRIVACY_TASTE -> {
-                    PersonalTasteAiSettingsCard(state = state, vm = vm)
+                    SettingsAnchorBox("PRIVACY_TASTE:pr_taste_ai", anchorYMap, highlightedAnchorKey) {
+                        PersonalTasteAiSettingsCard(state = state, vm = vm)
+                    }
 
-                    SettingsSectionCard(str.t("פרטיות ותוכן", "Privacy & Content")) {
+                    SettingsSectionCard(str.t("פרטיות ותוכן", "Privacy & Content"), anchorFullKey = "PRIVACY_TASTE:pr_privacy", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(str.t("אפשר תוכן בוטה (Explicit)", "Allow Explicit Content"), "", s.allowExplicit) { vm.updateSettings(s.copy(allowExplicit = it)) }
                         SettingsSwitchRow(str.t("סשן פרטי", "Private Session"), str.t("לא שומר היסטוריה וסטטיסטיקות", "Pauses history & stats"), s.privateSession) { vm.updateSettings(s.copy(privateSession = it)) }
                         SettingsSwitchRow(str.t("שתף פעילות האזנה", "Share Listening Activity"), str.t("מציג לחברים בצ'אט וב-Jam מה מתנגן אצלך כרגע", "Shares your currently playing song with Jam & Chat friends"), s.shareListeningActivity) { vm.updateSettings(s.copy(shareListeningActivity = it)) }
@@ -1242,7 +1354,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.JAM_SOCIAL -> {
-                    SettingsSectionCard(str.t("פרופיל Jam וצ'אט ללא ענן", "Cloudless Jam & Chat Profile")) {
+                    SettingsSectionCard(str.t("פרופיל Jam וצ'אט ללא ענן", "Cloudless Jam & Chat Profile"), anchorFullKey = "JAM_SOCIAL:jam_profile", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         OutlinedTextField(
                             value = s.jamUserDisplayName,
                             onValueChange = { vm.updateSettings(s.copy(jamUserDisplayName = it)) },
@@ -1265,7 +1377,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         Slider(value = s.jamSyncToleranceSec.toFloat(), onValueChange = { vm.updateSettings(s.copy(jamSyncToleranceSec = it.toInt())) }, valueRange = 1f..8f, colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen))
                     }
 
-                    SettingsSectionCard(str.t("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify")) {
+                    SettingsSectionCard(str.t("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify"), anchorFullKey = "JAM_SOCIAL:jam_links", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         Text(
                             str.t(
                                 "קישורי שיתוף חדשים משתמשים בפורמט sonify:// שנפתח מיד באפליקציה. ניתן גם לאשר פתיחה אוטומטית של קישורי YouTube Music בהגדרות המכשיר:",
@@ -1461,8 +1573,63 @@ private fun SettingsNavTile(icon: ImageVector, title: String, subtitle: String, 
 }
 
 @Composable
-private fun SettingsSectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+private fun SettingsAnchorBox(
+    fullKey: String,
+    anchorYMap: MutableMap<String, Int>,
+    highlightedKey: String?,
+    content: @Composable () -> Unit
+) {
+    val isHighlighted = highlightedKey == fullKey
+    val borderColor by animateColorAsState(
+        targetValue = if (isHighlighted) SpotifyGreen else Color.Transparent,
+        animationSpec = tween(durationMillis = 360),
+        label = "settings_anchor_highlight"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                anchorYMap[fullKey] = coords.positionInParent().y.toInt()
+            }
+            .then(
+                if (borderColor != Color.Transparent) {
+                    Modifier.border(1.8.dp, borderColor, RoundedCornerShape(16.dp))
+                } else Modifier
+            )
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    anchorFullKey: String = "",
+    anchorYMap: MutableMap<String, Int>? = null,
+    highlightedKey: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val isHighlighted = anchorFullKey.isNotBlank() && highlightedKey == anchorFullKey
+    val borderColor by animateColorAsState(
+        targetValue = if (isHighlighted) SpotifyGreen else Color.Transparent,
+        animationSpec = tween(durationMillis = 360),
+        label = "settings_card_highlight"
+    )
+    val baseMod = if (anchorFullKey.isNotBlank() && anchorYMap != null) {
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                anchorYMap[anchorFullKey] = coords.positionInParent().y.toInt()
+            }
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Card(
+        modifier = baseMod,
+        shape = RoundedCornerShape(16.dp),
+        border = if (borderColor != Color.Transparent) BorderStroke(1.8.dp, borderColor) else null,
+        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(title, color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
             Spacer(Modifier.height(10.dp))
