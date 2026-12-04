@@ -600,10 +600,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     OfficialClipApiSettingsCard(state = state, vm = vm)
 
-                    SettingsSectionCard(str.t("התראות", "Notifications"), anchorFullKey = "AI_NOTIFICATIONS:ai_notifications", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
-                        SettingsSwitchRow(str.t("שחרורים חדשים מאמנים נעקבים", "New Releases"), str.t("מתריע כשמופיע שיר חדש מאמן שאתה עוקב אחריו", "Notifies when followed artists drop new tracks"), s.notifyNewReleases) { vm.updateSettings(s.copy(notifyNewReleases = it)) }
-                        SettingsSwitchRow(str.t("הופעות קרובות", "Concerts"), str.t("התראה על אירועים של האמנים המובילים שלך", "Alerts for live events by your top artists"), s.notifyConcerts) { vm.updateSettings(s.copy(notifyConcerts = it)) }
-                        SettingsSwitchRow(str.t("פרקי פודקאסט חדשים", "Podcast Episodes"), str.t("מתריע על פרקים חדשים מומלצים", "Notifies about new recommended episodes"), s.notifyPodcasts) { vm.updateSettings(s.copy(notifyPodcasts = it)) }
+                    SettingsAnchorBox("AI_NOTIFICATIONS:ai_notifications", anchorYMap, highlightedAnchorKey) {
+                        SonifyNotificationsSettingsCard(state = state, vm = vm)
                     }
                 }
 
