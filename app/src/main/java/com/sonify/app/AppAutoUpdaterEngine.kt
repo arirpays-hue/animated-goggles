@@ -39,26 +39,42 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class AppReleaseUpdateInfo(
     val tagName: String,
     val title: String,
     val apkDownloadUrl: String,
     val releaseNotes: String = "",
-    val apkSizeBytes: Long = 0L
+    val apkSizeBytes: Long = 0L,
+    val publishedAtMs: Long = 0L
 )
 
 data class AppAutoUpdaterPrefs(
@@ -99,8 +115,9 @@ class AppUpdateInstalledReceiver : BroadcastReceiver() {
 /**
  * Internal App Auto-Updater:
  * - Repository coordinates are strictly internal and never shown in UI or status text.
- * - Downloads and offers ONLY versions strictly higher than the currently installed version
- *   (verified both before download via tag/title AND after download via PackageManager archive inspection).
+ * - Compares base semantic version, build number (-bNNN vs versionCode), release publish time,
+ *   and verified APK PackageInfo so already-installed builds are never falsely flagged as updates.
+ * - Accelerates APK downloads silently via parallel HTTP Range segments with automatic fallback.
  * - Automatically deletes downloaded APK files once installed or superseded.
  */
 object AppAutoUpdaterEngine {
@@ -109,6 +126,8 @@ object AppAutoUpdaterEngine {
     private const val UPDATE_NOTIF_ID = 11099
     private const val REPO_OWNER = "arirpays-hue"
     private const val REPO_NAME = "animated-goggles"
+    private const val PARALLEL_PARTS = 60
+    private const val MAX_CONCURRENT_PARTS = 24
     const val CURRENT_APP_VERSION = "12.2"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -125,10 +144,16 @@ object AppAutoUpdaterEngine {
     }
 
     private val streamClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 64
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(64, 30, TimeUnit.SECONDS))
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -174,7 +199,6 @@ object AppAutoUpdaterEngine {
         synchronized(this) {
             if (loaded) return _state.value.prefs
             val p = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            // Scrub any legacy stored repo/token keys from older builds
             if (p.contains("repo_owner") || p.contains("repo_name") || p.contains("github_token")) {
                 p.edit().remove("repo_owner").remove("repo_name").remove("github_token").apply()
             }
@@ -219,9 +243,8 @@ object AppAutoUpdaterEngine {
             val validApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
             val canInstall = canInstallPackages(appCtx)
             val curAvailable = _state.value.availableUpdate
-            val installedVer = installedVersionName(appCtx)
             val stillAvailable = curAvailable?.takeIf {
-                isRemoteVersionStrictlyNewer(it.tagName, installedVer, it.title)
+                isReleaseStrictlyNewerForDevice(appCtx, it)
             }
             _state.value = _state.value.copy(
                 hasInstallPermission = canInstall,
@@ -313,9 +336,8 @@ object AppAutoUpdaterEngine {
                 return@launch
             }
 
-            val isNewer = isRemoteVersionStrictlyNewer(release.tagName, installedVer, release.title)
+            val isNewer = isReleaseStrictlyNewerForDevice(appCtx, release)
             if (!isNewer) {
-                // Current app is already up-to-date -> remove any leftover APKs cleanly
                 deleteAllUpdateApks(appCtx)
                 _state.value = _state.value.copy(
                     isChecking = false,
@@ -349,7 +371,6 @@ object AppAutoUpdaterEngine {
                 postUpdateNotification(appCtx, release)
             }
 
-            // Skip re-downloading if we already downloaded this exact strictly-newer APK
             val alreadyDownloadedSameTag = remainingValidApk != null &&
                 remainingValidApk.name.contains(sanitizeTagForFilename(release.tagName), ignoreCase = true)
 
@@ -379,14 +400,13 @@ object AppAutoUpdaterEngine {
         val appCtx = context.applicationContext
         val installedVer = installedVersionName(appCtx)
 
-        // Guard 1: strictly refuse downloading same or older version
-        if (!isRemoteVersionStrictlyNewer(target.tagName, installedVer, target.title)) {
+        if (!isReleaseStrictlyNewerForDevice(appCtx, target)) {
             deleteAllUpdateApks(appCtx)
             _state.value = _state.value.copy(
                 availableUpdate = null,
                 downloadedApkFile = null,
-                statusNoteHe = "גרסה זו כבר מותקנת במכשיר (v$installedVer)",
-                statusNoteEn = "This version is already installed (v$installedVer)"
+                statusNoteHe = "האפליקציה כבר מעודכנת לגרסה האחרונה (v$installedVer)",
+                statusNoteEn = "App is already up to date (v$installedVer)"
             )
             vm.notifyStatus(
                 if (vm.uiState.value.strings.isEn) "Version $installedVer is already installed"
@@ -417,62 +437,41 @@ object AppAutoUpdaterEngine {
 
         activeDownloadJob?.cancel()
         activeDownloadJob = scope.launch {
-            // Clear any older pending APKs before saving the new one
             deleteAllUpdateApks(appCtx)
             val safeTag = sanitizeTagForFilename(target.tagName)
             val outFile = File(apkStorageDir(appCtx), "Sonify_$safeTag.apk")
             val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
-            val ok = runCatching {
-                val req = Request.Builder()
-                    .url(target.apkDownloadUrl)
-                    .header("User-Agent", "Sonify-Updater/$installedVer")
-                    .header("Accept", "application/octet-stream")
-                    .build()
-                streamClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
-                    val body = resp.body ?: return@use false
-                    val totalBytes = body.contentLength().let { if (it > 0L) it else target.apkSizeBytes }
-                    var readBytes = 0L
-                    var lastPct = 1
-                    body.byteStream().use { inp ->
-                        FileOutputStream(tmpFile).use { out ->
-                            val buf = ByteArray(32 * 1024)
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                readBytes += n
-                                if (totalBytes > 0L) {
-                                    val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(1, 99)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        _state.value = _state.value.copy(downloadProgressPct = pct)
-                                    }
-                                }
-                            }
-                            out.flush()
-                        }
-                    }
-                    if (tmpFile.length() < 500_000L) {
-                        tmpFile.delete()
-                        return@use false
-                    }
-                    if (outFile.exists()) outFile.delete()
-                    tmpFile.renameTo(outFile)
-                }
+            val userAgent = "Sonify-Updater/$installedVer"
+
+            val ok = downloadParallel60Parts(
+                url = target.apkDownloadUrl,
+                expectedSizeBytes = target.apkSizeBytes,
+                tmpFile = tmpFile,
+                userAgent = userAgent
+            ) || downloadSingleStreamFallback(
+                url = target.apkDownloadUrl,
+                expectedSizeBytes = target.apkSizeBytes,
+                tmpFile = tmpFile,
+                userAgent = userAgent
+            )
+
+            val moved = ok && tmpFile.exists() && tmpFile.length() >= 500_000L && runCatching {
+                if (outFile.exists()) outFile.delete()
+                tmpFile.renameTo(outFile)
             }.getOrDefault(false)
 
-            if (ok && outFile.exists()) {
-                // Guard 2: inspect actual APK PackageInfo — reject & delete if same/older version!
+            if (moved && outFile.exists()) {
+                // Verify inside actual APK manifest — if same/older, remember it so it is never flagged again!
                 if (!isApkStrictlyNewerThanInstalled(appCtx, outFile)) {
                     runCatching { outFile.delete() }
+                    rememberVerifiedSameRelease(appCtx, target)
                     _state.value = _state.value.copy(
                         isDownloadingApk = false,
                         downloadProgressPct = 0,
                         availableUpdate = null,
                         downloadedApkFile = null,
-                        statusNoteHe = "הקובץ תואם לגרסה שכבר מותקנת (v$installedVer) ונמחק אוטומטית",
-                        statusNoteEn = "Downloaded package matches installed v$installedVer and was removed"
+                        statusNoteHe = "האפליקציה מעודכנת לגרסה האחרונה (v$installedVer)",
+                        statusNoteEn = "App is up to date (v$installedVer)"
                     )
                     vm.notifyStatus(
                         if (vm.uiState.value.strings.isEn) "Already on latest version (v$installedVer)"
@@ -514,6 +513,166 @@ object AppAutoUpdaterEngine {
         }
     }
 
+    /**
+     * Silently splits the APK download into 60 parallel HTTP Range slices for maximum throughput,
+     * writing directly to exact byte offsets via a thread-safe FileChannel.
+     */
+    private suspend fun downloadParallel60Parts(
+        url: String,
+        expectedSizeBytes: Long,
+        tmpFile: File,
+        userAgent: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val probe = runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "application/octet-stream")
+                .header("Range", "bytes=0-0")
+                .build()
+            streamClient.newCall(req).execute().use { resp ->
+                if (resp.code != 206) return@use null
+                val finalUrl = resp.request.url.toString()
+                val contentRange = resp.header("Content-Range").orEmpty()
+                val parsedTotal = contentRange.substringAfter("/", "").trim().toLongOrNull() ?: 0L
+                val total = if (parsedTotal > 0L) parsedTotal else expectedSizeBytes
+                if (total < 1_000_000L) null else (finalUrl to total)
+            }
+        }.getOrNull() ?: return@withContext false
+
+        val (directUrl, totalBytes) = probe
+        val partCount = PARALLEL_PARTS
+        val basePartSize = totalBytes / partCount
+        if (basePartSize <= 0L) return@withContext false
+
+        if (tmpFile.exists()) runCatching { tmpFile.delete() }
+
+        val downloadedTotal = AtomicLong(0L)
+        val lastReportedPct = AtomicInteger(1)
+        val aborted = AtomicBoolean(false)
+        val limiter = Semaphore(MAX_CONCURRENT_PARTS)
+
+        val allSucceeded = runCatching {
+            RandomAccessFile(tmpFile, "rw").use { raf ->
+                raf.setLength(totalBytes)
+                val channel = raf.channel
+                val results = coroutineScope {
+                    (0 until partCount).map { idx ->
+                        val start = idx * basePartSize
+                        val end = if (idx == partCount - 1) totalBytes - 1L else ((idx + 1) * basePartSize) - 1L
+                        async(Dispatchers.IO) {
+                            limiter.withPermit {
+                                if (aborted.get()) return@withPermit false
+                                var partOk = false
+                                var attempt = 0
+                                while (attempt < 3 && !partOk && !aborted.get()) {
+                                    attempt++
+                                    var writtenThisAttempt = 0L
+                                    val attemptOk = runCatching {
+                                        val reqUrl = if (attempt == 1) directUrl else url
+                                        val req = Request.Builder()
+                                            .url(reqUrl)
+                                            .header("User-Agent", userAgent)
+                                            .header("Accept", "application/octet-stream")
+                                            .header("Range", "bytes=$start-$end")
+                                            .build()
+                                        streamClient.newCall(req).execute().use { resp ->
+                                            if (resp.code != 206) return@use false
+                                            val body = resp.body ?: return@use false
+                                            val expectedLen = (end - start) + 1L
+                                            var writePos = start
+                                            val buf = ByteArray(32 * 1024)
+                                            body.byteStream().use { inp ->
+                                                while (!aborted.get()) {
+                                                    val n = inp.read(buf)
+                                                    if (n <= 0) break
+                                                    val bb = ByteBuffer.wrap(buf, 0, n)
+                                                    while (bb.hasRemaining()) {
+                                                        val w = channel.write(bb, writePos)
+                                                        if (w <= 0) break
+                                                        writePos += w
+                                                    }
+                                                    writtenThisAttempt += n
+                                                    val curTotal = downloadedTotal.addAndGet(n.toLong())
+                                                    val pct = ((curTotal * 100L) / totalBytes).toInt().coerceIn(1, 99)
+                                                    val prev = lastReportedPct.get()
+                                                    if (pct > prev && lastReportedPct.compareAndSet(prev, pct)) {
+                                                        _state.value = _state.value.copy(downloadProgressPct = pct)
+                                                    }
+                                                }
+                                            }
+                                            writtenThisAttempt == expectedLen
+                                        }
+                                    }.getOrDefault(false)
+                                    if (attemptOk) {
+                                        partOk = true
+                                    } else {
+                                        if (writtenThisAttempt > 0L) {
+                                            downloadedTotal.addAndGet(-writtenThisAttempt)
+                                        }
+                                        if (attempt < 3) delay(220L * attempt)
+                                    }
+                                }
+                                if (!partOk) aborted.set(true)
+                                partOk
+                            }
+                        }
+                    }.awaitAll()
+                }
+                channel.force(false)
+                results.all { it } && tmpFile.length() == totalBytes
+            }
+        }.getOrDefault(false)
+
+        if (!allSucceeded) {
+            runCatching { tmpFile.delete() }
+        }
+        allSucceeded
+    }
+
+    private fun downloadSingleStreamFallback(
+        url: String,
+        expectedSizeBytes: Long,
+        tmpFile: File,
+        userAgent: String
+    ): Boolean {
+        if (tmpFile.exists()) runCatching { tmpFile.delete() }
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "application/octet-stream")
+                .build()
+            streamClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body ?: return@use false
+                val totalBytes = body.contentLength().let { if (it > 0L) it else expectedSizeBytes }
+                var readBytes = 0L
+                var lastPct = 1
+                body.byteStream().use { inp ->
+                    FileOutputStream(tmpFile).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            readBytes += n
+                            if (totalBytes > 0L) {
+                                val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(1, 99)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    _state.value = _state.value.copy(downloadProgressPct = pct)
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                tmpFile.length() >= 500_000L
+            }
+        }.getOrDefault(false)
+    }
+
     fun installDownloadedApk(context: Context, vm: AppViewModel? = null, apkFile: File? = _state.value.downloadedApkFile) {
         val appCtx = context.applicationContext
         val file = apkFile ?: return
@@ -521,9 +680,9 @@ object AppAutoUpdaterEngine {
             _state.value = _state.value.copy(downloadedApkFile = null)
             return
         }
-        // Final guard before launching installer: never install same or older version
         if (!isApkStrictlyNewerThanInstalled(appCtx, file)) {
             runCatching { file.delete() }
+            _state.value.availableUpdate?.let { rememberVerifiedSameRelease(appCtx, it) }
             _state.value = _state.value.copy(
                 downloadedApkFile = null,
                 availableUpdate = null,
@@ -543,7 +702,7 @@ object AppAutoUpdaterEngine {
         if (!canInstallPackages(appCtx)) {
             _state.value = _state.value.copy(hasInstallPermission = false)
             vm?.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "Enable 'Install unknown apps' for Sonify, then tap Install APK"
+                if (vm.uiState.value.strings.isEn) "Enable 'Install unknown apps' for Sonify, then tap Install Update"
                 else "אשר 'התקנת אפליקציות לא מוכרות' עבור Sonify ואז לחץ התקן עדכון"
             )
             openInstallPermissionSettings(appCtx)
@@ -572,12 +731,7 @@ object AppAutoUpdaterEngine {
     private fun legacyApkStorageDir(appCtx: Context): File? =
         appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "app_updates") }
 
-    /**
-     * Cleans up all .part temp files, legacy download APKs, and any APK whose version is <= the currently installed app.
-     * Returns at most 1 verified strictly-newer APK still awaiting installation, or null.
-     */
     private fun cleanupInstalledOrObsoleteApksInternal(appCtx: Context): File? {
-        // Always purge legacy external downloads folder so old APKs never linger
         legacyApkStorageDir(appCtx)?.let { legacyDir ->
             runCatching {
                 legacyDir.listFiles()?.forEach { f ->
@@ -645,10 +799,6 @@ object AppAutoUpdaterEngine {
         }
     }
 
-    /**
-     * Verifies via Android's PackageManager that the APK file belongs to this exact app AND
-     * represents a strictly higher version than the currently installed build.
-     */
     private fun isApkStrictlyNewerThanInstalled(appCtx: Context, apkFile: File): Boolean {
         val archiveInfo = getApkArchiveInfo(appCtx, apkFile) ?: return false
         if (archiveInfo.packageName != appCtx.packageName) return false
@@ -658,16 +808,94 @@ object AppAutoUpdaterEngine {
         val apkVerName = archiveInfo.versionName?.trim().orEmpty()
         val apkVerCode = extractLongVersionCode(archiveInfo)
 
-        // Never downgrade versionCode
         if (installedVerCode > 0L && apkVerCode in 1L until installedVerCode) return false
 
-        val versionCmp = compareNumericVersions(apkVerName, installedVerName)
+        val baseCmp = compareNumericVersions(extractBaseVersionString(apkVerName), extractBaseVersionString(installedVerName))
         return when {
-            versionCmp != null && versionCmp > 0 -> true
-            versionCmp != null && versionCmp < 0 -> false
-            versionCmp != null && versionCmp == 0 -> apkVerCode > installedVerCode
+            baseCmp != null && baseCmp > 0 -> true
+            baseCmp != null && baseCmp < 0 -> false
+            baseCmp != null && baseCmp == 0 -> apkVerCode > installedVerCode
             else -> apkVerCode > installedVerCode
         }
+    }
+
+    private fun releaseFingerprint(appCtx: Context, info: AppReleaseUpdateInfo): String {
+        val installedVer = installedVersionName(appCtx)
+        val installedCode = installedVersionCode(appCtx)
+        return "${info.tagName}|${info.apkSizeBytes}|$installedVer|$installedCode"
+    }
+
+    private fun rememberVerifiedSameRelease(appCtx: Context, info: AppReleaseUpdateInfo) {
+        val key = releaseFingerprint(appCtx, info)
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putString("verified_same_release_key", key)
+            .apply()
+    }
+
+    private fun wasAlreadyVerifiedSame(appCtx: Context, info: AppReleaseUpdateInfo): Boolean {
+        val saved = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString("verified_same_release_key", "").orEmpty()
+        return saved.isNotBlank() && saved == releaseFingerprint(appCtx, info)
+    }
+
+    /**
+     * Accurate pre-download version check that properly handles build-suffix tags like `v12.2.0-b650`
+     * against installed `versionName = 12.2.0` + `versionCode` + install timestamp.
+     */
+    private fun isReleaseStrictlyNewerForDevice(appCtx: Context, release: AppReleaseUpdateInfo): Boolean {
+        if (wasAlreadyVerifiedSame(appCtx, release)) return false
+
+        val pkgInfo = getInstalledPackageInfo(appCtx)
+        val installedVerName = pkgInfo?.versionName?.trim().orEmpty().ifBlank { CURRENT_APP_VERSION }
+        val installedVerCode = pkgInfo?.let { extractLongVersionCode(it) } ?: 0L
+        val installedLastUpdateMs = pkgInfo?.lastUpdateTime ?: 0L
+
+        val remoteBaseStr = extractBaseVersionString(release.tagName).ifBlank { extractBaseVersionString(release.title) }
+        val installedBaseStr = extractBaseVersionString(installedVerName)
+
+        val baseCmp = compareNumericVersions(remoteBaseStr, installedBaseStr)
+        if (baseCmp != null) {
+            if (baseCmp > 0) return true
+            if (baseCmp < 0) return false
+            // Base semantic version is identical (e.g., 12.2.0 == 12.2.0)
+            val remoteBuild = extractBuildSuffixNumber(release.tagName) ?: extractBuildSuffixNumber(release.title)
+            if (remoteBuild == null) return false
+
+            val installedBuild = extractBuildSuffixNumber(installedVerName)
+            if (installedBuild != null) {
+                return remoteBuild > installedBuild
+            }
+
+            // If versionCode already matches or exceeds the build suffix (e.g. versionCode 650 vs -b650), it's NOT newer
+            if (installedVerCode >= remoteBuild) return false
+
+            // If the installed build was installed AFTER this release was published, user already has this build or newer
+            if (release.publishedAtMs > 0L && installedLastUpdateMs > 0L && release.publishedAtMs <= installedLastUpdateMs + 60_000L) {
+                return false
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun extractBaseVersionString(raw: String): String {
+        val trimmed = raw.trim().removePrefix("v").removePrefix("V")
+        return trimmed.substringBefore("-").substringBefore("+").substringBefore("_").trim()
+    }
+
+    private fun extractBuildSuffixNumber(raw: String): Long? {
+        val m = Regex("(?:[-_+.]?(?:b|build|r|rev)|\\+)(\\d+)", RegexOption.IGNORE_CASE).find(raw)
+        return m?.groupValues?.getOrNull(1)?.toLongOrNull()
+    }
+
+    private fun parseIsoUtcMillis(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        return runCatching {
+            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            sdf.parse(raw.trim())?.time ?: 0L
+        }.getOrDefault(0L)
     }
 
     private fun sanitizeTagForFilename(tag: String): String =
@@ -679,6 +907,7 @@ object AppAutoUpdaterEngine {
         if (tag.isBlank()) return null
         val title = obj.optString("name").trim().ifBlank { tag }
         val notes = obj.optString("body").trim().take(240)
+        val publishedMs = parseIsoUtcMillis(obj.optString("published_at").ifBlank { obj.optString("created_at") })
 
         val assets = obj.optJSONArray("assets") ?: JSONArray()
         var apkUrl = ""
@@ -699,7 +928,8 @@ object AppAutoUpdaterEngine {
             title = title,
             apkDownloadUrl = apkUrl,
             releaseNotes = notes,
-            apkSizeBytes = apkSize
+            apkSizeBytes = apkSize,
+            publishedAtMs = publishedMs
         )
     }
 
@@ -738,26 +968,6 @@ object AppAutoUpdaterEngine {
         }.getOrNull()
     }
 
-    /**
-     * Strict semantic numeric version check: returns true ONLY when the remote version
-     * has a numeric version strictly greater than the installed version.
-     */
-    private fun isRemoteVersionStrictlyNewer(
-        remoteTag: String,
-        currentVersion: String,
-        fallbackTitle: String = ""
-    ): Boolean {
-        val cmpTag = compareNumericVersions(remoteTag, currentVersion)
-        if (cmpTag != null) return cmpTag > 0
-        val cmpTitle = compareNumericVersions(fallbackTitle, currentVersion)
-        if (cmpTitle != null) return cmpTitle > 0
-        return false
-    }
-
-    /**
-     * Compares two numeric version strings (e.g. "v12.2" vs "12.2.0" -> 0; "v12.3" vs "12.2.0" -> +1).
-     * Returns null if either string lacks numeric version segments.
-     */
     private fun compareNumericVersions(vA: String, vB: String): Int? {
         val aParts = extractVersionParts(vA)
         val bParts = extractVersionParts(vB)
@@ -772,7 +982,7 @@ object AppAutoUpdaterEngine {
     }
 
     private fun extractVersionParts(raw: String): List<Int> =
-        Regex("\\d+").findAll(raw).mapNotNull { it.value.toIntOrNull() }.take(4).toList()
+        Regex("\\d+").findAll(raw).mapNotNull { it.value.toIntOrNull() }.take(3).toList()
 
     private fun postUpdateNotification(appCtx: Context, info: AppReleaseUpdateInfo) {
         runCatching {
@@ -807,7 +1017,7 @@ object AppAutoUpdaterEngine {
 }
 
 /**
- * Clean Settings Card for App Updates (zero exposed repo URL, owner, repo name, or token fields).
+ * Clean Settings Card for App Updates (zero exposed repo URL, owner, repo name, token, or transfer details).
  */
 @Composable
 fun AppAutoUpdaterSettingsCard(
