@@ -502,8 +502,8 @@ fun TrackRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { translationX = animatedSwipePx }
             .then(swipeMod)
+            .graphicsLayer { translationX = animatedSwipePx }
             .clip(RoundedCornerShape(10.dp))
             .background(if (isBeingDragged) SpotifyCard else containerColor)
             .alpha(if (isUnavailable) 0.42f else 1f)
@@ -2990,7 +2990,9 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
 
                     var rowSwipeOffsetPx by remember(track.id, playlist.id, editOrderMode) { mutableFloatStateOf(0f) }
+                    var rowDraggingHoriz by remember(track.id, playlist.id, editOrderMode) { mutableStateOf(false) }
                     var rowDismissed by remember(track.id, playlist.id, editOrderMode) { mutableStateOf(false) }
+                    val rowDismissThresholdPx = remember(density) { with(density) { 84.dp.toPx() } }
                     val animatedRowSwipePx by animateFloatAsState(
                         targetValue = rowSwipeOffsetPx,
                         animationSpec = spring(
@@ -2999,6 +3001,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         ),
                         label = "pl_edit_row_swipe_x"
                     )
+                    val displayRowSwipePx = if (rowDraggingHoriz) rowSwipeOffsetPx else animatedRowSwipePx
                     val animatedRowAlpha by animateFloatAsState(
                         targetValue = if (rowDismissed) 0f else 1f,
                         animationSpec = spring(
@@ -3009,28 +3012,36 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     )
                     LaunchedEffect(rowDismissed) {
                         if (rowDismissed) {
-                            kotlinx.coroutines.delay(190L)
+                            kotlinx.coroutines.delay(210L)
                             vm.removeTrackFromPlaylist(playlist.id, track.id)
                             rowDismissed = false
                             rowSwipeOffsetPx = 0f
+                            rowDraggingHoriz = false
                         }
                     }
                     val canSwipeRemoveRow = canDragReorderPl && isUserOwned && plDragFromIdx == null && !rowDismissed
                     val editRowSwipeMod = if (canSwipeRemoveRow) {
                         Modifier.pointerInput(track.id, playlist.id) {
                             detectHorizontalDragGestures(
-                                onHorizontalDrag = { _, dragAmount ->
-                                    rowSwipeOffsetPx = (rowSwipeOffsetPx + dragAmount).coerceIn(-420f, 420f)
+                                onDragStart = { rowDraggingHoriz = true },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val maxDrag = plBoxWidthPx.coerceAtLeast(360f)
+                                    rowSwipeOffsetPx = (rowSwipeOffsetPx + dragAmount).coerceIn(-maxDrag, maxDrag)
                                 },
                                 onDragEnd = {
-                                    if (kotlin.math.abs(rowSwipeOffsetPx) >= 135f) {
+                                    rowDraggingHoriz = false
+                                    if (kotlin.math.abs(rowSwipeOffsetPx) >= rowDismissThresholdPx) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         rowDismissed = true
-                                        rowSwipeOffsetPx = if (rowSwipeOffsetPx >= 0f) 520f else -520f
+                                        val exitX = plBoxWidthPx.coerceAtLeast(480f) * 1.05f
+                                        rowSwipeOffsetPx = if (rowSwipeOffsetPx >= 0f) exitX else -exitX
                                     } else {
                                         rowSwipeOffsetPx = 0f
                                     }
                                 },
                                 onDragCancel = {
+                                    rowDraggingHoriz = false
                                     rowSwipeOffsetPx = 0f
                                 }
                             )
@@ -3050,15 +3061,16 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 translationY = appliedShiftY
                                 alpha = if (isDraggedPlaceholder) 0f else animatedRowAlpha
                             }
+                            .then(editRowSwipeMod)
                     ) {
-                        if (canDragReorderPl && (kotlin.math.abs(animatedRowSwipePx) > 10f || rowDismissed)) {
+                        if (canDragReorderPl && (kotlin.math.abs(displayRowSwipePx) > 8f || rowDismissed)) {
                             Box(
                                 modifier = Modifier
                                     .matchParentSize()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(Color(0xFF4A1D1D))
                                     .padding(horizontal = 20.dp),
-                                contentAlignment = if (animatedRowSwipePx >= 0f) Alignment.CenterStart else Alignment.CenterEnd
+                                contentAlignment = if (displayRowSwipePx >= 0f) Alignment.CenterStart else Alignment.CenterEnd
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(22.dp))
@@ -3074,8 +3086,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         }
                         Box(
                             modifier = Modifier
-                                .graphicsLayer { translationX = animatedRowSwipePx }
-                                .then(editRowSwipeMod)
+                                .graphicsLayer { translationX = displayRowSwipePx }
                         ) {
                         TrackRowItem(
                             track = track,
