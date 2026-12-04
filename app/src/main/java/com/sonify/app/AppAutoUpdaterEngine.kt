@@ -60,6 +60,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -799,6 +800,46 @@ object AppAutoUpdaterEngine {
         }
     }
 
+    private fun installedApkFile(appCtx: Context): File? {
+        return runCatching {
+            val path = appCtx.applicationInfo?.sourceDir.orEmpty()
+            if (path.isBlank()) null else File(path).takeIf { it.exists() && it.isFile }
+        }.getOrNull()
+    }
+
+    private fun installedApkSizeBytes(appCtx: Context): Long =
+        installedApkFile(appCtx)?.length() ?: 0L
+
+    private fun installedEffectiveTimestampMs(appCtx: Context, pkgInfo: PackageInfo?): Long {
+        val lastUp = pkgInfo?.lastUpdateTime ?: 0L
+        val firstIn = pkgInfo?.firstInstallTime ?: 0L
+        val apkMod = installedApkFile(appCtx)?.lastModified() ?: 0L
+        return maxOf(lastUp, firstIn, apkMod)
+    }
+
+    private fun computeFileSha256(file: File): String? {
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { inp ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    /**
+     * Verifies a downloaded APK against the installed app:
+     * - Must match this app's packageName and NEVER be a version downgrade.
+     * - Accepts strictly higher base version or versionCode.
+     * - For CI build releases sharing the same versionName & versionCode (e.g. v12.2.0-b651 over v12.2.0-b650),
+     *   compares the APK's SHA-256 against the currently installed base.apk so a genuinely newer build installs cleanly,
+     *   while the exact same build is rejected & deleted immediately.
+     */
     private fun isApkStrictlyNewerThanInstalled(appCtx: Context, apkFile: File): Boolean {
         val archiveInfo = getApkArchiveInfo(appCtx, apkFile) ?: return false
         if (archiveInfo.packageName != appCtx.packageName) return false
@@ -808,21 +849,31 @@ object AppAutoUpdaterEngine {
         val apkVerName = archiveInfo.versionName?.trim().orEmpty()
         val apkVerCode = extractLongVersionCode(archiveInfo)
 
+        // Never downgrade versionCode
         if (installedVerCode > 0L && apkVerCode in 1L until installedVerCode) return false
 
         val baseCmp = compareNumericVersions(extractBaseVersionString(apkVerName), extractBaseVersionString(installedVerName))
-        return when {
-            baseCmp != null && baseCmp > 0 -> true
-            baseCmp != null && baseCmp < 0 -> false
-            baseCmp != null && baseCmp == 0 -> apkVerCode > installedVerCode
-            else -> apkVerCode > installedVerCode
+        if (baseCmp != null && baseCmp < 0) return false
+        if (baseCmp != null && baseCmp > 0) return true
+        if (apkVerCode > installedVerCode) return true
+
+        // Same base version & same versionCode: check if the binary itself is genuinely different from installed base.apk
+        val installedFile = installedApkFile(appCtx) ?: return false
+        if (installedFile.length() == apkFile.length()) {
+            val h1 = computeFileSha256(installedFile)
+            val h2 = computeFileSha256(apkFile)
+            if (h1 != null && h2 != null && h1 == h2) return false
         }
+        val hInstalled = computeFileSha256(installedFile)
+        val hCandidate = computeFileSha256(apkFile)
+        return hInstalled != null && hCandidate != null && hInstalled != hCandidate
     }
 
     private fun releaseFingerprint(appCtx: Context, info: AppReleaseUpdateInfo): String {
         val installedVer = installedVersionName(appCtx)
         val installedCode = installedVersionCode(appCtx)
-        return "${info.tagName}|${info.apkSizeBytes}|$installedVer|$installedCode"
+        val installedSize = installedApkSizeBytes(appCtx)
+        return "${info.tagName}|${info.apkSizeBytes}|$installedVer|$installedCode|$installedSize"
     }
 
     private fun rememberVerifiedSameRelease(appCtx: Context, info: AppReleaseUpdateInfo) {
@@ -839,8 +890,13 @@ object AppAutoUpdaterEngine {
     }
 
     /**
-     * Accurate pre-download version check that properly handles build-suffix tags like `v12.2.0-b650`
-     * against installed `versionName = 12.2.0` + `versionCode` + install timestamp.
+     * Accurate pre-download update check:
+     * 1. Immediately rejects if the remote APK byte size matches the installed base.apk exactly (0 false alerts!).
+     * 2. Immediately rejects if previously verified identical for this installed build.
+     * 3. Compares semantic base version (e.g. 12.3.0 > 12.2.0).
+     * 4. When base version is equal (e.g. 12.2.0 vs v12.2.0-b650), checks build suffix, versionCode,
+     *    and release publish timestamp against the device's install/update timestamp (with 10-minute grace window
+     *    for builds installed directly from CI before/during Release creation).
      */
     private fun isReleaseStrictlyNewerForDevice(appCtx: Context, release: AppReleaseUpdateInfo): Boolean {
         if (wasAlreadyVerifiedSame(appCtx, release)) return false
@@ -848,7 +904,12 @@ object AppAutoUpdaterEngine {
         val pkgInfo = getInstalledPackageInfo(appCtx)
         val installedVerName = pkgInfo?.versionName?.trim().orEmpty().ifBlank { CURRENT_APP_VERSION }
         val installedVerCode = pkgInfo?.let { extractLongVersionCode(it) } ?: 0L
-        val installedLastUpdateMs = pkgInfo?.lastUpdateTime ?: 0L
+        val installedSize = installedApkSizeBytes(appCtx)
+
+        // Exact byte-size match with the installed base.apk -> 100% already installed!
+        if (release.apkSizeBytes > 500_000L && installedSize == release.apkSizeBytes) {
+            return false
+        }
 
         val remoteBaseStr = extractBaseVersionString(release.tagName).ifBlank { extractBaseVersionString(release.title) }
         val installedBaseStr = extractBaseVersionString(installedVerName)
@@ -857,6 +918,7 @@ object AppAutoUpdaterEngine {
         if (baseCmp != null) {
             if (baseCmp > 0) return true
             if (baseCmp < 0) return false
+
             // Base semantic version is identical (e.g., 12.2.0 == 12.2.0)
             val remoteBuild = extractBuildSuffixNumber(release.tagName) ?: extractBuildSuffixNumber(release.title)
             if (remoteBuild == null) return false
@@ -866,14 +928,13 @@ object AppAutoUpdaterEngine {
                 return remoteBuild > installedBuild
             }
 
-            // If versionCode already matches or exceeds the build suffix (e.g. versionCode 650 vs -b650), it's NOT newer
             if (installedVerCode >= remoteBuild) return false
 
-            // If the installed build was installed AFTER this release was published, user already has this build or newer
-            if (release.publishedAtMs > 0L && installedLastUpdateMs > 0L && release.publishedAtMs <= installedLastUpdateMs + 60_000L) {
+            val installedTimeMs = installedEffectiveTimestampMs(appCtx, pkgInfo)
+            if (release.publishedAtMs > 0L && installedTimeMs > 0L && release.publishedAtMs <= installedTimeMs + 10 * 60_000L) {
                 return false
             }
-            return true
+            return release.publishedAtMs > 0L && installedTimeMs > 0L && release.publishedAtMs > installedTimeMs + 10 * 60_000L
         }
         return false
     }
@@ -889,13 +950,22 @@ object AppAutoUpdaterEngine {
     }
 
     private fun parseIsoUtcMillis(raw: String): Long {
-        if (raw.isBlank()) return 0L
-        return runCatching {
-            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
-            sdf.parse(raw.trim())?.time ?: 0L
-        }.getOrDefault(0L)
+        val clean = raw.trim()
+        if (clean.isBlank()) return 0L
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { return java.time.Instant.parse(clean).toEpochMilli() }
+            runCatching { return java.time.OffsetDateTime.parse(clean).toInstant().toEpochMilli() }
+        }
+        val normalized = clean.replace(Regex("\\.\\d+(?=Z|[+-])"), "")
+        for (pattern in listOf("yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ssXXX")) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(normalized)?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+        return 0L
     }
 
     private fun sanitizeTagForFilename(tag: String): String =
