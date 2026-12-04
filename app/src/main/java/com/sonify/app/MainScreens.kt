@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -2390,15 +2391,41 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         else OfflineSmartSearchEngine.searchOfflineTracksSmart(searchInPl, visibleByOffline, isEn)
     }
     val filteredTracks = plSearchOutcome.results
-    val keyedFiltered = remember(filteredTracks) {
+    var localPlTracks by remember(playlist.id) { mutableStateOf(filteredTracks) }
+    var plOptimisticLockUntilMs by remember(playlist.id) { mutableLongStateOf(0L) }
+    var plDragFromIdx by remember(playlist.id) { mutableStateOf<Int?>(null) }
+    var plDragItemKey by remember(playlist.id) { mutableStateOf<Any?>(null) }
+    var plDragTargetIdx by remember(playlist.id) { mutableIntStateOf(-1) }
+    var plIsSettling by remember(playlist.id) { mutableStateOf(false) }
+
+    LaunchedEffect(filteredTracks, plDragFromIdx, plIsSettling) {
+        if (plDragFromIdx != null || plIsSettling) return@LaunchedEffect
+        val nowMs = System.currentTimeMillis()
+        val sameOrder = filteredTracks.size == localPlTracks.size &&
+            filteredTracks.indices.all { i -> filteredTracks[i].id == localPlTracks[i].id }
+        if (sameOrder || nowMs >= plOptimisticLockUntilMs) {
+            localPlTracks = filteredTracks
+            if (sameOrder) plOptimisticLockUntilMs = 0L
+        } else {
+            val waitMs = (plOptimisticLockUntilMs - nowMs).coerceIn(40L, 450L)
+            delay(waitMs)
+            if (plDragFromIdx == null && !plIsSettling) {
+                localPlTracks = filteredTracks
+                plOptimisticLockUntilMs = 0L
+            }
+        }
+    }
+
+    val keyedFiltered = remember(localPlTracks) {
         val counts = HashMap<String, Int>()
-        filteredTracks.map { trk ->
+        localPlTracks.map { trk ->
             val occ = counts.getOrDefault(trk.id, 0)
             counts[trk.id] = occ + 1
             "${trk.id}_${trk.isSmartInjected}#$occ" to trk
         }
     }
     val latestKeyedPl by rememberUpdatedState(keyedFiltered)
+    val latestLocalPlTracks by rememberUpdatedState(localPlTracks)
 
     val isSmartOn = playlist.id in state.smartShuffledPlaylistIds
     val isAlbum = playlist.id.startsWith("MPRE") || playlist.id.startsWith("OLAK")
@@ -2408,10 +2435,6 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val isBulkDownloadingThis = state.activeBulkDownloadPlaylistId == playlist.id
     val allDownloaded = playlist.tracks.isNotEmpty() && playlist.tracks.all { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
     val canDragReorderPl = editOrderMode && isUserOwned && searchInPl.isBlank()
-
-    var plDragFromIdx by remember(playlist.id) { mutableStateOf<Int?>(null) }
-    var plDragTargetIdx by remember(playlist.id) { mutableIntStateOf(-1) }
-    var plIsSettling by remember(playlist.id) { mutableStateOf(false) }
     var plDragItemHeightPx by remember(playlist.id) { mutableFloatStateOf(with(density) { 66.dp.toPx() }) }
     var plDragPointerY by remember(playlist.id) { mutableFloatStateOf(0f) }
     var plDragGrabOffsetY by remember(playlist.id) { mutableFloatStateOf(0f) }
@@ -2427,6 +2450,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         val af = plDragFromIdx
         if (!canDragReorderPl || (af != null && af !in keyedFiltered.indices)) {
             plDragFromIdx = null
+            plDragItemKey = null
             plDragTargetIdx = -1
             plIsSettling = false
         }
@@ -2517,6 +2541,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     plDragGrabOffsetY = (down.position.y - itemTopY).coerceIn(0f, plDragItemHeightPx)
                     plDragPointerY = down.position.y
                     plDragFromIdx = startIdx
+                    plDragItemKey = hitInfo.key
                     plDragTargetIdx = startIdx
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     plDragFloatingY = itemTopY
@@ -2571,12 +2596,24 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             destY,
                             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
                         )
-                        if (finalFrom != finalTo && finalFrom in latestKeyedPl.indices && finalTo in latestKeyedPl.indices) {
+                        val curTracks = latestLocalPlTracks
+                        val didMove = finalFrom != finalTo && finalFrom in curTracks.indices && finalTo in curTracks.indices
+                        Snapshot.withMutableSnapshot {
+                            if (didMove) {
+                                val nextList = curTracks.toMutableList()
+                                val movedTrk = nextList.removeAt(finalFrom)
+                                nextList.add(finalTo, movedTrk)
+                                localPlTracks = nextList
+                                plOptimisticLockUntilMs = System.currentTimeMillis() + 450L
+                            }
+                            plDragFromIdx = null
+                            plDragItemKey = null
+                            plDragTargetIdx = -1
+                            plIsSettling = false
+                        }
+                        if (didMove) {
                             vm.movePlaylistTrack(playlist.id, finalFrom, finalTo)
                         }
-                        plDragFromIdx = null
-                        plDragTargetIdx = -1
-                        plIsSettling = false
                     }
                 }
             }
@@ -2598,7 +2635,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (editOrderMode) {
-                        TextButton(onClick = { plDragFromIdx = null; plDragTargetIdx = -1; plIsSettling = false; editOrderMode = false }) {
+                        TextButton(onClick = { plDragFromIdx = null; plDragItemKey = null; plDragTargetIdx = -1; plIsSettling = false; editOrderMode = false }) {
                             Text(str.t("סיום עריכה", "Done"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -2965,29 +3002,35 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 }
             }
         } else {
-            itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { idx, (_, track) ->
+            itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { idx, (itemKey, track) ->
                 val isUnavailable = !isTrackPlayableNow(track, state) ||
                     track.id in state.hiddenTrackIds ||
                     SnoozeTrackHelper.isSnoozed(track.id, state.snoozedTracks)
                 if (!isUnavailable || state.settings.showUnplayableSongs) {
                     val activeFrom = plDragFromIdx
                     val activeTo = plDragTargetIdx
-                    val isDraggedPlaceholder = canDragReorderPl && activeFrom == idx
+                    val isDraggedPlaceholder = canDragReorderPl && plDragItemKey != null && plDragItemKey == itemKey
                     val rawShiftY = when {
                         !canDragReorderPl || activeFrom == null || activeTo < 0 || isDraggedPlaceholder -> 0f
                         activeFrom < activeTo && idx in (activeFrom + 1)..activeTo -> -plDragItemHeightPx
                         activeFrom > activeTo && idx in activeTo until activeFrom -> plDragItemHeightPx
                         else -> 0f
                     }
-                    val smoothShiftY by animateFloatAsState(
-                        targetValue = rawShiftY,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        label = "pl_swap_shift"
-                    )
-                    val appliedShiftY = if (activeFrom != null) smoothShiftY else 0f
+                    val shiftYAnim = remember(itemKey, playlist.id) { Animatable(0f) }
+                    LaunchedEffect(activeFrom != null, rawShiftY) {
+                        if (activeFrom == null) {
+                            shiftYAnim.snapTo(0f)
+                        } else {
+                            shiftYAnim.animateTo(
+                                targetValue = rawShiftY,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
+                    }
+                    val appliedShiftY = if (activeFrom != null) shiftYAnim.value else 0f
 
                     var rowSwipeOffsetPx by remember(track.id, playlist.id, editOrderMode) { mutableFloatStateOf(0f) }
                     var rowDraggingHoriz by remember(track.id, playlist.id, editOrderMode) { mutableStateOf(false) }
@@ -3013,6 +3056,10 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     LaunchedEffect(rowDismissed) {
                         if (rowDismissed) {
                             kotlinx.coroutines.delay(210L)
+                            Snapshot.withMutableSnapshot {
+                                localPlTracks = localPlTracks.filterNot { it.id == track.id }
+                                plOptimisticLockUntilMs = System.currentTimeMillis() + 450L
+                            }
                             vm.removeTrackFromPlaylist(playlist.id, track.id)
                             rowDismissed = false
                             rowSwipeOffsetPx = 0f
@@ -3048,19 +3095,16 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         }
                     } else Modifier
 
+                    // NOTE: Never apply animateContentSize()/clipToBounds() before vertical translationY,
+                    // otherwise bypassed tracks get clipped invisible while gliding into the vacated slot!
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 8.dp)
-                            .animateContentSize(
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            )
+                            .fillMaxWidth()
                             .graphicsLayer {
                                 translationY = appliedShiftY
                                 alpha = if (isDraggedPlaceholder) 0f else animatedRowAlpha
                             }
+                            .padding(horizontal = 8.dp)
                             .then(editRowSwipeMod)
                     ) {
                         if (canDragReorderPl && (kotlin.math.abs(displayRowSwipePx) > 8f || rowDismissed)) {
@@ -3086,6 +3130,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         }
                         Box(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .graphicsLayer { translationX = displayRowSwipePx }
                         ) {
                         TrackRowItem(
@@ -3103,7 +3148,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             onRemoveFromPlaylist = if (isUserOwned) { {
                                 if (plDragFromIdx == null && !rowDismissed) {
                                     rowDismissed = true
-                                    rowSwipeOffsetPx = 420f
+                                    val exitX = plBoxWidthPx.coerceAtLeast(480f) * 1.05f
+                                    rowSwipeOffsetPx = if (isRtlLayout) -exitX else exitX
                                 }
                             } } else null,
                             onKeepSmartClick = if (track.isSmartInjected) { { vm.keepSmartTrackInPlaylist(playlist.id, track) } } else null,
