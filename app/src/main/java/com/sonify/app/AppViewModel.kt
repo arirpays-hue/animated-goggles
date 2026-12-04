@@ -404,6 +404,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (playing) {
                 consecutiveAutoSkipCount = 0
                 hadNetworkPlaybackFailure = false
+                val stCur = _uiState.value
+                val labCur = SonifyAudioLabStore.ensureLoaded(getApplication())
+                if (abs(labCur.pitchSemitones) >= 0.05f) {
+                    SonifyPitchEngine.applyLivePitch(
+                        audioEngine = audioEngine,
+                        speed = stCur.settings.playbackSpeed,
+                        pitchMultiplier = labCur.pitchMultiplier,
+                        isWebEngine = stCur.isUsingWebEngine
+                    )
+                }
             }
             val st = _uiState.value
             val trk = st.currentTrack
@@ -881,6 +891,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             scannerState = DeviceAcousticScannerStore.state.value
         )
         audioEngine.applySettings(calibrated)
+        val audioLabNow = SonifyAudioLabStore.ensureLoaded(ctx)
+        SonifyPitchEngine.applyLivePitch(
+            audioEngine = audioEngine,
+            speed = calibrated.playbackSpeed,
+            pitchMultiplier = audioLabNow.pitchMultiplier,
+            isWebEngine = st.isUsingWebEngine
+        )
     }
 
     fun setDeviceAcousticScannerEnabled(enabled: Boolean) {
