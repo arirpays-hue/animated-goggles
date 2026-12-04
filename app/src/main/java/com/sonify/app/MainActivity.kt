@@ -56,8 +56,10 @@ class MainActivity : ComponentActivity() {
         if (audioGranted) {
             activeVm?.scanLocalFilesSilently()
         }
+        SonifyNotificationsEngine.refreshPermissionStatus(this)
     }
     private val pendingDeepLinkState = mutableStateOf<String?>(null)
+    private val pendingNavIntentState = mutableStateOf<Intent?>(null)
     private val showLaunchSplashState = mutableStateOf(true)
     private var activeVm: AppViewModel? = null
     private var startupPermsRequested = false
@@ -72,13 +74,19 @@ class MainActivity : ComponentActivity() {
             showLaunchSplashState.value = false
             requestStartupPermissionsOnce()
         }
-        extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
+        if (SonifyAppNavigationRouter.isNavigationIntent(intent)) {
+            pendingNavIntentState.value = Intent(intent)
+            showLaunchSplashState.value = false
+        } else {
+            extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
+        }
 
         setContent {
             val vm: AppViewModel = viewModel()
             activeVm = vm
             val state by vm.uiState.collectAsState()
             val incomingLink by pendingDeepLinkState
+            val incomingNavIntent by pendingNavIntentState
             val showSplash by showLaunchSplashState
 
             LaunchedEffect(Unit) {
@@ -87,6 +95,15 @@ class MainActivity : ComponentActivity() {
                     showLaunchSplashState.value = false
                 }
                 requestStartupPermissionsOnce()
+            }
+
+            LaunchedEffect(incomingNavIntent) {
+                val navIntent = incomingNavIntent ?: return@LaunchedEffect
+                pendingNavIntentState.value = null
+                val handled = vm.handleAppNavigationIntent(navIntent)
+                if (!handled) {
+                    extractDeepLink(navIntent)?.let { vm.handleIncomingDeepLink(it) }
+                }
             }
 
             LaunchedEffect(incomingLink) {
@@ -114,7 +131,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
+        if (SonifyAppNavigationRouter.isNavigationIntent(intent)) {
+            val vm = activeVm
+            if (vm != null) {
+                vm.handleAppNavigationIntent(intent)
+            } else {
+                pendingNavIntentState.value = Intent(intent)
+            }
+        } else {
+            extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
+        }
     }
 
     private fun extractDeepLink(intent: Intent?): String? {
