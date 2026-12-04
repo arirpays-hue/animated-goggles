@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
+import android.webkit.WebView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sqrt
 
 /**
@@ -230,7 +232,7 @@ object SonifyAudioLabStore {
     fun update(context: Context, transform: (SonifyAudioLabPrefs) -> SonifyAudioLabPrefs): SonifyAudioLabPrefs {
         val next = transform(ensureLoaded(context)).let {
             it.copy(
-                pitchSemitones = ((it.pitchSemitones * 2f).toInt() / 2f).coerceIn(-6f, 6f),
+                pitchSemitones = (round(it.pitchSemitones * 2f) / 2f).coerceIn(-6f, 6f),
                 customSeekJumpSec = it.customSeekJumpSec.coerceIn(5, 30),
                 podcastAutoSkipIntroSec = it.podcastAutoSkipIntroSec.coerceIn(0, 60)
             )
@@ -747,6 +749,172 @@ fun ShakeToSkipEffect(
 }
 
 /**
+ * Guarantees real-time pitch shifting across ExoPlayer/Media3 (and WebView fallback):
+ * 1. Always dispatches onto Main looper so ExoPlayer never throws wrong-thread exceptions.
+ * 2. Disables Audio Offload when pitch != 1.0 so SonicAudioProcessor actively shifts pitch
+ *    instead of hardware offload silently bypassing PlaybackParameters.pitch.
+ * 3. Applies PlaybackParameters(speed, pitchMultiplier) directly to every active ExoPlayer/Player
+ *    field inside AudioEngine (in addition to audioEngine.applyAudioLabNow()).
+ */
+object SonifyPitchEngine {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var cachedAudioEngineClass: Class<*>? = null
+    @Volatile private var cachedFields: List<java.lang.reflect.Field> = emptyList()
+
+    fun applyLivePitch(
+        audioEngine: AudioEngine,
+        speed: Float,
+        pitchMultiplier: Float,
+        isWebEngine: Boolean = false
+    ) {
+        val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+        val safePitch = pitchMultiplier.coerceIn(0.5f, 2.0f)
+        val task = Runnable {
+            runCatching { audioEngine.applyAudioLabNow() }
+            applyToInternalPlayers(audioEngine, safeSpeed, safePitch, isWebEngine)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            mainHandler.post(task)
+        }
+    }
+
+    private fun getInspectableFields(cls: Class<*>): List<java.lang.reflect.Field> {
+        if (cachedAudioEngineClass === cls && cachedFields.isNotEmpty()) return cachedFields
+        val list = mutableListOf<java.lang.reflect.Field>()
+        var c: Class<*>? = cls
+        while (c != null && c != Any::class.java) {
+            runCatching {
+                for (f in c.declaredFields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+                    f.isAccessible = true
+                    list.add(f)
+                }
+            }
+            c = c.superclass
+        }
+        cachedAudioEngineClass = cls
+        cachedFields = list
+        return list
+    }
+
+    private fun applyToInternalPlayers(
+        audioEngine: AudioEngine,
+        speed: Float,
+        pitch: Float,
+        isWebEngine: Boolean
+    ) {
+        val fields = getInspectableFields(audioEngine.javaClass)
+        val needsPitchProcessing = abs(pitch - 1.0f) >= 0.01f
+
+        for (f in fields) {
+            val value = runCatching { f.get(audioEngine) }.getOrNull() ?: continue
+            if (tryApplyToExoPlayerObject(value, speed, pitch, needsPitchProcessing)) {
+                continue
+            }
+            if (isWebEngine) {
+                if (value is WebView) {
+                    applyPitchToWebView(value, speed, pitch)
+                } else if (f.name.contains("web", ignoreCase = true)) {
+                    findWebViewInside(value)?.let { wv -> applyPitchToWebView(wv, speed, pitch) }
+                }
+            }
+        }
+    }
+
+    private fun tryApplyToExoPlayerObject(
+        target: Any,
+        speed: Float,
+        pitch: Float,
+        needsPitchProcessing: Boolean
+    ): Boolean {
+        val cls = target.javaClass
+        val setMethod = cls.methods.firstOrNull { m ->
+            m.name == "setPlaybackParameters" &&
+                m.parameterTypes.size == 1 &&
+                m.parameterTypes[0].simpleName == "PlaybackParameters"
+        } ?: return false
+
+        val paramsClass = setMethod.parameterTypes[0]
+
+        // Disable audio offload when pitch shifting is active so SonicAudioProcessor is never bypassed
+        if (needsPitchProcessing) {
+            disableAudioOffloadIfSupported(target)
+        }
+
+        // Construct PlaybackParameters(speed, pitch) on the exact runtime class (Media3 or ExoPlayer2)
+        val newParams = runCatching {
+            val ctor = paramsClass.getConstructor(
+                Float::class.javaPrimitiveType,
+                Float::class.javaPrimitiveType
+            )
+            ctor.newInstance(speed, pitch)
+        }.getOrNull() ?: return false
+
+        runCatching { setMethod.invoke(target, newParams) }
+        return true
+    }
+
+    private fun disableAudioOffloadIfSupported(playerObj: Any) {
+        runCatching {
+            val cls = playerObj.javaClass
+            val getTsp = cls.methods.firstOrNull { it.name == "getTrackSelectionParameters" && it.parameterTypes.isEmpty() } ?: return
+            val setTsp = cls.methods.firstOrNull { it.name == "setTrackSelectionParameters" && it.parameterTypes.size == 1 } ?: return
+            val currentTsp = getTsp.invoke(playerObj) ?: return
+            val buildUpon = currentTsp.javaClass.methods.firstOrNull { it.name == "buildUpon" && it.parameterTypes.isEmpty() } ?: return
+            val builder = buildUpon.invoke(currentTsp) ?: return
+            val setOffload = builder.javaClass.methods.firstOrNull {
+                it.name == "setAudioOffloadPreferences" && it.parameterTypes.size == 1
+            } ?: return
+            val offloadPrefClass = setOffload.parameterTypes[0]
+            val defaultField = offloadPrefClass.fields.firstOrNull { it.name == "DEFAULT" } ?: return
+            val defaultOffload = defaultField.get(null) ?: return
+            setOffload.invoke(builder, defaultOffload)
+            val buildMethod = builder.javaClass.methods.firstOrNull { it.name == "build" && it.parameterTypes.isEmpty() } ?: return
+            val updatedTsp = buildMethod.invoke(builder) ?: return
+            setTsp.invoke(playerObj, updatedTsp)
+        }
+    }
+
+    private fun findWebViewInside(wrapper: Any): WebView? {
+        var c: Class<*>? = wrapper.javaClass
+        while (c != null && c != Any::class.java) {
+            runCatching {
+                for (f in c.declaredFields) {
+                    if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+                    f.isAccessible = true
+                    val v = f.get(wrapper)
+                    if (v is WebView) return v
+                }
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun applyPitchToWebView(webView: WebView, speed: Float, pitch: Float) {
+        val usePitch = abs(pitch - 1.0f) >= 0.01f
+        val effectiveRate = (if (usePitch) speed * pitch else speed).coerceIn(0.25f, 4.0f)
+        val preserveFlag = if (usePitch) "false" else "true"
+        val js = """
+            (function(){
+              var els = document.querySelectorAll('video,audio');
+              for (var i = 0; i < els.length; i++) {
+                try {
+                  els[i].preservesPitch = $preserveFlag;
+                  els[i].mozPreservesPitch = $preserveFlag;
+                  els[i].webkitPreservesPitch = $preserveFlag;
+                  els[i].playbackRate = $effectiveRate;
+                } catch(e){}
+              }
+            })();
+        """.trimIndent()
+        runCatching { webView.evaluateJavascript(js, null) }
+    }
+}
+
+/**
  * Compact Live Audio Lab Controls (Pitch Shifter + Skip Silence + Slowed/Nightcore Presets)
  * embedded directly inside the NowPlaying Speed Bottom Sheet!
  */
@@ -778,9 +946,9 @@ fun AudioLabQuickControlsSection(
             FilterChip(
                 selected = sel,
                 onClick = {
-                    SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = preset.pitchSemitones) }
+                    val updated = SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = preset.pitchSemitones) }
                     vm.updateSettings(state.settings.copy(playbackSpeed = preset.speed))
-                    vm.audioEngine.applyAudioLabNow()
+                    SonifyPitchEngine.applyLivePitch(vm.audioEngine, preset.speed, updated.pitchMultiplier, state.isUsingWebEngine)
                     vm.notifyStatus(str.t("מצב שמע: ${preset.labelHe}", "Audio Vibe: ${preset.labelEn}"))
                 },
                 label = { Text(preset.label(isEn), fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
@@ -804,8 +972,8 @@ fun AudioLabQuickControlsSection(
                         .clip(RoundedCornerShape(50))
                         .background(SpotifyCard)
                         .clickable {
-                            SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = 0f) }
-                            vm.audioEngine.applyAudioLabNow()
+                            val updated = SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = 0f) }
+                            SonifyPitchEngine.applyLivePitch(vm.audioEngine, state.settings.playbackSpeed, updated.pitchMultiplier, state.isUsingWebEngine)
                         }
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 )
@@ -815,9 +983,13 @@ fun AudioLabQuickControlsSection(
     Slider(
         value = lab.pitchSemitones,
         onValueChange = { v ->
-            val snapped = ((v * 2f).toInt() / 2f).coerceIn(-6f, 6f)
-            SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = snapped) }
-            vm.audioEngine.applyAudioLabNow()
+            val snapped = (round(v * 2f) / 2f).coerceIn(-6f, 6f)
+            val updated = SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = snapped) }
+            SonifyPitchEngine.applyLivePitch(vm.audioEngine, state.settings.playbackSpeed, updated.pitchMultiplier, state.isUsingWebEngine)
+        },
+        onValueChangeFinished = {
+            val cur = SonifyAudioLabStore.current()
+            SonifyPitchEngine.applyLivePitch(vm.audioEngine, state.settings.playbackSpeed, cur.pitchMultiplier, state.isUsingWebEngine)
         },
         valueRange = -6f..6f,
         colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
@@ -907,9 +1079,9 @@ fun AudioLabAndAutomationSettingsCard(
                     FilterChip(
                         selected = sel,
                         onClick = {
-                            SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = preset.pitchSemitones) }
+                            val updated = SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = preset.pitchSemitones) }
                             vm.updateSettings(state.settings.copy(playbackSpeed = preset.speed))
-                            vm.audioEngine.applyAudioLabNow()
+                            SonifyPitchEngine.applyLivePitch(vm.audioEngine, preset.speed, updated.pitchMultiplier, state.isUsingWebEngine)
                             vm.notifyStatus(str.t("פרופיל שמע: ${preset.labelHe}", "Audio mode: ${preset.labelEn}"))
                         },
                         label = { Text(preset.label(isEn), fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
@@ -925,9 +1097,13 @@ fun AudioLabAndAutomationSettingsCard(
             Slider(
                 value = lab.pitchSemitones,
                 onValueChange = { v ->
-                    val snapped = ((v * 2f).toInt() / 2f).coerceIn(-6f, 6f)
-                    SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = snapped) }
-                    vm.audioEngine.applyAudioLabNow()
+                    val snapped = (round(v * 2f) / 2f).coerceIn(-6f, 6f)
+                    val updated = SonifyAudioLabStore.update(context) { it.copy(pitchSemitones = snapped) }
+                    SonifyPitchEngine.applyLivePitch(vm.audioEngine, state.settings.playbackSpeed, updated.pitchMultiplier, state.isUsingWebEngine)
+                },
+                onValueChangeFinished = {
+                    val cur = SonifyAudioLabStore.current()
+                    SonifyPitchEngine.applyLivePitch(vm.audioEngine, state.settings.playbackSpeed, cur.pitchMultiplier, state.isUsingWebEngine)
                 },
                 valueRange = -6f..6f,
                 colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
