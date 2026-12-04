@@ -47,6 +47,8 @@ internal data class SampleReturnSnapshot(
     val activeVideoClipId: String? = null
 )
 
+const val REDOWNLOAD_OFFLINE_PLAYLIST_ID = "redownload_all_offline_quality"
+
 data class UiState(
     val selectedTab: MainTab = MainTab.HOME,
     val showSettings: Boolean = false,
@@ -150,6 +152,7 @@ data class UiState(
     val activeBulkDownloadPlaylistId: String? = null,
     val bulkDownloadDone: Int = 0,
     val bulkDownloadTotal: Int = 0,
+    val lastAppliedDownloadQuality: AudioQuality? = null,
 
     // Playback, Weak-Network Shield, Dynamic Video Aspect Ratio, Now Playing Extras & Lyrics
     val queue: List<Track> = emptyList(),
@@ -813,9 +816,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val currentOffIds = repo.getOfflineTrackIds()
+        val savedAppliedDlQual = prefs.getString("last_applied_download_quality", null)
+            ?.let { raw -> runCatching { AudioQuality.valueOf(raw) }.getOrNull() }
+            ?.let { settings.streamSource.clampQuality(it) }
+            ?: settings.downloadQuality
         _uiState.update {
             it.copy(
                 settings = settings,
+                lastAppliedDownloadQuality = savedAppliedDlQual,
                 aiMusicEnhanceEnabled = aiEnhanceOn,
                 aiMusicEnhanceMode = aiEnhanceMode,
                 aiMusicEnhanceStrength = aiEnhanceStrength,
@@ -1619,11 +1627,91 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         cancelPlaylistDownload()
         repo.deleteAllOfflineTracks()
         offlineCatalog.clear()
-        prefs.edit().putString("offline_tracks_catalog", "[]").apply()
+        val curQuality = _uiState.value.settings.downloadQuality
+        prefs.edit()
+            .putString("offline_tracks_catalog", "[]")
+            .putString("last_applied_download_quality", curQuality.name)
+            .apply()
         val s = _uiState.value.strings
         _uiState.update { st ->
             val refreshedOpen = if (st.openedPlaylist?.id == "virtual_offline") st.openedPlaylist.copy(tracks = emptyList()) else st.openedPlaylist
-            st.copy(offlineTrackIds = emptySet(), openedPlaylist = refreshedOpen, storageRefreshKey = st.storageRefreshKey + 1, statusMessage = s.t("כל ההורדות נמחקו", "All downloads removed"))
+            st.copy(
+                offlineTrackIds = emptySet(),
+                lastAppliedDownloadQuality = curQuality,
+                openedPlaylist = refreshedOpen,
+                storageRefreshKey = st.storageRefreshKey + 1,
+                statusMessage = s.t("כל ההורדות נמחקו", "All downloads removed")
+            )
+        }
+    }
+
+    fun redownloadAllOfflineInCurrentQuality() {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.activeBulkDownloadPlaylistId == REDOWNLOAD_OFFLINE_PLAYLIST_ID) {
+            cancelPlaylistDownload()
+            return
+        }
+        if (st.settings.offlineMode) {
+            notifyStatus(s.t("כבה מצב אופליין כדי למחוק ולהוריד מחדש את כל ההורדות", "Disable Offline Mode to re-download offline tracks"))
+            return
+        }
+        if (!st.settings.downloadUsingCellular && !repo.isOnWifi()) {
+            notifyStatus(s.t("התחבר ל-Wi-Fi או הפעל הורדה בסלולר כדי לעדכן את כל ההורדות", "Connect to Wi-Fi or enable cellular downloads to update all downloads"))
+            return
+        }
+
+        val targetQuality = st.settings.downloadQuality
+        val qualityLabel = targetQuality.shortLabel(s.isEn, st.settings.streamSource)
+        val tracksToRedownload = collectAllOfflineTracks(st)
+            .filter { it.source != StreamSource.LOCAL }
+            .distinctBy { it.id }
+
+        if (tracksToRedownload.isEmpty()) {
+            prefs.edit().putString("last_applied_download_quality", targetQuality.name).apply()
+            _uiState.update {
+                it.copy(
+                    lastAppliedDownloadQuality = targetQuality,
+                    statusMessage = s.t("אין הורדות קיימות לעדכון • הורדות חדשות יירדו באיכות $qualityLabel", "No existing downloads to update • New downloads will use $qualityLabel")
+                )
+            }
+            return
+        }
+
+        cancelPlaylistDownload()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repo.deleteAllOfflineTracks()
+                resolvedStreamCache.clear()
+                tracksToRedownload.forEach { offlineCatalog[it.id] = it }
+                prefs.edit()
+                    .putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList()))
+                    .putString("last_applied_download_quality", targetQuality.name)
+                    .apply()
+            }
+            _uiState.update { cur ->
+                val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_offline") {
+                    cur.openedPlaylist.copy(tracks = emptyList())
+                } else cur.openedPlaylist
+                cur.copy(
+                    offlineTrackIds = emptySet(),
+                    lastAppliedDownloadQuality = targetQuality,
+                    openedPlaylist = refreshedOpen,
+                    storageRefreshKey = cur.storageRefreshKey + 1,
+                    statusMessage = s.t(
+                        "מוחק ומוריד מחדש ${tracksToRedownload.size} הורדות באיכות $qualityLabel...",
+                        "Deleting & re-downloading ${tracksToRedownload.size} tracks in $qualityLabel..."
+                    )
+                )
+            }
+            val rebuildPlaylist = Playlist(
+                id = REDOWNLOAD_OFFLINE_PLAYLIST_ID,
+                name = s.t("עדכון כל ההורדות ($qualityLabel)", "Update All Downloads ($qualityLabel)"),
+                creator = "Sonify",
+                tracks = tracksToRedownload,
+                isRemote = false
+            )
+            downloadEntirePlaylist(rebuildPlaylist)
         }
     }
 
