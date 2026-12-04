@@ -2,6 +2,7 @@ package com.sonify.app
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
@@ -325,6 +326,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         DeviceAcousticScannerStore.ensureLoaded(getApplication())
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
+        SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
+        SonifyAppNavigationRouter.consumePendingIfAny(this)
         AppAutoUpdaterEngine.startPeriodicChecks(getApplication(), this)
         SonifyNotificationsEngine.startPeriodicMonitoring(getApplication(), this)
         networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
@@ -1229,6 +1232,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Navigation, Settings & Storage ----------
+    fun handleAppNavigationIntent(intent: Intent?): Boolean =
+        SonifyAppNavigationRouter.handleIntent(intent, this)
+
+    fun openWidgetQuickTile(playlistId: String?, trackId: String?) =
+        SonifyAppNavigationRouter.openWidgetQuickTile(this, playlistId, trackId)
+
     fun notifyStatus(message: String) {
         if (message.isNotBlank()) _uiState.update { it.copy(statusMessage = message) }
     }
@@ -1501,6 +1510,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         AppStatePersistence.saveSettings(prefs, newSettings)
+        if (newSettings.language != prev.language || newSettings.offlineMode != prev.offlineMode) {
+            SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
+        }
         SonifyNotificationsEngine.onSettingsChanged(getApplication(), this, prev, newSettings)
         if (sourceChanged) {
             categoryHubCache.clear()
