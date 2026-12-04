@@ -7,8 +7,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -823,6 +828,90 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             QualityRow(str.t("הזרמה ב-Wi-Fi", "Wi-Fi Streaming"), quals, s.wifiQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(wifiQuality = it)) }
                             QualityRow(str.t("הזרמה בסלולר", "Cellular Streaming"), quals, s.cellularQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(cellularQuality = it)) }
                             QualityRow(str.t("איכות הורדה לאופליין (~2–4.5MB לשיר)", "Offline Download Quality (~2–4.5MB/song)"), quals, s.downloadQuality, isEn, s.streamSource) { vm.updateSettings(s.copy(downloadQuality = it)) }
+                            val isRedownloadingAll = state.activeBulkDownloadPlaylistId == REDOWNLOAD_OFFLINE_PLAYLIST_ID
+                            val downloadQualityChanged = state.lastAppliedDownloadQuality != null &&
+                                s.downloadQuality != state.lastAppliedDownloadQuality
+                            AnimatedVisibility(
+                                visible = isRedownloadingAll || downloadQualityChanged,
+                                enter = fadeIn(tween(200)) + expandVertically(tween(240)),
+                                exit = fadeOut(tween(180)) + shrinkVertically(tween(200))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 8.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF172D22))
+                                        .border(1.dp, SpotifyGreen.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                        .padding(12.dp)
+                                ) {
+                                    if (isRedownloadingAll) {
+                                        val pct = if (state.bulkDownloadTotal > 0) {
+                                            (state.bulkDownloadDone.toFloat() / state.bulkDownloadTotal.toFloat()).coerceIn(0f, 1f)
+                                        } else 0f
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = str.t(
+                                                    "מעדכן את כל ההורדות (${state.bulkDownloadDone}/${state.bulkDownloadTotal})",
+                                                    "Updating all downloads (${state.bulkDownloadDone}/${state.bulkDownloadTotal})"
+                                                ),
+                                                color = SpotifyGreen,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.5.sp
+                                            )
+                                            TextButton(
+                                                onClick = { vm.redownloadAllOfflineInCurrentQuality() },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                            ) {
+                                                Text(str.cancel, color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { pct },
+                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                                            color = SpotifyGreen,
+                                            trackColor = SpotifyCard
+                                        )
+                                    } else {
+                                        val selectedQualLabel = s.downloadQuality.shortLabel(isEn, s.streamSource)
+                                        Text(
+                                            text = if (state.offlineTrackIds.isNotEmpty()) {
+                                                str.t(
+                                                    "נבחרה איכות $selectedQualLabel • לחיצה תמחק ותוריד מחדש את כל ${state.offlineTrackIds.size} ההורדות באיכות החדשה",
+                                                    "Selected $selectedQualLabel • Tapping deletes and re-downloads all ${state.offlineTrackIds.size} offline songs"
+                                                )
+                                            } else {
+                                                str.t(
+                                                    "נבחרה איכות הורדה חדשה ($selectedQualLabel) • אין כרגע הורדות קיימות במכשיר",
+                                                    "New download quality ($selectedQualLabel) • No offline songs downloaded yet"
+                                                )
+                                            },
+                                            color = SpotifySubtle,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Button(
+                                            onClick = { vm.redownloadAllOfflineInCurrentQuality() },
+                                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                str.t("עדכן את כל ההורדות", "Update All Downloads"),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             SettingsSwitchRow(str.t("התאמת איכות אוטומטית ברשת חלשה", "Auto-Adjust Quality on Weak Signal"), "", s.autoAdjustQuality) { vm.updateSettings(s.copy(autoAdjustQuality = it)) }
                         }
                     }
