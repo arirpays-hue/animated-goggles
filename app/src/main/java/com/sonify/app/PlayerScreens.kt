@@ -112,6 +112,16 @@ import java.lang.ref.WeakReference
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1108,6 +1118,347 @@ private fun ExploreMiniCard(
     }
 }
 
+
+private data class SecondaryArtistCardDetails(
+    val artistName: String,
+    val photoUrl: String = "",
+    val subscribers: String = "",
+    val bio: String = "",
+    val browseId: String = ""
+)
+
+private object SecondaryArtistCardFetcher {
+    private val cache = ConcurrentHashMap<String, SecondaryArtistCardDetails>()
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    fun getCached(artistName: String, isEn: Boolean): SecondaryArtistCardDetails? {
+        val key = "${artistName.trim().lowercase()}|$isEn"
+        return cache[key]
+    }
+
+    suspend fun fetch(
+        artistName: String,
+        isEn: Boolean,
+        repo: StreamRepository,
+        offlineMode: Boolean
+    ): SecondaryArtistCardDetails = withContext(Dispatchers.IO) {
+        val clean = artistName.trim()
+        val key = "${clean.lowercase()}|$isEn"
+        cache[key]?.let { return@withContext it }
+        val cachedPhoto = runCatching { repo.getCachedArtistPhotoUrl(clean) }.getOrDefault("")
+        if (offlineMode) {
+            return@withContext SecondaryArtistCardDetails(artistName = clean, photoUrl = cachedPhoto)
+        }
+
+        val (searchHit, fetchedPhoto, wikiResult) = coroutineScope {
+            val sJob = async {
+                runCatching {
+                    val list = repo.searchArtists(clean, maxResults = 3)
+                    list.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+                        ?: list.firstOrNull { it.name.contains(clean, ignoreCase = true) || clean.contains(it.name, ignoreCase = true) }
+                        ?: list.firstOrNull()
+                }.getOrNull()
+            }
+            val pJob = async {
+                if (cachedPhoto.isNotBlank()) cachedPhoto
+                else runCatching { repo.fetchArtistPhotoUrl(clean) }.getOrDefault("")
+            }
+            val wJob = async { fetchWikiSummary(clean, preferHe = !isEn) }
+            Triple(sJob.await(), pJob.await(), wJob.await())
+        }
+
+        val resolvedPhoto = listOf(
+            searchHit?.artworkUrl.orEmpty(),
+            fetchedPhoto,
+            wikiResult?.second.orEmpty()
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+        val result = SecondaryArtistCardDetails(
+            artistName = clean,
+            photoUrl = resolvedPhoto,
+            subscribers = searchHit?.subscribers.orEmpty(),
+            bio = wikiResult?.first.orEmpty(),
+            browseId = searchHit?.browseId.orEmpty()
+        )
+        if (resolvedPhoto.isNotBlank() || result.bio.isNotBlank() || result.subscribers.isNotBlank()) {
+            cache[key] = result
+        }
+        result
+    }
+
+    private fun fetchWikiSummary(artistName: String, preferHe: Boolean): Pair<String, String>? {
+        val langs = if (preferHe) listOf("he", "en") else listOf("en", "he")
+        for (lang in langs) {
+            val hit = queryWikiLang(artistName, lang)
+            if (hit != null && hit.first.length >= 28) return hit
+        }
+        return null
+    }
+
+    private fun queryWikiLang(artistName: String, lang: String): Pair<String, String>? {
+        return runCatching {
+            val encoded = URLEncoder.encode(artistName.replace(" ", "_"), "UTF-8")
+            val direct = fetchWikiSummaryByTitle(lang, encoded)
+            if (direct != null) return@runCatching direct
+
+            val searchQ = URLEncoder.encode(
+                if (lang == "he") "$artistName זמר" else "$artistName singer musician",
+                "UTF-8"
+            )
+            val searchUrl = "https://$lang.wikipedia.org/w/api.php?action=opensearch&search=$searchQ&limit=2&namespace=0&format=json"
+            val req = Request.Builder()
+                .url(searchUrl)
+                .header("User-Agent", "Sonify/12.2 (Android)")
+                .build()
+            val resolvedTitle = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val arr = org.json.JSONArray(body)
+                val titles = arr.optJSONArray(1) ?: return@use null
+                titles.optString(0).takeIf { it.isNotBlank() }
+            } ?: return@runCatching null
+
+            fetchWikiSummaryByTitle(lang, URLEncoder.encode(resolvedTitle.replace(" ", "_"), "UTF-8"))
+        }.getOrNull()
+    }
+
+    private fun fetchWikiSummaryByTitle(lang: String, encodedTitle: String): Pair<String, String>? {
+        val url = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Sonify/12.2 (Android)")
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val obj = JSONObject(resp.body?.string() ?: return@use null)
+            if (obj.optString("type").equals("disambiguation", ignoreCase = true)) return@use null
+            val extract = obj.optString("extract").trim()
+            if (extract.length < 28) return@use null
+            val thumb = obj.optJSONObject("originalimage")?.optString("source")
+                ?.takeIf { it.isNotBlank() }
+                ?: obj.optJSONObject("thumbnail")?.optString("source").orEmpty()
+            extract to thumb
+        }
+    }
+}
+
+private fun isPerformingArtistCreditRole(roles: String): Boolean {
+    val r = roles.trim().lowercase()
+    if (r.isBlank()) return false
+    return r.contains("מבצע") ||
+        r.contains("האמן/ית הראשי") ||
+        r.contains("אמן ראשי") ||
+        r.contains("אמן אורח") ||
+        r.contains("זמר") ||
+        r.contains("performer") ||
+        r.contains("main artist") ||
+        r.contains("featured artist") ||
+        r.contains("guest artist") ||
+        r.contains("vocals") ||
+        r.contains("singer")
+}
+
+private fun isValidArtistCandidateName(raw: String): Boolean {
+    val t = raw.trim()
+    if (t.length < 2 || t.length > 48) return false
+    val low = t.lowercase()
+    val blocked = listOf(
+        "unknown", "youtube", "various artists", "official", "video", "audio",
+        "lyrics", "lyric", "remix", "version", "live", "edit", "topic",
+        "אמן לא ידוע", "אמן", "קליפ רשמי", "מילים"
+    )
+    return blocked.none { low == it || (it.length >= 5 && low.contains(it)) }
+}
+
+private fun cleanExtractedArtistToken(raw: String): String {
+    return raw
+        .replace(Regex("(?i)\\b(official\\s+video|official\\s+audio|music\\s+video|lyrics|lyric\\s+video|hd|4k|visualizer)\\b"), "")
+        .replace(Regex("[\\[\\](){}]"), "")
+        .trim()
+        .trimEnd('-', '•', '|', ',', '&')
+        .trim()
+}
+
+private fun splitCollabArtistString(rawArtist: String): List<String> {
+    val cleaned = rawArtist.trim()
+    if (cleaned.isBlank()) return emptyList()
+    val parts = cleaned
+        .split(Regex("(?i)\\s*(?:,|\\s+feat\\.?\\s+|\\s+ft\\.?\\s+|\\s+featuring\\s+|\\s+with\\s+|\\s+עם\\s+|\\s+[x×]\\s+|\\s+&\\s+)\\s*"))
+        .map { cleanExtractedArtistToken(it) }
+        .filter { isValidArtistCandidateName(it) }
+        .distinctBy { it.lowercase() }
+    return if (parts.isEmpty()) listOf(cleaned) else parts
+}
+
+private fun extractFeaturedArtistFromTitle(title: String): String? {
+    val patterns = listOf(
+        Regex("(?i)[\\(\\[]\\s*(?:feat\\.?|ft\\.?|featuring|with|עם)\\s+([^\\)\\]]+)[\\)\\]]"),
+        Regex("(?i)\\s+(?:feat\\.?|ft\\.?|featuring)\\s+([^\\(\\[\\-–|]+)")
+    )
+    for (p in patterns) {
+        val rawGroup = p.find(title)?.groupValues?.getOrNull(1)?.trim() ?: continue
+        val candidate = splitCollabArtistString(rawGroup).firstOrNull()
+        if (!candidate.isNullOrBlank() && isValidArtistCandidateName(candidate)) {
+            return candidate
+        }
+    }
+    return null
+}
+
+private fun resolvePerformingArtists(
+    track: Track,
+    creditsList: List<TrackCreditEntry>
+): Pair<String, String?> {
+    val splitFromArtist = splitCollabArtistString(track.artist)
+    val mainFromCredits = creditsList.firstOrNull { it.isMainArtist && isValidArtistCandidateName(it.name) }?.name?.trim()
+    val primary = mainFromCredits
+        ?: splitFromArtist.firstOrNull()
+        ?: track.artist.trim()
+
+    val secondFromCredits = creditsList.firstOrNull { entry ->
+        val name = entry.name.trim()
+        isValidArtistCandidateName(name) &&
+            !name.equals(primary, ignoreCase = true) &&
+            (entry.isMainArtist || isPerformingArtistCreditRole(entry.roles))
+    }?.name?.trim()
+
+    val secondFromArtistField = if (secondFromCredits == null) {
+        splitFromArtist.firstOrNull { !it.equals(primary, ignoreCase = true) }
+    } else null
+
+    val secondFromTitle = if (secondFromCredits == null && secondFromArtistField == null) {
+        extractFeaturedArtistFromTitle(track.title)?.takeIf { !it.equals(primary, ignoreCase = true) }
+    } else null
+
+    val second = secondFromCredits ?: secondFromArtistField ?: secondFromTitle
+    return primary to second
+}
+
+@Composable
+private fun AboutArtistInfoCard(
+    artistName: String,
+    photoUrl: String,
+    subscribers: String?,
+    bio: String?,
+    playsCount: Int,
+    isFollowed: Boolean,
+    isOfflineMode: Boolean,
+    str: AppStrings,
+    onOpenArtistPage: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onStartRadio: () -> Unit
+) {
+    var expandBio by remember(artistName) { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().animateContentSize(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(205.dp)
+                    .spotifyPressClickable(onClick = onOpenArtistPage)
+            ) {
+                ArtworkImage(photoUrl, artistName, Modifier.fillMaxSize(), targetSizePx = 420)
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.55f),
+                            0.45f to Color.Transparent,
+                            1f to SpotifyDarkSurface
+                        )
+                    )
+                )
+                Text(
+                    text = str.t("מידע על האמן או האמנית", "About the artist"),
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.align(Alignment.TopStart).padding(16.dp)
+                )
+            }
+            Column(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).clickable(onClick = onOpenArtistPage)
+                    ) {
+                        Text(artistName, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(6.dp))
+                        SpotifyVerifiedBadge(size = 18.dp)
+                    }
+                    OutlinedButton(
+                        onClick = onToggleFollow,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (isFollowed) SpotifyGreen else SpotifyWhite.copy(alpha = 0.55f)),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(if (isFollowed) str.following else str.follow, color = if (isFollowed) SpotifyGreen else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                subscribers?.takeIf { it.isNotBlank() }?.let { subs ->
+                    Spacer(Modifier.height(3.dp))
+                    Text(subs, color = SpotifySubtle, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.height(6.dp))
+                val bioText = bio?.takeIf { it.isNotBlank() }
+                    ?: str.t("לחץ לצפייה באלבומים, שירים אחרונים ודיסקוגרפיה מלאה • $playsCount השמעות אצלך", "Tap for full albums, latest releases & discography • $playsCount plays by you")
+                Column(
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        if (!bio.isNullOrBlank()) expandBio = !expandBio
+                        else onOpenArtistPage()
+                    }
+                ) {
+                    Text(
+                        text = bioText,
+                        color = SpotifySubtle,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.5.sp,
+                        maxLines = if (expandBio) Int.MAX_VALUE else 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val extraBioLen = bio?.length ?: 0
+                    if (extraBioLen > 100) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (expandBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
+                            color = SpotifyGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (!isOfflineMode) {
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onStartRadio,
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard, contentColor = SpotifyWhite),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Radio, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${str.startRadio} • $artistName", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     val track = state.currentTrack ?: return
@@ -1208,7 +1559,6 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     // Click-to-expand states for Podcast Bio, Episode Description & Artist Bio
     var expandPodcastBio by remember(track.id) { mutableStateOf(false) }
     var expandEpisodeDesc by remember(track.id) { mutableStateOf(false) }
-    var expandArtistBio by remember(track.id) { mutableStateOf(false) }
 
     LaunchedEffect(state.isVideoMode) {
         if (state.isVideoMode) showFullLyrics = false
@@ -1308,6 +1658,29 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     val realArtistPhoto = extras?.artistPhotoUrl?.takeIf { it.isNotBlank() } ?: track.artworkUrl
     val creditsList = extras?.credits?.takeIf { it.isNotEmpty() }
         ?: listOf(TrackCreditEntry(track.artist, str.t("האמן/ית הראשי/ת", "Main Artist"), isMainArtist = true))
+    val (primaryArtistName, secondArtistName) = remember(track.id, track.artist, track.title, creditsList, isPodcast) {
+        if (isPodcast) track.artist.trim() to null
+        else resolvePerformingArtists(track, creditsList)
+    }
+    var secondArtistDetails by remember(secondArtistName, str.isEn) {
+        mutableStateOf(
+            secondArtistName?.let { SecondaryArtistCardFetcher.getCached(it, str.isEn) }
+        )
+    }
+    LaunchedEffect(secondArtistName, str.isEn, state.settings.offlineMode) {
+        val sec = secondArtistName
+        if (sec != null && !isPodcast && !isLocalTrack && !isUnknownArtist) {
+            val fetched = SecondaryArtistCardFetcher.fetch(
+                artistName = sec,
+                isEn = str.isEn,
+                repo = vm.repo,
+                offlineMode = state.settings.offlineMode
+            )
+            secondArtistDetails = fetched
+        } else {
+            secondArtistDetails = null
+        }
+    }
     val epComments = state.podcastComments[track.id].orEmpty()
 
     val isActiveVideoClip = state.isVideoMode && !state.settings.offlineMode
@@ -2333,116 +2706,66 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(14.dp))
                 }
 
-                // 3. About the Artist Card (Hidden for local recordings & unknown artists)
+                // 3. About the Artist Card(s) — Shows 2 cards when a song has 2 performing artists (Hidden for local/unknown)
                 if (npVis.showAboutArtistCard && !isLocalTrack && !isUnknownArtist) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().animateContentSize(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
-                    ) {
-                        Column {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().height(205.dp)
-                                    .spotifyPressClickable { vm.openArtistPage(track.artist, realArtistPhoto) }
-                            ) {
-                                ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize(), targetSizePx = 420)
-                                Box(
-                                    modifier = Modifier.fillMaxSize().background(
-                                        Brush.verticalGradient(
-                                            0f to Color.Black.copy(alpha = 0.55f),
-                                            0.45f to Color.Transparent,
-                                            1f to SpotifyDarkSurface
-                                        )
-                                    )
-                                )
-                                Text(
-                                    text = str.t("מידע על האמן או האמנית", "About the artist"),
-                                    color = SpotifyWhite,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    modifier = Modifier.align(Alignment.TopStart).padding(16.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f).clickable { vm.openArtistPage(track.artist, realArtistPhoto) }
-                                    ) {
-                                        Text(track.artist, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Spacer(Modifier.width(6.dp))
-                                        SpotifyVerifiedBadge(size = 18.dp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { vm.toggleFollowArtist(track.artist) },
-                                        shape = RoundedCornerShape(50),
-                                        border = BorderStroke(1.dp, if (isFollowedArtist) SpotifyGreen else SpotifyWhite.copy(alpha = 0.55f)),
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(34.dp)
-                                    ) {
-                                        Text(if (isFollowedArtist) str.following else str.follow, color = if (isFollowedArtist) SpotifyGreen else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                extras?.artistSubscribers?.takeIf { it.isNotBlank() }?.let { subs ->
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(subs, color = SpotifySubtle, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                val playsCount = state.stats.artistPlayCounts[track.artist] ?: 1
-                                val bioText = extras?.artistBio?.takeIf { it.isNotBlank() }
-                                    ?: str.t("לחץ לצפייה באלבומים, שירים אחרונים ודיסקוגרפיה מלאה • $playsCount השמעות אצלך", "Tap for full albums, latest releases & discography • $playsCount plays by you")
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        if (!extras?.artistBio.isNullOrBlank()) expandArtistBio = !expandArtistBio
-                                        else vm.openArtistPage(track.artist, realArtistPhoto)
-                                    }
-                                ) {
-                                    Text(
-                                        text = bioText,
-                                        color = SpotifySubtle,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 18.5.sp,
-                                        maxLines = if (expandArtistBio) Int.MAX_VALUE else 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val extraBioLen = extras?.artistBio?.length ?: 0
-                                    if (extraBioLen > 100) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = if (expandArtistBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
-                                            color = SpotifyGreen,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                if (!state.settings.offlineMode) {
-                                    Spacer(Modifier.height(10.dp))
-                                    Button(onClick = { vm.startSongOrArtistRadio(track) }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard, contentColor = SpotifyWhite), shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
-                                        Icon(Icons.Rounded.Radio, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("${str.startRadio} • ${track.artist}", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
+                    val primaryFollowed = state.followedArtists.contains(primaryArtistName) || isFollowedArtist
+                    val primaryPlays = state.stats.artistPlayCounts[primaryArtistName]
+                        ?: state.stats.artistPlayCounts[track.artist]
+                        ?: 1
+                    AboutArtistInfoCard(
+                        artistName = primaryArtistName,
+                        photoUrl = realArtistPhoto,
+                        subscribers = extras?.artistSubscribers,
+                        bio = extras?.artistBio,
+                        playsCount = primaryPlays,
+                        isFollowed = primaryFollowed,
+                        isOfflineMode = state.settings.offlineMode,
+                        str = str,
+                        onOpenArtistPage = { vm.openArtistPage(primaryArtistName, realArtistPhoto) },
+                        onToggleFollow = { vm.toggleFollowArtist(primaryArtistName) },
+                        onStartRadio = { vm.startSongOrArtistRadio(track) }
+                    )
+
+                    if (!secondArtistName.isNullOrBlank()) {
+                        Spacer(Modifier.height(14.dp))
+                        val secDetails = secondArtistDetails?.takeIf { it.artistName.equals(secondArtistName, ignoreCase = true) }
+                        val secPhoto = secDetails?.photoUrl?.takeIf { it.isNotBlank() }
+                            ?: vm.getArtistPortraitFromState(secondArtistName, state).takeIf { it.isNotBlank() }
+                            ?: track.artworkUrl
+                        val secFollowed = state.followedArtists.contains(secondArtistName)
+                        val secPlays = state.stats.artistPlayCounts[secondArtistName] ?: 1
+                        AboutArtistInfoCard(
+                            artistName = secondArtistName,
+                            photoUrl = secPhoto,
+                            subscribers = secDetails?.subscribers,
+                            bio = secDetails?.bio,
+                            playsCount = secPlays,
+                            isFollowed = secFollowed,
+                            isOfflineMode = state.settings.offlineMode,
+                            str = str,
+                            onOpenArtistPage = {
+                                val bId = secDetails?.browseId.orEmpty()
+                                if (bId.isNotBlank()) vm.openArtistPage(secondArtistName, secPhoto, bId)
+                                else vm.openArtistPage(secondArtistName, secPhoto)
+                            },
+                            onToggleFollow = { vm.toggleFollowArtist(secondArtistName) },
+                            onStartRadio = { vm.startSongOrArtistRadio(track.copy(artist = secondArtistName)) }
+                        )
                     }
                 }
 
-                // 4. Live Events Visual Card
+                // 4. Live Events Visual Card (Strictly Main Artist ONLY)
                 if (npVis.showLiveEventsCard && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Spacer(Modifier.height(14.dp))
                     Card(
                         modifier = Modifier.fillMaxWidth().spotifyPressClickable {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("${track.artist} concerts tour tickets")}"))) }
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$primaryArtistName concerts tour tickets")}"))) }
                         },
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
                     ) {
                         Box(modifier = Modifier.fillMaxWidth().height(200.dp)) {
-                            ArtworkImage(realArtistPhoto, track.artist, Modifier.fillMaxSize(), targetSizePx = 420)
+                            ArtworkImage(realArtistPhoto, primaryArtistName, Modifier.fillMaxSize(), targetSizePx = 420)
                             Box(
                                 modifier = Modifier.fillMaxSize().background(
                                     Brush.verticalGradient(
@@ -2465,12 +2788,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                    Text(track.artist, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(primaryArtistName, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(str.t("הופעות וכרטיסים קרובים", "Upcoming concerts & tour dates"), color = SpotifyWhite.copy(alpha = 0.78f), fontSize = 12.sp)
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("${track.artist} concerts tour tickets")}"))) }
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$primaryArtistName concerts tour tickets")}"))) }
                                     },
                                     shape = RoundedCornerShape(50),
                                     border = BorderStroke(1.dp, SpotifyWhite.copy(alpha = 0.8f)),
@@ -2500,9 +2823,18 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             )
                         }
                         creditsList.take(3).forEach { entry ->
+                            val isPerformer = entry.isMainArtist || isPerformingArtistCreditRole(entry.roles)
+                            val entryPhoto = if (entry.name.equals(primaryArtistName, ignoreCase = true)) {
+                                realArtistPhoto
+                            } else {
+                                secondArtistDetails?.takeIf { it.artistName.equals(entry.name, ignoreCase = true) }?.photoUrl
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: vm.getArtistPortraitFromState(entry.name, state).takeIf { it.isNotBlank() }
+                                    ?: track.artworkUrl
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .then(if (entry.isMainArtist && !isUnknownArtist && !isLocalTrack) Modifier.clickable { vm.openArtistPage(entry.name, realArtistPhoto) } else Modifier),
+                                    .then(if (isPerformer && !isUnknownArtist && !isLocalTrack) Modifier.clickable { vm.openArtistPage(entry.name, entryPhoto) } else Modifier),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2510,8 +2842,8 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                                     Text(entry.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(entry.roles, color = SpotifySubtle, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                if (entry.isMainArtist && !isUnknownArtist && !isLocalTrack) {
-                                    val followedThis = state.followedArtists.contains(entry.name) || isFollowedArtist
+                                if (isPerformer && !isUnknownArtist && !isLocalTrack) {
+                                    val followedThis = state.followedArtists.contains(entry.name)
                                     OutlinedButton(
                                         onClick = { vm.toggleFollowArtist(entry.name) },
                                         shape = RoundedCornerShape(50),
