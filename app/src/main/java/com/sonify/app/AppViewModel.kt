@@ -326,6 +326,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         AppAutoUpdaterEngine.startPeriodicChecks(getApplication(), this)
+        SonifyNotificationsEngine.startPeriodicMonitoring(getApplication(), this)
         networkReconnectMonitor = NetworkReconnectMonitor(getApplication()) {
             viewModelScope.launch(Dispatchers.Main) {
                 val stab = SonifyStabilityStore.ensureLoaded(getApplication())
@@ -1056,6 +1057,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         aiEnhanceJob?.cancel()
         deviceAcousticScanJob?.cancel()
         AppAutoUpdaterEngine.stopPeriodicChecks()
+        SonifyNotificationsEngine.stopPeriodicMonitoring()
         networkReconnectMonitor?.stop()
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
@@ -1089,6 +1091,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         audioEngine.onAppForegrounded()
         AppAutoUpdaterEngine.onAppForegrounded(getApplication())
+        SonifyNotificationsEngine.onAppForegrounded(getApplication(), this)
         val playing = audioEngine.isCurrentlyPlaying()
         _uiState.update { it.copy(isPlaying = playing) }
         val trk = st.currentTrack
@@ -1498,6 +1501,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         AppStatePersistence.saveSettings(prefs, newSettings)
+        SonifyNotificationsEngine.onSettingsChanged(getApplication(), this, prev, newSettings)
         if (sourceChanged) {
             categoryHubCache.clear()
             liveEventsCache.clear()
