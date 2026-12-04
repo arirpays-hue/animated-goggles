@@ -13,6 +13,10 @@ import android.util.LruCache
 import android.view.View
 import android.widget.RemoteViews
 import androidx.palette.graphics.Palette
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 object WidgetActionBridge {
     private const val PREF_NAME = "sonify_widget_state_v1"
@@ -30,7 +34,14 @@ object WidgetActionBridge {
     @Volatile private var lastPlaying: Boolean = false
     @Volatile private var lastLiked: Boolean = false
     @Volatile private var lastAccentColor: Int = Color.parseColor("#6E655B")
+    private data class PersistedWidgetTile(
+        val artworkUrl: String,
+        val playlistId: String?,
+        val trackId: String?
+    )
+
     @Volatile private var quickTiles: List<WidgetQuickTile> = emptyList()
+    @Volatile private var persistedTiles: List<PersistedWidgetTile> = emptyList()
     @Volatile private var lastRenderedSignature: String = ""
     @Volatile private var lastToggleBroadcastMs: Long = 0L
 
@@ -43,9 +54,55 @@ object WidgetActionBridge {
                 lastTitle = p.getString("title", "Sonify")?.ifBlank { "Sonify" } ?: "Sonify"
                 lastArtist = p.getString("artist", "לחץ להפעלה")?.ifBlank { "לחץ להפעלה" } ?: "לחץ להפעלה"
                 lastAccentColor = p.getInt("accent", Color.parseColor("#6E655B"))
+                val rawTiles = p.getString("quick_tiles_json", "[]").orEmpty()
+                val arr = JSONArray(rawTiles)
+                persistedTiles = buildList {
+                    for (i in 0 until arr.length().coerceAtMost(4)) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val pl = obj.optString("playlistId").takeIf { it.isNotBlank() }
+                        val tr = obj.optString("trackId").takeIf { it.isNotBlank() }
+                        val art = obj.optString("artworkUrl")
+                        add(PersistedWidgetTile(artworkUrl = art, playlistId = pl, trackId = tr))
+                    }
+                }
             }
             prefsLoaded = true
         }
+    }
+
+    private fun persistQuickTiles(context: Context, tiles: List<WidgetQuickTile>) {
+        val appCtx = context.applicationContext
+        val arr = JSONArray()
+        tiles.take(4).forEachIndexed { idx, t ->
+            val obj = JSONObject().apply {
+                put("artworkUrl", t.artworkUrl)
+                put("playlistId", t.playlistId.orEmpty())
+                put("trackId", t.trackId.orEmpty())
+            }
+            arr.put(obj)
+            val bmp = t.artworkUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+            if (bmp != null) {
+                runCatching {
+                    val dir = File(appCtx.cacheDir, "widget_tiles").apply { if (!exists()) mkdirs() }
+                    FileOutputStream(File(dir, "tile_$idx.png")).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                    }
+                }
+            }
+        }
+        runCatching {
+            appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("quick_tiles_json", arr.toString())
+                .apply()
+        }
+    }
+
+    private fun loadDiskTileBitmap(context: Context, index: Int): Bitmap? {
+        return runCatching {
+            val f = File(File(context.applicationContext.cacheDir, "widget_tiles"), "tile_$index.png")
+            if (f.exists() && f.length() > 100L) BitmapFactory.decodeFile(f.absolutePath) else null
+        }.getOrNull()
     }
 
     private fun persistLightweightState(context: Context) {
@@ -81,7 +138,10 @@ object WidgetActionBridge {
     }
 
     fun updateQuickTiles(context: Context, tiles: List<WidgetQuickTile>) {
-        quickTiles = tiles.take(5)
+        val trimmed = tiles.take(4)
+        quickTiles = trimmed
+        persistedTiles = trimmed.map { PersistedWidgetTile(it.artworkUrl, it.playlistId, it.trackId) }
+        persistQuickTiles(context, trimmed)
         refreshAllWidgets(context)
     }
 
@@ -184,17 +244,12 @@ object WidgetActionBridge {
         }
         views.setImageViewBitmap(R.id.widget_artwork, artBmp)
 
-        // 6. Click Actions
-        val openAppPi = PendingIntent.getActivity(
-            context, 10,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        views.setOnClickPendingIntent(R.id.widget_text_box, openAppPi)
-        views.setOnClickPendingIntent(R.id.widget_artwork, openAppPi)
-        views.setOnClickPendingIntent(R.id.widget_logo_btn, openAppPi)
+        // 6. Click Actions (Each icon leads directly to what it represents!)
+        val openNowPlayingPi = SonifyWidgetIntents.buildNowPlayingPendingIntent(context)
+        val openHomePi = SonifyWidgetIntents.buildHomePendingIntent(context)
+        views.setOnClickPendingIntent(R.id.widget_text_box, openNowPlayingPi)
+        views.setOnClickPendingIntent(R.id.widget_artwork, openNowPlayingPi)
+        views.setOnClickPendingIntent(R.id.widget_logo_btn, openHomePi)
 
         val playPi = broadcastPi(context, 11, SonifyWidget.ACTION_PLAY_PAUSE)
         val nextPi = broadcastPi(context, 12, SonifyWidget.ACTION_NEXT)
@@ -209,7 +264,8 @@ object WidgetActionBridge {
         // 7. Bottom 5 Quick-Access Tiles (Expanded 4x2 mode)
         if (isExpanded) {
             val tileViewIds = listOf(R.id.widget_tile_0, R.id.widget_tile_1, R.id.widget_tile_2, R.id.widget_tile_3, R.id.widget_tile_4)
-            val tiles = quickTiles
+            val liveTiles = quickTiles
+            val savedTiles = persistedTiles
             for (i in 0 until 5) {
                 val viewId = tileViewIds[i]
                 // Rightmost tile (index 4) is always Liked Songs purple gradient with white heart!
@@ -222,19 +278,17 @@ object WidgetActionBridge {
                         isHeart = true
                     )
                     views.setImageViewBitmap(viewId, likedTileBmp)
-                    val likedIntent = PendingIntent.getActivity(
-                        context, 200 + i,
-                        Intent(context, MainActivity::class.java).apply {
-                            action = Intent.ACTION_VIEW
-                            data = android.net.Uri.parse("sonify://liked")
-                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        },
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                    views.setOnClickPendingIntent(viewId, likedIntent)
+                    views.setOnClickPendingIntent(viewId, SonifyWidgetIntents.buildLikedPendingIntent(context))
                 } else {
-                    val tile = tiles.getOrNull(i)
-                    val tileRaw = tile?.artworkUrl?.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+                    val liveTile = liveTiles.getOrNull(i)
+                    val fallbackTile = savedTiles.getOrNull(i)
+                    val artUrl = liveTile?.artworkUrl ?: fallbackTile?.artworkUrl.orEmpty()
+                    val targetPlId = liveTile?.playlistId ?: fallbackTile?.playlistId
+                    val targetTrId = liveTile?.trackId ?: fallbackTile?.trackId
+
+                    val tileRaw = artUrl.takeIf { it.isNotBlank() }?.let { artCache.get(it) }?.takeIf { !it.isRecycled }
+                        ?: if (!targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank()) loadDiskTileBitmap(context, i) else null
+
                     val tileBmp = when {
                         tileRaw != null -> renderRoundedSquareBitmap(tileRaw, 120, 18f)
                         i == 1 -> renderWavesTile(120, 18f)
@@ -248,20 +302,12 @@ object WidgetActionBridge {
                     }
                     views.setImageViewBitmap(viewId, tileBmp)
 
-                    val uriStr = when {
-                        tile?.playlistId != null -> "sonify://playlist/${tile.playlistId}"
-                        tile?.trackId != null -> "sonify://track/${tile.trackId}"
-                        else -> "sonify://home"
+                    val tilePi = when {
+                        !targetPlId.isNullOrBlank() || !targetTrId.isNullOrBlank() ->
+                            SonifyWidgetIntents.buildTilePendingIntent(context, targetPlId, targetTrId, i)
+                        i == 1 -> openHomePi
+                        else -> SonifyWidgetIntents.buildLibraryPendingIntent(context)
                     }
-                    val tilePi = PendingIntent.getActivity(
-                        context, 200 + i,
-                        Intent(context, MainActivity::class.java).apply {
-                            action = Intent.ACTION_VIEW
-                            data = android.net.Uri.parse(uriStr)
-                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        },
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
                     views.setOnClickPendingIntent(viewId, tilePi)
                 }
             }
