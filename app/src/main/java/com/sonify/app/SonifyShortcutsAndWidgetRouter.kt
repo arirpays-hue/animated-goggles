@@ -245,14 +245,43 @@ object SonifyAppShortcuts {
 
 /**
  * Widget PendingIntent Builder:
- * Use inside SonifyWidget.kt so every tile (4 quick tiles + Liked Songs heart + main player header)
- * opens MainActivity directly via PendingIntent.getActivity(...) with a unique requestCode & URI.
- * Never blocked by Android 12+ background activity launch restrictions!
+ * Every widget icon (logo, artwork/title, 4 quick tiles, purple Liked Songs heart) gets a unique
+ * requestCode + URI + explicit extras so Android never merges PendingIntents or blocks launches.
  */
 object SonifyWidgetIntents {
     private const val REQ_NOW_PLAYING = 7400
     private const val REQ_LIKED = 7401
+    private const val REQ_HOME = 7402
+    private const val REQ_LIBRARY = 7403
     private const val REQ_TILE_BASE = 7410
+
+    fun buildHomePendingIntent(context: Context): PendingIntent {
+        val appCtx = context.applicationContext
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SonifyAppNavigationRouter.URI_WIDGET_HOME), appCtx, MainActivity::class.java).apply {
+            putExtra(SonifyAppNavigationRouter.EXTRA_NAV_ACTION, SonifyAppNavigationRouter.ACTION_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            appCtx,
+            REQ_HOME,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    fun buildLibraryPendingIntent(context: Context): PendingIntent {
+        val appCtx = context.applicationContext
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SonifyAppNavigationRouter.URI_WIDGET_LIBRARY), appCtx, MainActivity::class.java).apply {
+            putExtra(SonifyAppNavigationRouter.EXTRA_NAV_ACTION, SonifyAppNavigationRouter.ACTION_LIBRARY)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            appCtx,
+            REQ_LIBRARY,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
     fun buildNowPlayingPendingIntent(context: Context): PendingIntent {
         val appCtx = context.applicationContext
@@ -295,7 +324,7 @@ object SonifyWidgetIntents {
         val uri = when {
             cleanPl.isNotBlank() -> Uri.parse("sonify://widget/playlist/${Uri.encode(cleanPl)}")
             cleanTr.isNotBlank() -> Uri.parse("sonify://widget/track/${Uri.encode(cleanTr)}")
-            else -> Uri.parse(SonifyAppNavigationRouter.URI_WIDGET_NOW_PLAYING)
+            else -> Uri.parse(SonifyAppNavigationRouter.URI_WIDGET_LIBRARY)
         }
         val intent = Intent(Intent.ACTION_VIEW, uri, appCtx, MainActivity::class.java).apply {
             if (cleanPl.isNotBlank()) {
@@ -305,7 +334,7 @@ object SonifyWidgetIntents {
                 putExtra(SonifyAppNavigationRouter.EXTRA_NAV_ACTION, SonifyAppNavigationRouter.ACTION_PLAY_TRACK)
                 putExtra(SonifyAppNavigationRouter.EXTRA_TRACK_ID, cleanTr)
             } else {
-                putExtra(SonifyAppNavigationRouter.EXTRA_NAV_ACTION, SonifyAppNavigationRouter.ACTION_NOW_PLAYING)
+                putExtra(SonifyAppNavigationRouter.EXTRA_NAV_ACTION, SonifyAppNavigationRouter.ACTION_LIBRARY)
             }
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -320,7 +349,6 @@ object SonifyWidgetIntents {
 
 /**
  * Unified Router for both App-Icon Long-Press Shortcuts and Home-Screen Widget Tiles.
- * Call `SonifyAppNavigationRouter.handleIntent(intent, vm)` from MainActivity.onCreate & onNewIntent.
  */
 object SonifyAppNavigationRouter {
     const val EXTRA_NAV_ACTION = "sonify_nav_action"
@@ -328,7 +356,9 @@ object SonifyAppNavigationRouter {
     const val EXTRA_TRACK_ID = "sonify_widget_track_id"
     const val EXTRA_WIDGET_OPEN_LIKED = "sonify_widget_open_liked"
 
+    const val ACTION_HOME = "home"
     const val ACTION_SEARCH = "search"
+    const val ACTION_LIBRARY = "library"
     const val ACTION_LIKED = "liked"
     const val ACTION_OFFLINE = "offline"
     const val ACTION_LOCAL = "local"
@@ -342,6 +372,8 @@ object SonifyAppNavigationRouter {
     const val URI_SHORTCUT_OFFLINE = "sonify://shortcut/offline"
     const val URI_SHORTCUT_LOCAL = "sonify://shortcut/local"
     const val URI_SHORTCUT_AI_DJ = "sonify://shortcut/ai_dj"
+    const val URI_WIDGET_HOME = "sonify://widget/home"
+    const val URI_WIDGET_LIBRARY = "sonify://widget/library"
     const val URI_WIDGET_LIKED = "sonify://widget/liked"
     const val URI_WIDGET_NOW_PLAYING = "sonify://widget/now_playing"
 
@@ -352,9 +384,11 @@ object SonifyAppNavigationRouter {
 
     @Volatile private var pendingCommand: NavCommand? = null
 
+    fun isNavigationIntent(intent: Intent?): Boolean = parseIntent(intent) != null
+
     /**
      * Parses shortcut / widget navigation intents and executes them immediately on [vm].
-     * Returns `true` if the intent was handled by this router, `false` otherwise (so normal deep links continue).
+     * Returns `true` if handled, `false` otherwise (so normal share deep links continue).
      */
     fun handleIntent(intent: Intent?, vm: AppViewModel?): Boolean {
         val cmd = parseIntent(intent) ?: return false
@@ -386,7 +420,7 @@ object SonifyAppNavigationRouter {
     private fun parseIntent(intent: Intent?): NavCommand? {
         if (intent == null) return null
 
-        // 1. Explicit extras (supports our own extras + common widget extra names)
+        // 1. Explicit extras
         if (intent.getBooleanExtra(EXTRA_WIDGET_OPEN_LIKED, false) ||
             intent.getBooleanExtra("open_liked", false)
         ) {
@@ -412,7 +446,7 @@ object SonifyAppNavigationRouter {
             return NavCommand(explicitAction)
         }
 
-        // 2. sonify://shortcut/... or sonify://widget/... URI
+        // 2. sonify://shortcut/..., sonify://widget/..., or legacy widget URIs (sonify://liked, sonify://home)
         val uri = intent.data ?: return null
         if (!uri.scheme.equals("sonify", ignoreCase = true)) return null
         val host = uri.host?.lowercase().orEmpty()
@@ -421,6 +455,9 @@ object SonifyAppNavigationRouter {
         val second = segments.getOrNull(1).orEmpty()
 
         return when (host) {
+            "liked" -> NavCommand(ACTION_LIKED)
+            "home" -> NavCommand(ACTION_HOME)
+            "library" -> NavCommand(ACTION_LIBRARY)
             "shortcut" -> when (first) {
                 "search" -> NavCommand(ACTION_SEARCH)
                 "liked" -> NavCommand(ACTION_LIKED)
@@ -430,6 +467,8 @@ object SonifyAppNavigationRouter {
                 else -> null
             }
             "widget" -> when (first) {
+                "home" -> NavCommand(ACTION_HOME)
+                "library" -> NavCommand(ACTION_LIBRARY)
                 "liked" -> NavCommand(ACTION_LIKED)
                 "now_playing", "player" -> NavCommand(ACTION_NOW_PLAYING)
                 "playlist" -> if (second.isNotBlank()) NavCommand(ACTION_OPEN_PLAYLIST, Uri.decode(second)) else null
@@ -454,7 +493,9 @@ object SonifyAppNavigationRouter {
             intent.removeExtra("open_liked")
             val scheme = intent.data?.scheme
             val host = intent.data?.host?.lowercase()
-            if (scheme.equals("sonify", ignoreCase = true) && (host == "shortcut" || host == "widget")) {
+            if (scheme.equals("sonify", ignoreCase = true) &&
+                (host == "shortcut" || host == "widget" || host == "liked" || host == "home" || host == "library")
+            ) {
                 intent.data = null
             }
         }
@@ -463,10 +504,20 @@ object SonifyAppNavigationRouter {
     private fun executeCommand(cmd: NavCommand, vm: AppViewModel) {
         val st = vm.uiState.value
         when (cmd.action) {
+            ACTION_HOME -> {
+                vm.setShowNowPlaying(false)
+                vm.setShowSettings(false)
+                vm.selectTab(MainTab.HOME)
+            }
             ACTION_SEARCH -> {
                 vm.setShowNowPlaying(false)
                 vm.setShowSettings(false)
                 vm.selectTab(MainTab.SEARCH)
+            }
+            ACTION_LIBRARY -> {
+                vm.setShowNowPlaying(false)
+                vm.setShowSettings(false)
+                vm.selectTab(MainTab.LIBRARY)
             }
             ACTION_LIKED -> {
                 vm.setShowNowPlaying(false)
@@ -492,6 +543,8 @@ object SonifyAppNavigationRouter {
                 vm.setShowSettings(false)
                 if (st.currentTrack != null) {
                     vm.setShowNowPlaying(true)
+                } else {
+                    vm.selectTab(MainTab.HOME)
                 }
             }
             ACTION_OPEN_PLAYLIST -> {
@@ -513,7 +566,7 @@ object SonifyAppNavigationRouter {
                             if (recentEntry != null) {
                                 vm.openRecentPlaylistEntry(recentEntry)
                             } else {
-                                vm.selectTab(MainTab.HOME)
+                                vm.selectTab(MainTab.LIBRARY)
                             }
                         }
                     }
@@ -522,6 +575,11 @@ object SonifyAppNavigationRouter {
             ACTION_PLAY_TRACK -> {
                 vm.setShowSettings(false)
                 val targetId = cmd.targetId.removePrefix("tr_")
+                if (st.currentTrack?.id == targetId) {
+                    if (!st.isPlaying) vm.togglePlayPause()
+                    vm.setShowNowPlaying(true)
+                    return
+                }
                 val matchedRecent = st.recentTracks.firstOrNull { it.id == targetId }
                 val matchedLiked = if (matchedRecent == null) st.likedTracks.firstOrNull { it.id == targetId } else null
                 val matchedFromPl = if (matchedRecent == null && matchedLiked == null) {
@@ -561,6 +619,9 @@ object SonifyAppNavigationRouter {
                     matchedOffline != null -> {
                         vm.playTrack(matchedOffline, listOf(matchedOffline))
                         vm.setShowNowPlaying(true)
+                    }
+                    targetId.isNotBlank() -> {
+                        vm.handleIncomingDeepLink("sonify://track/$targetId")
                     }
                     st.currentTrack != null -> {
                         vm.setShowNowPlaying(true)
