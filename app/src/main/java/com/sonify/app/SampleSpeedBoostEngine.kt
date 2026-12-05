@@ -48,6 +48,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -499,6 +500,22 @@ object SongPeakMomentEngine {
      * Races YouTube Most Replayed Heatmap + Chapters AND Synced Lyrics Chorus Detector in parallel.
      * Always completes within `timeoutMs` (default 1.5s foreground / 2.6s background) so playback is NEVER delayed!
      */
+    /**
+     * Ultra-lightweight 3KB chorus detector (LRCLIB only) for cold foreground sample starts
+     * so we NEVER saturate 4G+ with a 1MB YouTube `next` JSON while ExoPlayer is buffering first audio!
+     */
+    suspend fun detectLightChorusPeakFast(track: Track, timeoutMs: Long = 550L): SongPeakMoment = withContext(Dispatchers.IO) {
+        getCachedPeak(track.id)?.let { return@withContext it }
+        val lrcHit = withTimeoutOrNull(timeoutMs) {
+            runCatching { fetchLyricsChorusPeak(track) }.getOrNull()
+        }
+        if (lrcHit != null) {
+            peakCache[track.id] = lrcHit
+            return@withContext lrcHit
+        }
+        computeSmartChorusFallback(track)
+    }
+
     suspend fun detectPeakMoment(
         track: Track,
         isBackground: Boolean = false,
@@ -942,10 +959,11 @@ object SampleSpeedBoostEngine {
 
     private val previewDownloadHttp = OkHttpClient.Builder()
         .dispatcher(sampleDispatcher)
+        .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
         .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -1210,9 +1228,10 @@ object SampleSpeedBoostEngine {
         }
 
         if (cfg.preferSongPeakMoments && track.source == StreamSource.YOUTUBE && track.id.length == 11) {
-            // Fire Peak Detection asynchronously so it NEVER delays audio!
+            // Fire lightweight 3KB chorus detector only on cold start (avoids downloading 1MB YouTube `next` JSON
+            // over 4G+ while ExoPlayer needs the first 16KB of audio!). Full Heatmap refines right after playback starts.
             val peakDeferred = bgScope.async {
-                runCatching { SongPeakMomentEngine.detectPeakMoment(track, isBackground = false, timeoutMs = 1_500L) }
+                runCatching { SongPeakMomentEngine.detectLightChorusPeakFast(track, timeoutMs = 550L) }
                     .getOrElse { SongPeakMomentEngine.computeSmartChorusFallback(track) }
             }
 
@@ -1374,7 +1393,7 @@ object SampleSpeedBoostEngine {
                 jobs.forEach { it.join() }
                 if (done.compareAndSet(false, true)) winner.complete(cdnBackup.get())
             }
-            val best = withTimeoutOrNull(1_600L) { winner.await() } ?: cdnBackup.get()
+            val best = withTimeoutOrNull(1_350L) { winner.await() } ?: cdnBackup.get()
             done.set(true)
             raceCalls.toList().forEach { runCatching { it.cancel() } }
             raceCalls.clear()
