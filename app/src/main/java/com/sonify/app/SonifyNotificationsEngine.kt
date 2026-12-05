@@ -35,7 +35,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -98,6 +97,7 @@ object SonifyNotificationsEngine {
     const val CH_CONCERTS = "sonify_ch_concerts"
     const val CH_PODCASTS = "sonify_ch_podcasts"
     const val CH_UPDATES = "sonify_app_updates_channel"
+    const val CH_UPDATE_DOWNLOAD = "sonify_app_update_progress_channel"
     const val CH_GENERAL = "sonify_ch_general"
 
     private const val NOTIF_ID_TEST = 12001
@@ -105,6 +105,8 @@ object SonifyNotificationsEngine {
     private const val NOTIF_ID_CONCERT_BASE = 12200
     private const val NOTIF_ID_PODCAST_BASE = 12300
     private const val NOTIF_ID_UPDATE = 11099
+    private const val NOTIF_ID_UPDATE_PROGRESS = 11100
+    private const val NOTIF_ID_UPDATE_READY = 11101
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
@@ -216,9 +218,19 @@ object SonifyNotificationsEngine {
                 NotificationChannel(
                     CH_UPDATES,
                     "עדכוני אפליקציה • App Updates",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "התראות כשיוצאת גרסה חדשה של Sonify"
+                    description = "התראות כשיוצאת גרסה חדשה של Sonify וכשההורדה מסתיימת"
+                    enableVibration(true)
+                },
+                NotificationChannel(
+                    CH_UPDATE_DOWNLOAD,
+                    "התקדמות הורדת עדכון • Update Download Progress",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "פס התקדמות חי בזמן הורדת עדכון ברקע"
+                    setSound(null, null)
+                    enableVibration(false)
                 },
                 NotificationChannel(
                     CH_GENERAL,
@@ -524,6 +536,86 @@ object SonifyNotificationsEngine {
             title = title,
             body = body,
             pendingIntent = buildOpenAppPendingIntent(appCtx, NOTIF_ID_UPDATE, null),
+            largeIcon = null
+        )
+    }
+
+    fun postUpdateDownloadProgress(
+        appCtx: Context,
+        tagName: String,
+        progressPct: Int,
+        isEn: Boolean
+    ) {
+        ensureChannels(appCtx)
+        if (!canPostNotifications(appCtx)) return
+        runCatching {
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val clamped = progressPct.coerceIn(0, 100)
+            val title = if (isEn) "Downloading Sonify $tagName" else "מוריד עדכון Sonify $tagName"
+            val text = if (isEn) "$clamped% • Downloading in background..." else "$clamped% • ממשיך לרדת ברקע..."
+            val notif = NotificationCompat.Builder(appCtx, CH_UPDATE_DOWNLOAD)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setProgress(100, clamped, clamped <= 0)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(buildOpenAppPendingIntent(appCtx, NOTIF_ID_UPDATE_PROGRESS, null))
+                .build()
+            nm.notify(NOTIF_ID_UPDATE_PROGRESS, notif)
+        }
+    }
+
+    fun cancelUpdateDownloadProgress(appCtx: Context) {
+        runCatching {
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.cancel(NOTIF_ID_UPDATE_PROGRESS)
+        }
+    }
+
+    fun postUpdateDownloadFinished(
+        appCtx: Context,
+        tagName: String,
+        installPendingIntent: PendingIntent,
+        isEn: Boolean
+    ): Boolean {
+        cancelUpdateDownloadProgress(appCtx)
+        ensureChannels(appCtx)
+        if (!canPostNotifications(appCtx) || !isChannelEnabled(appCtx, CH_UPDATES)) return false
+        val title = if (isEn) "Sonify $tagName Ready to Install" else "עדכון Sonify $tagName הורד ומוכן להתקנה"
+        val body = if (isEn) "Tap here to install the new version now" else "ההורדה הושלמה בהצלחה • לחץ כאן להתקנת הגרסה החדשה"
+        return postNotificationInternal(
+            appCtx = appCtx,
+            channelId = CH_UPDATES,
+            notificationId = NOTIF_ID_UPDATE_READY,
+            smallIconRes = android.R.drawable.stat_sys_download_done,
+            title = title,
+            body = body,
+            pendingIntent = installPendingIntent,
+            largeIcon = null
+        )
+    }
+
+    fun postUpdateDownloadFailed(
+        appCtx: Context,
+        tagName: String,
+        isEn: Boolean
+    ) {
+        cancelUpdateDownloadProgress(appCtx)
+        ensureChannels(appCtx)
+        if (!canPostNotifications(appCtx) || !isChannelEnabled(appCtx, CH_UPDATES)) return
+        val title = if (isEn) "Update $tagName Download Failed" else "הורדת העדכון $tagName נכשלה"
+        val body = if (isEn) "Tap to open Sonify and retry" else "לחץ לפתיחת Sonify ונסה שוב"
+        postNotificationInternal(
+            appCtx = appCtx,
+            channelId = CH_UPDATES,
+            notificationId = NOTIF_ID_UPDATE_READY,
+            smallIconRes = android.R.drawable.stat_notify_error,
+            title = title,
+            body = body,
+            pendingIntent = buildOpenAppPendingIntent(appCtx, NOTIF_ID_UPDATE_READY, null),
             largeIcon = null
         )
     }
