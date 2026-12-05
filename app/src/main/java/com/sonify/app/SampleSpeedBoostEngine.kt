@@ -3,6 +3,7 @@
 package com.sonify.app
 
 import android.content.Context
+import android.media.MediaExtractor
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -57,19 +58,20 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 enum class SampleLoadMode(val labelHe: String, val labelEn: String, val descHe: String, val descEn: String) {
     INSTANT_AUDIO_PREWARM(
-        "אודיו מיידי + מטמון 0ms (הכי מהיר)",
-        "Instant Audio + 0ms Disk Pre-Cache (Fastest)",
-        "מושך דגימות 30 שניות ישירות מ-Deezer / Apple CDN ומוריד מראש את הדגימות הבאות",
-        "Pulls instant 30s chorus previews from Deezer / Apple CDN and pre-caches upcoming tracks locally"
+        "אודיו מיידי + רגעי שיא מוקדמים (הכי מהיר)",
+        "Instant Audio + Pre-Warmed Peak Moments (Fastest)",
+        "מזהה ומכין מראש את רגעי השיא של הדגימות הבאות כדי שכל החלקה תיפתח מיד בפזמון",
+        "Pre-detects & pre-warms peak moments of upcoming samples so every swipe starts right at the climax"
     ),
     FAST_AUDIO_AND_WIFI_VIDEO(
-        "מאוזן (דגימה מהירה + וידאו ב-Wi-Fi)",
-        "Balanced (Fast Preview + Wi-Fi Video)",
-        "מתחיל בדגימה מיידית ומציג קליפ וידאו רק בחיבור Wi-Fi חזק",
-        "Starts with instant preview audio and loads video clips only on strong Wi-Fi"
+        "מאוזן (רגע שיא מהיר + וידאו ב-Wi-Fi)",
+        "Balanced (Fast Peak Audio + Wi-Fi Video)",
+        "מתחיל ברגע השיא של השיר ומציג קליפ וידאו רק בחיבור Wi-Fi חזק",
+        "Starts at the song's climax and loads clip video only on strong Wi-Fi"
     );
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
@@ -77,10 +79,50 @@ enum class SampleLoadMode(val labelHe: String, val labelEn: String, val descHe: 
 }
 
 /**
+ * How the Song Peak / Climax moment was detected for a sample track.
+ */
+enum class PeakMomentSource(
+    val shortLabelHe: String,
+    val shortLabelEn: String
+) {
+    YT_MOST_REPLAYED("רגע שיא • הכי מושמע", "Peak • Most Replayed"),
+    YT_CHAPTER("רגע שיא • פזמון", "Peak • Chorus Chapter"),
+    LYRICS_CHORUS("רגע שיא • פזמון השיר", "Peak • Song Chorus"),
+    AUDIO_ENERGY("רגע שיא • שיא עוצמה", "Peak • Audio Climax"),
+    SMART_CHORUS("פזמון משוער", "Smart Chorus");
+
+    fun shortLabel(isEn: Boolean): String = if (isEn) shortLabelEn else shortLabelHe
+}
+
+data class SongPeakMoment(
+    val trackId: String,
+    val startMs: Long,
+    val source: PeakMomentSource,
+    val confidence: Float,
+    val knownDurationMs: Long = 0L,
+    val detectedAtMs: Long = System.currentTimeMillis()
+) {
+    fun isFresh(): Boolean = (System.currentTimeMillis() - detectedAtMs) < 40L * 60_000L
+
+    fun formattedStartTime(): String {
+        val totalSec = (startMs / 1000L).coerceAtLeast(0L)
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return "$m:${s.toString().padStart(2, '0')}"
+    }
+}
+
+data class SamplePlayBundle(
+    val streams: ResolvedStreams,
+    val peakMoment: SongPeakMoment,
+    val startPositionMs: Long
+)
+
+/**
  * Dedicated ultra-fast Song Sample audio providers:
- * - DEEZER_CDN: Direct 30s chorus MP3 (~450KB) from Deezer's global edge CDN (~90-180ms, no decryption, no throttle!)
- * - ITUNES_CDN: Direct 30s chorus M4A (~480KB) from Apple Music / iTunes Akamai CDN (~120-220ms)
- * - INNERTUBE_TURBO: Direct Android VR / TVHTML5 lightweight audio (no redundant probe, 100% catalog incl. Hebrew & remixes)
+ * - INNERTUBE_TURBO: Direct Android VR / TVHTML5 lightweight audio (~80kbps) — allows seeking straight to the EXACT peak second!
+ * - DEEZER_CDN: Direct 30s MP3 (~450KB) from Deezer's global edge CDN (~90-180ms)
+ * - ITUNES_CDN: Direct 30s M4A (~480KB) from Apple Music / iTunes Akamai CDN (~120-220ms)
  * - INNERTUBE_HLS: Apple visionOS / iOS HLS instant segmented audio fallback
  */
 enum class SampleAudioProvider(
@@ -90,32 +132,32 @@ enum class SampleAudioProvider(
     val descEn: String,
     val isPreviewCdn: Boolean
 ) {
-    DEEZER_CDN(
-        displayName = "Deezer 30s CDN",
-        shortBadge = "Deezer CDN",
-        descHe = "המהיר ביותר (~100ms) • דגימת פזמון MP3 ישירה ~450KB ללא האטה של יוטיוב",
-        descEn = "Fastest (~100ms) • Direct ~450KB chorus MP3 from Deezer edge CDN, zero throttling",
-        isPreviewCdn = true
+    INNERTUBE_TURBO(
+        displayName = "InnerTube Turbo (VR / TV)",
+        shortBadge = "InnerTube Fast",
+        descHe = "תומך קפיצה מדויקת לרגע השיא בכל שיר (כולל עברית ורמיקסים) • אודיו קל ~80kbps",
+        descEn = "Supports exact seeking to any song's climax/chorus (100% catalog) • lightweight ~80kbps audio",
+        isPreviewCdn = false
     ),
     ITUNES_CDN(
         displayName = "Apple / iTunes 30s CDN",
         shortBadge = "Apple CDN",
-        descHe = "שרתי Akamai של אפל (~140ms) • דגימת פזמון M4A איכותית ויציבה",
-        descEn = "Apple Akamai CDN (~140ms) • Crisp direct 30s AAC/M4A chorus preview",
+        descHe = "שרתי Akamai של אפל (~140ms) • דגימת 30 שניות M4A איכותית ויציבה",
+        descEn = "Apple Akamai CDN (~140ms) • Crisp direct 30s AAC/M4A preview",
         isPreviewCdn = true
     ),
-    INNERTUBE_TURBO(
-        displayName = "InnerTube Turbo (VR / TV)",
-        shortBadge = "InnerTube Fast",
-        descHe = "כיסוי 100% כולל שירים בעברית, רמיקסים והופעות • ללא בדיקת עיכוב כפולה",
-        descEn = "100% catalog coverage incl. Hebrew, remixes & live tracks • zero-probe fast direct audio",
-        isPreviewCdn = false
+    DEEZER_CDN(
+        displayName = "Deezer 30s CDN",
+        shortBadge = "Deezer CDN",
+        descHe = "מהיר במיוחד (~100ms) • דגימת MP3 ישירה ~450KB לגיבוי או מצב מהירות שיא",
+        descEn = "Ultra-fast (~100ms) • Direct ~450KB MP3 from Deezer edge CDN",
+        isPreviewCdn = true
     ),
     INNERTUBE_HLS(
         displayName = "visionOS / iOS HLS",
         shortBadge = "visionOS HLS",
-        descHe = "מקטעי אודיו מהירים לגיבוי מקסימלי ברשת סלולרית",
-        descEn = "Fast segmented HLS audio fallback for cellular stability",
+        descHe = "מקטעי אודיו מהירים התומכים בקפיצה לרגע השיא גם ברשת סלולרית",
+        descEn = "Fast segmented HLS audio with peak-seeking support for cellular stability",
         isPreviewCdn = false
     );
 
@@ -124,10 +166,11 @@ enum class SampleAudioProvider(
 
 data class SampleProviderSettings(
     val loadMode: SampleLoadMode = SampleLoadMode.INSTANT_AUDIO_PREWARM,
+    val preferSongPeakMoments: Boolean = true,
     val providerOrder: List<SampleAudioProvider> = listOf(
-        SampleAudioProvider.DEEZER_CDN,
-        SampleAudioProvider.ITUNES_CDN,
         SampleAudioProvider.INNERTUBE_TURBO,
+        SampleAudioProvider.ITUNES_CDN,
+        SampleAudioProvider.DEEZER_CDN,
         SampleAudioProvider.INNERTUBE_HLS
     ),
     val enabledProviders: Set<SampleAudioProvider> = SampleAudioProvider.entries.toSet(),
@@ -137,7 +180,7 @@ data class SampleProviderSettings(
 ) {
     fun orderedEnabledProviders(): List<SampleAudioProvider> {
         val active = providerOrder.filter { it in enabledProviders }
-        return active.ifEmpty { listOf(SampleAudioProvider.DEEZER_CDN, SampleAudioProvider.INNERTUBE_TURBO) }
+        return active.ifEmpty { listOf(SampleAudioProvider.INNERTUBE_TURBO, SampleAudioProvider.ITUNES_CDN) }
     }
 }
 
@@ -198,13 +241,14 @@ object SampleSpeedStore {
                         for (i in 0 until arr.length()) {
                             runCatching { SampleAudioProvider.valueOf(arr.optString(i)) }.getOrNull()?.let { add(it) }
                         }
-                    }.ifEmpty { setOf(SampleAudioProvider.DEEZER_CDN, SampleAudioProvider.INNERTUBE_TURBO) }
+                    }.ifEmpty { setOf(SampleAudioProvider.INNERTUBE_TURBO, SampleAudioProvider.ITUNES_CDN) }
                 }
             }.getOrDefault(SampleAudioProvider.entries.toSet())
 
             val ahead = p.getInt("preload_ahead", 5).let { if (it in listOf(3, 5, 8)) it else 5 }
             val loadedCfg = SampleProviderSettings(
                 loadMode = savedMode,
+                preferSongPeakMoments = p.getBoolean("prefer_peak_moments", true),
                 providerOrder = savedOrder,
                 enabledProviders = savedEnabled,
                 parallelRaceEnabled = p.getBoolean("parallel_race", true),
@@ -228,7 +272,7 @@ object SampleSpeedStore {
     ): SampleProviderSettings {
         val next = transform(ensureSettingsLoaded(context))
         val sanitized = next.copy(
-            enabledProviders = next.enabledProviders.ifEmpty { setOf(SampleAudioProvider.DEEZER_CDN) },
+            enabledProviders = next.enabledProviders.ifEmpty { setOf(SampleAudioProvider.INNERTUBE_TURBO) },
             preloadAheadCount = next.preloadAheadCount.coerceIn(2, 8)
         )
         _mode.value = sanitized.loadMode
@@ -276,6 +320,7 @@ object SampleSpeedStore {
         val enabledArr = JSONArray().apply { s.enabledProviders.forEach { put(it.name) } }
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putString("sample_load_mode", s.loadMode.name)
+            .putBoolean("prefer_peak_moments", s.preferSongPeakMoments)
             .putString("provider_order", orderArr.toString())
             .putString("enabled_providers", enabledArr.toString())
             .putBoolean("parallel_race", s.parallelRaceEnabled)
@@ -286,14 +331,620 @@ object SampleSpeedStore {
 }
 
 /**
- * Ultra-Fast Multi-Provider Song Samples Engine (Faster than full songs!):
- * 1) Tier 0 (0ms): Local pre-cached 30s preview audio file (`cacheDir/sonify_samples_fast/`)
- * 2) Tier 1 (~100-220ms): Parallel race across Deezer 30s CDN + Apple/iTunes 30s CDN + InnerTube Turbo VR
- *    - Deezer & Apple serve ~450KB direct chorus previews from global edge CDNs with ZERO YouTube throttling
- *    - Fuzzy title+artist match verification ensures the exact song plays (never a wrong song!)
- *    - InnerTube Turbo runs with zero redundant probe so Hebrew/niche/live songs still resolve in ~350-650ms
- * 3) Background 0ms Pre-Cache: Quietly downloads the next 3-8 ~450KB preview files to local cache so every
- *    swipe-up plays literally instantaneously with zero spinner!
+ * Multi-Signal Song Peak / Climax / Chorus Detector:
+ * Finds the REAL most exciting moment of a song instead of a random intro or arbitrary offset!
+ *
+ * Signals raced in parallel (~200-450ms total, 0ms when pre-warmed):
+ * 1) YouTube "Most Replayed" Heatmap (`youtubei/v1/next` -> `heatMarkerRenderer` & `macroMarkersListEntity`)
+ *    - Uses actual global listener replay intensity with a 3-bucket smoothed window, excluding intro/outro.
+ * 2) YouTube Official Chapters (parsed from the same `next` response — 0 extra requests!)
+ *    - Matches Chorus / Drop / Hook / Climax / פזמון / שיא chapter markers.
+ * 3) Synced Lyrics Chorus Repetition Analyzer (`lrclib.net` synced LRC)
+ *    - Finds the most-repeated 2-3 line lyric block (the true Chorus!) separated by >= 16s.
+ * 4) Smart Structural Chorus Timing fallback (~34% of track duration, right where modern choruses drop).
+ */
+object SongPeakMomentEngine {
+
+    private val peakCache = ConcurrentHashMap<String, SongPeakMoment>()
+    private val inFlightPeaks = ConcurrentHashMap<String, CompletableDeferred<SongPeakMoment>>()
+
+    private val _activePeakFlow = MutableStateFlow<SongPeakMoment?>(null)
+    val activePeakFlow: StateFlow<SongPeakMoment?> = _activePeakFlow.asStateFlow()
+
+    private val peakDispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 10
+    }
+
+    private val peakHttp = OkHttpClient.Builder()
+        .dispatcher(peakDispatcher)
+        .connectionPool(ConnectionPool(12, 4, TimeUnit.MINUTES))
+        .connectTimeout(2000, TimeUnit.MILLISECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .callTimeout(2800, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val CHAPTER_PEAK_KEYWORDS = listOf(
+        "chorus", "drop", "hook", "climax", "refrain", "beat drop", "main drop", "solo",
+        "פזמון", "שיא", "דרופ"
+    )
+
+    fun getCachedPeak(trackId: String): SongPeakMoment? =
+        peakCache[trackId]?.takeIf { it.isFresh() }
+
+    fun publishActivePeak(peak: SongPeakMoment?) {
+        _activePeakFlow.value = peak
+    }
+
+    fun clearCache() {
+        peakCache.clear()
+        _activePeakFlow.value = null
+    }
+
+    /**
+     * Improved structural chorus fallback when neither YouTube Heatmap nor Synced Lyrics exist.
+     * Targets ~33-35% of the track (where Chorus #1 / Drop hits in modern songs), never random 18s intros!
+     */
+    fun computeSmartChorusFallback(track: Track): SongPeakMoment {
+        val dur = track.durationMs
+        val start = when {
+            dur >= 240_000L -> (dur * 0.34f).toLong().coerceIn(54_000L, 86_000L)
+            dur >= 170_000L -> (dur * 0.34f).toLong().coerceIn(44_000L, 72_000L)
+            dur >= 110_000L -> (dur * 0.33f).toLong().coerceIn(32_000L, 54_000L)
+            dur >= 55_000L -> (dur * 0.30f).toLong().coerceIn(14_000L, 28_000L)
+            dur > 0L -> 0L
+            else -> 48_000L // Unknown duration: 0:48 hits Chorus #1 on most 2:45-3:45 tracks
+        }
+        val safeStart = if (dur > 32_000L) start.coerceAtMost(dur - 26_000L).coerceAtLeast(0L) else start
+        return SongPeakMoment(
+            trackId = track.id,
+            startMs = safeStart,
+            source = PeakMomentSource.SMART_CHORUS,
+            confidence = 0.45f,
+            knownDurationMs = dur
+        )
+    }
+
+    /**
+     * Scans a local audio file (e.g. a cached 30s preview or offline track) using zero-decode MediaExtractor
+     * packet sizes to skip quiet sparse intros and jump to the densest/most energetic window.
+     */
+    fun detectLocalFileEnergyPeakMs(file: File, isShortPreview: Boolean): Long {
+        if (!file.exists() || file.length() < 20_000L) return 0L
+        return runCatching {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(file.absolutePath)
+                var audioTrackIdx = -1
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/")) {
+                        audioTrackIdx = i
+                        break
+                    }
+                }
+                if (audioTrackIdx < 0) return@runCatching 0L
+                extractor.selectTrack(audioTrackIdx)
+
+                val bytesPerSec = HashMap<Int, Long>()
+                var maxSec = 0
+                while (true) {
+                    val sz = extractor.sampleSize
+                    if (sz <= 0) break
+                    val tUs = extractor.sampleTime
+                    if (tUs >= 0L) {
+                        val sec = (tUs / 1_000_000L).toInt()
+                        if (sec <= 600) {
+                            bytesPerSec[sec] = (bytesPerSec[sec] ?: 0L) + sz
+                            if (sec > maxSec) maxSec = sec
+                        }
+                    }
+                    if (!extractor.advance()) break
+                }
+
+                if (maxSec < 12) return@runCatching 0L
+
+                val windowSec = if (isShortPreview) 8 else 16
+                val minStartSec = if (isShortPreview) 0 else (maxSec * 0.20).toInt().coerceAtLeast(15)
+                val maxStartSec = if (isShortPreview) {
+                    (maxSec - 22).coerceIn(0, 7)
+                } else {
+                    (maxSec - 25).coerceAtLeast(minStartSec)
+                }
+                if (maxStartSec <= minStartSec) return@runCatching minStartSec * 1000L
+
+                var minVal = Long.MAX_VALUE
+                var maxVal = Long.MIN_VALUE
+                var bestSec = minStartSec
+                for (s in minStartSec..maxStartSec) {
+                    var sum = 0L
+                    for (k in s until (s + windowSec).coerceAtMost(maxSec + 1)) {
+                        sum += bytesPerSec[k] ?: 0L
+                    }
+                    if (sum < minVal) minVal = sum
+                    if (sum > maxVal) {
+                        maxVal = sum
+                        bestSec = s
+                    }
+                }
+
+                // If CBR file has flat byte rate (<5% variance), skip first 5s intro on 30s clips when room exists
+                val flatRatio = if (maxVal > 0L) (maxVal - minVal).toFloat() / maxVal.toFloat() else 0f
+                if (flatRatio < 0.05f) {
+                    if (isShortPreview) {
+                        if (maxSec >= 28) 5_000L else 0L
+                    } else {
+                        ((maxSec * 0.34).toLong() * 1000L).coerceAtMost((maxSec - 24L).coerceAtLeast(0L) * 1000L)
+                    }
+                } else {
+                    (bestSec * 1000L).coerceAtLeast(0L)
+                }
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }.getOrDefault(0L)
+    }
+
+    /**
+     * Races YouTube Most Replayed Heatmap + Chapters AND Synced Lyrics Chorus Detector in parallel.
+     * Always completes within `timeoutMs` (default 1.5s foreground / 2.6s background) so playback is NEVER delayed!
+     */
+    suspend fun detectPeakMoment(
+        track: Track,
+        isBackground: Boolean = false,
+        timeoutMs: Long = if (isBackground) 2_600L else 1_450L
+    ): SongPeakMoment = withContext(Dispatchers.IO) {
+        getCachedPeak(track.id)?.let { return@withContext it }
+
+        inFlightPeaks[track.id]?.let { existing ->
+            return@withContext withTimeoutOrNull(timeoutMs) { existing.await() }
+                ?: computeSmartChorusFallback(track)
+        }
+
+        val deferred = CompletableDeferred<SongPeakMoment>()
+        inFlightPeaks[track.id] = deferred
+
+        try {
+            val ytResult = AtomicReference<SongPeakMoment?>(null)
+            val lrcResult = AtomicReference<SongPeakMoment?>(null)
+            val fastWinner = CompletableDeferred<SongPeakMoment?>()
+
+            val detected = supervisorScope {
+                val ytJob = if (track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+                    launch {
+                        val hit = runCatching { fetchYouTubePeakFromNext(track) }.getOrNull()
+                        if (hit != null) {
+                            ytResult.set(hit)
+                            // YouTube Most Replayed Heatmap is top confidence — complete immediately!
+                            if (hit.confidence >= 0.90f) fastWinner.complete(hit)
+                        }
+                    }
+                } else null
+
+                val lrcJob = launch {
+                    val hit = runCatching { fetchLyricsChorusPeak(track) }.getOrNull()
+                    if (hit != null) {
+                        lrcResult.set(hit)
+                        // Give YouTube Heatmap a short 260ms grace window if it's still arriving
+                        if (ytJob != null && ytJob.isActive) delay(260L)
+                        if (ytResult.get() == null) fastWinner.complete(hit)
+                    }
+                }
+
+                launch {
+                    ytJob?.join()
+                    lrcJob.join()
+                    val best = listOfNotNull(ytResult.get(), lrcResult.get())
+                        .maxByOrNull { it.confidence }
+                    fastWinner.complete(best)
+                }
+
+                val best = withTimeoutOrNull(timeoutMs) { fastWinner.await() }
+                    ?: listOfNotNull(ytResult.get(), lrcResult.get()).maxByOrNull { it.confidence }
+                ytJob?.cancel()
+                lrcJob.cancel()
+                best
+            } ?: computeSmartChorusFallback(track)
+
+            // Only cache strong detections or fallback (if fallback came from timeout, don't poison cache if real check was cut short)
+            if (detected.confidence >= 0.70f || !isBackground) {
+                peakCache[track.id] = detected
+            }
+            deferred.complete(detected)
+            detected
+        } finally {
+            inFlightPeaks.remove(track.id)
+        }
+    }
+
+    /**
+     * Signal 1 & 2: Fetches YouTube `youtubei/v1/next` to extract:
+     * - Most Replayed Heatmap (`heatMarkerRenderer` & `macroMarkersListEntity` MARKER_TYPE_HEATMAP)
+     * - Official Song Chapters (`chapterRenderer` & MARKER_TYPE_CHAPTERS)
+     */
+    private fun fetchYouTubePeakFromNext(track: Track): SongPeakMoment? {
+        val body = JSONObject().apply {
+            put("videoId", track.id)
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB")
+                    put("clientVersion", "2.20260401.01.00")
+                    put("hl", "en")
+                    put("gl", "US")
+                })
+            })
+        }
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/watch?v=${track.id}")
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", "2.20260401.01.00")
+            .build()
+
+        return peakHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val raw = resp.body?.string() ?: return null
+            parseYouTubeNextPeakJson(track, raw)
+        }
+    }
+
+    internal fun parseYouTubeNextPeakJson(track: Track, rawJson: String): SongPeakMoment? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val heatPoints = mutableListOf<Triple<Long, Long, Double>>() // startMs, durMs, score
+        val chapters = mutableListOf<Pair<Long, String>>() // startMs, title
+
+        fun extractText(obj: JSONObject?): String {
+            if (obj == null) return ""
+            val simple = obj.optString("simpleText").trim()
+            if (simple.isNotBlank()) return simple
+            val runs = obj.optJSONArray("runs") ?: return ""
+            val sb = StringBuilder()
+            for (i in 0 until runs.length()) {
+                sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+            }
+            return sb.toString().trim()
+        }
+
+        fun walk(node: Any?, depth: Int) {
+            if (node == null || depth > 22) return
+            when (node) {
+                is JSONObject -> {
+                    // Format A: heatMarkerRenderer
+                    if (node.has("heatMarkerRenderer")) {
+                        val hm = node.optJSONObject("heatMarkerRenderer")
+                        if (hm != null) {
+                            val start = hm.optLong("timeRangeStartMillis", -1L)
+                            val dur = hm.optLong("markerDurationMillis", 0L)
+                            val score = hm.optDouble("heatMarkerIntensityScoreNormalized", -1.0)
+                            if (start >= 0L && score >= 0.0) {
+                                heatPoints.add(Triple(start, dur, score))
+                            }
+                        }
+                    }
+
+                    // Format B: macroMarkersListEntity (modern YouTube heatmap & chapters)
+                    if (node.has("macroMarkersListEntity")) {
+                        val entity = node.optJSONObject("macroMarkersListEntity")
+                        val mList = entity?.optJSONObject("markersList")
+                        val mType = mList?.optString("markerType").orEmpty()
+                        val markers = mList?.optJSONArray("markers")
+                        if (markers != null) {
+                            for (i in 0 until markers.length()) {
+                                val m = markers.optJSONObject(i) ?: continue
+                                val start = m.optString("startMillis").toLongOrNull()
+                                    ?: m.optLong("startMillis", -1L)
+                                if (start < 0L) continue
+                                if (mType.contains("HEATMAP", ignoreCase = true) || m.has("intensityScoreNormalized")) {
+                                    val dur = m.optString("durationMillis").toLongOrNull()
+                                        ?: m.optLong("durationMillis", 0L)
+                                    val score = m.optDouble("intensityScoreNormalized", -1.0)
+                                    if (score >= 0.0) {
+                                        heatPoints.add(Triple(start, dur, score))
+                                    }
+                                } else if (mType.contains("CHAPTER", ignoreCase = true) || m.has("title")) {
+                                    val title = extractText(m.optJSONObject("title"))
+                                    if (title.isNotBlank()) chapters.add(start to title)
+                                }
+                            }
+                        }
+                    }
+
+                    // Format C: chapterRenderer
+                    if (node.has("chapterRenderer")) {
+                        val ch = node.optJSONObject("chapterRenderer")
+                        if (ch != null) {
+                            val start = ch.optLong("timeRangeStartMillis", -1L)
+                            val title = extractText(ch.optJSONObject("title"))
+                            if (start >= 0L && title.isNotBlank()) {
+                                chapters.add(start to title)
+                            }
+                        }
+                    }
+
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k == "heatMarkerRenderer" || k == "macroMarkersListEntity" || k == "chapterRenderer") continue
+                        walk(node.opt(k), depth + 1)
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        walk(node.opt(i), depth + 1)
+                    }
+                }
+            }
+        }
+
+        walk(root, 0)
+
+        // 1. Evaluate Most Replayed Heatmap (top gold-standard climax signal!)
+        if (heatPoints.size >= 8) {
+            val sorted = heatPoints.distinctBy { it.first }.sortedBy { it.first }
+            val inferredTotalMs = maxOf(
+                track.durationMs,
+                sorted.last().first + sorted.last().second.coerceAtLeast(2_000L)
+            )
+            if (inferredTotalMs >= 45_000L) {
+                val minPeakMs = maxOf(15_000L, (inferredTotalMs * 0.14).toLong())
+                val maxPeakMs = minOf(inferredTotalMs - 24_000L, (inferredTotalMs * 0.86).toLong())
+                    .coerceAtLeast(minPeakMs)
+
+                var bestIdx = -1
+                var bestSmoothed = -1.0
+                for (i in sorted.indices) {
+                    val t = sorted[i].first
+                    if (t < minPeakMs || t > maxPeakMs) continue
+                    val prevScore = sorted.getOrNull(i - 1)?.third ?: sorted[i].third
+                    val curScore = sorted[i].third
+                    val nextScore = sorted.getOrNull(i + 1)?.third ?: sorted[i].third
+                    // Weighted 3-bucket smoothed score prefers sustained choruses/drops over 1s glitches
+                    val smoothed = (prevScore * 0.25) + (curScore * 0.50) + (nextScore * 0.25)
+                    if (smoothed > bestSmoothed) {
+                        bestSmoothed = smoothed
+                        bestIdx = i
+                    }
+                }
+
+                if (bestIdx >= 0 && bestSmoothed >= 0.22) {
+                    val rawPeakStart = sorted[bestIdx].first
+                    // Lead-in 1.8s before peak starts so the drop/chorus enters naturally!
+                    val peakStartMs = (rawPeakStart - 1_800L)
+                        .coerceIn(10_000L, (inferredTotalMs - 24_000L).coerceAtLeast(10_000L))
+                    return SongPeakMoment(
+                        trackId = track.id,
+                        startMs = peakStartMs,
+                        source = PeakMomentSource.YT_MOST_REPLAYED,
+                        confidence = 0.98f,
+                        knownDurationMs = inferredTotalMs
+                    )
+                }
+            }
+        }
+
+        // 2. Evaluate Official Chorus / Drop Chapters if present
+        if (chapters.isNotEmpty()) {
+            val dur = track.durationMs
+            val chorusChapter = chapters
+                .sortedBy { it.first }
+                .firstOrNull { (t, title) ->
+                    val low = title.lowercase()
+                    val isPeakTitle = CHAPTER_PEAK_KEYWORDS.any { kw -> low.contains(kw) }
+                    val validRange = t >= 12_000L && (dur <= 0L || t <= dur - 22_000L)
+                    isPeakTitle && validRange
+                }
+            if (chorusChapter != null) {
+                return SongPeakMoment(
+                    trackId = track.id,
+                    startMs = (chorusChapter.first - 600L).coerceAtLeast(0L),
+                    source = PeakMomentSource.YT_CHAPTER,
+                    confidence = 0.94f,
+                    knownDurationMs = dur
+                )
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * Signal 3: Fetches synced LRC lyrics from lrclib.net (~150-300ms) and detects the EXACT
+     * Chorus start timestamp by finding the most-repeated multi-line vocal block!
+     */
+    private fun fetchLyricsChorusPeak(track: Track): SongPeakMoment? {
+        val cleanTitle = cleanTitleForPeakLookup(track.title)
+        val cleanArtist = cleanArtistForPeakLookup(track.artist)
+        if (cleanTitle.isBlank()) return null
+
+        val encT = URLEncoder.encode(cleanTitle, "UTF-8")
+        val encA = URLEncoder.encode(cleanArtist, "UTF-8")
+
+        // Try exact /api/get first
+        val getUrl = if (cleanArtist.isNotBlank()) {
+            "https://lrclib.net/api/get?track_name=$encT&artist_name=$encA"
+        } else {
+            "https://lrclib.net/api/search?q=$encT"
+        }
+        val directHit = runCatching {
+            val req = Request.Builder()
+                .url(getUrl)
+                .header("User-Agent", "Sonify/12.3 (Android)")
+                .build()
+            peakHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string()?.trim() ?: return@use null
+                if (raw.startsWith("{")) {
+                    val obj = JSONObject(raw)
+                    val lrc = obj.optString("syncedLyrics").trim()
+                    val durMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
+                    if (lrc.isNotBlank()) lrc to durMs else null
+                } else if (raw.startsWith("[")) {
+                    pickBestLrcFromSearchArray(JSONArray(raw))
+                } else null
+            }
+        }.getOrNull()
+
+        val lrcPair = directHit ?: runCatching {
+            if (cleanArtist.isBlank()) return@runCatching null
+            val q = URLEncoder.encode("$cleanArtist $cleanTitle", "UTF-8")
+            val req = Request.Builder()
+                .url("https://lrclib.net/api/search?q=$q")
+                .header("User-Agent", "Sonify/12.3 (Android)")
+                .build()
+            peakHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string()?.trim() ?: return@use null
+                if (raw.startsWith("[")) pickBestLrcFromSearchArray(JSONArray(raw)) else null
+            }
+        }.getOrNull() ?: return null
+
+        val (syncedLrc, lrcDurMs) = lrcPair
+        val effDur = maxOf(track.durationMs, lrcDurMs)
+        return analyzeSyncedLrcForChorusPeak(track.id, syncedLrc, effDur)
+    }
+
+    private fun pickBestLrcFromSearchArray(arr: JSONArray): Pair<String, Long>? {
+        for (i in 0 until arr.length().coerceAtMost(5)) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val lrc = obj.optString("syncedLyrics").trim()
+            if (lrc.length >= 60) {
+                val durMs = (obj.optDouble("duration", 0.0) * 1000.0).toLong()
+                return lrc to durMs
+            }
+        }
+        return null
+    }
+
+    internal fun analyzeSyncedLrcForChorusPeak(
+        trackId: String,
+        syncedLrc: String,
+        knownDurationMs: Long
+    ): SongPeakMoment? {
+        val lineRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?]\\s*(.*)")
+        val parsed = mutableListOf<Pair<Long, String>>()
+        for (rawLine in syncedLrc.lines()) {
+            val m = lineRegex.find(rawLine.trim()) ?: continue
+            val min = m.groupValues[1].toLongOrNull() ?: continue
+            val sec = m.groupValues[2].toLongOrNull() ?: continue
+            val fracStr = m.groupValues[3]
+            val msPart = when (fracStr.length) {
+                1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                3 -> fracStr.toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            val timeMs = (min * 60_000L) + (sec * 1_000L) + msPart
+            val norm = m.groupValues[4]
+                .lowercase()
+                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (norm.length >= 4) {
+                parsed.add(timeMs to norm)
+            }
+        }
+        if (parsed.size < 8) return null
+
+        val effDur = maxOf(knownDurationMs, (parsed.last().first + 12_000L))
+        if (effDur < 45_000L) return null
+
+        // Build 2-line lyric shingles and cluster distant occurrences (>= 16s apart) -> TRUE CHORUS!
+        val occurrences = HashMap<String, MutableList<Long>>()
+        for (i in 0 until parsed.size - 1) {
+            val shingle = "${parsed[i].second} | ${parsed[i + 1].second}"
+            if (shingle.length < 14) continue
+            val list = occurrences.getOrPut(shingle) { mutableListOf() }
+            val t = parsed[i].first
+            if (list.isEmpty() || (t - list.last()) >= 16_000L) {
+                list.add(t)
+            }
+        }
+
+        // Also check single iconic hook lines if 2-line blocks have slight lyric variations
+        val singleOccurrences = HashMap<String, MutableList<Long>>()
+        for ((t, txt) in parsed) {
+            if (txt.length < 12) continue
+            val list = singleOccurrences.getOrPut(txt) { mutableListOf() }
+            if (list.isEmpty() || (t - list.last()) >= 18_000L) {
+                list.add(t)
+            }
+        }
+
+        val minChorusMs = maxOf(16_000L, (effDur * 0.16).toLong())
+        val maxChorusMs = minOf(effDur - 24_000L, (effDur * 0.72).toLong()).coerceAtLeast(minChorusMs)
+
+        fun pickBestFromMap(map: Map<String, MutableList<Long>>, baseBonus: Float): Pair<Long, Float>? {
+            var bestStart = -1L
+            var bestScore = 0f
+            for ((shingle, times) in map) {
+                if (times.size < 2) continue
+                val inWindow = times.filter { it in minChorusMs..maxChorusMs }
+                if (inWindow.isEmpty()) continue
+                val chosenTime = inWindow.first()
+                val posFrac = chosenTime.toFloat() / effDur.toFloat()
+                // Sweet spot: first full chorus around 22%..48% of the song
+                val posBonus = if (posFrac in 0.22f..0.48f) 1.35f else 1.0f
+                val lengthBonus = (shingle.length.coerceAtMost(55) / 35f).coerceIn(0.6f, 1.4f)
+                val sc = (times.size.toFloat() * 2.5f + baseBonus) * posBonus * lengthBonus
+                if (sc > bestScore) {
+                    bestScore = sc
+                    bestStart = chosenTime
+                }
+            }
+            return if (bestStart >= 0L) bestStart to bestScore else null
+        }
+
+        val best2Line = pickBestFromMap(occurrences, 2.0f)
+        val best1Line = if (best2Line == null) pickBestFromMap(singleOccurrences, 0.5f) else null
+        val chosen = best2Line ?: best1Line ?: return null
+
+        val leadInStart = (chosen.first - 900L)
+            .coerceIn(10_000L, (effDur - 24_000L).coerceAtLeast(10_000L))
+        return SongPeakMoment(
+            trackId = trackId,
+            startMs = leadInStart,
+            source = PeakMomentSource.LYRICS_CHORUS,
+            confidence = if (best2Line != null) 0.89f else 0.80f,
+            knownDurationMs = effDur
+        )
+    }
+
+    private fun cleanTitleForPeakLookup(raw: String): String {
+        return raw
+            .replace(Regex("(?i)[\\(\\[](official\\s*(music\\s*)?video|official\\s*audio|lyric\\s*video|lyrics|audio|hd|4k|hq|visualizer|explicit|clean|remastered|live[^\\)\\]]*)[\\)\\]]"), " ")
+            .replace(Regex("(?i)\\b(official\\s*video|official\\s*audio|music\\s*video|lyric\\s*video|lyrics)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun cleanArtistForPeakLookup(raw: String): String {
+        return raw
+            .replace(Regex("(?i)\\s*-\\s*topic\\b"), "")
+            .replace(Regex("(?i)\\b(vevo|official)\\b"), "")
+            .split(Regex("(?i)\\s*(?:,|&|feat\\.?|ft\\.?|featuring| x | × )\\s*"))
+            .firstOrNull()
+            .orEmpty()
+            .trim()
+    }
+}
+
+/**
+ * Ultra-Fast Multi-Provider Song Samples Engine with Real Peak Moment Detection:
+ * 1) Peak Moment Mode (Default ON):
+ *    - Races SongPeakMomentEngine (YouTube Most Replayed Heatmap + Chapters + Synced Lyrics Chorus)
+ *      IN PARALLEL with zero-probe lightweight InnerTube audio (~80kbps) so the sample jumps
+ *      straight to the song's TRUE climax/chorus in ~350ms (0ms on pre-warmed slides!).
+ * 2) Ultra-Speed CDN Fallback / Speed-First Mode:
+ *    - Races Deezer 30s CDN + Apple/iTunes 30s CDN + local 0ms disk preview cache, with
+ *      MediaExtractor energy-peak analysis to skip quiet intros automatically!
+ * 3) Background 0ms Pre-Warm:
+ *    - Pre-detects Peak Moments AND pre-resolves lightweight audio streams for the next 3-8 slides
+ *      so every swipe-up drops straight into the climax with zero waiting!
  */
 object SampleSpeedBoostEngine {
 
@@ -378,11 +1029,56 @@ object SampleSpeedBoostEngine {
     }
 
     fun getCachedSampleStream(trackId: String): ResolvedStreams? {
-        cachedAppContext?.let { ctx ->
-            getLocalPreviewCachedStream(ctx, trackId)?.let { return it }
+        val cfg = cachedAppContext?.let { SampleSpeedStore.ensureSettingsLoaded(it) }
+        val peakMode = cfg?.preferSongPeakMoments ?: true
+        val hit = fastSampleCache[trackId]?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L }?.first
+        if (peakMode) {
+            // In Peak Moment mode, prefer full-track seekable stream over 0:00-only preview cache!
+            if (hit != null && !isPreviewCdnStream(hit)) return hit
+            InnerTubeTurboStreamEngine.getCachedResolvedStreams(trackId, preferredKbps = 96)?.let { return it }
         }
-        val hit = fastSampleCache[trackId] ?: return null
-        return if (System.currentTimeMillis() - hit.second < 25L * 60_000L) hit.first else null
+        cachedAppContext?.let { ctx ->
+            if (!peakMode) {
+                getLocalPreviewCachedStream(ctx, trackId)?.let { return it }
+            }
+        }
+        return hit
+    }
+
+    fun getCachedInstantSampleBundle(
+        context: Context,
+        track: Track,
+        existingCache: Map<String, Pair<ResolvedStreams, Long>> = emptyMap()
+    ): SamplePlayBundle? {
+        cachedAppContext = context.applicationContext
+        val cfg = SampleSpeedStore.ensureSettingsLoaded(context)
+        if (cfg.preferSongPeakMoments) {
+            val cachedPeak = SongPeakMomentEngine.getCachedPeak(track.id) ?: return null
+            val fullStream = fastSampleCache[track.id]
+                ?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L && !isPreviewCdnStream(it.first) }
+                ?.first
+                ?: InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, preferredKbps = 96)
+                ?: existingCache[track.id]?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L }?.first
+                ?: return null
+            return SamplePlayBundle(
+                streams = fullStream,
+                peakMoment = cachedPeak,
+                startPositionMs = cachedPeak.startMs
+            )
+        } else {
+            val localPv = getLocalPreviewCachedStream(context, track.id)
+            if (localPv != null) {
+                val f = previewFileFor(context, track.id)
+                val offset = SongPeakMomentEngine.detectLocalFileEnergyPeakMs(f, isShortPreview = true)
+                val peak = SongPeakMoment(track.id, offset, PeakMomentSource.AUDIO_ENERGY, 0.78f, 30_000L)
+                return SamplePlayBundle(localPv, peak, offset)
+            }
+            val cached = getCachedSampleStream(track.id) ?: return null
+            val isPv = isPreviewCdnStream(cached)
+            val peak = SongPeakMomentEngine.getCachedPeak(track.id) ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
+            val startPos = if (isPv) 0L else peak.startMs
+            return SamplePlayBundle(cached, peak, startPos)
+        }
     }
 
     fun evict(trackId: String) {
@@ -395,6 +1091,7 @@ object SampleSpeedBoostEngine {
     fun clearCache() {
         cancelPrewarm()
         fastSampleCache.clear()
+        SongPeakMomentEngine.clearCache()
         cachedAppContext?.let { clearSampleDiskCache(it) }
     }
 
@@ -416,6 +1113,7 @@ object SampleSpeedBoostEngine {
     fun clearSampleDiskCache(context: Context) {
         cachedAppContext = context.applicationContext
         fastSampleCache.clear()
+        SongPeakMomentEngine.clearCache()
         runCatching {
             sampleCacheDir(context).listFiles()?.forEach { runCatching { it.delete() } }
         }
@@ -435,6 +1133,152 @@ object SampleSpeedBoostEngine {
                 if (f.delete()) total -= sz
             }
         }
+    }
+
+    /**
+     * Resolves BOTH the song's TRUE Peak Moment (Most Replayed Heatmap / Chorus) AND the fastest
+     * playable stream IN PARALLEL so playback starts at the exact climax with zero extra wait!
+     */
+    suspend fun resolveInstantSampleWithPeak(
+        context: Context,
+        track: Track,
+        repo: StreamRepository,
+        existingCache: Map<String, Pair<ResolvedStreams, Long>> = emptyMap()
+    ): SamplePlayBundle? = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        cachedAppContext = appCtx
+        val cfg = SampleSpeedStore.ensureSettingsLoaded(appCtx)
+
+        // Check offline/local full file first (0ms + real peak detection!)
+        val offlineFile = repo.getOfflineFile(track.id)
+        if (offlineFile.exists() && offlineFile.length() > 4096L) {
+            val peak = SongPeakMomentEngine.getCachedPeak(track.id)
+                ?: if (cfg.preferSongPeakMoments) {
+                    val energyStart = SongPeakMomentEngine.detectLocalFileEnergyPeakMs(offlineFile, isShortPreview = false)
+                    if (energyStart > 10_000L) SongPeakMoment(track.id, energyStart, PeakMomentSource.AUDIO_ENERGY, 0.82f, track.durationMs)
+                    else SongPeakMomentEngine.computeSmartChorusFallback(track)
+                } else SongPeakMomentEngine.computeSmartChorusFallback(track)
+            return@withContext SamplePlayBundle(
+                streams = ResolvedStreams(offlineFile.toURI().toString(), isOffline = true, codecLabel = "OFFLINE"),
+                peakMoment = peak,
+                startPositionMs = peak.startMs
+            )
+        }
+
+        if (cfg.preferSongPeakMoments && track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+            // Run Peak Detection (YouTube Most Replayed Heatmap + Chapters + LRCLIB Chorus)
+            // IN PARALLEL with lightweight ~80kbps zero-probe stream resolution!
+            val (peak, stream) = supervisorScope {
+                val peakJob = async {
+                    SongPeakMomentEngine.detectPeakMoment(track, isBackground = false, timeoutMs = 1_450L)
+                }
+                val streamJob = async {
+                    resolvePeakCapableAudioStream(appCtx, track, repo, existingCache, cfg)
+                        ?: resolveInstantSampleStream(appCtx, track, repo, existingCache)
+                }
+                peakJob.await() to streamJob.await()
+            }
+
+            if (stream != null) {
+                val isShortPv = isPreviewCdnStream(stream)
+                val startPos = if (isShortPv) {
+                    val localF = previewFileFor(appCtx, track.id)
+                    if (localF.exists() && localF.length() > 24_000L) {
+                        SongPeakMomentEngine.detectLocalFileEnergyPeakMs(localF, isShortPreview = true)
+                    } else 0L
+                } else {
+                    peak.startMs
+                }
+                val finalPeak = if (isShortPv) {
+                    SongPeakMoment(track.id, startPos, PeakMomentSource.AUDIO_ENERGY, 0.72f, 30_000L)
+                } else peak
+                return@withContext SamplePlayBundle(stream, finalPeak, startPos)
+            }
+            return@withContext null
+        }
+
+        // Non-Peak (Ultra-Speed CDN First) mode
+        val stream = resolveInstantSampleStream(appCtx, track, repo, existingCache) ?: return@withContext null
+        val isShortPv = isPreviewCdnStream(stream)
+        val startPos = if (isShortPv) {
+            val localF = previewFileFor(appCtx, track.id)
+            if (localF.exists() && localF.length() > 24_000L) {
+                SongPeakMomentEngine.detectLocalFileEnergyPeakMs(localF, isShortPreview = true)
+            } else 0L
+        } else {
+            val peak = SongPeakMomentEngine.getCachedPeak(track.id) ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
+            peak.startMs
+        }
+        val peak = if (isShortPv) {
+            SongPeakMoment(track.id, startPos, PeakMomentSource.AUDIO_ENERGY, 0.72f, 30_000L)
+        } else {
+            SongPeakMomentEngine.getCachedPeak(track.id) ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
+        }
+        SamplePlayBundle(stream, peak, startPos)
+    }
+
+    /**
+     * Resolves a fast full-length seekable lightweight (~80kbps) stream so ExoPlayer can jump
+     * directly to the exact peak/climax second (e.g., 1:14) via HTTP Range!
+     */
+    private suspend fun resolvePeakCapableAudioStream(
+        context: Context,
+        track: Track,
+        repo: StreamRepository,
+        existingCache: Map<String, Pair<ResolvedStreams, Long>>,
+        cfg: SampleProviderSettings
+    ): ResolvedStreams? {
+        val precache = repo.getPrecachedAudioFile(track.id)
+        if (precache.exists() && precache.length() > 48_000L) {
+            return ResolvedStreams(precache.toURI().toString(), isOffline = true, codecLabel = "DISK CACHE")
+        }
+        fastSampleCache[track.id]
+            ?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L && !isPreviewCdnStream(it.first) }
+            ?.first
+            ?.let { return it }
+        InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, preferredKbps = 96)?.let {
+            fastSampleCache[track.id] = it to System.currentTimeMillis()
+            return it
+        }
+        existingCache[track.id]
+            ?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L && !isPreviewCdnStream(it.first) }
+            ?.first
+            ?.let {
+                fastSampleCache[track.id] = it to System.currentTimeMillis()
+                return it
+            }
+
+        val seekableProviders = cfg.orderedEnabledProviders().filter { !it.isPreviewCdn }
+            .ifEmpty { listOf(SampleAudioProvider.INNERTUBE_TURBO, SampleAudioProvider.INNERTUBE_HLS) }
+
+        val hit = supervisorScope {
+            val winner = CompletableDeferred<ResolvedStreams?>()
+            val done = AtomicBoolean(false)
+            val raceCalls = ConcurrentHashMap.newKeySet<Call>()
+            val jobs = seekableProviders.take(2).map { p ->
+                launch {
+                    val res = runCatching { querySingleProvider(context, p, track, isBackground = false, bgGen = 0L, raceCalls = raceCalls) }.getOrNull()
+                    if (res != null && done.compareAndSet(false, true)) {
+                        winner.complete(res)
+                        raceCalls.toList().forEach { runCatching { it.cancel() } }
+                    }
+                }
+            }
+            launch {
+                jobs.forEach { it.join() }
+                if (done.compareAndSet(false, true)) winner.complete(null)
+            }
+            val best = withTimeoutOrNull(2_400L) { winner.await() }
+            done.set(true)
+            raceCalls.toList().forEach { runCatching { it.cancel() } }
+            raceCalls.clear()
+            jobs.forEach { it.cancel() }
+            best
+        }
+        if (hit != null) {
+            fastSampleCache[track.id] = hit to System.currentTimeMillis()
+        }
+        return hit
     }
 
     /**
@@ -460,8 +1304,10 @@ object SampleSpeedBoostEngine {
         val ctx = context?.applicationContext ?: cachedAppContext
         if (ctx != null) cachedAppContext = ctx
 
-        // Tier 0: 0ms Local Sample Preview Disk Cache (fastest possible!)
-        if (ctx != null) {
+        val cfg = if (ctx != null) SampleSpeedStore.ensureSettingsLoaded(ctx) else SampleProviderSettings()
+
+        // Tier 0: 0ms Local Sample Preview Disk Cache (when not prioritizing full-track peak seek)
+        if (ctx != null && !cfg.preferSongPeakMoments) {
             getLocalPreviewCachedStream(ctx, track.id)?.let { return@withContext it }
         }
 
@@ -478,15 +1324,13 @@ object SampleSpeedBoostEngine {
             return@withContext ResolvedStreams(track.localUri, codecLabel = "LOCAL")
         }
 
-        // Tier 1: Hot Sample RAM Cache (prefer already-resolved CDN preview!)
+        // Tier 1: Hot Sample RAM Cache
         getCachedSampleStream(track.id)?.let { return@withContext it }
 
-        val cfg = if (ctx != null) SampleSpeedStore.ensureSettingsLoaded(ctx) else SampleProviderSettings()
         val ordered = cfg.orderedEnabledProviders()
-        val hasCdnEnabled = ordered.any { it.isPreviewCdn }
+        val hasCdnFirst = !cfg.preferSongPeakMoments && ordered.firstOrNull()?.isPreviewCdn == true
 
-        // If CDN previews are NOT prioritized first, reuse existing hot YouTube cache at 0ms!
-        if (!hasCdnEnabled || !ordered.first().isPreviewCdn) {
+        if (!hasCdnFirst) {
             existingCache[track.id]?.takeIf { System.currentTimeMillis() - it.second < 25L * 60_000L }?.first?.let {
                 fastSampleCache[track.id] = it to System.currentTimeMillis()
                 return@withContext it
@@ -511,7 +1355,6 @@ object SampleSpeedBoostEngine {
 
             if (winner != null) {
                 fastSampleCache[track.id] = winner to System.currentTimeMillis()
-                // Quietly cache the tiny ~450KB preview file to disk in background for instant replay!
                 if (ctx != null && cfg.precacheFilesToDisk && isPreviewCdnStream(winner) && !winner.isOffline) {
                     bgScope.launch { downloadPreviewToDiskCache(ctx, track.id, winner.audioUrl, winner.userAgent, isBackground = true, bgGen = prewarmGeneration.get()) }
                 }
@@ -524,8 +1367,8 @@ object SampleSpeedBoostEngine {
     }
 
     /**
-     * Pre-warms & pre-caches the next N upcoming samples (3 / 5 / 8) to local disk so swiping up
-     * starts playing in literally ~0ms — faster than switching full songs!
+     * Pre-warms BOTH Peak Moments (YouTube Heatmap + Chorus) AND fast audio streams for the next
+     * 3 / 5 / 8 upcoming samples in background so swiping up starts at the EXACT climax in ~0ms!
      */
     fun prewarmUpcomingSamples(
         context: Context,
@@ -557,7 +1400,6 @@ object SampleSpeedBoostEngine {
             delay(120L)
             if (prewarmGeneration.get() != myGen) return@launch
 
-            // Preload compact 240px artwork for upcoming slides
             upcoming.take(4).forEach { t ->
                 if (t.artworkUrl.isNotBlank()) {
                     runCatching {
@@ -570,26 +1412,49 @@ object SampleSpeedBoostEngine {
                 }
             }
 
-            // Wave 1 (Next 3 samples): resolve AND download tiny ~450KB CDN preview files straight to disk!
             for (wave in upcoming.chunked(3)) {
                 if (prewarmGeneration.get() != myGen) break
                 supervisorScope {
                     wave.map { t ->
                         async {
                             if (prewarmGeneration.get() != myGen) return@async
-                            if (getLocalPreviewCachedStream(appCtx, t.id) != null) return@async
 
-                            val res = getCachedSampleStream(t.id)
-                                ?: runCatching { resolveAcrossProviders(appCtx, t, cfg, isBackground = true, bgGen = myGen) }.getOrNull()
-
-                            if (res != null && prewarmGeneration.get() == myGen) {
-                                fastSampleCache[t.id] = res to System.currentTimeMillis()
-                                if (!res.isOffline) {
-                                    if (isPreviewCdnStream(res) && cfg.precacheFilesToDisk) {
-                                        downloadPreviewToDiskCache(appCtx, t.id, res.audioUrl, res.userAgent, isBackground = true, bgGen = myGen)
-                                    } else {
-                                        existingCache[t.id] = res to System.currentTimeMillis()
-                                        runCatching { audioEngine.prewarmNextTrackDiskCache(t, res) }
+                            if (cfg.preferSongPeakMoments) {
+                                // Pre-detect TRUE Peak Moment AND fast lightweight stream in parallel!
+                                val peakJob = async {
+                                    if (SongPeakMomentEngine.getCachedPeak(t.id) == null) {
+                                        runCatching { SongPeakMomentEngine.detectPeakMoment(t, isBackground = true, timeoutMs = 2_400L) }
+                                    }
+                                }
+                                val streamJob = async {
+                                    if (getCachedSampleStream(t.id) == null) {
+                                        val res = runCatching {
+                                            queryInnerTubeFastSample(appCtx, t, isBackground = true, bgGen = myGen, raceCalls = null)
+                                                ?: resolveAcrossProviders(appCtx, t, cfg, isBackground = true, bgGen = myGen)
+                                        }.getOrNull()
+                                        if (res != null && prewarmGeneration.get() == myGen) {
+                                            fastSampleCache[t.id] = res to System.currentTimeMillis()
+                                            if (!res.isOffline && !isPreviewCdnStream(res)) {
+                                                existingCache[t.id] = res to System.currentTimeMillis()
+                                            }
+                                        }
+                                    }
+                                }
+                                peakJob.await()
+                                streamJob.await()
+                            } else {
+                                if (getLocalPreviewCachedStream(appCtx, t.id) != null) return@async
+                                val res = getCachedSampleStream(t.id)
+                                    ?: runCatching { resolveAcrossProviders(appCtx, t, cfg, isBackground = true, bgGen = myGen) }.getOrNull()
+                                if (res != null && prewarmGeneration.get() == myGen) {
+                                    fastSampleCache[t.id] = res to System.currentTimeMillis()
+                                    if (!res.isOffline) {
+                                        if (isPreviewCdnStream(res) && cfg.precacheFilesToDisk) {
+                                            downloadPreviewToDiskCache(appCtx, t.id, res.audioUrl, res.userAgent, isBackground = true, bgGen = myGen)
+                                        } else {
+                                            existingCache[t.id] = res to System.currentTimeMillis()
+                                            runCatching { audioEngine.prewarmNextTrackDiskCache(t, res) }
+                                        }
                                     }
                                 }
                             }
@@ -659,31 +1524,28 @@ object SampleSpeedBoostEngine {
             return null
         }
 
-        // Ultra-fast Parallel Provider Race:
-        // Races top 3 enabled providers simultaneously!
-        // Gives fast 30s Preview CDNs (Deezer / Apple) a tiny 220ms preference window over YouTube InnerTube
-        // so we get the instant 450KB chorus clip whenever available, while InnerTube catches rare/Hebrew tracks immediately!
         val wave = ordered.take(3)
         val winner = CompletableDeferred<ResolvedStreams?>()
         val done = AtomicBoolean(false)
         val raceCalls = ConcurrentHashMap.newKeySet<Call>()
-        val fallbackNonCdn = java.util.concurrent.atomic.AtomicReference<ResolvedStreams?>(null)
-        val hasCdnInWave = wave.any { it.isPreviewCdn }
+        val fallbackNonPreferred = AtomicReference<ResolvedStreams?>(null)
+        val preferSeekable = cfg.preferSongPeakMoments
 
         val racedResult = supervisorScope {
             val jobs = wave.map { provider ->
                 launch {
                     val res = runCatching { querySingleProvider(context, provider, track, isBackground, bgGen, raceCalls) }.getOrNull()
                     if (res != null && !done.get()) {
-                        if (provider.isPreviewCdn || !hasCdnInWave) {
+                        val isPreferredClass = if (preferSeekable) !provider.isPreviewCdn else provider.isPreviewCdn
+                        val hasPreferredInWave = wave.any { if (preferSeekable) !it.isPreviewCdn else it.isPreviewCdn }
+                        if (isPreferredClass || !hasPreferredInWave) {
                             if (done.compareAndSet(false, true)) {
                                 winner.complete(res)
                                 raceCalls.toList().forEach { runCatching { it.cancel() } }
                             }
                         } else {
-                            // Store InnerTube hit as immediate ready fallback; let CDN finish within 220ms if faster!
-                            fallbackNonCdn.compareAndSet(null, res)
-                            delay(220L)
+                            fallbackNonPreferred.compareAndSet(null, res)
+                            delay(240L)
                             if (done.compareAndSet(false, true)) {
                                 winner.complete(res)
                                 raceCalls.toList().forEach { runCatching { it.cancel() } }
@@ -695,11 +1557,11 @@ object SampleSpeedBoostEngine {
             launch {
                 jobs.forEach { it.join() }
                 if (done.compareAndSet(false, true)) {
-                    winner.complete(fallbackNonCdn.get())
+                    winner.complete(fallbackNonPreferred.get())
                 }
             }
             val best = withTimeoutOrNull(if (isBackground) 3_200L else 2_600L) { winner.await() }
-                ?: fallbackNonCdn.get()
+                ?: fallbackNonPreferred.get()
             done.set(true)
             raceCalls.toList().forEach { runCatching { it.cancel() } }
             raceCalls.clear()
@@ -709,7 +1571,6 @@ object SampleSpeedBoostEngine {
 
         if (racedResult != null) return racedResult
 
-        // Fallback wave for any remaining enabled providers (e.g., 4th provider)
         for (p in ordered.drop(3)) {
             if (isBackground && prewarmGeneration.get() != bgGen) return null
             val hit = runCatching { querySingleProvider(context, p, track, isBackground, bgGen, null) }.getOrNull()
@@ -799,7 +1660,6 @@ object SampleSpeedBoostEngine {
         }
         if (wa.isNotEmpty() && artistScore < 0.35f) return 0f
 
-        // Penalize karaoke / tribute / cover versions unless the original track itself asked for one
         val candLow = "$candTitle $candArtist".lowercase()
         val wantLow = "$wantedTitle $wantedArtist".lowercase()
         val badCoverWords = listOf("karaoke", "tribute", "instrumental", "8-bit", "lullaby", "ringtone", "cover by")
@@ -808,9 +1668,6 @@ object SampleSpeedBoostEngine {
         return (titleScore * 0.62f + artistScore * 0.38f - coverPenalty).coerceIn(0f, 1f)
     }
 
-    /**
-     * Provider 1: Deezer 30s Preview CDN (~90-180ms, ~450KB direct chorus MP3, zero auth!)
-     */
     private fun queryDeezerPreview(
         track: Track,
         isBackground: Boolean,
@@ -864,9 +1721,6 @@ object SampleSpeedBoostEngine {
         }
     }
 
-    /**
-     * Provider 2: Apple Music / iTunes 30s Preview CDN (~120-220ms, ~480KB direct chorus M4A!)
-     */
     private fun queryItunesPreview(
         track: Track,
         isBackground: Boolean,
@@ -920,9 +1774,6 @@ object SampleSpeedBoostEngine {
         }
     }
 
-    /**
-     * Provider 3: InnerTube Turbo Direct Audio (zero slow 1KB probe — faster than full songs!).
-     */
     private suspend fun queryInnerTubeFastSample(
         context: Context?,
         track: Track,
@@ -931,14 +1782,11 @@ object SampleSpeedBoostEngine {
         raceCalls: MutableSet<Call>?
     ): ResolvedStreams? {
         if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return null
-        // Check hot InnerTube cache first (0ms!)
         InnerTubeTurboStreamEngine.getCachedResolvedStreams(track.id, preferredKbps = 96)?.let { return it }
 
-        // Direct single-hop ANDROID_VR lightweight 64-128kbps audio (no redundant probe roundtrip!)
         val vrHit = fetchDirectZeroProbeInnerTube(track.id, useTv = false, isBackground = isBackground, bgGen = bgGen, raceCalls = raceCalls)
         if (vrHit != null) return vrHit
 
-        // Fallback to TVHTML5 direct
         val tvHit = fetchDirectZeroProbeInnerTube(track.id, useTv = true, isBackground = isBackground, bgGen = bgGen, raceCalls = raceCalls)
         if (tvHit != null) return tvHit
 
@@ -1025,7 +1873,6 @@ object SampleSpeedBoostEngine {
                         }
                     }
                 }
-                // Pick lightest crisp stream (~64-96kbps) so samples buffer 2x faster than 256k full songs!
                 val picked = audioOptions.minByOrNull { kotlin.math.abs(it.first - 80) } ?: return null
                 ResolvedStreams(
                     audioUrl = picked.second,
@@ -1040,9 +1887,6 @@ object SampleSpeedBoostEngine {
         }
     }
 
-    /**
-     * Provider 4: visionOS / iOS HLS Instant Segmented Audio Fallback.
-     */
     private fun queryVisionOsHlsSample(
         track: Track,
         isBackground: Boolean,
@@ -1090,10 +1934,6 @@ object SampleSpeedBoostEngine {
         }
     }
 
-    /**
-     * Downloads a tiny ~450KB CDN preview clip into local disk cache (`cacheDir/sonify_samples_fast/`)
-     * so swiping to this sample plays in literally 0ms with ZERO network wait!
-     */
     private fun downloadPreviewToDiskCache(
         context: Context,
         trackId: String,
@@ -1127,7 +1967,7 @@ object SampleSpeedBoostEngine {
                             if (n <= 0) break
                             out.write(buf, 0, n)
                             total += n
-                            if (total > 2_500_000L) break // Safety cap for preview file
+                            if (total > 2_500_000L) break
                         }
                     }
                 }
@@ -1155,8 +1995,9 @@ object SampleSpeedBoostEngine {
 }
 
 /**
- * Full Settings UI Card for Ultra-Fast Song Samples Providers:
- * - Provider priority order (Deezer 30s CDN, Apple/iTunes 30s CDN, InnerTube Turbo, visionOS HLS)
+ * Full Settings UI Card for Ultra-Fast Song Samples & Real Peak Moment Detection:
+ * - Toggle for Real Song Peak Moments (YouTube Most Replayed Heatmap + Synced Lyrics Chorus Detector)
+ * - Provider priority order (InnerTube Turbo, Apple CDN, Deezer CDN, visionOS HLS)
  * - Enable/Disable switches + Up/Down priority arrows + Live millisecond speed test
  * - Parallel Provider Race toggle, 0ms Disk Pre-Cache toggle, Pre-Load Ahead count (3x / 5x / 8x)
  * - Load Mode selector (Instant Audio vs Wi-Fi Video) + Disk Cache size & Clear button
@@ -1192,15 +2033,15 @@ fun SampleProvidersSettingsCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        str.t("ספקי דגימות שירים מהירים (טעינת 0ms)", "Ultra-Fast Song Sample Providers (0ms)"),
+                        str.t("רגעי שיא וספקי דגימות מהירים", "Song Peak Moments & Fast Sample Providers"),
                         color = SpotifyGreen,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.5.sp
                     )
                     Text(
                         str.t(
-                            "Deezer CDN • Apple CDN • InnerTube Turbo • מטמון מוקדם",
-                            "Deezer CDN • Apple CDN • InnerTube Turbo • 0ms Pre-Cache"
+                            "זיהוי רגע השיא והפזמון • InnerTube • Apple • Deezer",
+                            "Peak & Chorus Detector • InnerTube • Apple • Deezer"
                         ),
                         color = SpotifySubtle,
                         fontSize = 11.sp,
@@ -1211,7 +2052,7 @@ fun SampleProvidersSettingsCard(
                 TextButton(
                     onClick = {
                         SampleSpeedStore.resetDefaults(context)
-                        vm.notifyStatus(str.t("הגדרות ספקי הדגימות אופסו לברירת מחדל", "Sample providers reset to fast defaults"))
+                        vm.notifyStatus(str.t("הגדרות הדגימות אופסו לברירת מחדל", "Sample settings reset to defaults"))
                     }
                 ) {
                     Text(str.t("אפס", "Reset"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
@@ -1255,7 +2096,7 @@ fun SampleProvidersSettingsCard(
 
             Spacer(Modifier.height(12.dp))
 
-            // 2. Speed Accelerators (Parallel Race + 0ms Disk Pre-Cache + Pre-Load Ahead Count)
+            // 2. Peak Moment & Speed Accelerators
             Card(
                 colors = CardDefaults.cardColors(containerColor = SpotifyCard),
                 shape = RoundedCornerShape(12.dp)
@@ -1268,13 +2109,43 @@ fun SampleProvidersSettingsCard(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                str.t("מרוץ ספקים מקבילי (~120ms)", "Parallel Provider Race (~120ms)"),
+                                str.t("הפעל רגעי שיא אמיתיים בשיר (מומלץ)", "Play True Song Peak & Chorus (Recommended)"),
+                                color = SpotifyGreen,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                str.t(
+                                    "מזהה את הקטע הכי מושמע ביוטיוב ואת הפזמון ממילים מסונכרנות כדי לפתוח בדיוק ברגע השיא",
+                                    "Detects YouTube's Most Replayed climax & synced-lyrics chorus instead of random intros"
+                                ),
+                                color = SpotifySubtle,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = cfg.preferSongPeakMoments,
+                            onCheckedChange = { v -> SampleSpeedStore.updateSettings(context) { it.copy(preferSongPeakMoments = v) } },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        )
+                    }
+
+                    HorizontalDivider(color = SpotifyDarkSurface)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                str.t("מרוץ ספקים מקבילי", "Parallel Provider Race"),
                                 color = SpotifyWhite,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                str.t("פונה במקביל ל-Deezer, Apple ו-InnerTube ומנגן את הראשון שמגיב", "Races Deezer, Apple & InnerTube simultaneously — fastest wins"),
+                                str.t("פונה במקביל לספקים ולזיהוי רגע השיא ומנגן מיד את המהיר ביותר", "Races peak detection & audio providers simultaneously for instant start"),
                                 color = SpotifySubtle,
                                 fontSize = 11.sp
                             )
@@ -1301,7 +2172,7 @@ fun SampleProvidersSettingsCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                str.t("שומר מראש את הדגימות הבאות (~450KB לשיר) כדי שכל החלקה תתחיל מיד", "Pre-downloads upcoming ~450KB previews so every swipe starts instantly"),
+                                str.t("מכין מראש ברקע את רגעי השיא והקישורים של הדגימות הבאות", "Pre-caches upcoming peak moments & streams so swipes start instantly"),
                                 color = SpotifySubtle,
                                 fontSize = 11.sp
                             )
@@ -1497,7 +2368,7 @@ fun SampleProvidersSettingsCard(
                     onClick = {
                         SampleSpeedBoostEngine.clearSampleDiskCache(context)
                         cacheTick++
-                        vm.notifyStatus(str.t("מטמון הדגימות נוקה", "Sample preview cache cleared"))
+                        vm.notifyStatus(str.t("מטמון הדגימות ורגעי השיא נוקה", "Sample & peak moment cache cleared"))
                     },
                     shape = RoundedCornerShape(50),
                     border = BorderStroke(1.dp, SpotifyCard),
