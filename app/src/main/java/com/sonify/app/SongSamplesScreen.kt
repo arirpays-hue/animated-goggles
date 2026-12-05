@@ -200,8 +200,9 @@ fun SongSamplesScreen(
                         else -> SongPeakMomentEngine.computeSmartChorusFallback(sampleTrack).startMs
                     }
                 }
+                val sampleSpanMs = if (isPreviewCdn) 29_500f else 22_000f
                 val sampleProgress = if (isTrackActive) {
-                    ((state.positionMs - hookStartMs).coerceAtLeast(0L).toFloat() / 22_000f).coerceIn(0f, 1f)
+                    ((state.positionMs - hookStartMs).coerceAtLeast(0L).toFloat() / sampleSpanMs).coerceIn(0f, 1f)
                 } else 0f
 
                 Box(
@@ -337,11 +338,12 @@ fun SongSamplesScreen(
                                     Text(
                                         text = when {
                                             allowSampleVideo && videoFramesLive -> str.t("וידאו Wi-Fi", "Wi-Fi Video")
+                                            activeCodec.contains("0ms", true) -> str.t("רגע שיא • מטמון 0ms", "Peak Sample • 0ms Cache")
+                                            activeCodec.contains("Apple", true) -> str.t("רגע שיא • Apple CDN", "Peak Sample • Apple CDN")
+                                            activeCodec.contains("Deezer", true) -> str.t("רגע שיא • Deezer CDN", "Peak Sample • Deezer CDN")
+                                            activeCodec.contains("Shazam", true) -> str.t("רגע שיא • Shazam CDN", "Peak Sample • Shazam CDN")
                                             hasVerifiedPeak && trackPeak != null -> "${trackPeak.source.shortLabel(isEn)} • ${trackPeak.formattedStartTime()}"
                                             sampleCfg.preferSongPeakMoments && trackPeak != null -> "${trackPeak.source.shortLabel(isEn)} • ${trackPeak.formattedStartTime()}"
-                                            activeCodec.contains("0ms", true) -> str.t("מטמון 0ms • ${sampleCfg.preloadAheadCount}x", "0ms Cache • ${sampleCfg.preloadAheadCount}x")
-                                            activeCodec.contains("Deezer", true) -> "Deezer CDN • 30s"
-                                            activeCodec.contains("Apple CDN", true) -> "Apple CDN • 30s"
                                             activeCodec.isNotBlank() -> activeCodec
                                             isWeakOrSaver -> str.t("טעינה מהירה", "Fast Audio")
                                             else -> str.t("אודיו מיידי • ${sampleCfg.preloadAheadCount}x", "Instant • ${sampleCfg.preloadAheadCount}x")
