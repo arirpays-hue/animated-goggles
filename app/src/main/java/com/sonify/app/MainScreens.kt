@@ -1356,7 +1356,6 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         )
     }
 
-    SonifyWhatsNewFloatingDialog(state = state)
 }
 
 // =====================================================================
