@@ -888,17 +888,8 @@ fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
             val active = cur.samplesFeed ?: return@update cur
             cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
         }
-        if (found.isNotEmpty()) {
-            SampleSpeedBoostEngine.prewarmUpcomingSamples(
-                context = getApplication(),
-                tracks = found,
-                currentIndex = 0,
-                repo = repo,
-                audioEngine = audioEngine,
-                existingCache = resolvedStreamCache
-            )
-            prefetchSampleStreams(found, 1)
-        }
+        // Pre-warming of upcoming samples is launched inside playSampleTrack(found[0]) with a 120ms head start
+        // so the first sample gets 100% network priority and starts immediately.
     }
 }
 
@@ -964,17 +955,8 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
             val active = cur.samplesFeed ?: return@update cur
             cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
         }
-        if (found.isNotEmpty()) {
-            SampleSpeedBoostEngine.prewarmUpcomingSamples(
-                context = getApplication(),
-                tracks = found,
-                currentIndex = 0,
-                repo = repo,
-                audioEngine = audioEngine,
-                existingCache = resolvedStreamCache
-            )
-            prefetchSampleStreams(found, 1)
-        }
+        // Pre-warming of upcoming samples is launched inside playSampleTrack(found[0]) with a 120ms head start
+        // so the first sample gets 100% network priority and starts immediately.
     }
 }
 
@@ -983,16 +965,20 @@ fun AppViewModel.playSampleTrack(track: Track) {
     val st = _uiState.value
     val feed = st.samplesFeed
     val muted = feed?.isMuted == true
+    val appCtx = getApplication<Application>()
     sampleUserPaused = false
 
-    // Cancel ANY previous sample job & watchdog and immediately stop previous audio/WebView so Sample #1 NEVER lingers!
+    // Cancel ANY previous sample job & watchdog; use zero-teardown pause for ExoPlayer (saves 150-350ms per swipe!)
     samplePlayJob?.cancel()
     sampleWatchdogJob?.cancel()
-    audioEngine.stopImmediately()
+    if (audioEngine.webEngine.isActive()) {
+        audioEngine.stopImmediately()
+    } else {
+        audioEngine.pauseForTrackSwitch()
+    }
     audioEngine.setMuted(muted)
 
-    val hookStartMs = computeSampleHookStartMs(track)
-    activeSampleHookStartMs = hookStartMs
+    val fullTrackHookStartMs = computeSampleHookStartMs(track)
     lastSampleLoopTriggerMs = 0L
 
     val curIdx = feed?.tracks?.indexOfFirst { it.id == track.id } ?: -1
@@ -1001,7 +987,7 @@ fun AppViewModel.playSampleTrack(track: Track) {
             prefetchSampleStreams(feed.tracks, curIdx + 1)
         } else {
             SampleSpeedBoostEngine.prewarmUpcomingSamples(
-                context = getApplication(),
+                context = appCtx,
                 tracks = feed.tracks,
                 currentIndex = curIdx,
                 repo = repo,
@@ -1020,10 +1006,11 @@ fun AppViewModel.playSampleTrack(track: Track) {
 
     // 1. Instant 0ms hit if Wi-Fi Video is enabled AND already cached
     if (cachedVid != null) {
-        resetPositionStabilizer(track.id, hookStartMs)
-        pendingUiSeekMs = hookStartMs
+        activeSampleHookStartMs = fullTrackHookStartMs
+        resetPositionStabilizer(track.id, fullTrackHookStartMs)
+        pendingUiSeekMs = fullTrackHookStartMs
         uiSeekLockUntilMs = System.currentTimeMillis() + 1_800L
-        audioEngine.playResolved(cachedVid, track, videoMode = true, startPositionMs = hookStartMs, autoPlay = true)
+        audioEngine.playResolved(cachedVid, track, videoMode = true, startPositionMs = fullTrackHookStartMs, autoPlay = true)
         _uiState.update {
             it.copy(
                 queue = listOf(track),
@@ -1037,24 +1024,27 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 sampleFirstFrameRendered = false,
                 isResolvingStream = false,
                 isPlayerBuffering = true,
-                positionMs = hookStartMs,
+                positionMs = fullTrackHookStartMs,
                 durationMs = track.durationMs
             )
         }
         extractDynamicColorAndWidgetArt(track)
-        startSamplePlaybackWatchdog(track, hookStartMs)
+        startSamplePlaybackWatchdog(track, fullTrackHookStartMs)
         return
     }
 
-    // 2. Instant 0ms hit if fast verified audio stream is already pre-warmed!
-    val instantCachedAudio = SampleSpeedBoostEngine.getCachedSampleStream(track.id)
+    // 2. Instant 0ms hit: local 0ms pre-cached 30s preview OR hot sample CDN RAM cache!
+    val instantCachedAudio = SampleSpeedBoostEngine.getLocalPreviewCachedStream(appCtx, track.id)
+        ?: SampleSpeedBoostEngine.getCachedSampleStream(track.id)
         ?: resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L }?.first
 
     if (instantCachedAudio != null) {
-        resetPositionStabilizer(track.id, hookStartMs)
-        pendingUiSeekMs = hookStartMs
-        uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
-        audioEngine.playResolved(instantCachedAudio, track, videoMode = false, startPositionMs = hookStartMs, autoPlay = true)
+        val startPos = if (SampleSpeedBoostEngine.isPreviewCdnStream(instantCachedAudio)) 0L else fullTrackHookStartMs
+        activeSampleHookStartMs = startPos
+        resetPositionStabilizer(track.id, startPos)
+        pendingUiSeekMs = startPos
+        uiSeekLockUntilMs = System.currentTimeMillis() + 1_400L
+        audioEngine.playResolved(instantCachedAudio, track, videoMode = false, startPositionMs = startPos, autoPlay = true)
         _uiState.update {
             it.copy(
                 queue = listOf(track),
@@ -1067,17 +1057,18 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 isSampleVideoReady = false,
                 sampleFirstFrameRendered = false,
                 isResolvingStream = false,
-                isPlayerBuffering = false,
-                positionMs = hookStartMs,
-                durationMs = track.durationMs
+                isPlayerBuffering = !instantCachedAudio.isOffline,
+                positionMs = startPos,
+                durationMs = if (SampleSpeedBoostEngine.isPreviewCdnStream(instantCachedAudio)) 30_000L else track.durationMs
             )
         }
         extractDynamicColorAndWidgetArt(track)
-        startSamplePlaybackWatchdog(track, hookStartMs)
+        startSamplePlaybackWatchdog(track, startPos)
         return
     }
 
-    // 3. Cold sample: Ultra-fast parallel verified 96kbps audio race (~0.5-1.2s)
+    // 3. Cold sample: Ultra-fast parallel multi-provider race (Deezer CDN + Apple CDN + InnerTube VR ~120-300ms!)
+    activeSampleHookStartMs = 0L
     samplePlayJob = viewModelScope.launch {
         _uiState.update {
             it.copy(
@@ -1092,13 +1083,13 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 isVideoMode = false,
                 isSampleVideoReady = false,
                 sampleFirstFrameRendered = false,
-                positionMs = hookStartMs,
+                positionMs = 0L,
                 durationMs = track.durationMs
             )
         }
         extractDynamicColorAndWidgetArt(track)
 
-        val fastAudio = SampleSpeedBoostEngine.resolveInstantSampleStream(track, repo, resolvedStreamCache)
+        val fastAudio = SampleSpeedBoostEngine.resolveInstantSampleStream(appCtx, track, repo, resolvedStreamCache)
             ?: resolveFastWithCache(track, _uiState.value.settings, attempt = 0)
 
         // Guard against stale swipes!
@@ -1107,13 +1098,16 @@ fun AppViewModel.playSampleTrack(track: Track) {
         }
 
         if (fastAudio != null) {
-            if (!fastAudio.isOffline) {
+            val isPreview = SampleSpeedBoostEngine.isPreviewCdnStream(fastAudio)
+            val startPos = if (isPreview) 0L else fullTrackHookStartMs
+            activeSampleHookStartMs = startPos
+            if (!fastAudio.isOffline && !isPreview) {
                 resolvedStreamCache[track.id] = fastAudio to System.currentTimeMillis()
             }
-            resetPositionStabilizer(track.id, hookStartMs)
-            pendingUiSeekMs = hookStartMs
-            uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
-            audioEngine.playResolved(fastAudio, track, videoMode = false, startPositionMs = hookStartMs, autoPlay = true)
+            resetPositionStabilizer(track.id, startPos)
+            pendingUiSeekMs = startPos
+            uiSeekLockUntilMs = System.currentTimeMillis() + 1_400L
+            audioEngine.playResolved(fastAudio, track, videoMode = false, startPositionMs = startPos, autoPlay = true)
             _uiState.update {
                 it.copy(
                     resolvedStreams = fastAudio,
@@ -1122,22 +1116,25 @@ fun AppViewModel.playSampleTrack(track: Track) {
                     isVideoMode = false,
                     isSampleVideoReady = false,
                     sampleFirstFrameRendered = false,
-                    isResolvingStream = false
+                    isResolvingStream = false,
+                    positionMs = startPos,
+                    durationMs = if (isPreview) 30_000L else track.durationMs
                 )
             }
-            startSamplePlaybackWatchdog(track, hookStartMs)
+            startSamplePlaybackWatchdog(track, startPos)
         } else if (track.source == StreamSource.YOUTUBE && !_uiState.value.settings.offlineMode && _uiState.value.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
-            resetPositionStabilizer(track.id, hookStartMs)
-            pendingUiSeekMs = hookStartMs
+            activeSampleHookStartMs = fullTrackHookStartMs
+            resetPositionStabilizer(track.id, fullTrackHookStartMs)
+            pendingUiSeekMs = fullTrackHookStartMs
             uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
             activateWebFallback(
                 track = track,
-                startAtMs = hookStartMs,
+                startAtMs = fullTrackHookStartMs,
                 autoPlay = true,
                 videoIdOverride = track.id,
                 forSampleVideo = wantVideo
             )
-            startSamplePlaybackWatchdog(track, hookStartMs)
+            startSamplePlaybackWatchdog(track, fullTrackHookStartMs)
         } else {
             _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false) }
         }
@@ -1150,6 +1147,7 @@ fun AppViewModel.playFullTrackFromSample(track: Track, list: List<Track>) {
     samplePlayJob?.cancel()
     samplePrefetchJob?.cancel()
     sampleWatchdogJob?.cancel()
+    SampleSpeedBoostEngine.cancelPrewarm()
     sampleUserPaused = false
     sampleReturnSnapshot = null
     audioEngine.setMuted(false)
@@ -1172,6 +1170,7 @@ fun AppViewModel.closeSamplesFeed() {
     samplePlayJob?.cancel()
     samplePrefetchJob?.cancel()
     sampleWatchdogJob?.cancel()
+    SampleSpeedBoostEngine.cancelPrewarm()
     sampleUserPaused = false
     audioEngine.setMuted(false)
     audioEngine.webEngine.setVideoObjectFitCover(false)
