@@ -45,12 +45,10 @@ import android.net.Uri
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -1625,6 +1623,7 @@ class AudioEngine(private val context: Context) {
                         override fun onStart(utteranceId: String?) {
                             mainHandler.post {
                                 isDuckingForDj = true
+                                AmbientSoundscapeEngine.onDjDuckingChanged(true)
                                 applyCompositeVolume()
                             }
                         }
@@ -1632,6 +1631,7 @@ class AudioEngine(private val context: Context) {
                         override fun onDone(utteranceId: String?) {
                             mainHandler.post {
                                 isDuckingForDj = false
+                                AmbientSoundscapeEngine.onDjDuckingChanged(false)
                                 applyCompositeVolume()
                             }
                         }
@@ -1640,6 +1640,7 @@ class AudioEngine(private val context: Context) {
                         override fun onError(utteranceId: String?) {
                             mainHandler.post {
                                 isDuckingForDj = false
+                                AmbientSoundscapeEngine.onDjDuckingChanged(false)
                                 applyCompositeVolume()
                             }
                         }
@@ -2175,6 +2176,7 @@ class AudioEngine(private val context: Context) {
             applyCompositeVolume()
             val snapPos = if (webEngine.isActive()) webEngine.currentPositionMs() else lastFrozenPosMs
             updateMediaSessionPlayback(false, false, snapPos, force = true)
+            AmbientSoundscapeEngine.onMainSleepTimerFinished()
             onPlayingStateChanged?.invoke(false)
             onTick(null)
         }
