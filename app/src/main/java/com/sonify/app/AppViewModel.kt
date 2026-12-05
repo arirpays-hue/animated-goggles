@@ -386,6 +386,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        AmbientSoundscapeEngine.ensureLoaded(getApplication())
+        AmbientSoundscapeEngine.setOfflineMode(_uiState.value.settings.offlineMode)
+
         WidgetActionBridge.onPrev = { skipPrevious() }
         WidgetActionBridge.onPlayPause = { togglePlayPause() }
         WidgetActionBridge.onNext = { skipNext() }
@@ -424,6 +427,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val st = _uiState.value
             val trk = st.currentTrack
+            AmbientSoundscapeEngine.onMainMusicPlaybackChanged(playing)
             _uiState.update { it.copy(isPlaying = playing) }
             if (trk != null && st.samplesFeed == null) {
                 if (!playing && trk.isPodcastOrAudiobook && st.positionMs > 0L) {
@@ -599,6 +603,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         audioEngine.onTrackEnded = { handleTrackEnded() }
         audioEngine.onSleepEndOfTrackTriggered = {
+            AmbientSoundscapeEngine.onMainSleepTimerFinished()
             _uiState.update {
                 it.copy(
                     sleepEndOfTrack = false,
@@ -1072,7 +1077,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         networkReconnectMonitor?.stop()
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
-        AmbientSoundscapeEngine.stop()
+        AmbientSoundscapeEngine.release()
         PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = false)
         BackgroundShakeDetector.stop(getApplication())
         BackgroundFlipToPauseDetector.stop(getApplication())
@@ -1515,6 +1520,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 storageRefreshKey = if (newSettings.playbackDiskLimitMb != prev.playbackDiskLimitMb) it.storageRefreshKey + 1 else it.storageRefreshKey
             )
         }
+        AmbientSoundscapeEngine.setOfflineMode(newSettings.offlineMode)
         applyEffectiveAudioSettings()
         if (!newSettings.enableTopMediaPill) {
             MediaPillBridge.stop(getApplication())
