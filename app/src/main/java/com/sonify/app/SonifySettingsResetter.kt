@@ -91,6 +91,9 @@ object SonifySettingsResetter {
             SonifyNotificationsEngine.updatePrefs(appCtx) { SonifyNotificationPrefs() }
         }
         runCatching {
+            SampleSpeedStore.resetDefaults(appCtx)
+        }
+        runCatching {
             DeviceAcousticScannerStore.updatePrefs(appCtx) { DeviceAcousticScannerPrefs() }
             DeviceAcousticScannerStore.setScanning(false)
         }
