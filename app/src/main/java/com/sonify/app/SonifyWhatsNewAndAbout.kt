@@ -176,6 +176,14 @@ object SonifyWhatsNewManager {
                         tag = WhatsNewCategoryTag.NEW
                     ),
                     WhatsNewHighlight(
+                        icon = Icons.Rounded.Cached,
+                        titleHe = "שמירת המסך הראשי במטמון (חיסכון בקרדיטי AI)",
+                        titleEn = "Persistent Home Screen Cache (Save AI Credits)",
+                        descHe = "המסך הראשי נשמר מקומית ונטען מיד בלי לבזבז קרדיטי AI בכל הפעלה — עם בחירת תדירות רענון אוטומטי בהגדרות (כל שעה עד שבוע או ידני בלבד).",
+                        descEn = "Caches your Home Screen locally so launches open instantly with zero AI credit spend, with configurable auto-refresh intervals in Settings.",
+                        tag = WhatsNewCategoryTag.SPEED
+                    ),
+                    WhatsNewHighlight(
                         icon = Icons.Rounded.LocalFireDepartment,
                         titleHe = "רגעי שיא אמיתיים בדגימות שירים + טעינה מהירה",
                         titleEn = "True Song Peak Moments + Instant Samples",
