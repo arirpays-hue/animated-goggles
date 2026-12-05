@@ -729,12 +729,8 @@ fun AppViewModel.performSearch(query: String = _uiState.value.searchQuery, modeO
 
 // ---------- Vertical Song Samples Feed (Verified Video Clips + Clean Full-Screen WebView Fallback) ----------
 internal fun computeSampleHookStartMs(track: Track): Long {
-    val dur = track.durationMs
-    return when {
-        dur > 100_000L -> (dur * 0.25f).toLong().coerceIn(18_000L, 35_000L).coerceAtMost(dur - 30_000L)
-        dur > 50_000L -> 12_000L
-        else -> 0L
-    }
+    SongPeakMomentEngine.getCachedPeak(track.id)?.let { return it.startMs }
+    return SongPeakMomentEngine.computeSmartChorusFallback(track).startMs
 }
 
 private fun AppViewModel.shouldUseSampleVideoNow(settings: AppSettings): Boolean {
@@ -1004,13 +1000,17 @@ fun AppViewModel.playSampleTrack(track: Track) {
             ?.first
     } else null
 
-    // 1. Instant 0ms hit if Wi-Fi Video is enabled AND already cached
+    // 1. Instant 0ms hit if Wi-Fi Video is enabled AND already cached (using real detected peak!)
     if (cachedVid != null) {
-        activeSampleHookStartMs = fullTrackHookStartMs
-        resetPositionStabilizer(track.id, fullTrackHookStartMs)
-        pendingUiSeekMs = fullTrackHookStartMs
+        val cachedPeak = SongPeakMomentEngine.getCachedPeak(track.id)
+            ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
+        val vidStartMs = cachedPeak.startMs
+        SongPeakMomentEngine.publishActivePeak(cachedPeak)
+        activeSampleHookStartMs = vidStartMs
+        resetPositionStabilizer(track.id, vidStartMs)
+        pendingUiSeekMs = vidStartMs
         uiSeekLockUntilMs = System.currentTimeMillis() + 1_800L
-        audioEngine.playResolved(cachedVid, track, videoMode = true, startPositionMs = fullTrackHookStartMs, autoPlay = true)
+        audioEngine.playResolved(cachedVid, track, videoMode = true, startPositionMs = vidStartMs, autoPlay = true)
         _uiState.update {
             it.copy(
                 queue = listOf(track),
@@ -1024,42 +1024,41 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 sampleFirstFrameRendered = false,
                 isResolvingStream = false,
                 isPlayerBuffering = true,
-                positionMs = fullTrackHookStartMs,
-                durationMs = track.durationMs
+                positionMs = vidStartMs,
+                durationMs = maxOf(track.durationMs, cachedPeak.knownDurationMs)
             )
         }
         extractDynamicColorAndWidgetArt(track)
-        startSamplePlaybackWatchdog(track, fullTrackHookStartMs)
+        startSamplePlaybackWatchdog(track, vidStartMs)
         return
     }
 
-    // 2. Instant 0ms hit: local 0ms pre-cached 30s preview OR hot sample CDN RAM cache!
-    val instantCachedAudio = SampleSpeedBoostEngine.getLocalPreviewCachedStream(appCtx, track.id)
-        ?: SampleSpeedBoostEngine.getCachedSampleStream(track.id)
-        ?: resolvedStreamCache[track.id]?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L }?.first
-
-    if (instantCachedAudio != null) {
-        val startPos = if (SampleSpeedBoostEngine.isPreviewCdnStream(instantCachedAudio)) 0L else fullTrackHookStartMs
+    // 2. Instant 0ms hit: BOTH Peak Moment AND Audio Stream are already pre-warmed!
+    val instantBundle = SampleSpeedBoostEngine.getCachedInstantSampleBundle(appCtx, track, resolvedStreamCache)
+    if (instantBundle != null) {
+        val startPos = instantBundle.startPositionMs
+        val isPreview = SampleSpeedBoostEngine.isPreviewCdnStream(instantBundle.streams)
+        SongPeakMomentEngine.publishActivePeak(instantBundle.peakMoment)
         activeSampleHookStartMs = startPos
         resetPositionStabilizer(track.id, startPos)
         pendingUiSeekMs = startPos
         uiSeekLockUntilMs = System.currentTimeMillis() + 1_400L
-        audioEngine.playResolved(instantCachedAudio, track, videoMode = false, startPositionMs = startPos, autoPlay = true)
+        audioEngine.playResolved(instantBundle.streams, track, videoMode = false, startPositionMs = startPos, autoPlay = true)
         _uiState.update {
             it.copy(
                 queue = listOf(track),
                 currentIndex = 0,
                 currentTrack = track,
-                resolvedStreams = instantCachedAudio,
+                resolvedStreams = instantBundle.streams,
                 activeVideoClipId = null,
                 isUsingWebEngine = false,
                 isVideoMode = false,
                 isSampleVideoReady = false,
                 sampleFirstFrameRendered = false,
                 isResolvingStream = false,
-                isPlayerBuffering = !instantCachedAudio.isOffline,
+                isPlayerBuffering = !instantBundle.streams.isOffline,
                 positionMs = startPos,
-                durationMs = if (SampleSpeedBoostEngine.isPreviewCdnStream(instantCachedAudio)) 30_000L else track.durationMs
+                durationMs = if (isPreview) 30_000L else maxOf(track.durationMs, instantBundle.peakMoment.knownDurationMs)
             )
         }
         extractDynamicColorAndWidgetArt(track)
@@ -1067,8 +1066,10 @@ fun AppViewModel.playSampleTrack(track: Track) {
         return
     }
 
-    // 3. Cold sample: Ultra-fast parallel multi-provider race (Deezer CDN + Apple CDN + InnerTube VR ~120-300ms!)
-    activeSampleHookStartMs = 0L
+    // 3. Cold sample: Races Peak Moment Detection (YouTube Most Replayed Heatmap + Chorus)
+    //    IN PARALLEL with lightweight fast audio (~350-500ms total!)
+    SongPeakMomentEngine.publishActivePeak(SongPeakMomentEngine.getCachedPeak(track.id))
+    activeSampleHookStartMs = fullTrackHookStartMs
     samplePlayJob = viewModelScope.launch {
         _uiState.update {
             it.copy(
@@ -1083,34 +1084,39 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 isVideoMode = false,
                 isSampleVideoReady = false,
                 sampleFirstFrameRendered = false,
-                positionMs = 0L,
+                positionMs = fullTrackHookStartMs,
                 durationMs = track.durationMs
             )
         }
         extractDynamicColorAndWidgetArt(track)
 
-        val fastAudio = SampleSpeedBoostEngine.resolveInstantSampleStream(appCtx, track, repo, resolvedStreamCache)
-            ?: resolveFastWithCache(track, _uiState.value.settings, attempt = 0)
+        val bundle = SampleSpeedBoostEngine.resolveInstantSampleWithPeak(appCtx, track, repo, resolvedStreamCache)
+            ?: resolveFastWithCache(track, _uiState.value.settings, attempt = 0)?.let { fallbackStream ->
+                val peak = SongPeakMomentEngine.getCachedPeak(track.id)
+                    ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
+                SamplePlayBundle(fallbackStream, peak, peak.startMs)
+            }
 
         // Guard against stale swipes!
         if (sampleSwitchToken.get() != myToken || _uiState.value.samplesFeed == null || _uiState.value.currentTrack?.id != track.id) {
             return@launch
         }
 
-        if (fastAudio != null) {
-            val isPreview = SampleSpeedBoostEngine.isPreviewCdnStream(fastAudio)
-            val startPos = if (isPreview) 0L else fullTrackHookStartMs
+        if (bundle != null) {
+            val isPreview = SampleSpeedBoostEngine.isPreviewCdnStream(bundle.streams)
+            val startPos = bundle.startPositionMs
+            SongPeakMomentEngine.publishActivePeak(bundle.peakMoment)
             activeSampleHookStartMs = startPos
-            if (!fastAudio.isOffline && !isPreview) {
-                resolvedStreamCache[track.id] = fastAudio to System.currentTimeMillis()
+            if (!bundle.streams.isOffline && !isPreview) {
+                resolvedStreamCache[track.id] = bundle.streams to System.currentTimeMillis()
             }
             resetPositionStabilizer(track.id, startPos)
             pendingUiSeekMs = startPos
             uiSeekLockUntilMs = System.currentTimeMillis() + 1_400L
-            audioEngine.playResolved(fastAudio, track, videoMode = false, startPositionMs = startPos, autoPlay = true)
+            audioEngine.playResolved(bundle.streams, track, videoMode = false, startPositionMs = startPos, autoPlay = true)
             _uiState.update {
                 it.copy(
-                    resolvedStreams = fastAudio,
+                    resolvedStreams = bundle.streams,
                     activeVideoClipId = null,
                     isUsingWebEngine = false,
                     isVideoMode = false,
@@ -1118,23 +1124,26 @@ fun AppViewModel.playSampleTrack(track: Track) {
                     sampleFirstFrameRendered = false,
                     isResolvingStream = false,
                     positionMs = startPos,
-                    durationMs = if (isPreview) 30_000L else track.durationMs
+                    durationMs = if (isPreview) 30_000L else maxOf(track.durationMs, bundle.peakMoment.knownDurationMs)
                 )
             }
             startSamplePlaybackWatchdog(track, startPos)
         } else if (track.source == StreamSource.YOUTUBE && !_uiState.value.settings.offlineMode && _uiState.value.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
-            activeSampleHookStartMs = fullTrackHookStartMs
-            resetPositionStabilizer(track.id, fullTrackHookStartMs)
-            pendingUiSeekMs = fullTrackHookStartMs
+            val peak = SongPeakMomentEngine.getCachedPeak(track.id)
+                ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
+            SongPeakMomentEngine.publishActivePeak(peak)
+            activeSampleHookStartMs = peak.startMs
+            resetPositionStabilizer(track.id, peak.startMs)
+            pendingUiSeekMs = peak.startMs
             uiSeekLockUntilMs = System.currentTimeMillis() + 1_600L
             activateWebFallback(
                 track = track,
-                startAtMs = fullTrackHookStartMs,
+                startAtMs = peak.startMs,
                 autoPlay = true,
                 videoIdOverride = track.id,
                 forSampleVideo = wantVideo
             )
-            startSamplePlaybackWatchdog(track, fullTrackHookStartMs)
+            startSamplePlaybackWatchdog(track, peak.startMs)
         } else {
             _uiState.update { it.copy(isResolvingStream = false, isPlayerBuffering = false) }
         }
@@ -1148,6 +1157,7 @@ fun AppViewModel.playFullTrackFromSample(track: Track, list: List<Track>) {
     samplePrefetchJob?.cancel()
     sampleWatchdogJob?.cancel()
     SampleSpeedBoostEngine.cancelPrewarm()
+    SongPeakMomentEngine.publishActivePeak(null)
     sampleUserPaused = false
     sampleReturnSnapshot = null
     audioEngine.setMuted(false)
@@ -1171,6 +1181,7 @@ fun AppViewModel.closeSamplesFeed() {
     samplePrefetchJob?.cancel()
     sampleWatchdogJob?.cancel()
     SampleSpeedBoostEngine.cancelPrewarm()
+    SongPeakMomentEngine.publishActivePeak(null)
     sampleUserPaused = false
     audioEngine.setMuted(false)
     audioEngine.webEngine.setVideoObjectFitCover(false)
