@@ -1826,10 +1826,15 @@ class AudioEngine(private val context: Context) {
                 directFactory.createMediaSource(clipAudioItem)
             }
         } else {
-            val isDirectGvsAudio = !isLocalUri &&
-                resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
-                !resolved.audioUrl.contains(".m3u8", ignoreCase = true) &&
-                !PlaybackDiskManager.isTrackWarmedOnDisk(context, track.id)
+            val isDirectGvsAudio = !isLocalUri && (
+                (resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
+                    !resolved.audioUrl.contains(".m3u8", ignoreCase = true) &&
+                    !PlaybackDiskManager.isTrackWarmedOnDisk(context, track.id)) ||
+                resolved.audioUrl.contains("dzcdn.net", ignoreCase = true) ||
+                resolved.audioUrl.contains("itunes.apple.com", ignoreCase = true) ||
+                resolved.audioUrl.contains("mzstatic.com", ignoreCase = true) ||
+                resolved.codecLabel.contains("CDN", ignoreCase = true)
+            )
             val mediaSourceFactory = when {
                 isLocalUri -> localMediaSourceFactory
                 isDirectGvsAudio -> getOrCreateDirectVideoMediaSourceFactory(resolved.userAgent, resolved.cookie)
