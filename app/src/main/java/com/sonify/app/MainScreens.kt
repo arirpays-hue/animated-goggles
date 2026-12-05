@@ -1323,24 +1323,51 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        if (state.settings.infiniteAiHome && !state.settings.offlineMode) {
+        if (!state.settings.offlineMode) {
             item(key = "infinite_footer") {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                    if (state.isLoadingMoreHome) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val homeCacheUi by HomeFeedCacheManager.state.collectAsState()
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.settings.infiniteAiHome) {
+                        if (state.isLoadingMoreHome) {
                             SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 9.dp)
-                            Spacer(Modifier.height(8.dp))
                             Text(str.infiniteFeedLoading, color = SpotifySubtle, fontSize = 12.sp)
+                        } else {
+                            OutlinedButton(
+                                onClick = { vm.loadMoreHomeContent() },
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, SpotifyCard)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(str.t("טען עוד המלצות AI", "Load more AI picks"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
-                    } else {
-                        OutlinedButton(
-                            onClick = { vm.loadMoreHomeContent() },
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, SpotifyCard)
+                    }
+                    if (homeCacheUi.prefs.cacheEnabled) {
+                        val updatedTxt = HomeFeedCacheManager.formatRelativeLastUpdated(homeCacheUi.lastSavedAtMs, isEn)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(SpotifyCard.copy(alpha = 0.72f))
+                                .clickable(enabled = !state.isLoadingHome) {
+                                    vm.refreshHomeContent(forceRefresh = true)
+                                    vm.notifyStatus(str.t("מרענן את המסך הראשי...", "Refreshing Home Screen..."))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(str.t("טען עוד המלצות AI", "Load more AI picks"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = str.t("נשמר $updatedTxt • לחץ לרענון", "Saved $updatedTxt • Tap to refresh"),
+                                color = SpotifySubtle,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
