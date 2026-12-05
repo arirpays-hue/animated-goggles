@@ -1646,7 +1646,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
         state.resolvedStreams != null -> state.resolvedStreams.codecLabel
         else -> state.settings.streamSource.label(str.isEn).substringBefore(" (")
     }
-    val canSwitchVideo = track.source == StreamSource.YOUTUBE && !state.settings.offlineMode
+    val canSwitchVideo = track.source == StreamSource.YOUTUBE && !state.settings.offlineMode && !(isPodcast && state.settings.audioOnlyPodcasts)
 
     val effectiveLyricDurMs = state.durationMs.takeIf { it > 15_000L } ?: track.durationMs
     val lyricDisplayRows = remember(state.lyrics, isPodcast, effectiveLyricDurMs) {
@@ -1683,7 +1683,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     }
     val epComments = state.podcastComments[track.id].orEmpty()
 
-    val isActiveVideoClip = state.isVideoMode && !state.settings.offlineMode
+    val isActiveVideoClip = state.isVideoMode && !state.settings.offlineMode && !(isPodcast && state.settings.audioOnlyPodcasts)
     val isInFullscreenNow = isFullscreenVideo && isActiveVideoClip
     LaunchedEffect(isActiveVideoClip) {
         if (!isActiveVideoClip && isFullscreenVideo) isFullscreenVideo = false
