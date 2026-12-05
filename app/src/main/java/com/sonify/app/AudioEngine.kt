@@ -95,7 +95,7 @@ private class YouTubeOkHttpVideoDataSource(
     private val httpClient: OkHttpClient,
     private val userAgent: String,
     private val cookie: String?,
-    private val chunkSizeBytes: Long = 8_388_608L
+    private val chunkSizeBytes: Long = 1_572_864L
 ) : DataSource {
 
     private val transferListeners = ArrayList<TransferListener>(2)
@@ -166,15 +166,33 @@ private class YouTubeOkHttpVideoDataSource(
         } else -1L
 
         val openEnded = dataSpec.length == C.LENGTH_UNSET.toLong()
-        if (isGvsProgressive && clen > chunkSizeBytes && openEnded && dataSpec.position < clen) {
-            chunkedMode = true
-            totalClenBytes = clen
-            nextBytePos = dataSpec.position.coerceAtLeast(0L)
-            remainingTotalBytes = (clen - nextBytePos).coerceAtLeast(0L)
-            openNextChunk()
-            opened = true
-            transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
-            return remainingTotalBytes
+        if (isGvsProgressive && clen > 0L && dataSpec.position < clen) {
+            if (openEnded) {
+                // ALWAYS use native &range=start-end bursts (even for 1-4MB audio!) to bypass YouTube 4G+ Range-header throttling
+                chunkedMode = true
+                totalClenBytes = clen
+                nextBytePos = dataSpec.position.coerceAtLeast(0L)
+                remainingTotalBytes = (clen - nextBytePos).coerceAtLeast(0L)
+                openNextChunk()
+                opened = true
+                transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
+                return remainingTotalBytes
+            } else {
+                // Bounded header / seek-table read (moov / Cues) -> also use native &range= so seeks complete in 1 fast round-trip!
+                chunkedMode = false
+                val startB = dataSpec.position.coerceAtLeast(0L)
+                val endB = minOf(clen - 1L, startB + dataSpec.length - 1L)
+                val sep = if (rawUrl.contains("?")) "&" else "?"
+                val resp = executeRequestWithRetry("${rawUrl}${sep}range=$startB-$endB", dataSpec, rangeHeader = null)
+                response = resp
+                responseHeadersMap = resp.headers.toMultimap()
+                val body = resp.body ?: throw IOException("Empty bounded video response body")
+                inputStream = body.byteStream()
+                remainingTotalBytes = (endB - startB + 1L).coerceAtLeast(0L)
+                opened = true
+                transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
+                return remainingTotalBytes
+            }
         }
 
         chunkedMode = false
@@ -1234,8 +1252,8 @@ class AudioEngine(private val context: Context) {
             .setBufferDurationsMs(
                 /* minBufferMs = */ minBuf,
                 /* maxBufferMs = */ maxBuf,
-                /* bufferForPlaybackMs = */ 850,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_400
+                /* bufferForPlaybackMs = */ 300,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_200
             )
             .setBackBuffer(18_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -1834,7 +1852,11 @@ class AudioEngine(private val context: Context) {
                 resolved.audioUrl.contains("dzcdn.net", ignoreCase = true) ||
                 resolved.audioUrl.contains("itunes.apple.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("mzstatic.com", ignoreCase = true) ||
-                resolved.codecLabel.contains("CDN", ignoreCase = true)
+                resolved.audioUrl.contains("piped", ignoreCase = true) ||
+                resolved.codecLabel.contains("CDN", ignoreCase = true) ||
+                resolved.codecLabel.contains("Piped", ignoreCase = true) ||
+                resolved.codecLabel.contains("InnerTube VR", ignoreCase = true) ||
+                resolved.codecLabel.contains("InnerTube TV", ignoreCase = true)
             )
             val mediaSourceFactory = when {
                 isLocalUri -> localMediaSourceFactory
