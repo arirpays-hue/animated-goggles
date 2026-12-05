@@ -58,41 +58,43 @@ object SonifyWhatsNewManager {
     const val RELEASE_TITLE_HE = "מה חדש בגרסה האחרונה"
     const val RELEASE_TITLE_EN = "What's New in This Version"
 
+    private const val WHATS_NEW_CONTENT_REV = "rev_2026_12_samples_cdn_v2"
+
     fun currentHighlights(): List<WhatsNewHighlight> = listOf(
         WhatsNewHighlight(
+            icon = Icons.Rounded.Bolt,
+            titleHe = "ספקי דגימות שירים חדשים ומהירים בטירוף (0ms)",
+            titleEn = "Ultra-Fast Multi-Provider Song Samples (0ms)",
+            descHe = "דגימות השירים רצות כעת במקביל מול Deezer 30s CDN, Apple/iTunes CDN ו-InnerTube Turbo עם הורדה מוקדמת למטמון 0ms (נטען מהר יותר משירים רגילים!), כולל מסך הגדרות ספקים מלא ובדיקת מהירות חיה.",
+            descEn = "Song samples now race Deezer 30s CDN, Apple/iTunes CDN & zero-probe InnerTube Turbo with 0ms local disk pre-caching (faster than full tracks!), plus full provider settings & live speed test."
+        ),
+        WhatsNewHighlight(
+            icon = Icons.Rounded.HighQuality,
+            titleHe = "שחזור מלא של כל ההגדרות, שירותי ההזרמה וצלילי הרקע",
+            titleEn = "All Settings, Streaming Services & Soundscapes Restored",
+            descHe = "הוחזרו כל כרטיסי הסאונד, שירותי ההזרמה (YouTube / InnerTube Turbo / Subsonic), פיד AI אינסופי במסך הבית, כפתור צלילי רקע וניווט Back חלק, לצד קטגוריות \"פיצ'רים ותכונות\" ו\"אודות\".",
+            descEn = "Restored every sound & UI card, Streaming Services (YouTube / InnerTube Turbo / Subsonic), Infinite AI Home Feed, Ambient Soundscapes chip & smooth Back navigation alongside Features & About."
+        ),
+        WhatsNewHighlight(
             icon = Icons.Rounded.SystemUpdate,
-            titleHe = "הורדת עדכונים ברקע + פס התקדמות והתראת סיום",
+            titleHe = "הורדת עדכונים ברקע + פס התקדמות והתראת התקנה",
             titleEn = "Background Update Downloads + Live Progress",
-            descHe = "העדכון ממשיך לרדת ברקע גם כשיוצאים מהמסך, ללא לופ הורדות חוזר, עם התראת התקדמות חיה ולחיצה ישירה להתקנה בסיום.",
+            descHe = "עדכונים יורדים ברקע גם כשיוצאים מהאפליקציה, ללא לופ הורדות חוזר, עם התראת התקדמות חיה ולחיצה ישירה להתקנה בסיום.",
             descEn = "Updates finish cleanly in the background with a live progress bar notification and one-tap install alert—no download loops."
         ),
         WhatsNewHighlight(
-            icon = Icons.Rounded.AutoAwesome,
-            titleHe = "קטגוריות הגדרות חדשות: פיצ'רים ותכונות + אודות",
-            titleEn = "New Settings Categories: Features & About",
-            descHe = "כל הפיצ'רים המתקדמים (ניעור המכשיר, הפיכת המסך, סאונד מותאם למכשיר, מעבדת AI ועוד) מרוכזים במקום אחד, לצד מסך אודות ועדכונים מסודר.",
-            descEn = "All smart features (Shake-to-Skip, Flip-to-Pause, Adaptive Device Sound, AI Lab & more) organized cleanly alongside a dedicated About & Updates hub."
-        ),
-        WhatsNewHighlight(
             icon = Icons.Rounded.RestartAlt,
-            titleHe = "איפוס הגדרות אמיתי ומלא + תיקון הגדרות לא פעילות",
-            titleEn = "Full Settings Reset & Live Settings Fixes",
-            descHe = "איפוס ההגדרות מאפס כעת את כל המתגים והמאגרים לברירת מחדל (תוך שמירה על פלייליסטים, הורדות ומפתח API), וכל ההגדרות כולל סינון תוכן בוטה ואודיו בלבד בפודקאסטים פועלות במלואן.",
-            descEn = "Reset to Defaults now resets every store across the app while keeping playlists, downloads & API key, and Explicit / Audio-Only Podcast filters now apply live."
+            titleHe = "איפוס הגדרות אמיתי ומלא + תיקון תוכן בוטה ופודקאסטים",
+            titleEn = "Full Settings Reset & Live Filter Enforcement",
+            descHe = "איפוס ההגדרות מאפס כעת את כל המתגים והמאגרים (כולל ספקי דגימות והתאמות) תוך שמירה על פלייליסטים, הורדות ומפתח API, ומתגי תוכן בוטה ואודיו בלבד בפודקאסטים פועלים מיד.",
+            descEn = "Reset to Defaults now resets every store across the app while keeping playlists, downloads & API key, and Explicit / Audio-Only Podcast filters apply immediately."
         ),
         WhatsNewHighlight(
             icon = Icons.Rounded.Group,
-            titleHe = "שתי כרטיסיות אמן בדואטים + עדכון כל ההורדות",
-            titleEn = "Dual Artist Cards & Re-Download All Quality",
-            descHe = "שירים עם שני אמנים מבצעים מציגים מידע נפרד על שניהם (ואירועים חיים לאמן הראשי בלבד), ושינוי איכות ההורדה מאפשר לעדכן את כל ההורדות בלחיצה.",
-            descEn = "Collaborations display full info cards for both performers (Live Events for main artist only), plus 1-tap Re-Download All when changing offline quality."
-        ),
-        WhatsNewHighlight(
-            icon = Icons.Rounded.NotificationsActive,
-            titleHe = "מנוע התרעות, קיצורי דרך בסמל והחלקה חלקה",
-            titleEn = "Live Notifications, App Shortcuts & Smooth Queue",
-            descHe = "התראות אמיתיות עם הרשאות אנדרואיד, קיצורים בלחיצה ארוכה על סמל האפליקציה, והחלקה/גרירה חלקה ללא היעלמות שירים.",
-            descEn = "Real Android notifications & permission prompts, launcher long-press shortcuts, and flicker-free drag reorder & swipe-to-remove."
+            titleHe = "שתי כרטיסיות אמן בדואטים + עדכון כל ההורדות + התראות",
+            titleEn = "Dual Artist Cards, Re-Download All & Live Notifications",
+            descHe = "דואטים מציגים מידע מלא על שני האמנים (אירועים חיים לראשי בלבד), שינוי איכות הורדה מאפשר לעדכן את כל ההורדות בלחיצה, ונוספו התראות אמיתיות וקיצורי דרך בסמל האפליקציה.",
+            descEn = "Duets show full cards for both performers (Live Events for main artist only), 1-tap Re-Download All quality update, real Android notifications & launcher shortcuts."
         )
     )
 
@@ -132,7 +134,7 @@ object SonifyWhatsNewManager {
         }.getOrNull()
         val apkSize = apkFile?.length() ?: 0L
         val lastUpdate = pkgInfo?.lastUpdateTime ?: (apkFile?.lastModified() ?: 0L)
-        return "$verName|$verCode|$apkSize|$lastUpdate"
+        return "$verName|$verCode|$apkSize|$lastUpdate|$WHATS_NEW_CONTENT_REV"
     }
 
     fun shouldShowAfterUpdate(context: Context): Boolean {
