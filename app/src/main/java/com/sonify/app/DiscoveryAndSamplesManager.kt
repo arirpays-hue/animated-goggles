@@ -956,6 +956,47 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
     }
 }
 
+private fun AppViewModel.refineSamplePeakInBackgroundIfNeeded(
+    track: Track,
+    token: Long,
+    currentStartMs: Long,
+    isPreviewCdn: Boolean
+) {
+    if (isPreviewCdn || track.source != StreamSource.YOUTUBE || track.id.length != 11) return
+    val appCtx = getApplication<Application>()
+    if (!SampleSpeedStore.ensureSettingsLoaded(appCtx).preferSongPeakMoments) return
+    val existing = SongPeakMomentEngine.getCachedPeak(track.id)
+    if (existing != null && existing.confidence >= 0.75f) return
+
+    viewModelScope.launch {
+        val realPeak = runCatching {
+            SongPeakMomentEngine.detectPeakMoment(track, isBackground = false, timeoutMs = 1_800L)
+        }.getOrNull() ?: return@launch
+
+        if (sampleSwitchToken.get() != token) return@launch
+        val cur = _uiState.value
+        if (cur.samplesFeed == null || cur.currentTrack?.id != track.id || sampleUserPaused) return@launch
+        if (realPeak.confidence < 0.75f) return@launch
+
+        SongPeakMomentEngine.publishActivePeak(realPeak)
+
+        val elapsedInSample = (cur.positionMs - currentStartMs).coerceAtLeast(0L)
+        if (kotlin.math.abs(realPeak.startMs - currentStartMs) >= 7_000L && elapsedInSample < 5_000L) {
+            activeSampleHookStartMs = realPeak.startMs
+            resetPositionStabilizer(track.id, realPeak.startMs)
+            pendingUiSeekMs = realPeak.startMs
+            uiSeekLockUntilMs = System.currentTimeMillis() + 1_200L
+            audioEngine.seekTo(realPeak.startMs)
+            _uiState.update {
+                it.copy(
+                    positionMs = realPeak.startMs,
+                    durationMs = maxOf(it.durationMs, realPeak.knownDurationMs)
+                )
+            }
+        }
+    }
+}
+
 fun AppViewModel.playSampleTrack(track: Track) {
     val myToken = sampleSwitchToken.incrementAndGet()
     val st = _uiState.value
@@ -1063,6 +1104,7 @@ fun AppViewModel.playSampleTrack(track: Track) {
         }
         extractDynamicColorAndWidgetArt(track)
         startSamplePlaybackWatchdog(track, startPos)
+        refineSamplePeakInBackgroundIfNeeded(track, myToken, startPos, isPreview)
         return
     }
 
@@ -1128,6 +1170,7 @@ fun AppViewModel.playSampleTrack(track: Track) {
                 )
             }
             startSamplePlaybackWatchdog(track, startPos)
+            refineSamplePeakInBackgroundIfNeeded(track, myToken, startPos, isPreview)
         } else if (track.source == StreamSource.YOUTUBE && !_uiState.value.settings.offlineMode && _uiState.value.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
             val peak = SongPeakMomentEngine.getCachedPeak(track.id)
                 ?: SongPeakMomentEngine.computeSmartChorusFallback(track)
