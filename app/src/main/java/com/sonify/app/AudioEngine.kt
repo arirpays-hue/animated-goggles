@@ -59,6 +59,7 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
@@ -95,7 +96,9 @@ private class YouTubeOkHttpVideoDataSource(
     private val httpClient: OkHttpClient,
     private val userAgent: String,
     private val cookie: String?,
-    private val chunkSizeBytes: Long = 1_572_864L
+    private val firstChunkBytes: Long = 393_216L,
+    private val chunkSizeBytes: Long = 1_572_864L,
+    private val maxRetries: Int = 1
 ) : DataSource {
 
     private val transferListeners = ArrayList<TransferListener>(2)
@@ -108,6 +111,7 @@ private class YouTubeOkHttpVideoDataSource(
     private var totalClenBytes: Long = -1L
     private var nextBytePos: Long = 0L
     private var remainingTotalBytes: Long = C.LENGTH_UNSET.toLong()
+    private var chunksOpenedCount: Int = 0
 
     override fun addTransferListener(transferListener: TransferListener) {
         if (!transferListeners.contains(transferListener)) {
@@ -117,7 +121,8 @@ private class YouTubeOkHttpVideoDataSource(
 
     private fun executeRequestWithRetry(url: String, orig: DataSpec, rangeHeader: String?): Response {
         var lastError: IOException? = null
-        for (attempt in 0..2) {
+        val limit = maxRetries.coerceIn(0, 2)
+        for (attempt in 0..limit) {
             try {
                 val rb = Request.Builder()
                     .url(url)
@@ -132,23 +137,36 @@ private class YouTubeOkHttpVideoDataSource(
                 if (rangeHeader != null) rb.header("Range", rangeHeader)
                 val resp = httpClient.newCall(rb.build()).execute()
                 if (resp.isSuccessful || resp.code == 206) {
+                    val ct = resp.header("Content-Type").orEmpty().lowercase()
+                    if (ct.contains("text/html") || ct.contains("yt-ump")) {
+                        runCatching { resp.close() }
+                        throw IOException("Invalid stream content-type: $ct")
+                    }
                     return resp
                 }
                 val code = resp.code
                 runCatching { resp.close() }
-                if (code in listOf(408, 429, 500, 502, 503, 504) && attempt < 2) {
-                    Thread.sleep(120L * (attempt + 1))
+                // Fail immediately on 403/404/410 so ExoPlayer triggers instant client failover!
+                if (code == 403 || code == 404 || code == 410) {
+                    throw IOException("HTTP $code for stream")
+                }
+                if (code in listOf(408, 429, 500, 502, 503, 504) && attempt < limit) {
+                    Thread.sleep(100L * (attempt + 1))
                     continue
                 }
-                throw IOException("HTTP $code for video stream")
+                throw IOException("HTTP $code for stream")
             } catch (e: IOException) {
                 lastError = e
-                if (attempt < 2) {
-                    runCatching { Thread.sleep(120L * (attempt + 1)) }
+                val msg = e.message.orEmpty()
+                if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("Invalid stream")) {
+                    throw e
+                }
+                if (attempt < limit) {
+                    runCatching { Thread.sleep(100L * (attempt + 1)) }
                 }
             }
         }
-        throw lastError ?: IOException("Failed to open video stream")
+        throw lastError ?: IOException("Failed to open stream")
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -225,7 +243,9 @@ private class YouTubeOkHttpVideoDataSource(
         closeConnectionOnly()
         val orig = activeOriginalSpec ?: return false
         if (remainingTotalBytes <= 0L || nextBytePos >= totalClenBytes) return false
-        val endByte = minOf(totalClenBytes - 1L, nextBytePos + chunkSizeBytes - 1L)
+        val activeChunkLen = if (chunksOpenedCount == 0) firstChunkBytes else chunkSizeBytes
+        chunksOpenedCount++
+        val endByte = minOf(totalClenBytes - 1L, nextBytePos + activeChunkLen - 1L)
         val baseUrl = orig.uri.toString()
         val sep = if (baseUrl.contains("?")) "&" else "?"
         val chunkUrl = "${baseUrl}${sep}range=$nextBytePos-$endByte"
@@ -294,6 +314,7 @@ private class YouTubeOkHttpVideoDataSource(
             }
         }
         chunkedMode = false
+        chunksOpenedCount = 0
         activeOriginalSpec = null
         totalClenBytes = -1L
         nextBytePos = 0L
@@ -303,10 +324,13 @@ private class YouTubeOkHttpVideoDataSource(
     class Factory(
         private val httpClient: OkHttpClient,
         private val userAgent: String,
-        private val cookie: String?
+        private val cookie: String?,
+        private val firstChunkBytes: Long = 393_216L,
+        private val chunkSizeBytes: Long = 1_572_864L,
+        private val maxRetries: Int = 1
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
-            YouTubeOkHttpVideoDataSource(httpClient, userAgent, cookie)
+            YouTubeOkHttpVideoDataSource(httpClient, userAgent, cookie, firstChunkBytes, chunkSizeBytes, maxRetries)
     }
 }
 
@@ -926,15 +950,31 @@ class AudioEngine(private val context: Context) {
     }
     @Volatile private var cachedRemoteFactoryKey: String = ""
     @Volatile private var cachedRemoteMediaSourceFactory: DefaultMediaSourceFactory? = null
-    private val videoHttpClient: OkHttpClient by lazy {
+    // Dedicated Fast-Fail HTTP/1.1 Audio Client:
+    // Each 384KB/1.5MB burst gets an independent clean TCP socket (no HTTP/2 HoL blocking on 4G+)
+    // and fails in 3.5-5s max instead of hanging 20s on a dead googlevideo edge node!
+    private val audioStreamHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(5000, TimeUnit.MILLISECONDS)
+            .callTimeout(11, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }
+    private val videoHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(11, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+    @Volatile private var cachedDirectAudioFactoryKey: String = ""
+    @Volatile private var cachedDirectAudioMediaSourceFactory: DefaultMediaSourceFactory? = null
     @Volatile private var cachedDirectVideoFactoryKey: String = ""
     @Volatile private var cachedDirectVideoMediaSourceFactory: DefaultMediaSourceFactory? = null
     @Volatile private var lastWasVideoMode: Boolean = false
@@ -1708,13 +1748,39 @@ class AudioEngine(private val context: Context) {
      * Direct RAM-streaming HTTP DataSource factory for Video Clips so multi-megabyte MP4 video frames
      * and clip audio NEVER contend on PlaybackDiskManager's SimpleCache disk locks!
      */
+    private fun getOrCreateDirectAudioMediaSourceFactory(userAgent: String, cookie: String?): DefaultMediaSourceFactory {
+        val key = "$userAgent|${cookie.orEmpty()}"
+        val existing = cachedDirectAudioMediaSourceFactory
+        if (existing != null && cachedDirectAudioFactoryKey == key) return existing
+        val created = DefaultMediaSourceFactory(
+            YouTubeOkHttpVideoDataSource.Factory(
+                httpClient = audioStreamHttpClient,
+                userAgent = userAgent,
+                cookie = cookie,
+                firstChunkBytes = 393_216L,
+                chunkSizeBytes = 1_572_864L,
+                maxRetries = 1
+            )
+        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
+        cachedDirectAudioFactoryKey = key
+        cachedDirectAudioMediaSourceFactory = created
+        return created
+    }
+
     private fun getOrCreateDirectVideoMediaSourceFactory(userAgent: String, cookie: String?): DefaultMediaSourceFactory {
         val key = "$userAgent|${cookie.orEmpty()}"
         val existing = cachedDirectVideoMediaSourceFactory
         if (existing != null && cachedDirectVideoFactoryKey == key) return existing
         val created = DefaultMediaSourceFactory(
-            YouTubeOkHttpVideoDataSource.Factory(videoHttpClient, userAgent, cookie)
-        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+            YouTubeOkHttpVideoDataSource.Factory(
+                httpClient = videoHttpClient,
+                userAgent = userAgent,
+                cookie = cookie,
+                firstChunkBytes = 524_288L,
+                chunkSizeBytes = 1_572_864L,
+                maxRetries = 2
+            )
+        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
         cachedDirectVideoFactoryKey = key
         cachedDirectVideoMediaSourceFactory = created
         return created
@@ -1845,29 +1911,30 @@ class AudioEngine(private val context: Context) {
                 directFactory.createMediaSource(clipAudioItem)
             }
         } else {
-            val isDirectGvsAudio = !isLocalUri && (
+            if (!isLocalUri) {
+                InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
+            }
+            val isDirectFastAudio = !isLocalUri && (
                 (resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
-                    !resolved.audioUrl.contains(".m3u8", ignoreCase = true) &&
-                    !PlaybackDiskManager.isTrackWarmedOnDisk(context, track.id)) ||
+                    !resolved.audioUrl.contains(".m3u8", ignoreCase = true)) ||
                 resolved.audioUrl.contains("dzcdn.net", ignoreCase = true) ||
                 resolved.audioUrl.contains("itunes.apple.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("mzstatic.com", ignoreCase = true) ||
                 resolved.audioUrl.contains("piped", ignoreCase = true) ||
                 resolved.codecLabel.contains("CDN", ignoreCase = true) ||
                 resolved.codecLabel.contains("Piped", ignoreCase = true) ||
-                resolved.codecLabel.contains("InnerTube VR", ignoreCase = true) ||
-                resolved.codecLabel.contains("InnerTube TV", ignoreCase = true)
+                resolved.codecLabel.contains("InnerTube", ignoreCase = true)
             )
             val mediaSourceFactory = when {
                 isLocalUri -> localMediaSourceFactory
-                isDirectGvsAudio -> getOrCreateDirectVideoMediaSourceFactory(resolved.userAgent, resolved.cookie)
+                isDirectFastAudio -> getOrCreateDirectAudioMediaSourceFactory(resolved.userAgent, resolved.cookie)
                 else -> getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
             }
             val audioItemBuilder = MediaItem.Builder()
                 .setUri(resolved.audioUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(meta)
-            if (!isLocalUri && !isDirectGvsAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
+            if (!isLocalUri && !isDirectFastAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
             mediaSourceFactory.createMediaSource(audioItemBuilder.build())
         }
 
