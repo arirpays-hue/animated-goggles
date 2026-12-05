@@ -65,6 +65,7 @@ fun SongSamplesScreen(
     var fillScreenVideo by remember { mutableStateOf(true) }
 
     val sampleCfg by SampleSpeedStore.settings.collectAsState()
+    val activePeak by SongPeakMomentEngine.activePeakFlow.collectAsState()
     val sampleLoadMode = sampleCfg.loadMode
     var showSampleSettingsSheet by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { SampleSpeedStore.ensureSettingsLoaded(context) }
@@ -188,15 +189,15 @@ fun SongSamplesScreen(
                 }
 
                 val isPreviewCdn = isTrackActive && SampleSpeedBoostEngine.isPreviewCdnStream(state.resolvedStreams)
-                val hookStartMs = remember(sampleTrack.id, sampleTrack.durationMs, isPreviewCdn) {
-                    if (isPreviewCdn) 0L
-                    else {
-                        val dur = sampleTrack.durationMs
-                        when {
-                            dur > 100_000L -> (dur * 0.25f).toLong().coerceIn(18_000L, 35_000L).coerceAtMost(dur - 30_000L)
-                            dur > 50_000L -> 12_000L
-                            else -> 0L
-                        }
+                val trackPeak = remember(sampleTrack.id, activePeak) {
+                    activePeak?.takeIf { it.trackId == sampleTrack.id }
+                        ?: SongPeakMomentEngine.getCachedPeak(sampleTrack.id)
+                }
+                val hookStartMs = remember(sampleTrack.id, sampleTrack.durationMs, isPreviewCdn, trackPeak) {
+                    when {
+                        trackPeak != null -> trackPeak.startMs
+                        isPreviewCdn -> 0L
+                        else -> SongPeakMomentEngine.computeSmartChorusFallback(sampleTrack).startMs
                     }
                 }
                 val sampleProgress = if (isTrackActive) {
@@ -318,17 +319,26 @@ fun SongSamplesScreen(
                                     .clickable { showSampleSettingsSheet = true }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
+                                val hasVerifiedPeak = trackPeak != null &&
+                                    trackPeak.source != PeakMomentSource.SMART_CHORUS &&
+                                    sampleCfg.preferSongPeakMoments
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        imageVector = if (allowSampleVideo) Icons.Rounded.Videocam else Icons.Rounded.Bolt,
+                                        imageVector = when {
+                                            allowSampleVideo && videoFramesLive -> Icons.Rounded.Videocam
+                                            hasVerifiedPeak -> Icons.Rounded.LocalFireDepartment
+                                            else -> Icons.Rounded.Bolt
+                                        },
                                         contentDescription = null,
-                                        tint = SpotifyGreen,
+                                        tint = if (hasVerifiedPeak) Color(0xFFFFB74D) else SpotifyGreen,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = when {
                                             allowSampleVideo && videoFramesLive -> str.t("וידאו Wi-Fi", "Wi-Fi Video")
+                                            hasVerifiedPeak && trackPeak != null -> "${trackPeak.source.shortLabel(isEn)} • ${trackPeak.formattedStartTime()}"
+                                            sampleCfg.preferSongPeakMoments && trackPeak != null -> "${trackPeak.source.shortLabel(isEn)} • ${trackPeak.formattedStartTime()}"
                                             activeCodec.contains("0ms", true) -> str.t("מטמון 0ms • ${sampleCfg.preloadAheadCount}x", "0ms Cache • ${sampleCfg.preloadAheadCount}x")
                                             activeCodec.contains("Deezer", true) -> "Deezer CDN • 30s"
                                             activeCodec.contains("Apple CDN", true) -> "Apple CDN • 30s"
@@ -338,7 +348,9 @@ fun SongSamplesScreen(
                                         },
                                         color = SpotifyWhite.copy(alpha = 0.94f),
                                         fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
