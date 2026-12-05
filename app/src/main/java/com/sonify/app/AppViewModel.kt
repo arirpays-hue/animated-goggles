@@ -386,6 +386,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        HomeFeedCacheManager.ensureLoaded(getApplication())
         AmbientSoundscapeEngine.bindRepository(repo)
         AmbientSoundscapeEngine.ensureLoaded(getApplication())
         AmbientSoundscapeEngine.setOfflineMode(_uiState.value.settings.offlineMode)
@@ -1110,6 +1111,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.onAppForegrounded()
         AppAutoUpdaterEngine.onAppForegrounded(getApplication())
         SonifyNotificationsEngine.onAppForegrounded(getApplication(), this)
+        checkAutoRefreshHomeIfDue()
         val playing = audioEngine.isCurrentlyPlaying()
         _uiState.update { it.copy(isPlaying = playing) }
         val trk = st.currentTrack
@@ -1327,7 +1329,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 storageRefreshKey = it.storageRefreshKey + 1
             )
         }
-        refreshHomeContent()
+        refreshHomeContent(forceRefresh = true)
         pushWidgetQuickTiles()
     }
 
@@ -1537,7 +1539,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (sourceChanged) {
             categoryHubCache.clear()
             liveEventsCache.clear()
-            refreshHomeContent()
+            val mustForceHome = newSettings.streamSource != prev.streamSource ||
+                newSettings.showYoutubePlaylistsHome != prev.showYoutubePlaylistsHome
+            refreshHomeContent(forceRefresh = mustForceHome)
         }
     }
 
@@ -1725,8 +1729,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearRecentHistory() {
         prefs.edit().putString("recent_tracks", "[]").putString("recent_playlists", "[]").putString("podcast_progress_map", "{}").apply()
+        HomeFeedCacheManager.clearAllCachedSnapshots(getApplication())
         _uiState.update { it.copy(recentTracks = emptyList(), recentPlaylists = emptyList(), podcastProgressMap = emptyMap(), statusMessage = it.strings.t("היסטוריית הניגון נוקתה", "Listening history cleared")) }
-        refreshHomeContent()
+        refreshHomeContent(forceRefresh = true)
     }
 
     fun toggleHideTrack(track: Track) {
