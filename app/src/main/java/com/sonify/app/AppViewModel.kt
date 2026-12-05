@@ -1092,6 +1092,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (trk != null && st.samplesFeed == null && !st.settings.privateSession && st.queue.isNotEmpty() && st.currentIndex in st.queue.indices) {
             SessionRestoreStore.saveSession(getApplication(), st.queue, st.currentIndex, st.positionMs, st.shuffleEnabled, st.repeatMode)
         }
+        AppAutoUpdaterEngine.setAppInForeground(false)
         audioEngine.onAppBackgrounded()
         if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
             syncTopMediaPill(trk, audioEngine.isCurrentlyPlaying(), force = true)
@@ -1491,7 +1492,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             newSettings.language != prev.language ||
             newSettings.showYoutubePlaylistsHome != prev.showYoutubePlaylistsHome
 
-        if (newSettings.offlineMode && _uiState.value.isVideoMode) {
+        if (_uiState.value.isVideoMode && (
+                newSettings.offlineMode ||
+                (newSettings.audioOnlyPodcasts && _uiState.value.currentTrack?.isPodcastOrAudiobook == true)
+            )
+        ) {
             _uiState.update { it.copy(isVideoMode = false, isFindingVideoClip = false) }
         }
 
@@ -1562,19 +1567,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetSettingsToDefaults() {
-        val cur = _uiState.value.settings
-        val fresh = AppSettings(
-            language = cur.language,
-            aiProvider = cur.aiProvider,
-            aiModelId = cur.aiProvider.defaultModel,
-            aiImageModelId = cur.aiImageModelId,
-            aiCustomEndpoint = cur.aiCustomEndpoint,
-            geminiApiKey = cur.geminiApiKey,
-            jamUserDisplayName = cur.jamUserDisplayName
-        )
-        setAiMusicEnhanceEnabled(false)
-        updateSettings(fresh)
-        _uiState.update { it.copy(statusMessage = it.strings.t("ההגדרות אופסו לברירת המחדל", "Settings reset to defaults")) }
+        SonifySettingsResetter.resetAllSettingsToDefaults(getApplication(), this)
+        _uiState.update {
+            it.copy(
+                statusMessage = it.strings.t(
+                    "כל ההגדרות אופסו לברירת המחדל (פלייליסטים, הורדות ומפתח API נשמרו)",
+                    "All settings reset to defaults (playlists, downloads & API key preserved)"
+                )
+            )
+        }
     }
 
     fun getPlaybackDiskStats(): PlaybackDiskStats = PlaybackDiskManager.getDiskStats(getApplication())
