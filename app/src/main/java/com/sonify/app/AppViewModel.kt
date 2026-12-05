@@ -386,6 +386,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        AmbientSoundscapeEngine.bindRepository(repo)
         AmbientSoundscapeEngine.ensureLoaded(getApplication())
         AmbientSoundscapeEngine.setOfflineMode(_uiState.value.settings.offlineMode)
 
