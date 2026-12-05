@@ -1,4 +1,4 @@
-@file:kotlin.OptIn(ExperimentalFoundationApi::class)
+@file:kotlin.OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @file:androidx.annotation.OptIn(UnstableApi::class)
 
 package com.sonify.app
@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,8 +64,10 @@ fun SongSamplesScreen(
     val tracks = feed.tracks
     var fillScreenVideo by remember { mutableStateOf(true) }
 
-    val sampleLoadMode by SampleSpeedStore.mode.collectAsState()
-    LaunchedEffect(Unit) { SampleSpeedStore.ensureLoaded(context) }
+    val sampleCfg by SampleSpeedStore.settings.collectAsState()
+    val sampleLoadMode = sampleCfg.loadMode
+    var showSampleSettingsSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { SampleSpeedStore.ensureSettingsLoaded(context) }
 
     val isWeakOrSaver = remember(state.isWeakNetworkActive, state.settings.dataSaver) {
         state.isWeakNetworkActive || state.settings.dataSaver || vm.repo.isWeakNetwork()
@@ -183,12 +187,16 @@ fun SongSamplesScreen(
                     else buildSampleHashtags(sampleTrack, isEn)
                 }
 
-                val hookStartMs = remember(sampleTrack.id, sampleTrack.durationMs) {
-                    val dur = sampleTrack.durationMs
-                    when {
-                        dur > 100_000L -> (dur * 0.25f).toLong().coerceIn(18_000L, 35_000L).coerceAtMost(dur - 30_000L)
-                        dur > 50_000L -> 12_000L
-                        else -> 0L
+                val isPreviewCdn = isTrackActive && SampleSpeedBoostEngine.isPreviewCdnStream(state.resolvedStreams)
+                val hookStartMs = remember(sampleTrack.id, sampleTrack.durationMs, isPreviewCdn) {
+                    if (isPreviewCdn) 0L
+                    else {
+                        val dur = sampleTrack.durationMs
+                        when {
+                            dur > 100_000L -> (dur * 0.25f).toLong().coerceIn(18_000L, 35_000L).coerceAtMost(dur - 30_000L)
+                            dur > 50_000L -> 12_000L
+                            else -> 0L
+                        }
                     }
                 }
                 val sampleProgress = if (isTrackActive) {
@@ -302,19 +310,12 @@ fun SongSamplesScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val activeCodec = if (isTrackActive) state.resolvedStreams?.codecLabel.orEmpty() else ""
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color.Black.copy(alpha = 0.56f))
-                                    .clickable {
-                                        val nextMode = if (sampleLoadMode == SampleLoadMode.INSTANT_AUDIO_PREWARM) {
-                                            SampleLoadMode.FAST_AUDIO_AND_WIFI_VIDEO
-                                        } else {
-                                            SampleLoadMode.INSTANT_AUDIO_PREWARM
-                                        }
-                                        SampleSpeedStore.setMode(context, nextMode)
-                                        vm.notifyStatus(nextMode.label(isEn))
-                                    }
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .clickable { showSampleSettingsSheet = true }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -327,14 +328,20 @@ fun SongSamplesScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = when {
-                                            allowSampleVideo -> str.t("וידאו Wi-Fi", "Wi-Fi Video")
+                                            allowSampleVideo && videoFramesLive -> str.t("וידאו Wi-Fi", "Wi-Fi Video")
+                                            activeCodec.contains("0ms", true) -> str.t("מטמון 0ms • ${sampleCfg.preloadAheadCount}x", "0ms Cache • ${sampleCfg.preloadAheadCount}x")
+                                            activeCodec.contains("Deezer", true) -> "Deezer CDN • 30s"
+                                            activeCodec.contains("Apple CDN", true) -> "Apple CDN • 30s"
+                                            activeCodec.isNotBlank() -> activeCodec
                                             isWeakOrSaver -> str.t("טעינה מהירה", "Fast Audio")
-                                            else -> str.t("אודיו מיידי • 3x", "Instant Audio • 3x")
+                                            else -> str.t("אודיו מיידי • ${sampleCfg.preloadAheadCount}x", "Instant • ${sampleCfg.preloadAheadCount}x")
                                         },
-                                        color = SpotifyWhite.copy(alpha = 0.92f),
+                                        color = SpotifyWhite.copy(alpha = 0.94f),
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Rounded.Tune, null, tint = SpotifyGreen.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
                                 }
                             }
 
@@ -640,12 +647,37 @@ fun SongSamplesScreen(
                         )
                     }
                 }
+                IconButton(onClick = { showSampleSettingsSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = str.t("ספקי דגימות", "Sample Providers"),
+                        tint = SpotifyGreen
+                    )
+                }
                 IconButton(onClick = { vm.toggleSamplesMute() }) {
                     Icon(
                         imageVector = if (feed.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                         contentDescription = "Mute",
                         tint = if (feed.isMuted) Color(0xFFFF8A80) else SpotifyWhite
                     )
+                }
+            }
+        }
+
+        if (showSampleSettingsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSampleSettingsSheet = false },
+                containerColor = SpotifyBlack,
+                contentColor = SpotifyWhite
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 28.dp)
+                ) {
+                    SampleProvidersSettingsCard(state = state, vm = vm)
                 }
             }
         }
