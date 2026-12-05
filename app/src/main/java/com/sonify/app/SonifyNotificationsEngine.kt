@@ -48,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -261,12 +262,12 @@ object SonifyNotificationsEngine {
                 quietHoursEnabled = sp.getBoolean("quiet_hours_enabled", false)
             )
             val lastCheck = sp.getLong("last_check_ms", 0L)
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 prefs = prefs,
                 hasRuntimePermission = hasRuntimePermission(appCtx),
                 areSystemNotificationsEnabled = areSystemNotificationsEnabled(appCtx),
                 lastCheckAtMs = lastCheck
-            )
+            ) }
             loaded = true
             return prefs
         }
@@ -276,10 +277,10 @@ object SonifyNotificationsEngine {
         val appCtx = context.applicationContext
         val runtimeOk = hasRuntimePermission(appCtx)
         val systemOk = areSystemNotificationsEnabled(appCtx)
-        _state.value = _state.value.copy(
+        _state.update { curState -> curState.copy(
             hasRuntimePermission = runtimeOk,
             areSystemNotificationsEnabled = systemOk
-        )
+        ) }
         return runtimeOk && systemOk
     }
 
@@ -294,7 +295,7 @@ object SonifyNotificationsEngine {
             .putInt("check_interval_hours", next.checkIntervalHours)
             .putBoolean("quiet_hours_enabled", next.quietHoursEnabled)
             .apply()
-        _state.value = _state.value.copy(prefs = next)
+        _state.update { curState -> curState.copy(prefs = next) }
         return next
     }
 
@@ -350,10 +351,10 @@ object SonifyNotificationsEngine {
             (next.notifyPodcasts && !prev.notifyPodcasts)
         if (!turnedOnSomething) return
         if (!canPostNotifications(appCtx)) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 statusHe = "כדי לקבל התראות בפועל יש לאשר הרשאת התראות במכשיר",
                 statusEn = "Grant notification permission so alerts can be delivered"
-            )
+            ) }
             return
         }
         if (!next.offlineMode) {
@@ -369,11 +370,11 @@ object SonifyNotificationsEngine {
         val isEn = st.strings.isEn
 
         if (!refreshPermissionStatus(appCtx)) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isCheckingNow = false,
                 statusHe = "חסרה הרשאת התראות — לחץ על 'אשר הרשאת התראות' למעלה",
                 statusEn = "Notification permission missing — tap 'Grant Notification Permission' above"
-            )
+            ) }
             if (manualTrigger) {
                 vm.notifyStatus(
                     if (isEn) "Please grant notification permission first"
@@ -385,11 +386,11 @@ object SonifyNotificationsEngine {
 
         val anyEnabled = s.notifyNewReleases || s.notifyConcerts || s.notifyPodcasts
         if (!anyEnabled) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isCheckingNow = false,
                 statusHe = "לא נבחרה אף אפשרות התראה — הפעל לפחות מתג אחד",
                 statusEn = "No alert categories enabled — enable at least one toggle"
-            )
+            ) }
             if (manualTrigger) {
                 vm.notifyStatus(
                     if (isEn) "Turn on at least one notification option first"
@@ -400,11 +401,11 @@ object SonifyNotificationsEngine {
         }
 
         if (s.offlineMode) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isCheckingNow = false,
                 statusHe = "מצב אופליין פעיל — בדיקת התראות רשת מושהית",
                 statusEn = "Offline Mode active — network alert checks paused"
-            )
+            ) }
             if (manualTrigger) {
                 vm.notifyStatus(if (isEn) "Disable Offline Mode to check alerts" else "כבה מצב אופליין כדי לבדוק התראות חדשות")
             }
@@ -417,11 +418,11 @@ object SonifyNotificationsEngine {
 
         activeCheckJob?.cancel()
         activeCheckJob = scope.launch {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isCheckingNow = true,
                 statusHe = "בודק שחרורים, הופעות ופודקאסטים לפי הבחירה שלך...",
                 statusEn = "Checking your selected alert categories..."
-            )
+            ) }
             val nowMs = System.currentTimeMillis()
             val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             sp.edit().putLong("last_check_ms", nowMs).apply()
@@ -453,13 +454,13 @@ object SonifyNotificationsEngine {
             } else {
                 "Check complete • No unreported new items found"
             }
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isCheckingNow = false,
                 lastCheckAtMs = nowMs,
                 lastDispatchedCount = dispatched,
                 statusHe = noteHe,
                 statusEn = noteEn
-            )
+            ) }
             if (manualTrigger) {
                 vm.notifyStatus(if (isEn) noteEn else noteHe)
             }
@@ -474,10 +475,10 @@ object SonifyNotificationsEngine {
         ensureChannels(appCtx)
 
         if (!refreshPermissionStatus(appCtx)) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 statusHe = "ההתראה נחסמה כי אין הרשאת התראות — אשר הרשאה למעלה",
                 statusEn = "Blocked because notification permission is not granted"
-            )
+            ) }
             vm.notifyStatus(if (isEn) "Notification permission is not granted yet" else "עדיין לא אושרה הרשאת התראות במכשיר")
             return
         }
@@ -511,16 +512,16 @@ object SonifyNotificationsEngine {
         )
 
         if (posted) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 statusHe = "נשלחה התראת בדיקה בהצלחה!",
                 statusEn = "Test notification delivered successfully!"
-            )
+            ) }
             vm.notifyStatus(if (isEn) "Test notification sent!" else "נשלחה התראת בדיקה לווילון ההתראות!")
         } else {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 statusHe = "לא ניתן היה לשלוח התראה — בדוק את הגדרות ההתראות במערכת",
                 statusEn = "Could not deliver notification — check Android notification settings"
-            )
+            ) }
             vm.notifyStatus(if (isEn) "Could not post notification" else "שליחת ההתראה נחסמה ע״י המערכת")
         }
     }
