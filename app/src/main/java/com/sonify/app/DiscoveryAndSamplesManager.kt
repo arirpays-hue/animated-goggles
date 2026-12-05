@@ -1,6 +1,7 @@
 package com.sonify.app
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -8,9 +9,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.Calendar
 
 private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
@@ -272,19 +280,497 @@ private fun AppViewModel.buildOfflineBackupAndSpecialMixes() {
     }
 }
 
-fun AppViewModel.refreshHomeContent() {
+
+// ---------- Persistent Home Screen Cache & Configurable Auto-Refresh (Saves AI Credits!) ----------
+enum class HomeFeedRefreshInterval(
+    val hours: Int,
+    val labelHe: String,
+    val labelEn: String
+) {
+    HOURS_1(1, "כל שעה", "Every 1h"),
+    HOURS_3(3, "כל 3 שעות", "Every 3h"),
+    HOURS_6(6, "כל 6 שעות", "Every 6h"),
+    HOURS_12(12, "כל 12 שעות (מומלץ)", "Every 12h (Best)"),
+    HOURS_24(24, "פעם ביום (24 שע׳)", "Once a day (24h)"),
+    HOURS_72(72, "כל 3 ימים", "Every 3 days"),
+    WEEKLY(168, "פעם בשבוע", "Once a week"),
+    MANUAL_ONLY(-1, "ידני בלבד", "Manual only");
+
+    val intervalMs: Long
+        get() = if (hours <= 0) Long.MAX_VALUE else hours.toLong() * 3_600_000L
+
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+data class HomeFeedCachePrefs(
+    val cacheEnabled: Boolean = true,
+    val refreshInterval: HomeFeedRefreshInterval = HomeFeedRefreshInterval.HOURS_12,
+    val saveInfiniteSections: Boolean = true
+)
+
+data class HomeFeedCacheUiState(
+    val prefs: HomeFeedCachePrefs = HomeFeedCachePrefs(),
+    val lastSavedAtMs: Long = 0L,
+    val loadedFromCache: Boolean = false,
+    val cachedFilesCount: Int = 0,
+    val cacheSizeKb: Int = 0
+)
+
+data class HomeFeedSnapshot(
+    val savedAtMs: Long,
+    val filterName: String,
+    val languageName: String,
+    val showYoutubePlaylistsHome: Boolean,
+    val communityTasteTracks: List<Track>,
+    val communityTastePlaylists: List<RemotePlaylist>,
+    val homeMixPlaylists: List<Playlist>,
+    val readyYoutubePlaylists: List<RemotePlaylist>,
+    val infiniteSections: List<HomeFeedSection>,
+    val daylistPlaylist: Playlist?,
+    val trendingSongs: List<Track>,
+    val homeInfinitePage: Int
+)
+
+object HomeFeedCacheManager {
+    private const val PREF_NAME = "sonify_home_cache_prefs_v1"
+    private const val CACHE_DIR = "sonify_home_cache"
+    private const val MAX_SAVED_INFINITE_SECTIONS = 12
+
+    private val _state = MutableStateFlow(HomeFeedCacheUiState())
+    val state: StateFlow<HomeFeedCacheUiState> = _state.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    private fun cacheDir(context: Context): File =
+        File(context.applicationContext.filesDir, CACHE_DIR).apply { if (!exists()) mkdirs() }
+
+    private fun snapshotFile(context: Context, filter: HomeFilter, language: AppLanguage): File =
+        File(cacheDir(context), "home_${filter.name.lowercase()}_${language.name.lowercase()}.json")
+
+    fun ensureLoaded(context: Context): HomeFeedCachePrefs {
+        val appCtx = context.applicationContext
+        if (loaded) return _state.value.prefs
+        synchronized(this) {
+            if (loaded) return _state.value.prefs
+            val p = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val interval = runCatching {
+                HomeFeedRefreshInterval.valueOf(
+                    p.getString("refresh_interval", HomeFeedRefreshInterval.HOURS_12.name)
+                        ?: HomeFeedRefreshInterval.HOURS_12.name
+                )
+            }.getOrDefault(HomeFeedRefreshInterval.HOURS_12)
+            val prefs = HomeFeedCachePrefs(
+                cacheEnabled = p.getBoolean("cache_enabled", true),
+                refreshInterval = interval,
+                saveInfiniteSections = p.getBoolean("save_infinite_sections", true)
+            )
+            val (cnt, kb) = computeDiskStats(appCtx)
+            val lastAny = p.getLong("last_saved_any_ms", 0L)
+            _state.update {
+                it.copy(
+                    prefs = prefs,
+                    lastSavedAtMs = lastAny,
+                    cachedFilesCount = cnt,
+                    cacheSizeKb = kb
+                )
+            }
+            loaded = true
+            return prefs
+        }
+    }
+
+    fun updatePrefs(context: Context, transform: (HomeFeedCachePrefs) -> HomeFeedCachePrefs): HomeFeedCachePrefs {
+        val appCtx = context.applicationContext
+        val next = transform(ensureLoaded(appCtx))
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("cache_enabled", next.cacheEnabled)
+            .putString("refresh_interval", next.refreshInterval.name)
+            .putBoolean("save_infinite_sections", next.saveInfiniteSections)
+            .apply()
+        _state.update { it.copy(prefs = next) }
+        return next
+    }
+
+    fun resetPrefsToDefaults(context: Context) {
+        val appCtx = context.applicationContext
+        val def = HomeFeedCachePrefs()
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("cache_enabled", def.cacheEnabled)
+            .putString("refresh_interval", def.refreshInterval.name)
+            .putBoolean("save_infinite_sections", def.saveInfiniteSections)
+            .apply()
+        loaded = true
+        _state.update { it.copy(prefs = def) }
+    }
+
+    private fun computeDiskStats(context: Context): Pair<Int, Int> {
+        val files = cacheDir(context).listFiles()?.filter { it.isFile && it.name.endsWith(".json") }.orEmpty()
+        val totalKb = (files.sumOf { it.length() } / 1024L).toInt()
+        return files.size to totalKb
+    }
+
+    fun clearAllCachedSnapshots(context: Context) {
+        val appCtx = context.applicationContext
+        runCatching {
+            cacheDir(appCtx).listFiles()?.forEach { runCatching { it.delete() } }
+        }
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putLong("last_saved_any_ms", 0L)
+            .apply()
+        _state.update {
+            it.copy(
+                lastSavedAtMs = 0L,
+                loadedFromCache = false,
+                cachedFilesCount = 0,
+                cacheSizeKb = 0
+            )
+        }
+    }
+
+    fun isSnapshotFresh(savedAtMs: Long, prefs: HomeFeedCachePrefs, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (savedAtMs <= 0L) return false
+        if (prefs.refreshInterval == HomeFeedRefreshInterval.MANUAL_ONLY) return true
+        val ageMs = (nowMs - savedAtMs).coerceAtLeast(0L)
+        return ageMs < prefs.refreshInterval.intervalMs
+    }
+
+    fun isRefreshDueFor(context: Context, filter: HomeFilter, settings: AppSettings): Boolean {
+        if (settings.offlineMode) return false
+        val prefs = ensureLoaded(context)
+        if (!prefs.cacheEnabled) return false
+        if (prefs.refreshInterval == HomeFeedRefreshInterval.MANUAL_ONLY) return false
+        val file = snapshotFile(context, filter, settings.language)
+        if (!file.exists()) return true
+        val savedAt = readSavedTimestampOnly(file)
+        return !isSnapshotFresh(savedAt, prefs)
+    }
+
+    private fun readSavedTimestampOnly(file: File): Long {
+        return runCatching {
+            val raw = file.readText(Charsets.UTF_8)
+            val m = Regex("\"savedAtMs\"\\s*:\\s*(\\d+)").find(raw)
+            m?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    fun loadValidSnapshot(
+        context: Context,
+        filter: HomeFilter,
+        settings: AppSettings
+    ): HomeFeedSnapshot? {
+        val appCtx = context.applicationContext
+        val prefs = ensureLoaded(appCtx)
+        if (!prefs.cacheEnabled) return null
+        val file = snapshotFile(appCtx, filter, settings.language)
+        if (!file.exists() || file.length() < 20L) return null
+
+        val snap = runCatching { decodeSnapshot(file.readText(Charsets.UTF_8)) }.getOrNull() ?: return null
+        if (snap.showYoutubePlaylistsHome != settings.showYoutubePlaylistsHome) return null
+        val hasContent = snap.homeMixPlaylists.isNotEmpty() ||
+            snap.trendingSongs.isNotEmpty() ||
+            snap.communityTasteTracks.isNotEmpty() ||
+            snap.daylistPlaylist != null
+        if (!hasContent) return null
+        if (!isSnapshotFresh(snap.savedAtMs, prefs)) return null
+
+        val (cnt, kb) = computeDiskStats(appCtx)
+        _state.update {
+            it.copy(
+                lastSavedAtMs = snap.savedAtMs,
+                loadedFromCache = true,
+                cachedFilesCount = cnt,
+                cacheSizeKb = kb
+            )
+        }
+        return snap
+    }
+
+    fun saveSnapshot(
+        context: Context,
+        filter: HomeFilter,
+        settings: AppSettings,
+        communityTasteTracks: List<Track>,
+        communityTastePlaylists: List<RemotePlaylist>,
+        homeMixPlaylists: List<Playlist>,
+        readyYoutubePlaylists: List<RemotePlaylist>,
+        infiniteSections: List<HomeFeedSection>,
+        daylistPlaylist: Playlist?,
+        trendingSongs: List<Track>,
+        homeInfinitePage: Int,
+        preserveTimestampMs: Long? = null
+    ) {
+        val appCtx = context.applicationContext
+        val prefs = ensureLoaded(appCtx)
+        if (!prefs.cacheEnabled) return
+        val hasContent = homeMixPlaylists.isNotEmpty() ||
+            trendingSongs.isNotEmpty() ||
+            communityTasteTracks.isNotEmpty() ||
+            daylistPlaylist != null
+        if (!hasContent) return
+
+        val savedAt = preserveTimestampMs?.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val sectionsToStore = if (prefs.saveInfiniteSections) {
+            infiniteSections.take(MAX_SAVED_INFINITE_SECTIONS)
+        } else {
+            emptyList()
+        }
+        val snap = HomeFeedSnapshot(
+            savedAtMs = savedAt,
+            filterName = filter.name,
+            languageName = settings.language.name,
+            showYoutubePlaylistsHome = settings.showYoutubePlaylistsHome,
+            communityTasteTracks = communityTasteTracks,
+            communityTastePlaylists = communityTastePlaylists,
+            homeMixPlaylists = homeMixPlaylists,
+            readyYoutubePlaylists = readyYoutubePlaylists,
+            infiniteSections = sectionsToStore,
+            daylistPlaylist = daylistPlaylist,
+            trendingSongs = trendingSongs,
+            homeInfinitePage = if (prefs.saveInfiniteSections) homeInfinitePage else 0
+        )
+
+        runCatching {
+            val dst = snapshotFile(appCtx, filter, settings.language)
+            val tmp = File(dst.parentFile, "${dst.name}.tmp")
+            tmp.writeText(encodeSnapshot(snap), Charsets.UTF_8)
+            if (dst.exists()) dst.delete()
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putLong("last_saved_any_ms", savedAt)
+                .apply()
+            val (cnt, kb) = computeDiskStats(appCtx)
+            _state.update {
+                it.copy(
+                    lastSavedAtMs = savedAt,
+                    loadedFromCache = false,
+                    cachedFilesCount = cnt,
+                    cacheSizeKb = kb
+                )
+            }
+        }
+    }
+
+    fun formatRelativeLastUpdated(savedAtMs: Long, isEn: Boolean): String {
+        if (savedAtMs <= 0L) return if (isEn) "Not cached yet" else "עדיין לא נשמר"
+        val elapsedMin = ((System.currentTimeMillis() - savedAtMs).coerceAtLeast(0L) / 60_000L).toInt()
+        return when {
+            elapsedMin < 1 -> if (isEn) "Just now" else "ממש עכשיו"
+            elapsedMin < 60 -> if (isEn) "${elapsedMin}m ago" else "לפני $elapsedMin דק׳"
+            elapsedMin < 24 * 60 -> {
+                val hrs = elapsedMin / 60
+                if (isEn) "${hrs}h ago" else "לפני $hrs שע׳"
+            }
+            else -> {
+                val days = elapsedMin / (24 * 60)
+                if (isEn) "${days}d ago" else "לפני $days ימים"
+            }
+        }
+    }
+
+    fun formatNextRefreshRemaining(savedAtMs: Long, prefs: HomeFeedCachePrefs, isEn: Boolean): String {
+        if (!prefs.cacheEnabled) return if (isEn) "Every launch (cache off)" else "בכל הפעלה (מטמון כבוי)"
+        if (prefs.refreshInterval == HomeFeedRefreshInterval.MANUAL_ONLY) {
+            return if (isEn) "Manual only (0 auto AI calls)" else "ידני בלבד (0 קריאות אוטומטיות)"
+        }
+        if (savedAtMs <= 0L) return if (isEn) "On next Home load" else "בטעינה הבאה"
+        val remMs = (savedAtMs + prefs.refreshInterval.intervalMs) - System.currentTimeMillis()
+        if (remMs <= 0L) return if (isEn) "Due now" else "מוכן לרענון כעת"
+        val remMin = (remMs / 60_000L).toInt().coerceAtLeast(1)
+        return when {
+            remMin < 60 -> if (isEn) "in ${remMin}m" else "בעוד $remMin דק׳"
+            remMin < 24 * 60 -> {
+                val hrs = (remMin + 30) / 60
+                if (isEn) "in ~${hrs}h" else "בעוד כ-$hrs שע׳"
+            }
+            else -> {
+                val days = (remMin + 720) / (24 * 60)
+                if (isEn) "in ~${days}d" else "בעוד כ-$days ימים"
+            }
+        }
+    }
+
+    private fun encodeRemotePlaylists(list: List<RemotePlaylist>): JSONArray {
+        val arr = JSONArray()
+        list.forEach { rp ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", rp.id)
+                    put("title", rp.title)
+                    put("subtitle", rp.subtitle)
+                    put("artworkUrl", rp.artworkUrl)
+                }
+            )
+        }
+        return arr
+    }
+
+    private fun decodeRemotePlaylists(arr: JSONArray?): List<RemotePlaylist> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isNotBlank()) {
+                    add(
+                        RemotePlaylist(
+                            id = id,
+                            title = o.optString("title"),
+                            subtitle = o.optString("subtitle"),
+                            artworkUrl = o.optString("artworkUrl")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun encodeSections(list: List<HomeFeedSection>): JSONArray {
+        val arr = JSONArray()
+        list.forEach { sec ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", sec.id)
+                    put("title", sec.title)
+                    put("subtitle", sec.subtitle)
+                    put("playlists", AppStatePersistence.encodePlaylists(sec.playlists))
+                    put("tracks", AppStatePersistence.encodeTracks(sec.tracks))
+                    put("remotePlaylists", encodeRemotePlaylists(sec.remotePlaylists))
+                }
+            )
+        }
+        return arr
+    }
+
+    private fun decodeSections(arr: JSONArray?): List<HomeFeedSection> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isNotBlank()) {
+                    add(
+                        HomeFeedSection(
+                            id = id,
+                            title = o.optString("title"),
+                            subtitle = o.optString("subtitle"),
+                            playlists = AppStatePersistence.decodePlaylists(o.optString("playlists", "[]")),
+                            tracks = AppStatePersistence.decodeTracks(o.optString("tracks", "[]")),
+                            remotePlaylists = decodeRemotePlaylists(o.optJSONArray("remotePlaylists"))
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun encodeSnapshot(snap: HomeFeedSnapshot): String {
+        return JSONObject().apply {
+            put("savedAtMs", snap.savedAtMs)
+            put("filterName", snap.filterName)
+            put("languageName", snap.languageName)
+            put("showYoutubePlaylistsHome", snap.showYoutubePlaylistsHome)
+            put("communityTasteTracks", AppStatePersistence.encodeTracks(snap.communityTasteTracks))
+            put("communityTastePlaylists", encodeRemotePlaylists(snap.communityTastePlaylists))
+            put("homeMixPlaylists", AppStatePersistence.encodePlaylists(snap.homeMixPlaylists))
+            put("readyYoutubePlaylists", encodeRemotePlaylists(snap.readyYoutubePlaylists))
+            put("infiniteSections", encodeSections(snap.infiniteSections))
+            put("daylistPlaylist", snap.daylistPlaylist?.let { AppStatePersistence.encodePlaylists(listOf(it)) } ?: "")
+            put("trendingSongs", AppStatePersistence.encodeTracks(snap.trendingSongs))
+            put("homeInfinitePage", snap.homeInfinitePage)
+        }.toString()
+    }
+
+    private fun decodeSnapshot(raw: String): HomeFeedSnapshot? {
+        val o = JSONObject(raw)
+        val savedAt = o.optLong("savedAtMs", 0L)
+        if (savedAt <= 0L) return null
+        val dayRaw = o.optString("daylistPlaylist", "")
+        val dayPl = if (dayRaw.isNotBlank()) AppStatePersistence.decodePlaylists(dayRaw).firstOrNull() else null
+        return HomeFeedSnapshot(
+            savedAtMs = savedAt,
+            filterName = o.optString("filterName"),
+            languageName = o.optString("languageName"),
+            showYoutubePlaylistsHome = o.optBoolean("showYoutubePlaylistsHome", true),
+            communityTasteTracks = AppStatePersistence.decodeTracks(o.optString("communityTasteTracks", "[]")),
+            communityTastePlaylists = decodeRemotePlaylists(o.optJSONArray("communityTastePlaylists")),
+            homeMixPlaylists = AppStatePersistence.decodePlaylists(o.optString("homeMixPlaylists", "[]")),
+            readyYoutubePlaylists = decodeRemotePlaylists(o.optJSONArray("readyYoutubePlaylists")),
+            infiniteSections = decodeSections(o.optJSONArray("infiniteSections")),
+            daylistPlaylist = dayPl,
+            trendingSongs = AppStatePersistence.decodeTracks(o.optString("trendingSongs", "[]")),
+            homeInfinitePage = o.optInt("homeInfinitePage", 0).coerceAtLeast(0)
+        )
+    }
+}
+
+fun AppViewModel.checkAutoRefreshHomeIfDue() {
+    val st = _uiState.value
+    if (st.settings.offlineMode || st.isLoadingHome) return
+    val appCtx = getApplication<Application>()
+    if (HomeFeedCacheManager.isRefreshDueFor(appCtx, st.homeFilter, st.settings)) {
+        refreshHomeContent(forceRefresh = true)
+    }
+}
+
+fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
     homeJob?.cancel()
     infiniteHomeJob?.cancel()
     homeInfinitePage = 0
     homeJob = viewModelScope.launch {
+        val appCtx = getApplication<Application>()
         val s = _uiState.value.settings
         val isEn = s.language == AppLanguage.ENGLISH
         if (s.offlineMode) {
             buildOfflineBackupAndSpecialMixes()
             return@launch
         }
-        _uiState.update { it.copy(isLoadingHome = true, infiniteSections = emptyList(), isLoadingMoreHome = false) }
         val filter = _uiState.value.homeFilter
+        val cacheCfg = HomeFeedCacheManager.ensureLoaded(appCtx)
+
+        // Instant 0ms Disk Cache Restore (Zero AI / Network calls until user's configured interval expires!)
+        if (!forceRefresh && cacheCfg.cacheEnabled) {
+            val cached = withContext(Dispatchers.IO) {
+                HomeFeedCacheManager.loadValidSnapshot(appCtx, filter, s)
+            }
+            if (cached != null) {
+                val dynamicLocalIds = setOf("offline_backup", "on_repeat", "repeat_rewind")
+                val nonLocalMixes = cached.homeMixPlaylists.filterNot { it.id in dynamicLocalIds }
+                val refreshedMixes = if (filter != HomeFilter.PODCASTS && filter != HomeFilter.AUDIOBOOKS) {
+                    val photoHint1 = nonLocalMixes.firstOrNull { it.artistCoverUrl.isNotBlank() }?.artistCoverUrl.orEmpty()
+                    val photoHint2 = nonLocalMixes.getOrNull(1)?.artistCoverUrl.orEmpty().ifBlank { photoHint1 }
+                    buildList {
+                        buildOfflineBackupPlaylist()?.let { add(it) }
+                        buildOnRepeatPlaylist(photoHint1)?.let { add(it) }
+                        buildRepeatRewindPlaylist(photoHint2)?.let { add(it) }
+                        addAll(nonLocalMixes)
+                    }
+                } else {
+                    cached.homeMixPlaylists
+                }
+                val restoredSections = if (cacheCfg.saveInfiniteSections) cached.infiniteSections else emptyList()
+                homeInfinitePage = if (cacheCfg.saveInfiniteSections) cached.homeInfinitePage else 0
+
+                _uiState.update { state ->
+                    state.copy(
+                        isLoadingHome = false,
+                        isLoadingMoreHome = false,
+                        communityTasteTracks = filterByTaste(cached.communityTasteTracks),
+                        communityTastePlaylists = cached.communityTastePlaylists,
+                        homeMixPlaylists = refreshedMixes,
+                        readyYoutubePlaylists = cached.readyYoutubePlaylists,
+                        infiniteSections = restoredSections,
+                        daylistPlaylist = cached.daylistPlaylist,
+                        trendingSongs = filterByTaste(cached.trendingSongs)
+                    )
+                }
+                return@launch
+            }
+        }
+
+        _uiState.update { it.copy(isLoadingHome = true, infiniteSections = emptyList(), isLoadingMoreHome = false) }
         val isPod = filter == HomeFilter.PODCASTS
         val isBook = filter == HomeFilter.AUDIOBOOKS
         val (dayTitle, dayQuery) = computeDaylistMeta(isEn, filter)
@@ -454,6 +940,7 @@ fun AppViewModel.refreshHomeContent() {
         }
         val dayPlaylist = if (dayT.isNotEmpty()) Playlist("home_daylist_${filter.name}", dayTitle, "Sonify", "", dayT.first().artworkUrl, artistCoverUrl = photo1, tracks = dayT, isRemote = true, aiSeedPrompt = dayQuery, aiStyleTag = dayTag) else null
 
+        val finalTrending = (list1.take(10) + list2.take(10)).distinctBy { it.id }
         _uiState.update { state ->
             state.copy(
                 isLoadingHome = false,
@@ -462,8 +949,26 @@ fun AppViewModel.refreshHomeContent() {
                 homeMixPlaylists = mixes,
                 readyYoutubePlaylists = ytPls,
                 daylistPlaylist = dayPlaylist,
-                trendingSongs = (list1.take(10) + list2.take(10)).distinctBy { it.id }
+                trendingSongs = finalTrending
             )
+        }
+
+        if (cacheCfg.cacheEnabled) {
+            viewModelScope.launch(Dispatchers.IO) {
+                HomeFeedCacheManager.saveSnapshot(
+                    context = appCtx,
+                    filter = filter,
+                    settings = s,
+                    communityTasteTracks = communityTaste,
+                    communityTastePlaylists = communityPlaylists,
+                    homeMixPlaylists = mixes,
+                    readyYoutubePlaylists = ytPls,
+                    infiniteSections = emptyList(),
+                    daylistPlaylist = dayPlaylist,
+                    trendingSongs = finalTrending,
+                    homeInfinitePage = 0
+                )
+            }
         }
 
         if (!isPod && !isBook && s.notifyNewReleases && stNow.followedArtists.isNotEmpty()) {
@@ -517,6 +1022,31 @@ fun AppViewModel.loadMoreHomeContent() {
                 isLoadingMoreHome = false,
                 infiniteSections = if (validSection != null) cur.infiniteSections + validSection else cur.infiniteSections
             )
+        }
+        if (validSection != null) {
+            val appCtx = getApplication<Application>()
+            val cfg = HomeFeedCacheManager.ensureLoaded(appCtx)
+            if (cfg.cacheEnabled && cfg.saveInfiniteSections) {
+                val snapState = _uiState.value
+                val savedTs = HomeFeedCacheManager.state.value.lastSavedAtMs.takeIf { it > 0L }
+                val pageSnap = homeInfinitePage
+                viewModelScope.launch(Dispatchers.IO) {
+                    HomeFeedCacheManager.saveSnapshot(
+                        context = appCtx,
+                        filter = snapState.homeFilter,
+                        settings = snapState.settings,
+                        communityTasteTracks = snapState.communityTasteTracks,
+                        communityTastePlaylists = snapState.communityTastePlaylists,
+                        homeMixPlaylists = snapState.homeMixPlaylists,
+                        readyYoutubePlaylists = snapState.readyYoutubePlaylists,
+                        infiniteSections = snapState.infiniteSections,
+                        daylistPlaylist = snapState.daylistPlaylist,
+                        trendingSongs = snapState.trendingSongs,
+                        homeInfinitePage = pageSnap,
+                        preserveTimestampMs = savedTs
+                    )
+                }
+            }
         }
     }
 }
