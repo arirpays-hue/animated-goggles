@@ -44,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -222,12 +223,12 @@ object AppAutoUpdaterEngine {
             )
             val lastChecked = p.getLong("last_checked_ms", 0L)
             val validNewerApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 prefs = prefs,
                 hasInstallPermission = canInstallPackages(appCtx),
                 lastCheckedAtMs = lastChecked,
                 downloadedApkFile = validNewerApk
-            )
+            ) }
             loaded = true
             return prefs
         }
@@ -245,7 +246,7 @@ object AppAutoUpdaterEngine {
             .putBoolean("wifi_only_dl", next.wifiOnlyDownload)
             .putInt("check_hours", next.checkIntervalHours)
             .apply()
-        _state.value = _state.value.copy(prefs = next)
+        _state.update { curState -> curState.copy(prefs = next) }
         return next
     }
 
@@ -263,7 +264,7 @@ object AppAutoUpdaterEngine {
             val canInstall = canInstallPackages(appCtx)
             if (isDownloadRunning.get() || _state.value.isDownloadingApk) {
                 // Active download in progress — NEVER touch .part files or clear state!
-                _state.value = _state.value.copy(hasInstallPermission = canInstall)
+                _state.update { curState -> curState.copy(hasInstallPermission = canInstall) }
                 return@launch
             }
             val validApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
@@ -294,12 +295,12 @@ object AppAutoUpdaterEngine {
         activeDownloadJob = null
         isDownloadRunning.set(false)
         SonifyNotificationsEngine.cancelUpdateDownloadProgress(appCtx)
-        _state.value = _state.value.copy(
+        _state.update { curState -> curState.copy(
             isDownloadingApk = false,
             downloadProgressPct = 0,
             statusNoteHe = "הורדת העדכון בוטלה",
             statusNoteEn = "Update download cancelled"
-        )
+        ) }
     }
 
     fun deleteAllUpdateApks(context: Context) {
@@ -313,7 +314,7 @@ object AppAutoUpdaterEngine {
                 }
             }
         }
-        _state.value = _state.value.copy(downloadedApkFile = null)
+        _state.update { curState -> curState.copy(downloadedApkFile = null) }
     }
 
     fun startPeriodicChecks(context: Context, vm: AppViewModel) {
@@ -352,12 +353,12 @@ object AppAutoUpdaterEngine {
         if (_state.value.isChecking) return
 
         val installedVer = installedVersionName(appCtx)
-        _state.value = _state.value.copy(
+        _state.update { curState -> curState.copy(
             isChecking = true,
             hasInstallPermission = canInstallPackages(appCtx),
             statusNoteHe = "בודק אם קיים עדכון חדש...",
             statusNoteEn = "Checking for updates..."
-        )
+        ) }
 
         scope.launch {
             val nowMs = System.currentTimeMillis()
@@ -365,20 +366,20 @@ object AppAutoUpdaterEngine {
             sp.edit().putLong("last_checked_ms", nowMs).apply()
 
             if (isDownloadRunning.get()) {
-                _state.value = _state.value.copy(isChecking = false)
+                _state.update { curState -> curState.copy(isChecking = false) }
                 return@launch
             }
             val remainingValidApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
 
             val release = fetchLatestReleaseInternal()
             if (release == null) {
-                _state.value = _state.value.copy(
+                _state.update { curState -> curState.copy(
                     isChecking = false,
                     lastCheckedAtMs = nowMs,
                     downloadedApkFile = remainingValidApk,
                     statusNoteHe = "לא נמצאו עדכונים זמינים כרגע (מותקן v$installedVer)",
                     statusNoteEn = "No updates available right now (Installed v$installedVer)"
-                )
+                ) }
                 if (!silent) {
                     vm.notifyStatus(
                         if (vm.uiState.value.strings.isEn) "You are on v$installedVer (no new update)"
@@ -391,14 +392,14 @@ object AppAutoUpdaterEngine {
             val isNewer = isReleaseStrictlyNewerForDevice(appCtx, release)
             if (!isNewer) {
                 deleteAllUpdateApks(appCtx)
-                _state.value = _state.value.copy(
+                _state.update { curState -> curState.copy(
                     isChecking = false,
                     lastCheckedAtMs = nowMs,
                     availableUpdate = null,
                     downloadedApkFile = null,
                     statusNoteHe = "האפליקציה מעודכנת לגרסה האחרונה (v$installedVer)",
                     statusNoteEn = "App is up to date (v$installedVer)"
-                )
+                ) }
                 if (!silent) {
                     vm.notifyStatus(
                         if (vm.uiState.value.strings.isEn) "App is already up to date (v$installedVer)"
@@ -412,14 +413,14 @@ object AppAutoUpdaterEngine {
             val alreadySameApk = remainingValidApk?.takeIf {
                 it.exists() && it.name.contains(sanitizeTagForFilename(release.tagName), ignoreCase = true)
             }
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isChecking = false,
                 lastCheckedAtMs = nowMs,
                 availableUpdate = release,
                 downloadedApkFile = alreadySameApk ?: remainingValidApk,
                 statusNoteHe = if (alreadySameApk != null) "העדכון ${release.tagName} כבר ירד ומוכן להתקנה" else "עדכון חדש זמין: ${release.tagName}",
                 statusNoteEn = if (alreadySameApk != null) "Update ${release.tagName} is downloaded and ready to install" else "New update available: ${release.tagName}"
-            )
+            ) }
 
             val lastNotifiedTag = sp.getString("last_notified_tag", "").orEmpty()
             if (prefs.notifyOnUpdateEnabled && (!silent || lastNotifiedTag != release.tagName)) {
@@ -460,12 +461,12 @@ object AppAutoUpdaterEngine {
 
         if (!isReleaseStrictlyNewerForDevice(appCtx, target)) {
             deleteAllUpdateApks(appCtx)
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 availableUpdate = null,
                 downloadedApkFile = null,
                 statusNoteHe = "האפליקציה כבר מעודכנת לגרסה האחרונה (v$installedVer)",
                 statusNoteEn = "App is already up to date (v$installedVer)"
-            )
+            ) }
             vm.notifyStatus(
                 if (isEn) "Version $installedVer is already installed"
                 else "הגרסה הזו כבר מותקנת במכשיר"
@@ -477,14 +478,14 @@ object AppAutoUpdaterEngine {
         val safeTag = sanitizeTagForFilename(target.tagName)
         val expectedFile = File(apkStorageDir(appCtx), "Sonify_$safeTag.apk")
         if (expectedFile.exists() && expectedFile.length() >= 500_000L && isApkStrictlyNewerThanInstalled(appCtx, expectedFile)) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 isDownloadingApk = false,
                 downloadProgressPct = 100,
                 downloadedApkFile = expectedFile,
                 hasInstallPermission = canInstallPackages(appCtx),
                 statusNoteHe = "העדכון ${target.tagName} כבר ירד ומוכן להתקנה",
                 statusNoteEn = "Update ${target.tagName} is already downloaded and ready to install"
-            )
+            ) }
             if (promptInstallWhenDone) {
                 launchApkInstaller(appCtx, expectedFile, vm)
             }
@@ -492,10 +493,10 @@ object AppAutoUpdaterEngine {
         }
 
         if (target.apkDownloadUrl.isBlank()) {
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 statusNoteHe = "לא נמצא קובץ התקנה בגרסה זו",
                 statusNoteEn = "No installer package attached to this update"
-            )
+            ) }
             vm.notifyStatus(
                 if (isEn) "No APK file found for this release"
                 else "לא נמצא קובץ APK זמין בעדכון זה"
@@ -511,12 +512,12 @@ object AppAutoUpdaterEngine {
 
         SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, target.tagName, target.releaseNotes)
 
-        _state.value = _state.value.copy(
+        _state.update { curState -> curState.copy(
             isDownloadingApk = true,
             downloadProgressPct = 1,
             statusNoteHe = "מוריד עדכון ${target.tagName} ברקע...",
             statusNoteEn = "Downloading ${target.tagName} in background..."
-        )
+        ) }
         SonifyNotificationsEngine.postUpdateDownloadProgress(appCtx, target.tagName, 1, isEn)
 
         activeDownloadJob = scope.launch {
@@ -557,14 +558,14 @@ object AppAutoUpdaterEngine {
                         runCatching { outFile.delete() }
                         rememberVerifiedSameRelease(appCtx, target)
                         SonifyNotificationsEngine.cancelUpdateDownloadProgress(appCtx)
-                        _state.value = _state.value.copy(
+                        _state.update { curState -> curState.copy(
                             isDownloadingApk = false,
                             downloadProgressPct = 0,
                             availableUpdate = null,
                             downloadedApkFile = null,
                             statusNoteHe = "האפליקציה מעודכנת לגרסה האחרונה (v$installedVer)",
                             statusNoteEn = "App is up to date (v$installedVer)"
-                        )
+                        ) }
                         vm.notifyStatus(
                             if (isEn) "Already on latest version (v$installedVer)"
                             else "כבר מותקנת אצלך הגרסה העדכנית ביותר"
@@ -580,14 +581,14 @@ object AppAutoUpdaterEngine {
                         isEn = isEn
                     )
 
-                    _state.value = _state.value.copy(
+                    _state.update { curState -> curState.copy(
                         isDownloadingApk = false,
                         downloadProgressPct = 100,
                         downloadedApkFile = outFile,
                         hasInstallPermission = canInstallPackages(appCtx),
                         statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — לחץ 'התקן עדכון' (יימחק אוטומטית לאחר ההתקנה)",
                         statusNoteEn = "Update ${target.tagName} ready — tap 'Install Update' (auto-deletes after install)"
-                    )
+                    ) }
                     vm.notifyStatus(
                         if (isEn) "Update ${target.tagName} ready to install"
                         else "העדכון ${target.tagName} ירד ומוכן להתקנה!"
@@ -600,12 +601,12 @@ object AppAutoUpdaterEngine {
                 } else {
                     runCatching { tmpFile.delete() }
                     SonifyNotificationsEngine.postUpdateDownloadFailed(appCtx, target.tagName, isEn)
-                    _state.value = _state.value.copy(
+                    _state.update { curState -> curState.copy(
                         isDownloadingApk = false,
                         downloadProgressPct = 0,
                         statusNoteHe = "הורדת העדכון נכשלה — נסה שוב מאוחר יותר",
                         statusNoteEn = "Update download failed — please try again later"
-                    )
+                    ) }
                     vm.notifyStatus(
                         if (isEn) "Could not download update"
                         else "הורדת קובץ העדכון נכשלה"
@@ -702,7 +703,7 @@ object AppAutoUpdaterEngine {
                                                     val pct = ((curTotal * 100L) / totalBytes).toInt().coerceIn(1, 99)
                                                     val prev = lastReportedPct.get()
                                                     if (pct > prev && lastReportedPct.compareAndSet(prev, pct)) {
-                                                        _state.value = _state.value.copy(downloadProgressPct = pct)
+                                                        _state.update { curState -> curState.copy(downloadProgressPct = pct) }
                                                         if (pct % 2 == 0 || pct >= 98) {
                                                             postProgressNotificationSafe(tmpFile, pct)
                                                         }
@@ -769,7 +770,7 @@ object AppAutoUpdaterEngine {
                                 val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(1, 99)
                                 if (pct != lastPct) {
                                     lastPct = pct
-                                    _state.value = _state.value.copy(downloadProgressPct = pct)
+                                    _state.update { curState -> curState.copy(downloadProgressPct = pct) }
                                     if (pct % 2 == 0 || pct >= 98) {
                                         postProgressNotificationSafe(tmpFile, pct)
                                     }
@@ -788,18 +789,18 @@ object AppAutoUpdaterEngine {
         val appCtx = context.applicationContext
         val file = apkFile ?: return
         if (!file.exists() || file.length() < 500_000L) {
-            _state.value = _state.value.copy(downloadedApkFile = null)
+            _state.update { curState -> curState.copy(downloadedApkFile = null) }
             return
         }
         if (!isApkStrictlyNewerThanInstalled(appCtx, file)) {
             runCatching { file.delete() }
             _state.value.availableUpdate?.let { rememberVerifiedSameRelease(appCtx, it) }
-            _state.value = _state.value.copy(
+            _state.update { curState -> curState.copy(
                 downloadedApkFile = null,
                 availableUpdate = null,
                 statusNoteHe = "הגרסה כבר מותקנת — קובץ ההתקנה נמחק אוטומטית",
                 statusNoteEn = "Already installed — installer APK deleted automatically"
-            )
+            ) }
             vm?.notifyStatus(
                 if (vm.uiState.value.strings.isEn) "Already installed — APK cleaned up"
                 else "הגרסה כבר מותקנת — קובץ ה-APK נמחק"
@@ -811,7 +812,7 @@ object AppAutoUpdaterEngine {
 
     private fun launchApkInstaller(appCtx: Context, apkFile: File, vm: AppViewModel? = null) {
         if (!canInstallPackages(appCtx)) {
-            _state.value = _state.value.copy(hasInstallPermission = false)
+            _state.update { curState -> curState.copy(hasInstallPermission = false) }
             vm?.notifyStatus(
                 if (vm.uiState.value.strings.isEn) "Enable 'Install unknown apps' for Sonify, then tap Install Update"
                 else "אשר 'התקנת אפליקציות לא מוכרות' עבור Sonify ואז לחץ התקן עדכון"
