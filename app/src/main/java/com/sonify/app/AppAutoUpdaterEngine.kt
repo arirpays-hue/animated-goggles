@@ -408,9 +408,7 @@ object AppAutoUpdaterEngine {
                 return@launch
             }
 
-            if (release.releaseNotes.isNotBlank()) {
-                SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, release.tagName, release.releaseNotes)
-            }
+            SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, release.tagName, release.releaseNotes)
             val alreadySameApk = remainingValidApk?.takeIf {
                 it.exists() && it.name.contains(sanitizeTagForFilename(release.tagName), ignoreCase = true)
             }
@@ -511,9 +509,7 @@ object AppAutoUpdaterEngine {
         activeDownloadTag = target.tagName
         activeDownloadIsEn = isEn
 
-        if (target.releaseNotes.isNotBlank()) {
-            SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, target.tagName, target.releaseNotes)
-        }
+        SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, target.tagName, target.releaseNotes)
 
         _state.value = _state.value.copy(
             isDownloadingApk = true,
@@ -1141,7 +1137,7 @@ object AppAutoUpdaterEngine {
         val tag = obj.optString("tag_name").trim()
         if (tag.isBlank()) return null
         val title = obj.optString("name").trim().ifBlank { tag }
-        val notes = obj.optString("body").trim().take(240)
+        val notes = SonifyWhatsNewManager.sanitizeReleaseNotes(obj.optString("body")).take(240)
         val publishedMs = parseIsoUtcMillis(obj.optString("published_at").ifBlank { obj.optString("created_at") })
 
         val assets = obj.optJSONArray("assets") ?: JSONArray()
