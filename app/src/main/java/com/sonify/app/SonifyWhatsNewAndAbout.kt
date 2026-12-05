@@ -96,7 +96,7 @@ object SonifyWhatsNewManager {
     const val RELEASE_TITLE_HE = "מה חדש באפליקציה"
     const val RELEASE_TITLE_EN = "What's New in Sonify"
 
-    private const val WHATS_NEW_CONTENT_REV = "rev_2026_12_real_hd_ambient_v5"
+    private const val WHATS_NEW_CONTENT_REV = "rev_2026_12_ambient_mixer_v5"
 
     private val CI_GIBBERISH_TOKENS = listOf(
         "direct apk",
@@ -178,8 +178,8 @@ object SonifyWhatsNewManager {
                 versionCodeLabel = labels[0],
                 badgeHe = "גרסה נוכחית",
                 badgeEn = "Current",
-                summaryHe = "דגימות שירים מיידיות, שירותי הזרמה מלאים וחלון עדכונים מסודר",
-                summaryEn = "Instant song samples, full streaming services & clean versioned changelog",
+                summaryHe = "מיקסר צלילי רקע HD, רגעי שיא בדגימות וחלון עדכונים מסודר",
+                summaryEn = "HD Soundscape Mixer, peak song samples & clean versioned changelog",
                 isLatest = true,
                 items = listOf(
                     WhatsNewHighlight(
@@ -191,20 +191,20 @@ object SonifyWhatsNewManager {
                         tag = WhatsNewCategoryTag.SPEED
                     ),
                     WhatsNewHighlight(
+                        icon = Icons.Rounded.Spa,
+                        titleHe = "סטודיו צלילי רקע HD מלא עם מיקסר שכבות ואופליין",
+                        titleEn = "Complete Multi-Layer Studio HD Soundscapes",
+                        descHe = "שילוב עד 3 צלילי רקע במקביל עם עוצמה נפרדת לכל שכבה, 5 מיקסים מוכנים בלחיצה, הורדת כל ההקלטות לאופליין, סנכרון חכם עם המוזיקה וטיימר השינה, ו-WakeLock יציב גם במסך כבוי.",
+                        descEn = "Mix up to 3 layers with independent sliders, 5 one-tap presets, offline HD downloads with seamless hot-swap, smart music & DJ sync, and screen-off WakeLock.",
+                        tag = WhatsNewCategoryTag.NEW
+                    ),
+                    WhatsNewHighlight(
                         icon = Icons.Rounded.HighQuality,
                         titleHe = "שירותי הזרמה מלאים ושחזור כל ההגדרות",
                         titleEn = "Full Streaming Services & Restored Settings",
                         descHe = "הוחזרו כל כרטיסי הסאונד, שירותי ההזרמה, פיד מסך הבית האינסופי וכפתור צלילי הרקע, לצד קטגוריות מסודרות של פיצ'רים ותכונות ואודות.",
                         descEn = "Restored every sound & UI card, Streaming Services (YouTube, InnerTube Turbo & Subsonic), Infinite Home Feed, Ambient Soundscapes & smooth Back navigation.",
                         tag = WhatsNewCategoryTag.FIX
-                    ),
-                    WhatsNewHighlight(
-                        icon = Icons.Rounded.Spa,
-                        titleHe = "צלילי רקע אמיתיים באיכות סטודיו HD (ונשמרים לאופליין)",
-                        titleEn = "Real Studio HD Ambient Soundscapes (Offline Cache)",
-                        descHe = "הוחלף הסינתיסייזר בהקלטות אמיתיות באיכות גבוהה של גשם, סופת רעמים, גלי ים, אח בוערת, בית קפה ויער לילה — מתנגן במקביל למוזיקה, נשמר אוטומטית לאופליין וכולל טיימר כיבוי עדין.",
-                        descEn = "Replaced synthetic noise with real HD field recordings of rain, thunderstorm, ocean waves, crackling fireplace, coffee shop & night forest—layers behind music, auto-caches offline & includes fade-out timer.",
-                        tag = WhatsNewCategoryTag.NEW
                     ),
                     WhatsNewHighlight(
                         icon = Icons.Rounded.ViewAgenda,
