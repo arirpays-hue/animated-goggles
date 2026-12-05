@@ -127,7 +127,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("מגן יציבות, התאוששות מרשת, הגנת ווליום רמקול וזיכרון ווליום לכל מכשיר", "Stability Shield, Network Recovery, Speaker Safe Volume & Per-Device Volume Memory", "יציבות התאוששות אינטרנט מנהרה 4g שיר שבור דילוג אוטומטי הגנת ווליום רמקול זיכרון ווליום מכשיר יומן יציבות stability network recover speaker safe volume memory log פיצרים", SettingsSection.ROOT, Icons.Rounded.Shield, "feat_stability", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("וידאו, קליפים, H.264 30fps, השארת מסך דולק וקליטה חלשה", "Video Clips, H.264 30fps, Keep Screen Awake & Weak-Signal Shield", "קליפ קליפים וידאו רזולוציה 720p 480p 360p h264 30fps מסך דולק קטיעות קליטה חלשה חיסכון בנתונים תג איכות זכור קליפ video clip resolution weak signal פיצרים", SettingsSection.ROOT, Icons.Rounded.OndemandVideo, "feat_video_clips", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("איתור חכם של קליפים רשמיים דרך API", "API-Powered Official Music Video Finder", "קליפ רשמי וידאו api itunes ai official clip music video פיצרים", SettingsSection.ROOT, Icons.Rounded.Movie, "feat_official_clip", LocalExtraSettingsPage.FEATURES),
-            SettingsSearchEntry("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Preloader", "דגימות שיר טעינה מהירה samples speed prewarm פיצרים", SettingsSection.ROOT, Icons.Rounded.Bolt, "feat_samples", LocalExtraSettingsPage.FEATURES),
+            SettingsSearchEntry("ספקי דגימות שירים מהירים (Deezer CDN, Apple CDN, מטמון 0ms)", "Fast Song Sample Providers (Deezer CDN, Apple CDN, 0ms Cache)", "דגימות שיר דגימות שירים ספקי דגימות deezer apple itunes cdn טעינה מהירה מטמון 0ms samples speed prewarm פיצרים", SettingsSection.ROOT, Icons.Rounded.Bolt, "feat_samples", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("טורבו למכשירים חלשים והאצת טעינה (RAM, RGB_565, DNS Pre-Warm)", "Low-End Device Turbo & Fast Loader (RAM Guard, RGB_565)", "מכשיר חלש מהירות טעינה איטי ram זיכרון rgb565 dns prewarm turbo low end boost פיצרים", SettingsSection.ROOT, Icons.Rounded.Bolt, "feat_turbo", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("עיצוב כפתור לייק (לב/+), מחוות החלקה וביצועים (60fps)", "Like Button Style, Swipe Actions & Performance Profile", "לייק לב favorite swipe החלקה מחוות ביצועים אנימציות סוללה 60fps אופליין חכם פיצרים", SettingsSection.ROOT, Icons.Rounded.Favorite, "feat_smart_ux", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("רשימת סימון למסך השיר (הסתר/הצג כפתורים וכרטיסים)", "Now Playing Screen Checklist (Show/Hide Optional Controls)", "רשימת סימון מסך שיר נגן הסתר הצג צלילי רקע לופ קריוקי דירוג כוכבים הערות סימניות כרטיסים מינימליסטי פיצרים", SettingsSection.ROOT, Icons.Rounded.Checklist, "feat_np_checklist", LocalExtraSettingsPage.FEATURES),
@@ -150,9 +150,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
             SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
-            SettingsSearchEntry("מקור שמע (YouTube / שרת Subsonic / קבצי מכשיר)", "Stream Source (YouTube / Subsonic Server / Local)", "youtube subsonic navidrome lossless flac local מקור שרת", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_source"),
+            SettingsSearchEntry("שירותי הזרמה ומקור שמע (YouTube Music / Subsonic / קבצי מכשיר)", "Streaming Services & Stream Source (YouTube / Subsonic / Local)", "שירותי הזרמה שירות הזרמה ספקי הזרמה youtube subsonic navidrome lossless flac local מקור שרת streaming services", SettingsSection.STREAM_QUALITY, Icons.Rounded.HighQuality, "sq_source"),
             SettingsSearchEntry("מנוע הזרמה של YouTube", "YouTube Engine Mode", "מנוע הזרמה youtube engine web exoplayer", SettingsSection.STREAM_QUALITY, Icons.Rounded.PlayArrow, "sq_yt_engine"),
-            SettingsSearchEntry("מקורות סטרים מהירים (InnerTube Turbo, ערוצי הורדה 4x/6x/8x)", "InnerTube Turbo Stream Sources & Parallel Downloads (4x/6x/8x)", "אינרטוב innertube android vr visionos tvhtml5 web_remix מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
+            SettingsSearchEntry("שירותי הזרמה מהירים (InnerTube Turbo: visionOS, Android VR, TVHTML5)", "Fast Streaming Services (InnerTube Turbo: visionOS, Android VR, TVHTML5)", "שירותי הזרמה ספקי הזרמה מקורות סטרים אינרטוב innertube android vr visionos tvhtml5 web_remix web_creator מרוץ לקוחות ערוצי הורדה מקבילים 4x 6x 8x מהירות streaming", SettingsSection.STREAM_QUALITY, Icons.Rounded.Speed, "sq_innertube"),
             SettingsSearchEntry("איכות שמע והורדות (Wi-Fi / סלולר / אופליין / עדכן את כל ההורדות)", "Audio & Download Quality (Wi-Fi / Cellular / Offline / Update All)", "איכות שמע wifi סלולר איכות הורדה עדכן הורדות bitrate quality", SettingsSection.STREAM_QUALITY, Icons.Rounded.GraphicEq, "sq_quality"),
             SettingsSearchEntry("מהירות ניגון", "Playback Speed", "מהירות ניגון speed 1.5x 2x קצב", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Speed, "pb_speed"),
             SettingsSearchEntry("הגנת רשת חלשה, Buffer ו-WakeLock", "Weak-Network Shield, Buffer & WakeLock", "buffer wakelock קטיעות כיבוי מסך רשת חלשה", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.NetworkCheck, "pb_buffer"),
@@ -264,7 +264,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     else -> when (state.settingsSection) {
                         SettingsSection.ROOT -> str.settings
                         SettingsSection.UI_LANGUAGE -> str.t("שפה, ממשק, עטיפות ופס עליון", "Language, UI, Covers & Top Pill")
-                        SettingsSection.STREAM_QUALITY -> str.t("מקור שמע ואיכות", "Audio Source & Quality")
+                        SettingsSection.STREAM_QUALITY -> str.t("שירותי הזרמה, מקור שמע ואיכות", "Streaming Services & Quality")
                         SettingsSection.PLAYBACK_AUDIO -> str.t("סאונד מותאם למכשיר וניגון", "Adaptive Sound & Playback")
                         SettingsSection.EQUALIZER -> str.t("אקולייזר 10 ערוצים ושיפור AI", "10-Band EQ & AI Sound Master")
                         SettingsSection.PRIVACY_TASTE -> str.t("פרטיות ופרופיל טעם", "Privacy & Taste Profile")
@@ -504,7 +504,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             isEn
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.FEATURES) }
                         SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API והתראות", "AI API, Lyrics & Notifications"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { navigateTo(SettingsSection.AI_NOTIFICATIONS) }
-                        SettingsNavTile(Icons.Rounded.HighQuality, str.t("מקור שמע ואיכות הזרמה", "Stream Source & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { navigateTo(SettingsSection.STREAM_QUALITY) }
+                        SettingsNavTile(Icons.Rounded.HighQuality, str.t("שירותי הזרמה, מקור שמע ואיכות", "Streaming Services & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { navigateTo(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { navigateTo(SettingsSection.STORAGE_OFFLINE) }
                         SettingsNavTile(Icons.Rounded.Headphones, str.t("התאמת סאונד למכשיר, שיפור AI וניגון", "Adaptive Device Sound, AI Enhance & Playback"), adaptiveAudioState.badge(isEn), isEn) { navigateTo(SettingsSection.PLAYBACK_AUDIO) }
                         SettingsNavTile(Icons.Rounded.Equalizer, str.t("אקולייזר 10 ערוצים ושיפור מוזיקה ב-AI", "10-Band EQ & AI Sound Master"), eqSummary, isEn) { navigateTo(SettingsSection.EQUALIZER) }
@@ -943,7 +943,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.STREAM_QUALITY -> {
-                    SettingsSectionCard(str.t("מקור המוזיקה הראשי", "Primary Stream Source"), anchorFullKey = "STREAM_QUALITY:sq_source", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
+                    SettingsSectionCard(str.t("שירותי הזרמה ומקור המוזיקה הראשי", "Streaming Services & Primary Source"), anchorFullKey = "STREAM_QUALITY:sq_source", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         StreamSource.entries.forEach { src ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -1812,39 +1812,10 @@ private fun FastSamplesLoadingCard(
     anchorYMap: MutableMap<String, Int>,
     highlightedAnchorKey: String?
 ) {
-    val str = state.strings
-    val isEn = str.isEn
-    val context = LocalContext.current
-    val sampleLoadMode by SampleSpeedStore.mode.collectAsState()
-    LaunchedEffect(Unit) { SampleSpeedStore.ensureLoaded(context) }
-
-                    SettingsSectionCard(str.t("האצת טעינה בדגימות שירים (Samples)", "Fast Song Samples Loading"), anchorFullKey = anchorFullKey, anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
-                        SampleLoadMode.entries.forEach { m ->
-                            val sel = sampleLoadMode == m
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
-                                    .clickable {
-                                        SampleSpeedStore.setMode(context, m)
-                                        vm.notifyStatus(m.label(isEn))
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(selected = sel, onClick = { SampleSpeedStore.setMode(context, m) }, colors = RadioButtonDefaults.colors(selectedColor = SpotifyGreen))
-                                Column(Modifier.weight(1f)) {
-                                    Text(m.label(isEn), color = if (sel) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(m.desc(isEn), color = SpotifySubtle, fontSize = 11.sp)
-                                }
-                            }
-                            Spacer(Modifier.height(5.dp))
-                        }
-                    }
-
-
-
+    SettingsAnchorBox(anchorFullKey, anchorYMap, highlightedAnchorKey) {
+        SampleProvidersSettingsCard(state = state, vm = vm)
+    }
 }
-
 
 @Composable
 private fun LiveTopPillAndHomeFeedCard(
