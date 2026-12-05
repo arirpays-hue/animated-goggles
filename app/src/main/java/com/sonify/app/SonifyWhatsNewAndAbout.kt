@@ -96,7 +96,7 @@ object SonifyWhatsNewManager {
     const val RELEASE_TITLE_HE = "מה חדש באפליקציה"
     const val RELEASE_TITLE_EN = "What's New in Sonify"
 
-    private const val WHATS_NEW_CONTENT_REV = "rev_2026_12_versioned_clean_v3"
+    private const val WHATS_NEW_CONTENT_REV = "rev_2026_12_real_hd_ambient_v5"
 
     private val CI_GIBBERISH_TOKENS = listOf(
         "direct apk",
@@ -183,11 +183,11 @@ object SonifyWhatsNewManager {
                 isLatest = true,
                 items = listOf(
                     WhatsNewHighlight(
-                        icon = Icons.Rounded.Bolt,
-                        titleHe = "ספקי דגימות שירים מהירים במיוחד",
-                        titleEn = "Ultra-Fast Song Sample Providers",
-                        descHe = "דגימות השירים נטענות כעת במקביל ממספר ספקים מהירים עם הורדה מוקדמת למטמון המקומי, כך שכל החלקה מנגנת מיד בלי המתנה. נוסף גם מסך הגדרות מלא לסדר עדיפות ובדיקת מהירות חיה.",
-                        descEn = "Song samples now race multiple fast CDN providers (Deezer, Apple & InnerTube Turbo) with 0ms local disk pre-caching and a full provider priority & speed test panel.",
+                        icon = Icons.Rounded.LocalFireDepartment,
+                        titleHe = "רגעי שיא אמיתיים בדגימות שירים + ספקים מהירים",
+                        titleEn = "True Song Peak Moments + Ultra-Fast Samples",
+                        descHe = "דגימות השירים מזהות אוטומטית את רגע השיא האמיתי בכל שיר לפי מפת הקטעים הכי מושמעים ביוטיוב והפזמון ממילים מסונכרנות — ונטענות מראש ברקע כדי שכל החלקה תיפתח מיד בשיא השיר.",
+                        descEn = "Song samples now automatically pinpoint each song's true climax using YouTube Most Replayed heatmaps and synced-lyrics chorus detection, pre-warmed ahead so every swipe opens right at the peak.",
                         tag = WhatsNewCategoryTag.SPEED
                     ),
                     WhatsNewHighlight(
@@ -197,6 +197,14 @@ object SonifyWhatsNewManager {
                         descHe = "הוחזרו כל כרטיסי הסאונד, שירותי ההזרמה, פיד מסך הבית האינסופי וכפתור צלילי הרקע, לצד קטגוריות מסודרות של פיצ'רים ותכונות ואודות.",
                         descEn = "Restored every sound & UI card, Streaming Services (YouTube, InnerTube Turbo & Subsonic), Infinite Home Feed, Ambient Soundscapes & smooth Back navigation.",
                         tag = WhatsNewCategoryTag.FIX
+                    ),
+                    WhatsNewHighlight(
+                        icon = Icons.Rounded.Spa,
+                        titleHe = "צלילי רקע אמיתיים באיכות סטודיו HD (ונשמרים לאופליין)",
+                        titleEn = "Real Studio HD Ambient Soundscapes (Offline Cache)",
+                        descHe = "הוחלף הסינתיסייזר בהקלטות אמיתיות באיכות גבוהה של גשם, סופת רעמים, גלי ים, אח בוערת, בית קפה ויער לילה — מתנגן במקביל למוזיקה, נשמר אוטומטית לאופליין וכולל טיימר כיבוי עדין.",
+                        descEn = "Replaced synthetic noise with real HD field recordings of rain, thunderstorm, ocean waves, crackling fireplace, coffee shop & night forest—layers behind music, auto-caches offline & includes fade-out timer.",
+                        tag = WhatsNewCategoryTag.NEW
                     ),
                     WhatsNewHighlight(
                         icon = Icons.Rounded.ViewAgenda,
