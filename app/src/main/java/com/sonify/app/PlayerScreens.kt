@@ -7,14 +7,12 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Build
 import android.view.Surface
 import android.view.TextureView
-import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -43,7 +41,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -75,7 +72,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
@@ -109,8 +105,6 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import java.lang.ref.WeakReference
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -1552,7 +1546,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     val allSongNotes by SongNotesAndRatingStore.all.collectAsState()
     val trackRatingNote = allSongNotes[track.id]
     val isAbLoopActive = abLoopState.trackId == track.id && abLoopState.isReady
-    val isAmbientActive = ambientState.activeType != AmbientSoundscapeType.OFF
+    val isAmbientActive = ambientState.isActive
     val isKaraokeActive = karaokePreset != SingAlongPreset.OFF
     val hasSongRatingOrNote = (trackRatingNote?.rating ?: 0) > 0 || !trackRatingNote?.note.isNullOrBlank()
 
@@ -2129,13 +2123,32 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
                     if (npVis.showAmbientButton) {
-                        IconButton(onClick = { showAmbientSheet = true }, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                Icons.Rounded.Spa,
-                                str.t("צלילי רקע", "Soundscapes"),
-                                tint = if (isAmbientActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
-                                modifier = Modifier.size(21.dp)
-                            )
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            IconButton(onClick = { showAmbientSheet = true }, modifier = Modifier.size(40.dp)) {
+                                Icon(
+                                    Icons.Rounded.Spa,
+                                    str.t("צלילי רקע", "Soundscapes"),
+                                    tint = if (isAmbientActive) SpotifyGreen else SpotifyWhite.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            if (ambientState.activeLayerCount >= 2) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 4.dp, end = 4.dp)
+                                        .size(15.dp)
+                                        .clip(CircleShape)
+                                        .background(SpotifyGreen),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "${ambientState.activeLayerCount}",
+                                        color = Color.Black,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
                         }
                     }
                     if (!isPodcast && npVis.showKaraokeStudioButton) {
@@ -4367,6 +4380,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     if (showAmbientSheet) {
         AmbientSoundscapesSheet(
             str = str,
+            isOfflineMode = state.settings.offlineMode,
             onDismiss = { showAmbientSheet = false }
         )
     }
