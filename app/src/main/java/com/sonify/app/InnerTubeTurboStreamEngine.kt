@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -185,8 +184,8 @@ enum class InnerTubeClientProfile(
 data class InnerTubeStreamSettings(
     val streamOrder: List<InnerTubeClientProfile> = listOf(
         InnerTubeClientProfile.ANDROID_VR,
-        InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.TVHTML5,
+        InnerTubeClientProfile.VISION_OS,
         InnerTubeClientProfile.WEB_REMIX,
         InnerTubeClientProfile.WEB_CREATOR
     ),
@@ -385,11 +384,11 @@ object InnerTubeTurboStreamEngine {
 
     private val apiHttpClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
-        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-        .connectTimeout(3500, TimeUnit.MILLISECONDS)
-        .readTimeout(4500, TimeUnit.MILLISECONDS)
-        .writeTimeout(3500, TimeUnit.MILLISECONDS)
-        .callTimeout(5500, TimeUnit.MILLISECONDS)
+        .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
+        .connectTimeout(2200, TimeUnit.MILLISECONDS)
+        .readTimeout(2800, TimeUnit.MILLISECONDS)
+        .writeTimeout(2200, TimeUnit.MILLISECONDS)
+        .callTimeout(3500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -405,13 +404,14 @@ object InnerTubeTurboStreamEngine {
         .retryOnConnectionFailure(true)
         .build()
 
-    // Strict 1.3s throughput probe client (only used for HLS/web clients that may stall)
+    // Strict fast throughput probe client (catches throttled/403 IOS/Web edge nodes in <1.1s!)
     private val streamProbeClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
-        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-        .connectTimeout(1800, TimeUnit.MILLISECONDS)
-        .readTimeout(1300, TimeUnit.MILLISECONDS)
-        .callTimeout(1800, TimeUnit.MILLISECONDS)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(16, 4, TimeUnit.MINUTES))
+        .connectTimeout(1400, TimeUnit.MILLISECONDS)
+        .readTimeout(1100, TimeUnit.MILLISECONDS)
+        .callTimeout(1500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -438,6 +438,7 @@ object InnerTubeTurboStreamEngine {
     // Key = "$videoId|$preferredKbps|$needVideo"
     private val hotCache = ConcurrentHashMap<String, InnerTubeResolvedStream>()
     private val failCooldownUntil = ConcurrentHashMap<InnerTubeClientProfile, Long>()
+    private val consecutiveClientFails = ConcurrentHashMap<InnerTubeClientProfile, AtomicInteger>()
 
     private val _lastProbeResults = MutableStateFlow<Map<InnerTubeClientProfile, InnerTubeClientProbeResult>>(emptyMap())
     val lastProbeResults: StateFlow<Map<InnerTubeClientProfile, InnerTubeClientProbeResult>> = _lastProbeResults.asStateFlow()
@@ -484,6 +485,7 @@ object InnerTubeTurboStreamEngine {
     fun clearCache() {
         hotCache.clear()
         failCooldownUntil.clear()
+        consecutiveClientFails.clear()
         _playlistPrewarmStatus.value = null
     }
 
@@ -611,16 +613,16 @@ object InnerTubeTurboStreamEngine {
             }
             bgHit
         } else if (cfg.parallelRaceMode && prioritized.size >= 2) {
-            // Phase 1: Parallel race of top 3 clients (2.2s cap — fastest direct client wins immediately & aborts losers!)
+            // Phase 1: Parallel race of top 3 clients (1.65s cap — direct ANDROID_VR/TVHTML5 get priority lead!)
             val firstWave = prioritized.take(3)
-            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_200L)
+            val raced = raceClients(firstWave, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_650L)
             if (raced != null) {
                 raced
             } else {
-                // Phase 2: Parallel race of remaining clients (2.0s cap) instead of slow sequential loop!
+                // Phase 2: Parallel race of remaining clients (1.45s cap)
                 val rest = prioritized.drop(3)
                 if (rest.size >= 2) {
-                    raceClients(rest, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 2_000L)
+                    raceClients(rest, videoId, preferredKbps, needVideo, false, bgGen, forDownload, timeoutMs = 1_450L)
                 } else {
                     rest.firstOrNull()?.let { c ->
                         querySingleClient(c, videoId, preferredKbps, needVideo, false, bgGen, forDownload = forDownload)
@@ -1231,22 +1233,35 @@ object InnerTubeTurboStreamEngine {
     ): InnerTubeResolvedStream? = supervisorScope {
         val winner = CompletableDeferred<InnerTubeResolvedStream?>()
         val raceCalls = ConcurrentHashMap.newKeySet<Call>()
+        val hasDirectFast = clients.any {
+            it == InnerTubeClientProfile.ANDROID_VR || it == InnerTubeClientProfile.TVHTML5
+        }
+        val fallbackSecondary = AtomicReference<InnerTubeResolvedStream?>(null)
         val jobs = clients.map { client ->
             launch {
                 val res = querySingleClient(client, videoId, preferredKbps, needVideo, isBackground, bgGen, raceCalls, forDownload)
-                if (res != null) {
-                    if (winner.complete(res)) {
-                        // Immediately abort the slower losing client's HTTP socket!
-                        raceCalls.toList().forEach { runCatching { it.cancel() } }
+                if (res != null && !winner.isCompleted) {
+                    val isDirectPreferred = (client == InnerTubeClientProfile.ANDROID_VR || client == InnerTubeClientProfile.TVHTML5) && !isHlsUrl(res.audioUrl)
+                    if (isDirectPreferred || !hasDirectFast) {
+                        if (winner.complete(res)) {
+                            raceCalls.toList().forEach { runCatching { it.cancel() } }
+                        }
+                    } else {
+                        // Keep HLS / Web winner ready; wait max 180ms for ANDROID_VR/TVHTML5 direct stream first
+                        fallbackSecondary.compareAndSet(null, res)
+                        delay(180L)
+                        if (winner.complete(res)) {
+                            raceCalls.toList().forEach { runCatching { it.cancel() } }
+                        }
                     }
                 }
             }
         }
         launch {
             jobs.forEach { it.join() }
-            if (!winner.isCompleted) winner.complete(null)
+            if (!winner.isCompleted) winner.complete(fallbackSecondary.get())
         }
-        val best = withTimeoutOrNull(timeoutMs) { winner.await() }
+        val best = withTimeoutOrNull(timeoutMs) { winner.await() } ?: fallbackSecondary.get()
         raceCalls.toList().forEach { runCatching { it.cancel() } }
         raceCalls.clear()
         jobs.forEach { it.cancel() }
@@ -1286,9 +1301,9 @@ object InnerTubeTurboStreamEngine {
             val reqBuilder = Request.Builder().header("User-Agent", userAgent)
             if (isGvs) {
                 val sep = if (url.contains("?")) "&" else "?"
-                reqBuilder.url("${url}${sep}range=0-2047")
+                reqBuilder.url("${url}${sep}range=0-8191")
             } else {
-                reqBuilder.url(url).header("Range", "bytes=0-2047")
+                reqBuilder.url(url).header("Range", "bytes=0-8191")
             }
             val req = reqBuilder.build()
             val call = newTrackedCall(streamProbeClient, req, isBackground, bgGen, raceCalls) ?: return false
@@ -1301,14 +1316,14 @@ object InnerTubeTurboStreamEngine {
                     val input = resp.body?.byteStream() ?: return false
                     val buf = ByteArray(4 * 1024)
                     var totalRead = 0
-                    while (totalRead < 2_048) {
+                    while (totalRead < 8_192) {
                         if (isBackground && backgroundGeneration.get() != bgGen) return false
                         val n = input.read(buf)
                         if (n <= 0) break
                         totalRead += n
-                        if (System.currentTimeMillis() - tStart > 1_300L) return false
+                        if (System.currentTimeMillis() - tStart > 950L) return false
                     }
-                    totalRead >= 1_024
+                    totalRead >= 4_096
                 }
             } finally {
                 releaseTrackedCall(call, isBackground, raceCalls)
@@ -1381,7 +1396,10 @@ object InnerTubeTurboStreamEngine {
             val root = JSONObject(raw)
             val status = root.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
             if (!status.equals("OK", ignoreCase = true)) {
-                markClientFail(client)
+                // Only penalize client on systemic blocks, NOT per-video UNPLAYABLE/AGE_RESTRICTED!
+                if (status.equals("LOGIN_REQUIRED", ignoreCase = true) || status.equals("ERROR", ignoreCase = true)) {
+                    markClientFail(client)
+                }
                 return null
             }
             val streamingData = root.optJSONObject("streamingData") ?: run {
@@ -1423,14 +1441,14 @@ object InnerTubeTurboStreamEngine {
                     ?: videoCandidates.firstOrNull()?.optString("url")?.takeIf { it.isNotBlank() }
             } else null
 
-            // For visionOS / IOS playback, prefer HLS manifest first (never for direct file downloads!)
-            if (!forDownload && client.preferHlsPlayback && needVideo && !hlsUrl.isNullOrBlank()) {
+            // For visionOS / IOS playback, ALWAYS prefer unthrottled HLS manifest (direct IOS adaptive URLs get PO-Token throttled/403!)
+            if (!forDownload && client.preferHlsPlayback && !hlsUrl.isNullOrBlank()) {
                 if (verifyStreamUnthrottled(hlsUrl, client.userAgent, 0, isBackground, bgGen, raceCalls)) {
-                    failCooldownUntil.remove(client)
+                    markClientSuccess(client)
                     return InnerTubeResolvedStream(
                         videoId = videoId,
                         audioUrl = hlsUrl,
-                        videoUrl = bestVideoUrl ?: hlsUrl,
+                        videoUrl = if (needVideo) (bestVideoUrl ?: hlsUrl) else null,
                         audioMimeType = "application/x-mpegURL",
                         audioBitrateKbps = 128,
                         contentLengthBytes = -1L,
@@ -1446,26 +1464,27 @@ object InnerTubeTurboStreamEngine {
                 return null
             }
 
-            // Rank audio candidates: prefer Opus (130-160k) or M4A closest to desired bitrate
+            // Rank audio candidates: prefer fast-start M4A (itag 140/139 has moov+sidx at byte 0 -> 1-shot start & seek!)
+            // over WebM/Opus (which puts Cues at EOF requiring 2-3 round-trips on 4G+!)
             val targetBps = preferredKbps.coerceIn(48, 320) * 1000
             val rankedAudios = audioCandidates.sortedBy { f ->
                 val bps = f.optInt("averageBitrate", f.optInt("bitrate", 128_000))
                 val mime = f.optString("mimeType").lowercase()
-                val codecBonus = when {
-                    mime.contains("opus") -> 0
-                    mime.contains("mp4a") || mime.contains("mp4") -> 12_000
-                    else -> 50_000
+                val itag = f.optInt("itag", 0)
+                val codecPenalty = when {
+                    itag == 140 || itag == 139 -> 0
+                    mime.contains("mp4a") || mime.contains("mp4") -> 6_000
+                    mime.contains("opus") -> 28_000
+                    else -> 60_000
                 }
-                kotlin.math.abs(bps - targetBps) + codecBonus
+                kotlin.math.abs(bps - targetBps) + codecPenalty
             }
 
-            // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip redundant extra TLS+HTTP probe
-            // so ExoPlayer/Downloader connects on the FIRST round-trip (saves 350-1,400ms on every song)!
-            // PlaybackController's 3.0s Startup Stall Watchdog handles any rare stalled URL automatically.
+            // ANDROID_VR & TVHTML5 return direct unthrottled GVS URLs — skip probe for instant 1-RTT start.
+            // VISION_OS / WEB_REMIX / WEB_CREATOR MUST pass the fast 8KB throughput probe so throttled URLs never win!
             val skipProbe = forDownload ||
                 (client == InnerTubeClientProfile.ANDROID_VR) ||
-                (client == InnerTubeClientProfile.TVHTML5) ||
-                (!needVideo && client == InnerTubeClientProfile.VISION_OS)
+                (client == InnerTubeClientProfile.TVHTML5)
             val verifiedAudioObj = if (skipProbe) {
                 rankedAudios.firstOrNull { cand ->
                     val u = cand.optString("url").trim()
@@ -1500,7 +1519,7 @@ object InnerTubeTurboStreamEngine {
                 return null
             }
 
-            failCooldownUntil.remove(client)
+            markClientSuccess(client)
             val audioUrl = verifiedAudioObj.optString("url").trim()
             val bps = verifiedAudioObj.optInt("averageBitrate", verifiedAudioObj.optInt("bitrate", 128_000))
             val contentLen = verifiedAudioObj.optString("contentLength").toLongOrNull()
@@ -1529,8 +1548,17 @@ object InnerTubeTurboStreamEngine {
         }
     }
 
+    private fun markClientSuccess(client: InnerTubeClientProfile) {
+        consecutiveClientFails[client]?.set(0)
+        failCooldownUntil.remove(client)
+    }
+
     private fun markClientFail(client: InnerTubeClientProfile) {
-        failCooldownUntil[client] = System.currentTimeMillis() + 3L * 60_000L
+        val count = consecutiveClientFails.getOrPut(client) { AtomicInteger(0) }.incrementAndGet()
+        if (count >= 3) {
+            failCooldownUntil[client] = System.currentTimeMillis() + 45_000L
+            consecutiveClientFails[client]?.set(0)
+        }
     }
 }
 
