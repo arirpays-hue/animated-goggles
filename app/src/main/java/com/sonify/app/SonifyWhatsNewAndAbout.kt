@@ -3,8 +3,6 @@
 package com.sonify.app
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
@@ -15,12 +13,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -37,9 +31,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import java.io.File
 
 enum class WhatsNewCategoryTag(
     val labelHe: String,
@@ -80,23 +71,17 @@ data class WhatsNewVersionRelease(
 }
 
 /**
- * Tracks installed app updates and powers both:
- * 1) The floating "What's New" popup automatically shown once after a new update is installed.
- * 2) The full version-grouped "What's New" changelog section inside the About settings screen.
- *
- * Automatically filters out automated CI/GitHub boilerplate (e.g. "Direct APK download",
- * "signed with persistent key", "Commit: <hash>") so no raw gibberish is ever shown to users.
+ * Powers the version-grouped "What's New" changelog inside Settings -> About ("אודות").
+ * Automatically strips automated CI/GitHub boilerplate (e.g. "Direct APK download",
+ * "signed with persistent key", "Commit: <hash>") so no raw gibberish is ever shown.
  */
 object SonifyWhatsNewManager {
     private const val PREF_NAME = "sonify_whats_new_v1"
-    private const val KEY_LAST_SEEN_FP = "last_seen_build_fp"
     private const val KEY_LATEST_REMOTE_NOTES = "latest_remote_release_notes"
     private const val KEY_LATEST_REMOTE_TAG = "latest_remote_release_tag"
 
     const val RELEASE_TITLE_HE = "מה חדש באפליקציה"
     const val RELEASE_TITLE_EN = "What's New in Sonify"
-
-    private const val WHATS_NEW_CONTENT_REV = "rev_2026_12_ambient_mixer_v5"
 
     private val CI_GIBBERISH_TOKENS = listOf(
         "direct apk",
@@ -178,41 +163,41 @@ object SonifyWhatsNewManager {
                 versionCodeLabel = labels[0],
                 badgeHe = "גרסה נוכחית",
                 badgeEn = "Current",
-                summaryHe = "מיקסר צלילי רקע HD, רגעי שיא בדגימות וחלון עדכונים מסודר",
-                summaryEn = "HD Soundscape Mixer, peak song samples & clean versioned changelog",
+                summaryHe = "צלילי רקע מ-Moodist ו-Blanket, רגעי שיא בדגימות ומה חדש נקי בהגדרות",
+                summaryEn = "Moodist & Blanket HD soundscapes, peak song samples & Settings-only changelog",
                 isLatest = true,
                 items = listOf(
                     WhatsNewHighlight(
+                        icon = Icons.Rounded.Spa,
+                        titleHe = "צלילי רקע אמיתיים מ-Moodist ו-Blanket עם הורדה יציבה",
+                        titleEn = "Real HD Soundscapes from Moodist & Blanket CDN",
+                        descHe = "הזרמה והורדה ישירה מהמאגרים הידועים Moodist ו-Blanket באיכות HD ללא תקיעות, שילוב עד 3 שכבות במקביל, שמירה לאופליין ב-0ms ומיקסים מוכנים בלחיצה.",
+                        descEn = "Direct fast streaming & reliable offline downloads from Moodist & Blanket CDN, 3-layer mixer, instant 0ms offline cache and one-tap presets.",
+                        tag = WhatsNewCategoryTag.NEW
+                    ),
+                    WhatsNewHighlight(
                         icon = Icons.Rounded.LocalFireDepartment,
-                        titleHe = "רגעי שיא אמיתיים בדגימות שירים + ספקים מהירים",
-                        titleEn = "True Song Peak Moments + Ultra-Fast Samples",
-                        descHe = "דגימות השירים מזהות אוטומטית את רגע השיא האמיתי בכל שיר לפי מפת הקטעים הכי מושמעים ביוטיוב והפזמון ממילים מסונכרנות — ונטענות מראש ברקע כדי שכל החלקה תיפתח מיד בשיא השיר.",
-                        descEn = "Song samples now automatically pinpoint each song's true climax using YouTube Most Replayed heatmaps and synced-lyrics chorus detection, pre-warmed ahead so every swipe opens right at the peak.",
+                        titleHe = "רגעי שיא אמיתיים בדגימות שירים + טעינה מהירה",
+                        titleEn = "True Song Peak Moments + Instant Samples",
+                        descHe = "דגימות השירים מזהות את רגע השיא האמיתי לפי מפת הקטעים הכי מושמעים והפזמון ממילים מסונכרנות, בלי לעכב את תחילת הניגון.",
+                        descEn = "Song samples pinpoint each song's true climax via Most Replayed heatmaps and synced-lyrics chorus detection without delaying playback.",
                         tag = WhatsNewCategoryTag.SPEED
                     ),
                     WhatsNewHighlight(
-                        icon = Icons.Rounded.Spa,
-                        titleHe = "סטודיו צלילי רקע HD מלא עם מיקסר שכבות ואופליין",
-                        titleEn = "Complete Multi-Layer Studio HD Soundscapes",
-                        descHe = "שילוב עד 3 צלילי רקע במקביל עם עוצמה נפרדת לכל שכבה, 5 מיקסים מוכנים בלחיצה, הורדת כל ההקלטות לאופליין, סנכרון חכם עם המוזיקה וטיימר השינה, ו-WakeLock יציב גם במסך כבוי.",
-                        descEn = "Mix up to 3 layers with independent sliders, 5 one-tap presets, offline HD downloads with seamless hot-swap, smart music & DJ sync, and screen-off WakeLock.",
-                        tag = WhatsNewCategoryTag.NEW
+                        icon = Icons.Rounded.ViewAgenda,
+                        titleHe = "מה חדש מסודר לפי גרסאות בהגדרות בלבד",
+                        titleEn = "Versioned What's New in Settings Only",
+                        descHe = "החלון הצף הוסר מהפתיחה — מעכשיו רשימת החידושים זמינה בצורה נקייה ומחולקת לפי גרסאות בתוך מסך אודות בהגדרות בלבד.",
+                        descEn = "Removed the startup popup dialog — versioned changelogs now live cleanly inside Settings > About only.",
+                        tag = WhatsNewCategoryTag.DESIGN
                     ),
                     WhatsNewHighlight(
                         icon = Icons.Rounded.HighQuality,
                         titleHe = "שירותי הזרמה מלאים ושחזור כל ההגדרות",
                         titleEn = "Full Streaming Services & Restored Settings",
-                        descHe = "הוחזרו כל כרטיסי הסאונד, שירותי ההזרמה, פיד מסך הבית האינסופי וכפתור צלילי הרקע, לצד קטגוריות מסודרות של פיצ'רים ותכונות ואודות.",
-                        descEn = "Restored every sound & UI card, Streaming Services (YouTube, InnerTube Turbo & Subsonic), Infinite Home Feed, Ambient Soundscapes & smooth Back navigation.",
+                        descHe = "הוחזרו כל כרטיסי הסאונד, שירותי ההזרמה, פיד מסך הבית האינסופי וכפתור צלילי הרקע, לצד קטגוריות פיצ'רים ואודות.",
+                        descEn = "Restored every sound & UI card, Streaming Services (YouTube, InnerTube Turbo & Subsonic), Infinite Home Feed & smooth Back navigation.",
                         tag = WhatsNewCategoryTag.FIX
-                    ),
-                    WhatsNewHighlight(
-                        icon = Icons.Rounded.ViewAgenda,
-                        titleHe = "חלון מה חדש נקי ומחולק לפי גרסאות",
-                        titleEn = "Clean Versioned What's New Changelog",
-                        descHe = "רשימת החידושים מסודרת כעת לפי גרסאות עם תגיות ברורות וללא טקסט טכני מיותר מהשרת.",
-                        descEn = "Changelogs are now grouped cleanly by version with clear category tags and zero raw CI/commit text.",
-                        tag = WhatsNewCategoryTag.DESIGN
                     )
                 )
             ),
@@ -320,7 +305,6 @@ object SonifyWhatsNewManager {
         val cleanNotes = sanitizeReleaseNotes(notes)
         val editor = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
         if (cleanNotes.isBlank()) {
-            // Clear any stale CI gibberish so it never shows up again
             editor.remove(KEY_LATEST_REMOTE_TAG).remove(KEY_LATEST_REMOTE_NOTES).apply()
             return
         }
@@ -342,44 +326,6 @@ object SonifyWhatsNewManager {
         }
         val tag = sp.getString(KEY_LATEST_REMOTE_TAG, "").orEmpty().trim()
         return tag to cleanNotes
-    }
-
-    fun installedBuildFingerprint(context: Context): String {
-        val appCtx = context.applicationContext
-        val verName = AppAutoUpdaterEngine.installedVersionName(appCtx)
-        val verCode = AppAutoUpdaterEngine.installedVersionCode(appCtx)
-        val pkgInfo = runCatching {
-            val pm = appCtx.packageManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(appCtx.packageName, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(appCtx.packageName, 0)
-            }
-        }.getOrNull()
-        val apkFile = runCatching {
-            val path = appCtx.applicationInfo?.sourceDir.orEmpty()
-            if (path.isBlank()) null else File(path).takeIf { it.exists() }
-        }.getOrNull()
-        val apkSize = apkFile?.length() ?: 0L
-        val lastUpdate = pkgInfo?.lastUpdateTime ?: (apkFile?.lastModified() ?: 0L)
-        return "$verName|$verCode|$apkSize|$lastUpdate|$WHATS_NEW_CONTENT_REV"
-    }
-
-    fun shouldShowAfterUpdate(context: Context): Boolean {
-        val appCtx = context.applicationContext
-        val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val seen = sp.getString(KEY_LAST_SEEN_FP, "").orEmpty()
-        val current = installedBuildFingerprint(appCtx)
-        return seen != current
-    }
-
-    fun markSeen(context: Context) {
-        val appCtx = context.applicationContext
-        val current = installedBuildFingerprint(appCtx)
-        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_LAST_SEEN_FP, current)
-            .apply()
     }
 }
 
@@ -450,8 +396,7 @@ private fun WhatsNewVersionSectionBlock(
     release: WhatsNewVersionRelease,
     isEn: Boolean,
     expanded: Boolean,
-    onToggle: () -> Unit,
-    showHeaderToggle: Boolean = true
+    onToggle: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -464,7 +409,7 @@ private fun WhatsNewVersionSectionBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (showHeaderToggle) Modifier.clickable(onClick = onToggle) else Modifier),
+                .clickable(onClick = onToggle),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -502,14 +447,12 @@ private fun WhatsNewVersionSectionBlock(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (showHeaderToggle) {
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = if (release.isLatest) SpotifyGreen else SpotifySubtle,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = if (release.isLatest) SpotifyGreen else SpotifySubtle,
+                modifier = Modifier.size(22.dp)
+            )
         }
 
         AnimatedVisibility(
@@ -530,237 +473,10 @@ private fun WhatsNewVersionSectionBlock(
 }
 
 /**
- * Floating "What's New" dialog that automatically pops up once after an update is installed,
- * or on demand from the About screen. Cleanly divided by versions with zero CI gibberish!
- */
-@Composable
-fun SonifyWhatsNewFloatingDialog(
-    state: UiState,
-    forceShow: Boolean = false,
-    onDismiss: () -> Unit = {}
-) {
-    val context = LocalContext.current
-    val str = state.strings
-    val isEn = str.isEn
-    var autoVisible by remember { mutableStateOf(false) }
-
-    LaunchedEffect(forceShow) {
-        if (!forceShow && SonifyWhatsNewManager.shouldShowAfterUpdate(context)) {
-            autoVisible = true
-        }
-    }
-
-    val visible = forceShow || autoVisible
-    if (!visible) return
-
-    val installedVer = remember(context) { AppAutoUpdaterEngine.installedVersionName(context) }
-    val releases = remember(installedVer) { SonifyWhatsNewManager.versionHistory(installedVer) }
-    val remoteNotes = remember(context) { SonifyWhatsNewManager.getRemoteReleaseNotes(context) }
-    var selectedTab by remember(installedVer) { mutableStateOf(releases.firstOrNull()?.versionCodeLabel ?: "ALL") }
-
-    fun dismissAndAck() {
-        SonifyWhatsNewManager.markSeen(context)
-        autoVisible = false
-        onDismiss()
-    }
-
-    Dialog(
-        onDismissRequest = { dismissAndAck() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .heightIn(max = 650.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = SpotifyDarkSurface,
-            border = BorderStroke(1.2.dp, SpotifyGreen.copy(alpha = 0.45f)),
-            shadowElevation = 18.dp
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Header banner
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF153826), Color(0xFF1A2332))
-                            )
-                        )
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(SpotifyGreen.copy(alpha = 0.22f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = if (isEn) SonifyWhatsNewManager.RELEASE_TITLE_EN else SonifyWhatsNewManager.RELEASE_TITLE_HE,
-                                    color = SpotifyWhite,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 17.sp
-                                )
-                                Text(
-                                    text = "Sonify v$installedVer • a.r. graphics",
-                                    color = SpotifyGreen,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { dismissAndAck() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.Rounded.Close, "Close", tint = SpotifySubtle, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                }
-
-                // Version Filter Chips Bar
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(releases, key = { it.versionCodeLabel }) { rel ->
-                        val active = selectedTab == rel.versionCodeLabel
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (active) SpotifyGreen else SpotifyCard)
-                                .clickable { selectedTab = rel.versionCodeLabel }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = if (rel.isLatest) {
-                                    "${rel.versionCodeLabel} • ${str.t("אחרונה", "Latest")}"
-                                } else {
-                                    rel.versionCodeLabel
-                                },
-                                color = if (active) Color.Black else SpotifyWhite,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    item(key = "ALL") {
-                        val active = selectedTab == "ALL"
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (active) SpotifyGreen else SpotifyCard)
-                                .clickable { selectedTab = "ALL" }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = str.t("כל הגרסאות", "All Versions"),
-                                color = if (active) Color.Black else SpotifyWhite,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                // Scrollable Version Changelog
-                val visibleReleases = remember(releases, selectedTab) {
-                    if (selectedTab == "ALL") releases
-                    else releases.filter { it.versionCodeLabel == selectedTab }.ifEmpty { releases.take(1) }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (remoteNotes != null && (selectedTab == "ALL" || selectedTab == releases.firstOrNull()?.versionCodeLabel)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF172D22))
-                                .padding(12.dp)
-                        ) {
-                            Column {
-                                Text(
-                                    text = str.t("הערות שחרור ${remoteNotes.first}", "Release Notes ${remoteNotes.first}"),
-                                    color = SpotifyGreen,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = remoteNotes.second,
-                                    color = SpotifyWhite.copy(alpha = 0.92f),
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp
-                                )
-                            }
-                        }
-                    }
-
-                    visibleReleases.forEach { rel ->
-                        WhatsNewVersionSectionBlock(
-                            release = rel,
-                            isEn = isEn,
-                            expanded = true,
-                            onToggle = {},
-                            showHeaderToggle = false
-                        )
-                    }
-                }
-
-                // Bottom action button
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 14.dp)
-                ) {
-                    Button(
-                        onClick = { dismissAndAck() },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth().height(46.dp)
-                    ) {
-                        Icon(Icons.Rounded.Check, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = str.t("מעולה, בוא נאזין!", "Awesome, Let's Listen!"),
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
  * Full "אודות" (About) Settings Page:
  * - Version & Build Header
  * - App Auto-Updater Card (background downloads + progress & completion notifications)
- * - Version-Grouped "What's New" Accordion (+ Floating Popup Preview)
+ * - Version-Grouped "What's New" Accordion (Settings-only, no floating popup)
  * - "Having Issues? Talk to the Developer" button
  * - App Health & Diagnostics Card
  * - Developer Credit ("a.r. graphics") + Embedded A.R. graphics Lion Logo
@@ -778,7 +494,6 @@ fun SonifyAboutSectionContent(
     val installedCode = remember(context) { AppAutoUpdaterEngine.installedVersionCode(context) }
     val releases = remember(installedVer) { SonifyWhatsNewManager.versionHistory(installedVer) }
     val remoteNotes = remember(context) { SonifyWhatsNewManager.getRemoteReleaseNotes(context) }
-    var showWhatsNewPreview by remember { mutableStateOf(false) }
     var expandedVersions by remember(installedVer) {
         mutableStateOf(setOf(releases.firstOrNull()?.versionCodeLabel.orEmpty()))
     }
@@ -830,7 +545,7 @@ fun SonifyAboutSectionContent(
     // 2. App Updates & Background Auto-Download Card
     AppAutoUpdaterSettingsCard(state = state, vm = vm)
 
-    // 3. Version-Grouped "What's New" Changelog Card
+    // 3. Version-Grouped "What's New" Changelog Card (Settings-only)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -839,37 +554,23 @@ fun SonifyAboutSectionContent(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.NewReleases, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = if (isEn) SonifyWhatsNewManager.RELEASE_TITLE_EN else SonifyWhatsNewManager.RELEASE_TITLE_HE,
-                            color = SpotifyGreen,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 14.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = str.t("מחולק לפי גרסאות (${releases.size})", "Grouped by version (${releases.size})"),
-                            color = SpotifySubtle,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = { showWhatsNewPreview = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                ) {
+                Icon(Icons.Rounded.NewReleases, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = str.t("חלון צף", "Popup"),
+                        text = if (isEn) SonifyWhatsNewManager.RELEASE_TITLE_EN else SonifyWhatsNewManager.RELEASE_TITLE_HE,
                         color = SpotifyGreen,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = str.t("מחולק לפי גרסאות (${releases.size})", "Grouped by version (${releases.size})"),
+                        color = SpotifySubtle,
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -906,8 +607,7 @@ fun SonifyAboutSectionContent(
                             } else {
                                 expandedVersions + rel.versionCodeLabel
                             }
-                        },
-                        showHeaderToggle = true
+                        }
                     )
                 }
             }
@@ -991,13 +691,5 @@ fun SonifyAboutSectionContent(
                 textAlign = TextAlign.Center
             )
         }
-    }
-
-    if (showWhatsNewPreview) {
-        SonifyWhatsNewFloatingDialog(
-            state = state,
-            forceShow = true,
-            onDismiss = { showWhatsNewPreview = false }
-        )
     }
 }
