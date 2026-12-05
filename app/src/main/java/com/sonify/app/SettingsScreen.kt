@@ -73,6 +73,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val s = state.settings
     val context = LocalContext.current
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
+    val ambientState by AmbientSoundscapeEngine.state.collectAsState()
     val deviceAudioSpec = remember(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn) {
         DeviceAudioTuningStore.buildUiSpec(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn)
     }
@@ -161,7 +162,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)", "עטיפות סגנון ישן קלאסי חיתוך תמונות פלייליסטים covers", SettingsSection.UI_LANGUAGE, Icons.Rounded.Palette, "ui_cover_style"),
             SettingsSearchEntry("פיד AI אינסופי במסך הבית (מסך הבית האינסופי)", "Infinite AI Home Feed", "פיד אינסופי אין סופי מסך הבית המלצות ai infinite home feed load more", SettingsSection.ROOT, Icons.Rounded.AutoAwesome, "feat_home_ui", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("פס שליטה עליון חי וממשק (HyperIsland / Now Bar / פיד אינסופי / כפתור +)", "Live Top Media Pill & Interface (HyperIsland / Now Bar / Infinite Home)", "פס עליון hyperisland now bar pill קפסולה פיד אינסופי אין סופי מסך הבית כפתור יצירה מצב נהיגה שירים לא זמינים infinite home", SettingsSection.UI_LANGUAGE, Icons.Rounded.ViewAgenda, "ui_top_pill"),
-            SettingsSearchEntry("צלילי רקע ואווירה (גשם, אח, ים, קפה, רעש לבן)", "Ambient Soundscapes (Rain, Cafe, Ocean, Lo-Fi Noise)", "צלילי רקע אווירה גשם ים רעש לבן חום פוקוס שינה ambient soundscapes spa", SettingsSection.ROOT, Icons.Rounded.Spa, "feat_home_ui", LocalExtraSettingsPage.FEATURES),
+            SettingsSearchEntry("סטודיו צלילי רקע HD ומיקסר שכבות (גשם, נחל, אח, ים, קפה, רעש לבן)", "Studio HD Ambient Soundscapes & Layer Mixer (Rain, Stream, Cafe, Noise)", "צלילי רקע אווירה מיקסר שכבות גשם נחל ים אח קפה יער רעש לבן ורוד חום פוקוס שינה ambient soundscapes mixer spa", SettingsSection.ROOT, Icons.Rounded.Spa, "feat_home_ui", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("AI חכם לטעם אישי (סינון דילוגים ומשקל האזנה חד-פעמית)", "Smart Personal Taste AI (Skip-Aware & 1-Time Weight)", "טעם אישי ai דילוג דילוגים האזנה חד פעמית פעם אחת מעביר שיר לרגע taste skip learning", SettingsSection.PRIVACY_TASTE, Icons.Rounded.AutoAwesome, "pr_taste_ai"),
             SettingsSearchEntry("פרטיות, תוכן בוטה (Explicit), Snooze, היסטוריה ושירים מוסתרים", "Privacy, Explicit Filter, Snooze, History & Hidden Songs", "פרטיות סשן פרטי explicit תוכן בוטה מוסתרים מושהים snooze היסטוריה אמנים אחרונים", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Lock, "pr_privacy"),
             SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט ושרת Relay", "Live Jam, Display Name, Chat & Relay Server", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups, "jam_profile"),
@@ -483,7 +484,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             QuickSettingsChip(Icons.Rounded.FitnessCenter, str.t("מצב אימון מהיר", "Workout Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.WORKOUT }
                             QuickSettingsChip(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה מהיר", "Drive Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
-                            QuickSettingsChip(Icons.Rounded.Spa, str.t("צלילי רקע", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
+                            QuickSettingsChip(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
                         }
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
@@ -1553,6 +1554,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     if (showAmbientSoundscapesSheet) {
         AmbientSoundscapesSheet(
             str = str,
+            isOfflineMode = s.offlineMode,
             onDismiss = { showAmbientSoundscapesSheet = false }
         )
     }
