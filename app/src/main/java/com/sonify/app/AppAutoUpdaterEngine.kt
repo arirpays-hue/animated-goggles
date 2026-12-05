@@ -8,8 +8,10 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.app.PendingIntent
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -128,6 +130,14 @@ object AppAutoUpdaterEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var periodicJob: Job? = null
     private var activeDownloadJob: Job? = null
+    private val isDownloadRunning = AtomicBoolean(false)
+    @Volatile private var appInForeground: Boolean = true
+    @Volatile private var activeDownloadTag: String = ""
+    @Volatile private var activeDownloadIsEn: Boolean = false
+
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+    }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -157,6 +167,12 @@ object AppAutoUpdaterEngine {
     val state: StateFlow<AppAutoUpdaterUiState> = _state.asStateFlow()
 
     @Volatile private var loaded = false
+    @Volatile private var cachedAppContext: Context? = null
+
+    private fun postProgressNotificationSafe(tmpFile: File, pct: Int) {
+        val ctx = cachedAppContext ?: return
+        SonifyNotificationsEngine.postUpdateDownloadProgress(ctx, activeDownloadTag, pct, activeDownloadIsEn)
+    }
 
     fun installedVersionName(context: Context): String {
         val info = getInstalledPackageInfo(context)
@@ -190,6 +206,7 @@ object AppAutoUpdaterEngine {
 
     fun ensureLoaded(context: Context): AppAutoUpdaterPrefs {
         val appCtx = context.applicationContext
+        cachedAppContext = appCtx
         if (loaded) return _state.value.prefs
         synchronized(this) {
             if (loaded) return _state.value.prefs
@@ -233,25 +250,61 @@ object AppAutoUpdaterEngine {
     }
 
     fun onAppForegrounded(context: Context) {
+        appInForeground = true
+        refreshUiOnCardEnter(context)
+    }
+
+    /**
+     * Safely refreshes permission & ready-APK state without EVER deleting or interrupting an active download!
+     */
+    fun refreshUiOnCardEnter(context: Context) {
         val appCtx = context.applicationContext
         scope.launch {
-            val validApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
             val canInstall = canInstallPackages(appCtx)
+            if (isDownloadRunning.get() || _state.value.isDownloadingApk) {
+                // Active download in progress — NEVER touch .part files or clear state!
+                _state.value = _state.value.copy(hasInstallPermission = canInstall)
+                return@launch
+            }
+            val validApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
             val curAvailable = _state.value.availableUpdate
             val stillAvailable = curAvailable?.takeIf {
                 isReleaseStrictlyNewerForDevice(appCtx, it)
             }
-            _state.value = _state.value.copy(
+            val curState = _state.value
+            val statusHe = if (validApk != null && curState.statusNoteHe.isBlank()) {
+                "עדכון מוכן להתקנה — לחץ 'התקן עדכון'"
+            } else curState.statusNoteHe
+            val statusEn = if (validApk != null && curState.statusNoteEn.isBlank()) {
+                "Update ready to install — tap 'Install Update'"
+            } else curState.statusNoteEn
+            _state.value = curState.copy(
                 hasInstallPermission = canInstall,
                 downloadedApkFile = validApk,
-                availableUpdate = stillAvailable
+                availableUpdate = stillAvailable,
+                statusNoteHe = statusHe,
+                statusNoteEn = statusEn
             )
         }
     }
 
+    fun cancelActiveDownload(context: Context) {
+        val appCtx = context.applicationContext
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
+        isDownloadRunning.set(false)
+        SonifyNotificationsEngine.cancelUpdateDownloadProgress(appCtx)
+        _state.value = _state.value.copy(
+            isDownloadingApk = false,
+            downloadProgressPct = 0,
+            statusNoteHe = "הורדת העדכון בוטלה",
+            statusNoteEn = "Update download cancelled"
+        )
+    }
+
     fun deleteAllUpdateApks(context: Context) {
         val appCtx = context.applicationContext
-        listOfNotNull(apkStorageDir(appCtx), legacyApkStorageDir(appCtx)).forEach { dir ->
+        listOfNotNull(apkStorageDir(appCtx), legacyCacheApkStorageDir(appCtx), legacyApkStorageDir(appCtx)).forEach { dir ->
             runCatching {
                 dir.listFiles()?.forEach { f ->
                     if (f.isFile && (f.name.endsWith(".apk", true) || f.name.endsWith(".part", true))) {
@@ -290,7 +343,7 @@ object AppAutoUpdaterEngine {
     fun stopPeriodicChecks() {
         periodicJob?.cancel()
         periodicJob = null
-        activeDownloadJob?.cancel()
+        // Intentionally do NOT cancel activeDownloadJob so background APK downloads finish cleanly!
     }
 
     fun checkForUpdate(context: Context, vm: AppViewModel, silent: Boolean = false) {
@@ -311,6 +364,10 @@ object AppAutoUpdaterEngine {
             val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             sp.edit().putLong("last_checked_ms", nowMs).apply()
 
+            if (isDownloadRunning.get()) {
+                _state.value = _state.value.copy(isChecking = false)
+                return@launch
+            }
             val remainingValidApk = cleanupInstalledOrObsoleteApksInternal(appCtx)
 
             val release = fetchLatestReleaseInternal()
@@ -351,13 +408,19 @@ object AppAutoUpdaterEngine {
                 return@launch
             }
 
+            if (release.releaseNotes.isNotBlank()) {
+                SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, release.tagName, release.releaseNotes)
+            }
+            val alreadySameApk = remainingValidApk?.takeIf {
+                it.exists() && it.name.contains(sanitizeTagForFilename(release.tagName), ignoreCase = true)
+            }
             _state.value = _state.value.copy(
                 isChecking = false,
                 lastCheckedAtMs = nowMs,
                 availableUpdate = release,
-                downloadedApkFile = remainingValidApk,
-                statusNoteHe = "עדכון חדש זמין: ${release.tagName}",
-                statusNoteEn = "New update available: ${release.tagName}"
+                downloadedApkFile = alreadySameApk ?: remainingValidApk,
+                statusNoteHe = if (alreadySameApk != null) "העדכון ${release.tagName} כבר ירד ומוכן להתקנה" else "עדכון חדש זמין: ${release.tagName}",
+                statusNoteEn = if (alreadySameApk != null) "Update ${release.tagName} is downloaded and ready to install" else "New update available: ${release.tagName}"
             )
 
             val lastNotifiedTag = sp.getString("last_notified_tag", "").orEmpty()
@@ -393,7 +456,9 @@ object AppAutoUpdaterEngine {
     ) {
         val target = info ?: return
         val appCtx = context.applicationContext
+        cachedAppContext = appCtx
         val installedVer = installedVersionName(appCtx)
+        val isEn = vm.uiState.value.strings.isEn
 
         if (!isReleaseStrictlyNewerForDevice(appCtx, target)) {
             deleteAllUpdateApks(appCtx)
@@ -404,9 +469,27 @@ object AppAutoUpdaterEngine {
                 statusNoteEn = "App is already up to date (v$installedVer)"
             )
             vm.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "Version $installedVer is already installed"
+                if (isEn) "Version $installedVer is already installed"
                 else "הגרסה הזו כבר מותקנת במכשיר"
             )
+            return
+        }
+
+        // If the exact APK for this tag is ALREADY downloaded & valid on disk, offer install immediately!
+        val safeTag = sanitizeTagForFilename(target.tagName)
+        val expectedFile = File(apkStorageDir(appCtx), "Sonify_$safeTag.apk")
+        if (expectedFile.exists() && expectedFile.length() >= 500_000L && isApkStrictlyNewerThanInstalled(appCtx, expectedFile)) {
+            _state.value = _state.value.copy(
+                isDownloadingApk = false,
+                downloadProgressPct = 100,
+                downloadedApkFile = expectedFile,
+                hasInstallPermission = canInstallPackages(appCtx),
+                statusNoteHe = "העדכון ${target.tagName} כבר ירד ומוכן להתקנה",
+                statusNoteEn = "Update ${target.tagName} is already downloaded and ready to install"
+            )
+            if (promptInstallWhenDone) {
+                launchApkInstaller(appCtx, expectedFile, vm)
+            }
             return
         }
 
@@ -416,94 +499,125 @@ object AppAutoUpdaterEngine {
                 statusNoteEn = "No installer package attached to this update"
             )
             vm.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "No APK file found for this release"
+                if (isEn) "No APK file found for this release"
                 else "לא נמצא קובץ APK זמין בעדכון זה"
             )
             return
         }
-        if (_state.value.isDownloadingApk) return
+
+        // Atomic single-flight lock: NEVER cancel or restart an already running download!
+        if (!isDownloadRunning.compareAndSet(false, true)) return
+
+        activeDownloadTag = target.tagName
+        activeDownloadIsEn = isEn
+
+        if (target.releaseNotes.isNotBlank()) {
+            SonifyWhatsNewManager.saveRemoteReleaseNotes(appCtx, target.tagName, target.releaseNotes)
+        }
 
         _state.value = _state.value.copy(
             isDownloadingApk = true,
             downloadProgressPct = 1,
-            statusNoteHe = "מוריד עדכון ${target.tagName}...",
-            statusNoteEn = "Downloading ${target.tagName}..."
+            statusNoteHe = "מוריד עדכון ${target.tagName} ברקע...",
+            statusNoteEn = "Downloading ${target.tagName} in background..."
         )
+        SonifyNotificationsEngine.postUpdateDownloadProgress(appCtx, target.tagName, 1, isEn)
 
-        activeDownloadJob?.cancel()
         activeDownloadJob = scope.launch {
-            deleteAllUpdateApks(appCtx)
-            val safeTag = sanitizeTagForFilename(target.tagName)
-            val outFile = File(apkStorageDir(appCtx), "Sonify_$safeTag.apk")
-            val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
-            val userAgent = "Sonify-Updater/$installedVer"
+            val wakeLock = runCatching {
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sonify:UpdateApkDownload")?.apply {
+                    setReferenceCounted(false)
+                    acquire(15 * 60_000L)
+                }
+            }.getOrNull()
 
-            val ok = downloadParallel60Parts(
-                url = target.apkDownloadUrl,
-                expectedSizeBytes = target.apkSizeBytes,
-                tmpFile = tmpFile,
-                userAgent = userAgent
-            ) || downloadSingleStreamFallback(
-                url = target.apkDownloadUrl,
-                expectedSizeBytes = target.apkSizeBytes,
-                tmpFile = tmpFile,
-                userAgent = userAgent
-            )
+            try {
+                // Clean only stale files before starting, never touching our new target .part
+                deleteStaleApksExcept(appCtx, expectedFile.name)
+                val outFile = expectedFile
+                val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
+                val userAgent = "Sonify-Updater/$installedVer"
 
-            val moved = ok && tmpFile.exists() && tmpFile.length() >= 500_000L && runCatching {
-                if (outFile.exists()) outFile.delete()
-                tmpFile.renameTo(outFile)
-            }.getOrDefault(false)
+                val ok = downloadParallel60Parts(
+                    url = target.apkDownloadUrl,
+                    expectedSizeBytes = target.apkSizeBytes,
+                    tmpFile = tmpFile,
+                    userAgent = userAgent
+                ) || downloadSingleStreamFallback(
+                    url = target.apkDownloadUrl,
+                    expectedSizeBytes = target.apkSizeBytes,
+                    tmpFile = tmpFile,
+                    userAgent = userAgent
+                )
 
-            if (moved && outFile.exists()) {
-                // Verify inside actual APK manifest — if same/older, remember it so it is never flagged again!
-                if (!isApkStrictlyNewerThanInstalled(appCtx, outFile)) {
-                    runCatching { outFile.delete() }
-                    rememberVerifiedSameRelease(appCtx, target)
+                val moved = ok && tmpFile.exists() && tmpFile.length() >= 500_000L && runCatching {
+                    if (outFile.exists()) outFile.delete()
+                    tmpFile.renameTo(outFile)
+                }.getOrDefault(false)
+
+                if (moved && outFile.exists()) {
+                    if (!isApkStrictlyNewerThanInstalled(appCtx, outFile)) {
+                        runCatching { outFile.delete() }
+                        rememberVerifiedSameRelease(appCtx, target)
+                        SonifyNotificationsEngine.cancelUpdateDownloadProgress(appCtx)
+                        _state.value = _state.value.copy(
+                            isDownloadingApk = false,
+                            downloadProgressPct = 0,
+                            availableUpdate = null,
+                            downloadedApkFile = null,
+                            statusNoteHe = "האפליקציה מעודכנת לגרסה האחרונה (v$installedVer)",
+                            statusNoteEn = "App is up to date (v$installedVer)"
+                        )
+                        vm.notifyStatus(
+                            if (isEn) "Already on latest version (v$installedVer)"
+                            else "כבר מותקנת אצלך הגרסה העדכנית ביותר"
+                        )
+                        return@launch
+                    }
+
+                    val installPi = buildDirectInstallPendingIntent(appCtx, outFile)
+                    SonifyNotificationsEngine.postUpdateDownloadFinished(
+                        appCtx = appCtx,
+                        tagName = target.tagName,
+                        installPendingIntent = installPi,
+                        isEn = isEn
+                    )
+
+                    _state.value = _state.value.copy(
+                        isDownloadingApk = false,
+                        downloadProgressPct = 100,
+                        downloadedApkFile = outFile,
+                        hasInstallPermission = canInstallPackages(appCtx),
+                        statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — לחץ 'התקן עדכון' (יימחק אוטומטית לאחר ההתקנה)",
+                        statusNoteEn = "Update ${target.tagName} ready — tap 'Install Update' (auto-deletes after install)"
+                    )
+                    vm.notifyStatus(
+                        if (isEn) "Update ${target.tagName} ready to install"
+                        else "העדכון ${target.tagName} ירד ומוכן להתקנה!"
+                    )
+                    if (promptInstallWhenDone && appInForeground) {
+                        withContext(Dispatchers.Main) {
+                            launchApkInstaller(appCtx, outFile, vm)
+                        }
+                    }
+                } else {
+                    runCatching { tmpFile.delete() }
+                    SonifyNotificationsEngine.postUpdateDownloadFailed(appCtx, target.tagName, isEn)
                     _state.value = _state.value.copy(
                         isDownloadingApk = false,
                         downloadProgressPct = 0,
-                        availableUpdate = null,
-                        downloadedApkFile = null,
-                        statusNoteHe = "האפליקציה מעודכנת לגרסה האחרונה (v$installedVer)",
-                        statusNoteEn = "App is up to date (v$installedVer)"
+                        statusNoteHe = "הורדת העדכון נכשלה — נסה שוב מאוחר יותר",
+                        statusNoteEn = "Update download failed — please try again later"
                     )
                     vm.notifyStatus(
-                        if (vm.uiState.value.strings.isEn) "Already on latest version (v$installedVer)"
-                        else "כבר מותקנת אצלך הגרסה העדכנית ביותר"
+                        if (isEn) "Could not download update"
+                        else "הורדת קובץ העדכון נכשלה"
                     )
-                    return@launch
                 }
-
-                _state.value = _state.value.copy(
-                    isDownloadingApk = false,
-                    downloadProgressPct = 100,
-                    downloadedApkFile = outFile,
-                    hasInstallPermission = canInstallPackages(appCtx),
-                    statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — יימחק אוטומטית לאחר ההתקנה",
-                    statusNoteEn = "Update ${target.tagName} downloaded — auto-deletes after install"
-                )
-                vm.notifyStatus(
-                    if (vm.uiState.value.strings.isEn) "Update ${target.tagName} ready to install"
-                    else "העדכון ${target.tagName} ירד ומוכן להתקנה"
-                )
-                if (promptInstallWhenDone) {
-                    withContext(Dispatchers.Main) {
-                        launchApkInstaller(appCtx, outFile, vm)
-                    }
-                }
-            } else {
-                runCatching { tmpFile.delete() }
-                _state.value = _state.value.copy(
-                    isDownloadingApk = false,
-                    downloadProgressPct = 0,
-                    statusNoteHe = "הורדת העדכון נכשלה — נסה שוב מאוחר יותר",
-                    statusNoteEn = "Update download failed — please try again later"
-                )
-                vm.notifyStatus(
-                    if (vm.uiState.value.strings.isEn) "Could not download update"
-                    else "הורדת קובץ העדכון נכשלה"
-                )
+            } finally {
+                isDownloadRunning.set(false)
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             }
         }
     }
@@ -593,6 +707,9 @@ object AppAutoUpdaterEngine {
                                                     val prev = lastReportedPct.get()
                                                     if (pct > prev && lastReportedPct.compareAndSet(prev, pct)) {
                                                         _state.value = _state.value.copy(downloadProgressPct = pct)
+                                                        if (pct % 2 == 0 || pct >= 98) {
+                                                            postProgressNotificationSafe(tmpFile, pct)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -657,6 +774,9 @@ object AppAutoUpdaterEngine {
                                 if (pct != lastPct) {
                                     lastPct = pct
                                     _state.value = _state.value.copy(downloadProgressPct = pct)
+                                    if (pct % 2 == 0 || pct >= 98) {
+                                        postProgressNotificationSafe(tmpFile, pct)
+                                    }
                                 }
                             }
                         }
@@ -720,14 +840,57 @@ object AppAutoUpdaterEngine {
         }
     }
 
+    private fun buildDirectInstallPendingIntent(appCtx: Context, apkFile: File): PendingIntent {
+        val intent = if (canInstallPackages(appCtx)) {
+            runCatching {
+                val authority = "${appCtx.packageName}.fileprovider"
+                val apkUri = FileProvider.getUriForFile(appCtx, authority, apkFile)
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }.getOrNull()
+        } else null
+
+        val finalIntent = intent ?: Intent(appCtx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        return PendingIntent.getActivity(
+            appCtx,
+            11101,
+            finalIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun apkStorageDir(appCtx: Context): File =
-        File(appCtx.cacheDir, "app_updates").apply { if (!exists()) mkdirs() }
+        File(appCtx.filesDir, "app_updates").apply { if (!exists()) mkdirs() }
+
+    private fun legacyCacheApkStorageDir(appCtx: Context): File =
+        File(appCtx.cacheDir, "app_updates")
 
     private fun legacyApkStorageDir(appCtx: Context): File? =
         appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "app_updates") }
 
+    private fun deleteStaleApksExcept(appCtx: Context, keepFileName: String) {
+        listOfNotNull(apkStorageDir(appCtx), legacyCacheApkStorageDir(appCtx), legacyApkStorageDir(appCtx)).forEach { dir ->
+            runCatching {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name != keepFileName && f.name != "$keepFileName.part" &&
+                        (f.name.endsWith(".apk", true) || f.name.endsWith(".part", true))
+                    ) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+    }
+
     private fun cleanupInstalledOrObsoleteApksInternal(appCtx: Context): File? {
-        legacyApkStorageDir(appCtx)?.let { legacyDir ->
+        if (isDownloadRunning.get()) return _state.value.downloadedApkFile
+
+        listOfNotNull(legacyCacheApkStorageDir(appCtx), legacyApkStorageDir(appCtx)).forEach { legacyDir ->
             runCatching {
                 legacyDir.listFiles()?.forEach { f ->
                     if (f.isFile && (f.name.endsWith(".apk", true) || f.name.endsWith(".part", true))) {
@@ -740,10 +903,18 @@ object AppAutoUpdaterEngine {
         val dir = apkStorageDir(appCtx)
         val files = dir.listFiles()?.toList().orEmpty()
         val validNewer = mutableListOf<File>()
+        val nowMs = System.currentTimeMillis()
 
         for (f in files) {
             if (!f.isFile) continue
-            if (f.name.endsWith(".part", ignoreCase = true) || !f.name.endsWith(".apk", ignoreCase = true)) {
+            if (f.name.endsWith(".part", ignoreCase = true)) {
+                // Only purge stale crashed .part files older than 10 minutes
+                if ((nowMs - f.lastModified()) > 10 * 60_000L) {
+                    runCatching { f.delete() }
+                }
+                continue
+            }
+            if (!f.name.endsWith(".apk", ignoreCase = true)) {
                 runCatching { f.delete() }
                 continue
             }
@@ -1082,7 +1253,7 @@ fun AppAutoUpdaterSettingsCard(
 
     LaunchedEffect(Unit) {
         AppAutoUpdaterEngine.ensureLoaded(context)
-        AppAutoUpdaterEngine.onAppForegrounded(context)
+        AppAutoUpdaterEngine.refreshUiOnCardEnter(context)
         SonifyNotificationsEngine.ensureLoaded(context)
         SonifyNotificationsEngine.refreshPermissionStatus(context)
     }
@@ -1253,6 +1424,27 @@ fun AppAutoUpdaterSettingsCard(
 
             if (upState.isDownloadingApk) {
                 Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = str.t(
+                            "הורדה ברקע פעילה • ${upState.downloadProgressPct}%",
+                            "Background download active • ${upState.downloadProgressPct}%"
+                        ),
+                        color = SpotifyGreen,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(
+                        onClick = { AppAutoUpdaterEngine.cancelActiveDownload(context) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text(str.cancel, color = Color(0xFFFF8A80), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 LinearProgressIndicator(
                     progress = { (upState.downloadProgressPct / 100f).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
@@ -1285,7 +1477,7 @@ fun AppAutoUpdaterSettingsCard(
                     )
                 }
 
-                if (readyApk != null && readyApk.exists()) {
+                if (!upState.isDownloadingApk && readyApk != null && readyApk.exists()) {
                     Button(
                         onClick = { AppAutoUpdaterEngine.installDownloadedApk(context, vm, readyApk) },
                         colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
