@@ -1407,6 +1407,7 @@ fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
             )
         )
     }
+    SampleSpeedBoostEngine.warmUpConnections()
     samplesJob?.cancel()
     samplesJob = viewModelScope.launch {
         val found = repo.fetchSamplesForQuery(query, _uiState.value.settings)
@@ -1414,8 +1415,16 @@ fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
             val active = cur.samplesFeed ?: return@update cur
             cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
         }
-        // Pre-warming of upcoming samples is launched inside playSampleTrack(found[0]) with a 120ms head start
-        // so the first sample gets 100% network priority and starts immediately.
+        if (found.size > 1) {
+            SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                context = getApplication(),
+                tracks = found,
+                currentIndex = 0,
+                repo = repo,
+                audioEngine = audioEngine,
+                existingCache = resolvedStreamCache
+            )
+        }
     }
 }
 
@@ -1474,6 +1483,7 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
         )
     }
 
+    SampleSpeedBoostEngine.warmUpConnections()
     samplesJob?.cancel()
     samplesJob = viewModelScope.launch {
         val found = repo.fetchSamplesForCard(mode, seedTrack, _uiState.value.settings)
@@ -1481,8 +1491,16 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
             val active = cur.samplesFeed ?: return@update cur
             cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
         }
-        // Pre-warming of upcoming samples is launched inside playSampleTrack(found[0]) with a 120ms head start
-        // so the first sample gets 100% network priority and starts immediately.
+        if (found.size > 1) {
+            SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                context = getApplication(),
+                tracks = found,
+                currentIndex = 0,
+                repo = repo,
+                audioEngine = audioEngine,
+                existingCache = resolvedStreamCache
+            )
+        }
     }
 }
 
