@@ -97,6 +97,9 @@ object SonifySettingsResetter {
             AmbientSoundscapeEngine.resetPrefsToDefaults(appCtx)
         }
         runCatching {
+            HomeFeedCacheManager.resetPrefsToDefaults(appCtx)
+        }
+        runCatching {
             DeviceAcousticScannerStore.updatePrefs(appCtx) { DeviceAcousticScannerPrefs() }
             DeviceAcousticScannerStore.setScanning(false)
         }
