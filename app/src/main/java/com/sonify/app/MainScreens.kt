@@ -16,7 +16,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -87,7 +86,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 private val liveSuggestClient = OkHttpClient.Builder()
     .connectTimeout(3, TimeUnit.SECONDS)
