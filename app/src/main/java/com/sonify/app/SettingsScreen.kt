@@ -137,6 +137,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune, "eq_ai_lab"),
             SettingsSearchEntry("אקולייזר 10 ערוצים (EQ ידני)", "10-Band Equalizer (Manual EQ)", "אקולייזר באס bass vocal pop rock eq flat תדרים 10 ערוצים", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer, "eq_10band"),
             SettingsSearchEntry("מצב צמצום קריאות API (מונע שגיאות 429)", "API Quota Saver Mode (Prevents 429)", "צמצום קריאות api 429 מכסה quota saver חיסכון חריגה", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Shield, "ai_quota"),
+            SettingsSearchEntry("שמירת מסך הבית ורענון אוטומטי (חיסכון בקרדיטי AI)", "Home Screen Cache & Auto-Refresh Interval (Save AI Credits)", "מסך ראשי מסך הבית שמירה מטמון רענון אוטומטי פרק זמן שעות קרדיטים קרדיטי ai חיסכון ידני home screen cache refresh interval credits", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Cached, "ai_home_cache"),
             SettingsSearchEntry("ספק AI, מפתח API ומודלים", "AI Provider, API Key & Models", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome, "ai_provider"),
             SettingsSearchEntry("משיכת עטיפות פלייליסטים מה-AI דרך API", "AI Playlist Covers via API", "עטיפות תמונות imagen dalle ai covers api", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Image, "ai_covers"),
             SettingsSearchEntry("תרגום מילים וקריינות AI DJ", "Lyrics Translation & AI DJ Voice", "תרגום מילים קריינות dj קול שפת יעד translate voice", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Translate, "ai_lyrics_dj"),
@@ -375,6 +376,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         DeviceInterfaceAdaptationSettingsCard(state = state, vm = vm)
                     }
 
+                    HomeFeedCacheSettingsCard(state = state, vm = vm)
+
                     LiveTopPillAndHomeFeedCard(
                         state = state,
                         vm = vm,
@@ -537,6 +540,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 SettingsSection.AI_NOTIFICATIONS -> {
                     SettingsAnchorBox("AI_NOTIFICATIONS:ai_quota", anchorYMap, highlightedAnchorKey) {
                         AiQuotaSaverSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("AI_NOTIFICATIONS:ai_home_cache", anchorYMap, highlightedAnchorKey) {
+                        HomeFeedCacheSettingsCard(state = state, vm = vm)
                     }
 
                     val clipboard = LocalClipboardManager.current
@@ -1340,6 +1347,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
+                    HomeFeedCacheSettingsCard(state = state, vm = vm)
+
                     LiveTopPillAndHomeFeedCard(
                         state = state,
                         vm = vm,
@@ -1816,6 +1825,149 @@ private fun FastSamplesLoadingCard(
 ) {
     SettingsAnchorBox(anchorFullKey, anchorYMap, highlightedAnchorKey) {
         SampleProvidersSettingsCard(state = state, vm = vm)
+    }
+}
+
+
+@Composable
+private fun HomeFeedCacheSettingsCard(
+    state: UiState,
+    vm: AppViewModel
+) {
+    val context = LocalContext.current
+    val str = state.strings
+    val isEn = str.isEn
+    val cacheState by HomeFeedCacheManager.state.collectAsState()
+    val prefs = cacheState.prefs
+
+    LaunchedEffect(Unit) { HomeFeedCacheManager.ensureLoaded(context) }
+
+    SettingsSectionCard(
+        title = str.t(
+            "שמירת המסך הראשי ורענון אוטומטי (חיסכון בקרדיטי AI)",
+            "Home Screen Cache & Auto-Refresh (Save AI Credits)"
+        )
+    ) {
+        SettingsSwitchRow(
+            title = str.t("שמור את המסך הראשי במטמון (מומלץ)", "Cache Home Screen Between Launches (Recommended)"),
+            subtitle = str.t(
+                "טוען את מסך הבית מיידית מהזיכרון בלי לבזבז קרדיטי AI בכל הפעלה מחדש",
+                "Restores Home instantly from disk without spending AI credits on every launch"
+            ),
+            checked = prefs.cacheEnabled
+        ) { enabled ->
+            HomeFeedCacheManager.updatePrefs(context) { it.copy(cacheEnabled = enabled) }
+            vm.notifyStatus(
+                if (enabled) str.t("שמירת המסך הראשי הופעלה", "Home Screen caching enabled")
+                else str.t("שמירת המסך הראשי כובתה", "Home Screen caching disabled")
+            )
+        }
+
+        if (prefs.cacheEnabled) {
+            SettingsSwitchRow(
+                title = str.t("שמור גם מדפי גלילה אינסופית (AI)", "Also Cache Infinite AI Feed Sections"),
+                subtitle = str.t(
+                    "שומר עד 12 מדפי המלצות AI שנטענו בגלילה למניעת קריאות חוזרות",
+                    "Saves up to 12 scrolled AI sections so scrolling doesn't re-spend credits"
+                ),
+                checked = prefs.saveInfiniteSections
+            ) { enabled ->
+                HomeFeedCacheManager.updatePrefs(context) { it.copy(saveInfiniteSections = enabled) }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = str.t("כל כמה זמן לרענן את המסך הראשי אוטומטית:", "Auto-refresh Home Screen every:"),
+                color = SpotifySubtle,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(HomeFeedRefreshInterval.entries, key = { it.name }) { interval ->
+                    val sel = prefs.refreshInterval == interval
+                    FilterChip(
+                        selected = sel,
+                        onClick = {
+                            HomeFeedCacheManager.updatePrefs(context) { it.copy(refreshInterval = interval) }
+                            vm.notifyStatus(
+                                str.t(
+                                    "תדירות רענון מסך הבית עודכנה: ${interval.labelHe}",
+                                    "Home refresh interval: ${interval.labelEn}"
+                                )
+                            )
+                        },
+                        label = { Text(interval.label(isEn), fontSize = 11.5.sp) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            val lastUpdated = HomeFeedCacheManager.formatRelativeLastUpdated(cacheState.lastSavedAtMs, isEn)
+            val nextRefresh = HomeFeedCacheManager.formatNextRefreshRemaining(cacheState.lastSavedAtMs, prefs, isEn)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(SpotifyCard)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(str.t("עודכן לאחרונה:", "Last updated:"), color = SpotifySubtle, fontSize = 11.5.sp)
+                    Text(lastUpdated, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(str.t("רענון אוטומטי הבא:", "Next auto-refresh:"), color = SpotifySubtle, fontSize = 11.5.sp)
+                    Text(nextRefresh, color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                if (cacheState.cachedFilesCount > 0) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(str.t("גודל מטמון בית:", "Home cache size:"), color = SpotifySubtle, fontSize = 11.sp)
+                        Text(
+                            "${cacheState.cacheSizeKb} KB (${cacheState.cachedFilesCount})",
+                            color = SpotifySubtle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        vm.refreshHomeContent(forceRefresh = true)
+                        vm.notifyStatus(str.t("מרענן את המסך הראשי עכשיו...", "Refreshing Home Screen now..."))
+                    },
+                    enabled = !state.isLoadingHome && !state.settings.offlineMode,
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.weight(1.2f)
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        str.t("רענן בית עכשיו", "Refresh Home"),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        HomeFeedCacheManager.clearAllCachedSnapshots(context)
+                        vm.notifyStatus(str.t("מטמון המסך הראשי נוקה", "Home Screen cache cleared"))
+                    },
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, SpotifyCard),
+                    modifier = Modifier.weight(0.85f)
+                ) {
+                    Text(str.t("נקה מטמון", "Clear"), color = SpotifyWhite, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+        }
     }
 }
 
