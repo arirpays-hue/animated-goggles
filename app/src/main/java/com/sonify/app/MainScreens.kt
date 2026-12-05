@@ -1043,7 +1043,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(state.communityTasteTracks.take(14), key = { "comm_${it.id}" }) { trk ->
+                    items(state.communityTasteTracks.filter { state.settings.allowExplicit || !it.isExplicit }.take(14), key = { "comm_${it.id}" }) { trk ->
                         Column(
                             modifier = Modifier.width(136.dp).spotifyPressClickable {
                                 vm.playTrack(trk, state.communityTasteTracks)
@@ -1237,7 +1237,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 Text(recTitle, color = SpotifyWhite, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 16.dp))
                 Spacer(Modifier.height(8.dp))
             }
-            items(state.trendingSongs.take(12), key = { "tr_${it.id}" }) { track ->
+            items(state.trendingSongs.filter { state.settings.allowExplicit || !it.isExplicit }.take(12), key = { "tr_${it.id}" }) { track ->
                 Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                     TrackRowItem(
                         track = track,
@@ -1302,7 +1302,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
 
                 if (section.tracks.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
-                    section.tracks.take(4).forEach { trk ->
+                    section.tracks.filter { state.settings.allowExplicit || !it.isExplicit }.take(4).forEach { trk ->
                         Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                             TrackRowItem(
                                 track = trk,
@@ -1357,6 +1357,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             onDismiss = { showAudioAuraSheet = false }
         )
     }
+
+    SonifyWhatsNewFloatingDialog(state = state)
 }
 
 // =====================================================================
@@ -1386,10 +1388,11 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             .filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
     }
 
-    val displayedResults = remember(state.searchResults, state.localAudioTracks, searchQuickFilter, state.searchQuery, isEn) {
-        if (searchQuickFilter == "LOCAL") {
+    val displayedResults = remember(state.searchResults, state.localAudioTracks, searchQuickFilter, state.searchQuery, isEn, state.settings.allowExplicit) {
+        val raw = if (searchQuickFilter == "LOCAL") {
             OfflineSmartSearchEngine.searchOfflineTracksSmart(state.searchQuery, state.localAudioTracks, isEn).results
         } else state.searchResults
+        if (state.settings.allowExplicit) raw else raw.filterNot { it.isExplicit }
     }
 
     LaunchedEffect(state.searchQuery, state.hasSearched, state.settings.offlineMode, state.searchMode, offlinePlayablePool) {
@@ -1660,7 +1663,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 item(key = "live_songs_header") {
                     Text(str.t("תוצאות תואמות עכשיו", "Instant Matches"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 }
-                items(instantTracks, key = { "live_${it.id}" }) { track ->
+                items(instantTracks.filter { state.settings.allowExplicit || !it.isExplicit }, key = { "live_${it.id}" }) { track ->
                     Box(modifier = Modifier.padding(horizontal = 8.dp)) {
                         TrackRowItem(
                             track = track,
@@ -2025,7 +2028,10 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     val profile = state.openedArtistProfile
     val displayName = profile?.artistName?.takeIf { it.isNotBlank() } ?: artist.artistName
     val bannerUrl = profile?.bannerUrl?.takeIf { it.isNotBlank() } ?: artist.artworkUrl
-    val tracks = profile?.topTracks?.takeIf { it.isNotEmpty() } ?: artist.tracks
+    val rawArtistTracks = profile?.topTracks?.takeIf { it.isNotEmpty() } ?: artist.tracks
+    val tracks = remember(rawArtistTracks, state.settings.allowExplicit) {
+        if (state.settings.allowExplicit) rawArtistTracks else rawArtistTracks.filterNot { it.isExplicit }
+    }
     val isFollowed = state.followedArtists.contains(displayName) || state.followedArtists.contains(artist.artistName)
     var showAllPopular by remember(displayName) { mutableStateOf(false) }
     var expandArtistBio by remember(displayName) { mutableStateOf(false) }
@@ -3003,7 +3009,9 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             }
         } else {
             itemsIndexed(keyedFiltered, key = { _, pair -> pair.first }) { idx, (itemKey, track) ->
+                val isExplicitBlocked = !state.settings.allowExplicit && track.isExplicit
                 val isUnavailable = !isTrackPlayableNow(track, state) ||
+                    isExplicitBlocked ||
                     track.id in state.hiddenTrackIds ||
                     SnoozeTrackHelper.isSnoozed(track.id, state.snoozedTracks)
                 if (!isUnavailable || state.settings.showUnplayableSongs) {
@@ -3153,7 +3161,15 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 }
                             } } else null,
                             onKeepSmartClick = if (track.isSmartInjected) { { vm.keepSmartTrackInPlaylist(playlist.id, track) } } else null,
-                            onClick = { if (plDragFromIdx == null) vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist) },
+                            onClick = {
+                                if (plDragFromIdx == null) {
+                                    if (isExplicitBlocked) {
+                                        vm.notifyStatus(str.t("תוכן בוטה (Explicit) חסום בהגדרות הפרטיות", "Explicit content is blocked in Privacy settings"))
+                                    } else {
+                                        vm.playTrack(track, playlist.tracks, sourcePlaylist = playlist)
+                                    }
+                                }
+                            },
                             onDownloadClick = { vm.downloadOffline(track) },
                             onMoreClick = { vm.openTrackOptions(track) },
                             isLiked = state.likedTracks.any { it.id == track.id },
