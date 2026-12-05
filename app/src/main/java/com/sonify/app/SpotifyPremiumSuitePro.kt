@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -73,6 +75,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -312,9 +315,14 @@ fun AbLoopStudioSheet(
 }
 
 // =====================================================================
-// FEATURE 2: REAL STUDIO-QUALITY HD AMBIENT & SLEEP SOUNDSCAPES
-//            (Fixed "no music" filter, Compact Short/Medium HD Search,
-//             Unthrottled Chunked Streaming, Dedicated Offline Downloader & 4.5s Watchdog)
+// FEATURE 2: COMPLETE MULTI-LAYER STUDIO HD AMBIENT & SLEEP SOUNDSCAPES
+//            - Up to 3 simultaneous sound layers with independent per-layer volume
+//            - 10 Studio soundscapes (7 real HD field recordings + 3 pure 48kHz stereo noises)
+//            - 5 One-tap curated presets (Deep Sleep, Rainy Cabin, Study Cafe, Night Nature, Deep Focus)
+//            - Seamless hot-swap from stream to permanent offline cache once saved
+//            - Smart Sync: Pause/Resume with Music, Duck during AI DJ, Stop with Main Sleep Timer
+//            - CPU WakeLock for uninterrupted screen-off sleep playback + Full Offline Mode support
+//            - 100% atomic StateFlow updates, main-thread ExoPlayer safety & clean release()
 // =====================================================================
 enum class AmbientSoundscapeType(
     val labelHe: String,
@@ -396,6 +404,16 @@ enum class AmbientSoundscapeType(
         "summer night crickets nature ambience",
         preferRealRecording = true
     ),
+    FOREST_STREAM(
+        "נחל ופלג מים ביער",
+        "Forest Stream & River",
+        "הקלטת זרימת מים צלולה ומרגיעה בטבע באיכות HD",
+        "Real HD babbling brook & forest stream recording",
+        Icons.Rounded.Water,
+        "babbling brook forest stream water sound effect",
+        "river flowing water nature ambience audio",
+        preferRealRecording = true
+    ),
     PINK_NOISE(
         "רעש ורוד HD (פוקוס)",
         "HD Pink Noise (Focus)",
@@ -415,10 +433,60 @@ enum class AmbientSoundscapeType(
         "",
         "",
         preferRealRecording = false
+    ),
+    WHITE_NOISE(
+        "רעש לבן HD (מיסוך מלא)",
+        "HD Pure White Noise",
+        "מיסוך מלא לרעשי סביבה ועבודה 48kHz (0ms אופליין)",
+        "Full-spectrum 48kHz stereo noise masking (0ms offline)",
+        Icons.Rounded.Air,
+        "",
+        "",
+        preferRealRecording = false
     );
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
     fun desc(isEn: Boolean) = if (isEn) descEn else descHe
+}
+
+enum class AmbientMixPreset(
+    val labelHe: String,
+    val labelEn: String,
+    val icon: ImageVector,
+    val layers: Map<AmbientSoundscapeType, Float>
+) {
+    DEEP_SLEEP(
+        "שינה עמוקה",
+        "Deep Sleep",
+        Icons.Rounded.Bedtime,
+        mapOf(AmbientSoundscapeType.SOFT_RAIN to 0.72f, AmbientSoundscapeType.DEEP_BROWN to 0.45f)
+    ),
+    RAINY_CABIN(
+        "בקתה גשומה",
+        "Rainy Cabin",
+        Icons.Rounded.Fireplace,
+        mapOf(AmbientSoundscapeType.SOFT_RAIN to 0.68f, AmbientSoundscapeType.FIREPLACE to 0.56f)
+    ),
+    STUDY_CAFE(
+        "בית קפה לפוקוס",
+        "Study Cafe",
+        Icons.Rounded.LocalCafe,
+        mapOf(AmbientSoundscapeType.COFFEE_SHOP to 0.66f, AmbientSoundscapeType.SOFT_RAIN to 0.36f)
+    ),
+    NIGHT_NATURE(
+        "טבע לילי",
+        "Night Nature",
+        Icons.Rounded.Forest,
+        mapOf(AmbientSoundscapeType.FOREST_STREAM to 0.65f, AmbientSoundscapeType.NIGHT_FOREST to 0.42f)
+    ),
+    DEEP_FOCUS(
+        "ריכוז עמוק (0ms)",
+        "Deep Focus (0ms)",
+        Icons.Rounded.Psychology,
+        mapOf(AmbientSoundscapeType.PINK_NOISE to 0.58f, AmbientSoundscapeType.DEEP_BROWN to 0.34f)
+    );
+
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
 enum class AmbientPlaybackQualityMode {
@@ -430,16 +498,29 @@ enum class AmbientPlaybackQualityMode {
 
 data class AmbientSoundscapeState(
     val activeType: AmbientSoundscapeType = AmbientSoundscapeType.OFF,
-    val volume: Float = 0.42f,
+    val activeLayers: Map<AmbientSoundscapeType, Float> = emptyMap(),
+    val layerQualityModes: Map<AmbientSoundscapeType, AmbientPlaybackQualityMode> = emptyMap(),
+    val loadingLayers: Set<AmbientSoundscapeType> = emptySet(),
+    val volume: Float = 0.48f,
+    val isPaused: Boolean = false,
     val isLoading: Boolean = false,
     val qualityMode: AmbientPlaybackQualityMode = AmbientPlaybackQualityMode.IDLE,
     val activeSourceLabelHe: String = "",
     val activeSourceLabelEn: String = "",
     val sleepTimerRemainingMin: Int? = null,
+    val pauseWithMusic: Boolean = false,
+    val duckDuringDj: Boolean = true,
+    val stopWithMainSleepTimer: Boolean = true,
     val downloadingTypes: Map<AmbientSoundscapeType, Int> = emptyMap(),
     val isDownloadingAll: Boolean = false,
     val cacheTick: Int = 0
 ) {
+    val isActive: Boolean
+        get() = activeLayers.isNotEmpty() && activeType != AmbientSoundscapeType.OFF
+
+    val activeLayerCount: Int
+        get() = activeLayers.size
+
     fun sourceLabel(isEn: Boolean): String = if (isEn) activeSourceLabelEn else activeSourceLabelHe
 }
 
@@ -608,42 +689,56 @@ private class AmbientChunkedHttpDataSource(
 }
 
 /**
- * Fast, Reliable Studio-Grade HD Ambient Soundscape Engine:
- * - Zero-delay 0ms offline playback for saved HD recordings (`filesDir/sonify_ambient_hd/`) AND pure 48kHz Stereo Pink/Brown noise.
- * - Searches compact 1.5–4 minute HD recordings first (`params = "EgIYAQ=="` ~1.5–4MB) so streaming starts in ~0.5s and
- *   offline caching finishes in ~1–2s!
- * - Fixed `"no music"` filter bug so all 6 nature/coffee-shop recordings ALWAYS find verified pure-ambience tracks!
- * - Uses dedicated HTTP/1.1 parallel downloader (completely isolated from song-switching cancellations) + 4.5s playback watchdog
- *   so NO sound ever gets stuck loading forever!
+ * Complete Multi-Layer Studio HD Ambient Soundscape Engine:
+ * - Plays up to 3 simultaneous sound layers with independent volume sliders + master volume + fade-in/out!
+ * - Mixes all active 48kHz stereo DSP layers (Pink / Brown / White / offline fallbacks) inside ONE low-CPU AudioTrack.
+ * - Uses per-layer pooled ExoPlayers (main-thread-safe, handleAudioFocus = false, REPEAT_MODE_ONE) for real HD recordings.
+ * - Automatically hot-swaps a streaming layer to its permanent local offline file the instant background caching finishes!
+ * - Holds a PARTIAL_WAKE_LOCK during active sleep playback so turning the screen off never stutters audio.
+ * - Persists user volume & sync preferences across restarts, integrates with Main Music Pause/Resume, AI DJ Ducking,
+ *   Main Sleep Timer, Offline Mode & Full Settings Resetter.
  */
 object AmbientSoundscapeEngine {
     private const val PREF_NAME = "sonify_ambient_hd_v2"
     private const val CACHE_DIR_NAME = "sonify_ambient_hd"
     private const val MIN_VALID_CACHE_BYTES = 120_000L
-    private const val MAX_AUTO_CACHE_BYTES = 26L * 1024L * 1024L // Covers 1–25 min real HD recordings!
+    private const val MAX_AUTO_CACHE_BYTES = 26L * 1024L * 1024L
+    const val MAX_ACTIVE_LAYERS = 3
 
     private val _state = MutableStateFlow(AmbientSoundscapeState())
     val state: StateFlow<AmbientSoundscapeState> = _state.asStateFlow()
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val switchGeneration = AtomicLong(0L)
+    private val layerGenerations = ConcurrentHashMap<AmbientSoundscapeType, AtomicLong>()
     private val candidatePoolMap = ConcurrentHashMap<AmbientSoundscapeType, List<Pair<String, String>>>()
     private val activeVariantIndexMap = ConcurrentHashMap<AmbientSoundscapeType, Int>()
     private val activeDownloadJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
+    private val layerResolveJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
+    private val layerWatchdogJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
 
+    // Main-thread-only map of ExoPlayers per active real-recording layer
+    private val layerExoPlayers = ConcurrentHashMap<AmbientSoundscapeType, ExoPlayer>()
+    private val layerActiveGens = ConcurrentHashMap<AmbientSoundscapeType, Long>()
+    private val layerIsStreamingRemote = ConcurrentHashMap<AmbientSoundscapeType, Boolean>()
+
+    // Active 48kHz stereo synth layers & their individual volumes (read lock-free by audio thread)
+    private val activeSynthLayers = ConcurrentHashMap<AmbientSoundscapeType, Float>()
+    private val allLayerVolumes = ConcurrentHashMap<AmbientSoundscapeType, Float>()
+
+    @Volatile private var prefsLoaded = false
     @Volatile private var cachedAppContext: Context? = null
-    @Volatile private var ambientPlayer: ExoPlayer? = null
-    @Volatile private var resolveJob: Job? = null
-    @Volatile private var watchdogJob: Job? = null
+    @Volatile private var offlineModeEnabled = false
+    @Volatile private var pausedByMusicSync = false
+    @Volatile private var djDuckingActive = false
+    @Volatile private var masterVolume = 0.48f
+    @Volatile private var fadeMultiplier = 1.0f
     @Volatile private var fadeJob: Job? = null
     @Volatile private var timerJob: Job? = null
     @Volatile private var downloadAllJob: Job? = null
-    @Volatile private var workerThread: Thread? = null
+    @Volatile private var synthThread: Thread? = null
     @Volatile private var synthRunning = false
-    @Volatile private var currentVolume = 0.42f
-    @Volatile private var fadeMultiplier = 1.0f
-    @Volatile private var activeExoGen = 0L
+    @Volatile private var ambientWakeLock: PowerManager.WakeLock? = null
 
     private val apiHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -681,13 +776,116 @@ object AmbientSoundscapeEngine {
             .build()
     }
 
-    // Evaluated AFTER stripping "no music" / "without music" so "Rain - No Music" is NEVER wrongly rejected!
     private val FORBIDDEN_AMBIENT_WORDS = listOf(
         "music", "piano", "guitar", "flute", "violin", "harp", "cello", "jazz", "lofi", "lo-fi",
         "beats", "song", "melody", "instrumental", "binaural beat", "432hz", "528hz", "solfeggio",
         "guided", "meditation voice", "talking", "whisper", "lyrics", "remix", "cover", "karaoke",
         "מוזיקה", "פסנתר", "גיטרה", "שיר", "מנגינה", "מדיטציה מודרכת"
     )
+
+    private fun genFor(type: AmbientSoundscapeType): AtomicLong =
+        layerGenerations.getOrPut(type) { AtomicLong(0L) }
+
+    fun ensureLoaded(context: Context) {
+        val appCtx = context.applicationContext
+        cachedAppContext = appCtx
+        if (prefsLoaded) return
+        synchronized(this) {
+            if (prefsLoaded) return
+            val p = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val vol = p.getFloat("master_vol", 0.48f).coerceIn(0.05f, 1.0f)
+            val pauseWithMusic = p.getBoolean("pause_with_music", false)
+            val duckDj = p.getBoolean("duck_during_dj", true)
+            val stopSleep = p.getBoolean("stop_with_main_sleep", true)
+            masterVolume = vol
+            _state.update {
+                it.copy(
+                    volume = vol,
+                    pauseWithMusic = pauseWithMusic,
+                    duckDuringDj = duckDj,
+                    stopWithMainSleepTimer = stopSleep
+                )
+            }
+            prefsLoaded = true
+        }
+    }
+
+    fun setOfflineMode(offline: Boolean) {
+        offlineModeEnabled = offline
+    }
+
+    fun setPauseWithMusic(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("pause_with_music", enabled).apply()
+        _state.update { it.copy(pauseWithMusic = enabled) }
+        if (!enabled && pausedByMusicSync) {
+            pausedByMusicSync = false
+            setPaused(false)
+        }
+    }
+
+    fun setDuckDuringDj(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("duck_during_dj", enabled).apply()
+        _state.update { it.copy(duckDuringDj = enabled) }
+        applyAllLayerVolumes()
+    }
+
+    fun setStopWithMainSleepTimer(context: Context, enabled: Boolean) {
+        ensureLoaded(context)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("stop_with_main_sleep", enabled).apply()
+        _state.update { it.copy(stopWithMainSleepTimer = enabled) }
+    }
+
+    fun onMainMusicPlaybackChanged(isMainPlaying: Boolean) {
+        val st = _state.value
+        if (!st.pauseWithMusic || !st.isActive) return
+        if (!isMainPlaying && !st.isPaused) {
+            pausedByMusicSync = true
+            setPaused(true)
+        } else if (isMainPlaying && st.isPaused && pausedByMusicSync) {
+            pausedByMusicSync = false
+            setPaused(false)
+        }
+    }
+
+    fun onDjDuckingChanged(ducking: Boolean) {
+        if (djDuckingActive == ducking) return
+        djDuckingActive = ducking
+        applyAllLayerVolumes()
+    }
+
+    fun onMainSleepTimerFinished() {
+        val st = _state.value
+        if (st.stopWithMainSleepTimer && st.isActive) {
+            stop()
+        }
+    }
+
+    fun resetPrefsToDefaults(context: Context) {
+        val appCtx = context.applicationContext
+        cachedAppContext = appCtx
+        stop()
+        masterVolume = 0.48f
+        prefsLoaded = true
+        appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putFloat("master_vol", 0.48f)
+            .putBoolean("pause_with_music", false)
+            .putBoolean("duck_during_dj", true)
+            .putBoolean("stop_with_main_sleep", true)
+            .apply()
+        _state.update {
+            it.copy(
+                volume = 0.48f,
+                pauseWithMusic = false,
+                duckDuringDj = true,
+                stopWithMainSleepTimer = true
+            )
+        }
+    }
 
     private fun cacheDir(context: Context): File {
         val d = File(context.applicationContext.filesDir, CACHE_DIR_NAME)
@@ -720,44 +918,133 @@ object AmbientSoundscapeEngine {
             cacheDir(appCtx).listFiles()?.forEach { runCatching { it.delete() } }
         }
         candidatePoolMap.clear()
-        _state.value = _state.value.copy(
-            downloadingTypes = emptyMap(),
-            isDownloadingAll = false,
-            cacheTick = _state.value.cacheTick + 1
-        )
+        _state.update {
+            it.copy(
+                downloadingTypes = emptyMap(),
+                isDownloadingAll = false,
+                cacheTick = it.cacheTick + 1
+            )
+        }
+    }
+
+    private fun acquireWakeLockIfNeeded() {
+        val ctx = cachedAppContext ?: return
+        runCatching {
+            if (ambientWakeLock == null) {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                ambientWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sonify::AmbientWakeLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (ambientWakeLock?.isHeld == false) {
+                ambientWakeLock?.acquire(4L * 60L * 60L * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (ambientWakeLock?.isHeld == true) ambientWakeLock?.release()
+        }
     }
 
     fun setVolume(vol: Float) {
         val clamped = vol.coerceIn(0.05f, 1.0f)
-        currentVolume = clamped
-        _state.value = _state.value.copy(volume = clamped)
-        applyActiveVolume()
+        masterVolume = clamped
+        cachedAppContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putFloat("master_vol", clamped)?.apply()
+        _state.update { it.copy(volume = clamped) }
+        applyAllLayerVolumes()
     }
 
-    private fun applyActiveVolume() {
-        val effective = (currentVolume * fadeMultiplier).coerceIn(0f, 1f)
-        mainHandler.post {
-            runCatching { ambientPlayer?.volume = effective }
+    fun setLayerVolume(type: AmbientSoundscapeType, vol: Float) {
+        if (type == AmbientSoundscapeType.OFF) return
+        val clamped = vol.coerceIn(0.10f, 1.0f)
+        allLayerVolumes[type] = clamped
+        if (activeSynthLayers.containsKey(type)) {
+            activeSynthLayers[type] = clamped
         }
+        _state.update { cur ->
+            if (type !in cur.activeLayers) cur
+            else cur.copy(activeLayers = cur.activeLayers + (type to clamped))
+        }
+        applyAllLayerVolumes()
+    }
+
+    private fun effectiveLayerGain(type: AmbientSoundscapeType): Float {
+        val layerVol = allLayerVolumes[type] ?: 0.72f
+        val duckMult = if (djDuckingActive && _state.value.duckDuringDj) 0.25f else 1.0f
+        val pauseMult = if (_state.value.isPaused) 0f else 1.0f
+        return (masterVolume * layerVol * fadeMultiplier * duckMult * pauseMult).coerceIn(0f, 1f)
+    }
+
+    private fun applyAllLayerVolumes() {
+        val snapshot = allLayerVolumes.keys.associateWith { effectiveLayerGain(it) }
+        mainHandler.post {
+            layerExoPlayers.forEach { (type, exo) ->
+                val g = snapshot[type] ?: 0f
+                runCatching { exo.volume = g }
+            }
+        }
+    }
+
+    fun togglePaused() {
+        pausedByMusicSync = false
+        setPaused(!_state.value.isPaused)
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (!_state.value.isActive) return
+        _state.update { it.copy(isPaused = paused) }
+        if (paused) {
+            releaseWakeLock()
+            mainHandler.post {
+                layerExoPlayers.values.forEach { exo ->
+                    runCatching {
+                        exo.playWhenReady = false
+                        exo.pause()
+                    }
+                }
+            }
+        } else {
+            acquireWakeLockIfNeeded()
+            mainHandler.post {
+                layerExoPlayers.forEach { (type, exo) ->
+                    if (_state.value.activeLayers.containsKey(type)) {
+                        runCatching {
+                            exo.volume = effectiveLayerGain(type)
+                            exo.playWhenReady = true
+                            exo.play()
+                        }
+                    }
+                }
+            }
+            if (activeSynthLayers.isNotEmpty() && !synthRunning) {
+                ensureStereo48kSynthRunning()
+            }
+        }
+        applyAllLayerVolumes()
     }
 
     fun startSleepTimer(minutes: Int) {
         timerJob?.cancel()
         if (minutes <= 0) {
-            _state.value = _state.value.copy(sleepTimerRemainingMin = null)
+            fadeMultiplier = 1f
+            applyAllLayerVolumes()
+            _state.update { it.copy(sleepTimerRemainingMin = null) }
             return
         }
         timerJob = engineScope.launch {
             var remainingSec = minutes * 60
             while (remainingSec > 0 && isActive) {
-                if (_state.value.activeType == AmbientSoundscapeType.OFF) {
-                    _state.value = _state.value.copy(sleepTimerRemainingMin = null)
+                if (!_state.value.isActive) {
+                    _state.update { it.copy(sleepTimerRemainingMin = null) }
                     return@launch
                 }
-                _state.value = _state.value.copy(sleepTimerRemainingMin = (remainingSec + 59) / 60)
+                _state.update { it.copy(sleepTimerRemainingMin = (remainingSec + 59) / 60) }
                 if (remainingSec <= 6) {
                     fadeMultiplier = (remainingSec / 6f).coerceIn(0.05f, 1f)
-                    applyActiveVolume()
+                    applyAllLayerVolumes()
                 }
                 delay(1_000L)
                 remainingSec--
@@ -766,6 +1053,9 @@ object AmbientSoundscapeEngine {
         }
     }
 
+    /**
+     * Backward-compatible single-layer selection API.
+     */
     fun selectSoundscape(type: AmbientSoundscapeType) {
         selectSoundscape(cachedAppContext, type, forceNextVariant = false)
     }
@@ -776,47 +1066,150 @@ object AmbientSoundscapeEngine {
         forceNextVariant: Boolean = false
     ) {
         val appCtx = context?.applicationContext ?: cachedAppContext
-        if (appCtx != null) cachedAppContext = appCtx
+        if (appCtx != null) ensureLoaded(appCtx)
 
         if (type == AmbientSoundscapeType.OFF) {
             stop()
             return
         }
-        if (!forceNextVariant && _state.value.activeType == type && (_state.value.isLoading || ambientPlayer?.isPlaying == true || synthRunning)) {
+
+        if (!forceNextVariant && _state.value.activeLayers.size == 1 && _state.value.activeLayers.containsKey(type)) {
+            if (_state.value.isPaused) setPaused(false)
             return
         }
 
-        val myGen = switchGeneration.incrementAndGet()
-        stopAudioBackendsOnly()
-        resolveJob?.cancel()
-        watchdogJob?.cancel()
-        fadeJob?.cancel()
+        // Stop any other active layers, then start this soundscape cleanly
+        val others = _state.value.activeLayers.keys.filter { it != type }
+        others.forEach { removeLayerInternal(it) }
+        addOrStartLayer(appCtx, type, initialVol = allLayerVolumes[type] ?: 0.78f, forceNextVariant = forceNextVariant)
+    }
+
+    /**
+     * Multi-layer mixer toggle: adds/removes a soundscape layer (up to MAX_ACTIVE_LAYERS = 3 simultaneously!).
+     */
+    fun toggleLayer(context: Context?, type: AmbientSoundscapeType): Boolean {
+        val appCtx = context?.applicationContext ?: cachedAppContext
+        if (appCtx != null) ensureLoaded(appCtx)
+
+        if (type == AmbientSoundscapeType.OFF) {
+            stop()
+            return true
+        }
+
+        val currentLayers = _state.value.activeLayers
+        if (type in currentLayers) {
+            removeLayerInternal(type)
+            if (_state.value.activeLayers.isEmpty()) {
+                stop()
+            } else {
+                refreshPrimarySummaryState()
+            }
+            return true
+        }
+
+        if (currentLayers.size >= MAX_ACTIVE_LAYERS) {
+            return false
+        }
+
+        val defaultVol = when (currentLayers.size) {
+            0 -> 0.78f
+            1 -> 0.56f
+            else -> 0.44f
+        }
+        addOrStartLayer(appCtx, type, initialVol = allLayerVolumes[type] ?: defaultVol, forceNextVariant = false)
+        return true
+    }
+
+    /**
+     * Applies one of the 5 curated multi-layer Studio Presets in a single tap!
+     */
+    fun applyMixPreset(context: Context?, preset: AmbientMixPreset) {
+        val appCtx = context?.applicationContext ?: cachedAppContext
+        if (appCtx != null) ensureLoaded(appCtx)
+
+        // Remove layers not in preset
+        val existingKeys = _state.value.activeLayers.keys.toList()
+        existingKeys.filterNot { it in preset.layers.keys }.forEach { removeLayerInternal(it) }
+
+        pausedByMusicSync = false
         fadeMultiplier = 1f
+        _state.update { it.copy(isPaused = false) }
 
-        // Pure mathematical 48kHz Stereo Studio Noise (Pink / Deep Brown): 0ms, zero compression artifacts, 100% offline!
-        if (!type.preferRealRecording || appCtx == null) {
-            _state.value = _state.value.copy(
-                activeType = type,
-                isLoading = false,
-                qualityMode = AmbientPlaybackQualityMode.STEREO_48K_OFFLINE,
-                activeSourceLabelHe = "סטודיו 48kHz סטריאו נקי • אופליין",
-                activeSourceLabelEn = "Pure 48kHz Stereo Studio • Offline"
+        preset.layers.forEach { (type, layerVol) ->
+            allLayerVolumes[type] = layerVol
+            if (type in _state.value.activeLayers) {
+                setLayerVolume(type, layerVol)
+            } else {
+                addOrStartLayer(appCtx, type, initialVol = layerVol, forceNextVariant = false)
+            }
+        }
+        refreshPrimarySummaryState()
+    }
+
+    private fun addOrStartLayer(
+        appCtx: Context?,
+        type: AmbientSoundscapeType,
+        initialVol: Float,
+        forceNextVariant: Boolean
+    ) {
+        val myGen = genFor(type).incrementAndGet()
+        stopSingleLayerBackend(type)
+        layerResolveJobs.remove(type)?.cancel()
+        layerWatchdogJobs.remove(type)?.cancel()
+
+        val clampedVol = initialVol.coerceIn(0.10f, 1.0f)
+        allLayerVolumes[type] = clampedVol
+        pausedByMusicSync = false
+        fadeMultiplier = 1f
+        acquireWakeLockIfNeeded()
+
+        _state.update { cur ->
+            val nextLayers = cur.activeLayers + (type to clampedVol)
+            cur.copy(
+                activeType = nextLayers.keys.firstOrNull() ?: type,
+                activeLayers = nextLayers,
+                isPaused = false
             )
-            startStereo48kSynth(type)
+        }
+
+        // Pure 48kHz Stereo Noise (Pink / Deep Brown / White) -> 0ms offline!
+        if (!type.preferRealRecording || appCtx == null) {
+            layerIsStreamingRemote[type] = false
+            activeSynthLayers[type] = clampedVol
+            ensureStereo48kSynthRunning()
+            _state.update { cur ->
+                val nextModes = cur.layerQualityModes + (type to AmbientPlaybackQualityMode.STEREO_48K_OFFLINE)
+                val nextLoading = cur.loadingLayers - type
+                cur.copy(
+                    layerQualityModes = nextModes,
+                    loadingLayers = nextLoading,
+                    isLoading = nextLoading.isNotEmpty(),
+                    qualityMode = AmbientPlaybackQualityMode.STEREO_48K_OFFLINE,
+                    activeSourceLabelHe = "סטודיו 48kHz סטריאו נקי • אופליין",
+                    activeSourceLabelEn = "Pure 48kHz Stereo Studio • Offline"
+                )
+            }
+            refreshPrimarySummaryState()
             return
         }
 
-        // Tier 0: Instant 0ms Real HD Offline Recording!
+        // Tier 0: 0ms Permanent Offline HD Recording!
         val localFile = cachedAudioFile(appCtx, type)
         if (!forceNextVariant && localFile.exists() && localFile.length() >= MIN_VALID_CACHE_BYTES) {
-            _state.value = _state.value.copy(
-                activeType = type,
-                isLoading = false,
-                qualityMode = AmbientPlaybackQualityMode.REAL_HD_OFFLINE,
-                activeSourceLabelHe = "הקלטה אמיתית HD • שמור לאופליין (0ms)",
-                activeSourceLabelEn = "Real HD Recording • Offline Cached (0ms)"
-            )
-            playOnAmbientExoPlayer(
+            layerIsStreamingRemote[type] = false
+            _state.update { cur ->
+                val nextModes = cur.layerQualityModes + (type to AmbientPlaybackQualityMode.REAL_HD_OFFLINE)
+                val nextLoading = cur.loadingLayers - type
+                cur.copy(
+                    layerQualityModes = nextModes,
+                    loadingLayers = nextLoading,
+                    isLoading = nextLoading.isNotEmpty(),
+                    qualityMode = AmbientPlaybackQualityMode.REAL_HD_OFFLINE,
+                    activeSourceLabelHe = "הקלטה אמיתית HD • שמור לאופליין (0ms)",
+                    activeSourceLabelEn = "Real HD Recording • Offline Cached (0ms)"
+                )
+            }
+            playLayerOnExoPlayer(
                 appCtx = appCtx,
                 uriString = localFile.toURI().toString(),
                 userAgent = null,
@@ -824,34 +1217,47 @@ object AmbientSoundscapeEngine {
                 type = type,
                 gen = myGen
             )
+            refreshPrimarySummaryState()
             return
         }
 
-        // Tier 1: Fast Parallel Resolve of Compact Real HD Recording (~0.4-1.2s) + Auto-Save Offline
-        _state.value = _state.value.copy(
-            activeType = type,
-            isLoading = true,
-            qualityMode = AmbientPlaybackQualityMode.REAL_HD_STREAM,
-            activeSourceLabelHe = "מאתר הקלטה אמיתית באיכות HD...",
-            activeSourceLabelEn = "Finding real HD recording..."
-        )
+        // Offline Mode Active + Not Cached Yet -> Instant 0ms 48kHz Stereo Studio Engine (zero network wait!)
+        if (offlineModeEnabled) {
+            activateLayerOfflineStereoFallback(type, myGen)
+            return
+        }
 
-        resolveJob = engineScope.launch {
+        // Tier 1: Fast Parallel Real HD Recording Fetch + Auto-Save Offline
+        _state.update { cur ->
+            val nextLoading = cur.loadingLayers + type
+            val nextModes = cur.layerQualityModes + (type to AmbientPlaybackQualityMode.REAL_HD_STREAM)
+            cur.copy(
+                layerQualityModes = nextModes,
+                loadingLayers = nextLoading,
+                isLoading = true,
+                qualityMode = AmbientPlaybackQualityMode.REAL_HD_STREAM,
+                activeSourceLabelHe = "מאתר הקלטה אמיתית באיכות HD...",
+                activeSourceLabelEn = "Finding real HD recording..."
+            )
+        }
+
+        val job = engineScope.launch {
             val resolved = resolveFastRealAmbientStream(appCtx, type, forceNextVariant)
-            if (switchGeneration.get() != myGen) return@launch
+            if (genFor(type).get() != myGen) return@launch
 
             if (resolved != null) {
                 val (streamUrl, userAgent, bitrateKbps, contentLen, labelTitle) = resolved
-                val shortLabel = labelTitle.take(34)
+                val shortLabel = labelTitle.take(32)
                 val kbpsStr = if (bitrateKbps > 0) "${bitrateKbps}kbps" else "HD"
-                _state.value = _state.value.copy(
-                    activeType = type,
-                    isLoading = true, // Turns false the exact millisecond ExoPlayer hits STATE_READY!
-                    qualityMode = AmbientPlaybackQualityMode.REAL_HD_STREAM,
-                    activeSourceLabelHe = "הקלטה אמיתית HD ($kbpsStr) • $shortLabel",
-                    activeSourceLabelEn = "Real HD ($kbpsStr) • $shortLabel"
-                )
-                playOnAmbientExoPlayer(
+                layerIsStreamingRemote[type] = true
+                _state.update { cur ->
+                    cur.copy(
+                        qualityMode = AmbientPlaybackQualityMode.REAL_HD_STREAM,
+                        activeSourceLabelHe = "הקלטה אמיתית HD ($kbpsStr) • $shortLabel",
+                        activeSourceLabelEn = "Real HD ($kbpsStr) • $shortLabel"
+                    )
+                }
+                playLayerOnExoPlayer(
                     appCtx = appCtx,
                     uriString = streamUrl,
                     userAgent = userAgent,
@@ -859,25 +1265,80 @@ object AmbientSoundscapeEngine {
                     type = type,
                     gen = myGen
                 )
-                startPlaybackWatchdog(appCtx, type, myGen)
+                startLayerWatchdog(type, myGen)
 
-                // Immediately save this real HD recording to permanent offline storage via isolated downloader!
+                // Auto-save real HD recording to permanent offline storage in background!
                 if (!streamUrl.contains(".m3u8", true) && (contentLen <= 0L || contentLen <= MAX_AUTO_CACHE_BYTES)) {
                     launchDedicatedOfflineSave(appCtx, type, streamUrl, userAgent, contentLen)
                 }
             } else {
-                activateOfflineStereoFallback(type, myGen)
+                activateLayerOfflineStereoFallback(type, myGen)
+            }
+        }
+        layerResolveJobs[type] = job
+    }
+
+    private fun removeLayerInternal(type: AmbientSoundscapeType) {
+        genFor(type).incrementAndGet()
+        layerResolveJobs.remove(type)?.cancel()
+        layerWatchdogJobs.remove(type)?.cancel()
+        layerIsStreamingRemote.remove(type)
+        stopSingleLayerBackend(type)
+
+        _state.update { cur ->
+            val nextLayers = cur.activeLayers - type
+            val nextModes = cur.layerQualityModes - type
+            val nextLoading = cur.loadingLayers - type
+            val nextPrimary = nextLayers.keys.firstOrNull() ?: AmbientSoundscapeType.OFF
+            cur.copy(
+                activeType = nextPrimary,
+                activeLayers = nextLayers,
+                layerQualityModes = nextModes,
+                loadingLayers = nextLoading,
+                isLoading = nextLoading.isNotEmpty(),
+                qualityMode = nextModes[nextPrimary] ?: AmbientPlaybackQualityMode.IDLE
+            )
+        }
+        if (activeSynthLayers.isEmpty()) {
+            stopStereo48kSynthThread()
+        }
+    }
+
+    private fun refreshPrimarySummaryState() {
+        _state.update { cur ->
+            val keys = cur.activeLayers.keys.toList()
+            if (keys.isEmpty()) {
+                cur.copy(
+                    activeType = AmbientSoundscapeType.OFF,
+                    isLoading = false,
+                    qualityMode = AmbientPlaybackQualityMode.IDLE,
+                    activeSourceLabelHe = "",
+                    activeSourceLabelEn = ""
+                )
+            } else if (keys.size > 1) {
+                val namesHe = keys.joinToString(" + ") { it.labelHe.substringBefore(" (") }
+                val namesEn = keys.joinToString(" + ") { it.labelEn.substringBefore(" (") }
+                val primary = keys.first()
+                cur.copy(
+                    activeType = primary,
+                    qualityMode = cur.layerQualityModes[primary] ?: cur.qualityMode,
+                    activeSourceLabelHe = "מיקס פעיל (${keys.size}): $namesHe",
+                    activeSourceLabelEn = "Active Mix (${keys.size}): $namesEn"
+                )
+            } else {
+                val only = keys.first()
+                cur.copy(
+                    activeType = only,
+                    qualityMode = cur.layerQualityModes[only] ?: cur.qualityMode
+                )
             }
         }
     }
 
-    /**
-     * Manual 1-tap download for any single real HD soundscape (works independently of active playback!).
-     */
     fun downloadSoundForOffline(context: Context, type: AmbientSoundscapeType) {
         val appCtx = context.applicationContext
-        cachedAppContext = appCtx
-        if (!type.preferRealRecording || type == AmbientSoundscapeType.OFF) return
+        ensureLoaded(appCtx)
+        if (!type.preferRealRecording || type == AmbientSoundscapeType.OFF || offlineModeEnabled) return
         if (isSoundCachedOffline(appCtx, type)) return
         if (activeDownloadJobs[type]?.isActive == true) return
 
@@ -899,17 +1360,14 @@ object AmbientSoundscapeEngine {
         activeDownloadJobs[type] = job
     }
 
-    /**
-     * 1-tap "Download All Real HD Soundscapes" so all 6 nature recordings work in 0ms offline forever!
-     */
     fun downloadAllRealSoundsForOffline(context: Context) {
         val appCtx = context.applicationContext
-        cachedAppContext = appCtx
-        if (downloadAllJob?.isActive == true) return
+        ensureLoaded(appCtx)
+        if (offlineModeEnabled || downloadAllJob?.isActive == true) return
         val targets = AmbientSoundscapeType.entries.filter { it.preferRealRecording && !isSoundCachedOffline(appCtx, it) }
         if (targets.isEmpty()) return
 
-        _state.value = _state.value.copy(isDownloadingAll = true)
+        _state.update { it.copy(isDownloadingAll = true) }
         downloadAllJob = engineScope.launch {
             try {
                 for (wave in targets.chunked(2)) {
@@ -930,93 +1388,149 @@ object AmbientSoundscapeEngine {
                     }
                 }
             } finally {
-                _state.value = _state.value.copy(
-                    isDownloadingAll = false,
-                    cacheTick = _state.value.cacheTick + 1
-                )
+                _state.update {
+                    it.copy(
+                        isDownloadingAll = false,
+                        cacheTick = it.cacheTick + 1
+                    )
+                }
             }
         }
     }
 
-    fun switchToNextRealRecording(context: Context) {
-        val cur = _state.value.activeType
-        if (cur == AmbientSoundscapeType.OFF || !cur.preferRealRecording) return
+    fun switchToNextRealRecording(context: Context, targetType: AmbientSoundscapeType = _state.value.activeType) {
+        if (targetType == AmbientSoundscapeType.OFF || !targetType.preferRealRecording || offlineModeEnabled) return
         val appCtx = context.applicationContext
-        activeDownloadJobs[cur]?.cancel()
-        activeDownloadJobs.remove(cur)
-        clearDownloadProgress(cur)
-        runCatching { cachedAudioFile(appCtx, cur).delete() }
-        _state.value = _state.value.copy(cacheTick = _state.value.cacheTick + 1)
-        selectSoundscape(appCtx, cur, forceNextVariant = true)
+        ensureLoaded(appCtx)
+        activeDownloadJobs.remove(targetType)?.cancel()
+        clearDownloadProgress(targetType)
+        runCatching { cachedAudioFile(appCtx, targetType).delete() }
+        _state.update { it.copy(cacheTick = it.cacheTick + 1) }
+        val vol = allLayerVolumes[targetType] ?: 0.75f
+        addOrStartLayer(appCtx, targetType, initialVol = vol, forceNextVariant = true)
     }
 
     fun stop() {
-        switchGeneration.incrementAndGet()
-        resolveJob?.cancel()
-        resolveJob = null
-        watchdogJob?.cancel()
-        watchdogJob = null
+        AmbientSoundscapeType.entries.forEach { genFor(it).incrementAndGet() }
+        layerResolveJobs.values.forEach { it.cancel() }
+        layerResolveJobs.clear()
+        layerWatchdogJobs.values.forEach { it.cancel() }
+        layerWatchdogJobs.clear()
+        layerIsStreamingRemote.clear()
         fadeJob?.cancel()
         fadeJob = null
         timerJob?.cancel()
         timerJob = null
-        stopAudioBackendsOnly()
-        _state.value = _state.value.copy(
-            activeType = AmbientSoundscapeType.OFF,
-            isLoading = false,
-            qualityMode = AmbientPlaybackQualityMode.IDLE,
-            activeSourceLabelHe = "",
-            activeSourceLabelEn = "",
-            sleepTimerRemainingMin = null
-        )
-    }
-
-    private fun stopAudioBackendsOnly() {
-        synthRunning = false
-        runCatching { workerThread?.interrupt() }
-        workerThread = null
-        mainHandler.post {
-            runCatching {
-                ambientPlayer?.playWhenReady = false
-                ambientPlayer?.pause()
-                ambientPlayer?.stop()
-                ambientPlayer?.clearMediaItems()
-            }
+        pausedByMusicSync = false
+        fadeMultiplier = 1f
+        stopAllAudioBackends()
+        releaseWakeLock()
+        _state.update {
+            it.copy(
+                activeType = AmbientSoundscapeType.OFF,
+                activeLayers = emptyMap(),
+                layerQualityModes = emptyMap(),
+                loadingLayers = emptySet(),
+                isPaused = false,
+                isLoading = false,
+                qualityMode = AmbientPlaybackQualityMode.IDLE,
+                activeSourceLabelHe = "",
+                activeSourceLabelEn = "",
+                sleepTimerRemainingMin = null
+            )
         }
-    }
-
-    private fun activateOfflineStereoFallback(type: AmbientSoundscapeType, gen: Long) {
-        if (switchGeneration.get() != gen) return
-        stopAudioBackendsOnly()
-        _state.value = _state.value.copy(
-            activeType = type,
-            isLoading = false,
-            qualityMode = AmbientPlaybackQualityMode.STEREO_48K_OFFLINE,
-            activeSourceLabelHe = "סטודיו 48kHz סטריאו (מצב אופליין)",
-            activeSourceLabelEn = "48kHz Stereo Studio (Offline Mode)"
-        )
-        startStereo48kSynth(type)
     }
 
     /**
-     * Strict 4.5-second watchdog: guarantees NO ambient sound can ever get stuck spinning!
+     * Full native resource cleanup for AppViewModel.onCleared() — prevents ExoPlayer/AudioTrack leaks!
      */
-    private fun startPlaybackWatchdog(appCtx: Context, type: AmbientSoundscapeType, gen: Long) {
-        watchdogJob?.cancel()
-        watchdogJob = engineScope.launch {
-            val deadline = System.currentTimeMillis() + 4_500L
-            while (System.currentTimeMillis() < deadline && isActive) {
-                if (switchGeneration.get() != gen) return@launch
-                if (!_state.value.isLoading) return@launch
-                delay(250L)
-            }
-            if (switchGeneration.get() != gen || !_state.value.isLoading) return@launch
-            // Still buffering after 4.5s -> instantly fall back to 48kHz Stereo Studio so audio plays right away!
-            activateOfflineStereoFallback(type, gen)
+    fun release() {
+        stop()
+        downloadAllJob?.cancel()
+        activeDownloadJobs.values.forEach { it.cancel() }
+        activeDownloadJobs.clear()
+        mainHandler.post {
+            val players = layerExoPlayers.values.toList()
+            layerExoPlayers.clear()
+            players.forEach { exo -> runCatching { exo.release() } }
         }
     }
 
-    private fun playOnAmbientExoPlayer(
+    private fun stopSingleLayerBackend(type: AmbientSoundscapeType) {
+        activeSynthLayers.remove(type)
+        mainHandler.post {
+            layerExoPlayers[type]?.let { exo ->
+                runCatching {
+                    exo.playWhenReady = false
+                    exo.pause()
+                    exo.stop()
+                    exo.clearMediaItems()
+                }
+            }
+        }
+    }
+
+    private fun stopAllAudioBackends() {
+        activeSynthLayers.clear()
+        stopStereo48kSynthThread()
+        mainHandler.post {
+            layerExoPlayers.values.forEach { exo ->
+                runCatching {
+                    exo.playWhenReady = false
+                    exo.pause()
+                    exo.stop()
+                    exo.clearMediaItems()
+                }
+            }
+        }
+    }
+
+    private fun activateLayerOfflineStereoFallback(type: AmbientSoundscapeType, gen: Long) {
+        if (genFor(type).get() != gen) return
+        layerIsStreamingRemote[type] = false
+        mainHandler.post {
+            layerExoPlayers[type]?.let { exo ->
+                runCatching {
+                    exo.playWhenReady = false
+                    exo.stop()
+                    exo.clearMediaItems()
+                }
+            }
+        }
+        val vol = allLayerVolumes[type] ?: 0.72f
+        activeSynthLayers[type] = vol
+        ensureStereo48kSynthRunning()
+        _state.update { cur ->
+            if (type !in cur.activeLayers) return@update cur
+            val nextLoading = cur.loadingLayers - type
+            val nextModes = cur.layerQualityModes + (type to AmbientPlaybackQualityMode.STEREO_48K_OFFLINE)
+            cur.copy(
+                layerQualityModes = nextModes,
+                loadingLayers = nextLoading,
+                isLoading = nextLoading.isNotEmpty(),
+                qualityMode = AmbientPlaybackQualityMode.STEREO_48K_OFFLINE,
+                activeSourceLabelHe = "סטודיו 48kHz סטריאו (מצב אופליין)",
+                activeSourceLabelEn = "48kHz Stereo Studio (Offline Mode)"
+            )
+        }
+        refreshPrimarySummaryState()
+    }
+
+    private fun startLayerWatchdog(type: AmbientSoundscapeType, gen: Long) {
+        layerWatchdogJobs.remove(type)?.cancel()
+        layerWatchdogJobs[type] = engineScope.launch {
+            val deadline = System.currentTimeMillis() + 4_500L
+            while (System.currentTimeMillis() < deadline && isActive) {
+                if (genFor(type).get() != gen) return@launch
+                if (type !in _state.value.loadingLayers) return@launch
+                delay(220L)
+            }
+            if (genFor(type).get() != gen || type !in _state.value.loadingLayers) return@launch
+            activateLayerOfflineStereoFallback(type, gen)
+        }
+    }
+
+    private fun playLayerOnExoPlayer(
         appCtx: Context,
         uriString: String,
         userAgent: String?,
@@ -1024,49 +1538,53 @@ object AmbientSoundscapeEngine {
         type: AmbientSoundscapeType,
         gen: Long
     ) {
-        activeExoGen = gen
+        layerActiveGens[type] = gen
         mainHandler.post {
-            if (switchGeneration.get() != gen) return@post
-            val exo = ambientPlayer ?: run {
+            if (genFor(type).get() != gen) return@post
+            val exo = layerExoPlayers[type] ?: run {
                 val attrs = androidx.media3.common.AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build()
                 ExoPlayer.Builder(appCtx)
-                    // handleAudioFocus = FALSE so ambient audio layers seamlessly behind main music!
                     .setAudioAttributes(attrs, false)
                     .build()
                     .also { created ->
                         created.repeatMode = Player.REPEAT_MODE_ONE
                         created.addListener(object : Player.Listener {
                             override fun onPlaybackStateChanged(playbackState: Int) {
-                                if (playbackState == Player.STATE_READY && switchGeneration.get() == activeExoGen) {
-                                    watchdogJob?.cancel()
-                                    if (_state.value.isLoading) {
-                                        _state.value = _state.value.copy(isLoading = false)
+                                val expectedGen = layerActiveGens[type] ?: -1L
+                                if (playbackState == Player.STATE_READY && genFor(type).get() == expectedGen) {
+                                    layerWatchdogJobs.remove(type)?.cancel()
+                                    _state.update { cur ->
+                                        val nextLoading = cur.loadingLayers - type
+                                        cur.copy(loadingLayers = nextLoading, isLoading = nextLoading.isNotEmpty())
                                     }
+                                    refreshPrimarySummaryState()
                                 }
                             }
 
                             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                                if (isPlaying && switchGeneration.get() == activeExoGen) {
-                                    watchdogJob?.cancel()
-                                    if (_state.value.isLoading) {
-                                        _state.value = _state.value.copy(isLoading = false)
+                                val expectedGen = layerActiveGens[type] ?: -1L
+                                if (isPlaying && genFor(type).get() == expectedGen) {
+                                    layerWatchdogJobs.remove(type)?.cancel()
+                                    _state.update { cur ->
+                                        val nextLoading = cur.loadingLayers - type
+                                        cur.copy(loadingLayers = nextLoading, isLoading = nextLoading.isNotEmpty())
                                     }
+                                    refreshPrimarySummaryState()
                                 }
                             }
 
                             override fun onPlayerError(error: PlaybackException) {
-                                val g = activeExoGen
-                                val activeTypeNow = _state.value.activeType
-                                if (activeTypeNow != AmbientSoundscapeType.OFF && switchGeneration.get() == g) {
-                                    watchdogJob?.cancel()
-                                    activateOfflineStereoFallback(activeTypeNow, g)
+                                val expectedGen = layerActiveGens[type] ?: -1L
+                                if (genFor(type).get() == expectedGen && type in _state.value.activeLayers) {
+                                    layerWatchdogJobs.remove(type)?.cancel()
+                                    activateLayerOfflineStereoFallback(type, expectedGen)
                                 }
                             }
                         })
-                        ambientPlayer = created
+                        layerExoPlayers[type] = created
                     }
             }
 
@@ -1088,39 +1606,39 @@ object AmbientSoundscapeEngine {
 
             exo.repeatMode = Player.REPEAT_MODE_ONE
             exo.setMediaSource(factory.createMediaSource(mediaItem))
-            fadeMultiplier = 0.14f
-            exo.volume = (currentVolume * fadeMultiplier).coerceIn(0f, 1f)
-            exo.playWhenReady = true
+            val shouldPlayNow = !_state.value.isPaused
+            fadeMultiplier = 0.18f
+            exo.volume = effectiveLayerGain(type)
+            exo.playWhenReady = shouldPlayNow
             exo.prepare()
-            startSmoothFadeIn(gen)
+            if (shouldPlayNow) startSmoothFadeIn()
         }
     }
 
-    private fun startSmoothFadeIn(gen: Long) {
+    private fun startSmoothFadeIn() {
         fadeJob?.cancel()
         fadeJob = engineScope.launch {
             val steps = 10
             for (i in 1..steps) {
-                if (switchGeneration.get() != gen) return@launch
-                fadeMultiplier = (0.14f + (0.86f * i / steps.toFloat())).coerceIn(0.14f, 1f)
-                applyActiveVolume()
-                delay(30L)
+                fadeMultiplier = (0.18f + (0.82f * i / steps.toFloat())).coerceIn(0.18f, 1f)
+                applyAllLayerVolumes()
+                delay(28L)
             }
             fadeMultiplier = 1.0f
-            applyActiveVolume()
+            applyAllLayerVolumes()
         }
     }
 
     private fun updateDownloadProgress(type: AmbientSoundscapeType, pct: Int) {
-        val next = _state.value.downloadingTypes.toMutableMap()
-        next[type] = pct.coerceIn(1, 99)
-        _state.value = _state.value.copy(downloadingTypes = next)
+        _state.update { cur ->
+            cur.copy(downloadingTypes = cur.downloadingTypes + (type to pct.coerceIn(1, 99)))
+        }
     }
 
     private fun clearDownloadProgress(type: AmbientSoundscapeType) {
-        val next = _state.value.downloadingTypes.toMutableMap()
-        next.remove(type)
-        _state.value = _state.value.copy(downloadingTypes = next)
+        _state.update { cur ->
+            cur.copy(downloadingTypes = cur.downloadingTypes - type)
+        }
     }
 
     private fun launchDedicatedOfflineSave(
@@ -1144,10 +1662,6 @@ object AmbientSoundscapeEngine {
         activeDownloadJobs[type] = job
     }
 
-    /**
-     * Dedicated isolated parallel HTTP Range downloader for ambient soundscapes:
-     * NEVER gets cancelled when you switch songs in the main player!
-     */
     private suspend fun downloadAmbientFileDedicated(
         appCtx: Context,
         type: AmbientSoundscapeType,
@@ -1178,7 +1692,6 @@ object AmbientSoundscapeEngine {
         val lastUiMs = AtomicLong(0L)
 
         try {
-            // 1. Parallel 4-chunk `&range=` download for fast 1–2s saves on googlevideo.com!
             if (isGvs && totalBytes >= 300_000L) {
                 val threads = if (totalBytes >= 1_500_000L) 4 else 2
                 RandomAccessFile(tmp, "rw").use { it.setLength(totalBytes) }
@@ -1203,6 +1716,11 @@ object AmbientSoundscapeEngine {
                                         .build()
                                     dedicatedDownloadClient.newCall(req).execute().use { resp ->
                                         if (resp.code !in listOf(200, 206)) return@use
+                                        val ct = resp.header("Content-Type").orEmpty().lowercase()
+                                        if (ct.contains("text/html") || ct.contains("yt-ump")) {
+                                            failed.set(true)
+                                            return@use
+                                        }
                                         val body = resp.body ?: return@use
                                         val expectedChunkLen = end - start + 1L
                                         RandomAccessFile(tmp, "rw").use { raf ->
@@ -1241,17 +1759,19 @@ object AmbientSoundscapeEngine {
                 if (allOk && tmp.length() == totalBytes) {
                     if (dst.exists()) dst.delete()
                     if (tmp.renameTo(dst)) {
-                        markOfflineSaveComplete(type)
+                        markOfflineSaveComplete(appCtx, type, dst)
                         return@withContext true
                     }
                 }
                 if (tmp.exists()) runCatching { tmp.delete() }
             }
 
-            // 2. Single-stream 64KB buffered fallback
+            // Single-stream 64KB fallback
             val req = Request.Builder().url(cleanUrl).header("User-Agent", userAgent).build()
             dedicatedDownloadClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("yt-ump")) return@withContext false
                 val body = resp.body ?: return@withContext false
                 val cl = body.contentLength().takeIf { it > 0L } ?: totalBytes
                 if (cl > MAX_AUTO_CACHE_BYTES) return@withContext false
@@ -1282,7 +1802,7 @@ object AmbientSoundscapeEngine {
                 if (totalRead >= MIN_VALID_CACHE_BYTES) {
                     if (dst.exists()) dst.delete()
                     if (tmp.renameTo(dst)) {
-                        markOfflineSaveComplete(type)
+                        markOfflineSaveComplete(appCtx, type, dst)
                         return@withContext true
                     }
                 }
@@ -1295,16 +1815,45 @@ object AmbientSoundscapeEngine {
         }
     }
 
-    private fun markOfflineSaveComplete(type: AmbientSoundscapeType) {
-        val nextDl = _state.value.downloadingTypes.toMutableMap().apply { remove(type) }
-        val isActive = _state.value.activeType == type
-        _state.value = _state.value.copy(
-            downloadingTypes = nextDl,
-            cacheTick = _state.value.cacheTick + 1,
-            qualityMode = if (isActive) AmbientPlaybackQualityMode.REAL_HD_OFFLINE else _state.value.qualityMode,
-            activeSourceLabelHe = if (isActive) "הקלטה אמיתית HD • נשמר לאופליין" else _state.value.activeSourceLabelHe,
-            activeSourceLabelEn = if (isActive) "Real HD Recording • Saved Offline" else _state.value.activeSourceLabelEn
-        )
+    private fun markOfflineSaveComplete(appCtx: Context, type: AmbientSoundscapeType, localFile: File) {
+        val isLayerActive = type in _state.value.activeLayers
+        val wasRemote = layerIsStreamingRemote[type] == true
+        layerIsStreamingRemote[type] = false
+
+        _state.update { cur ->
+            val nextModes = if (type in cur.activeLayers) {
+                cur.layerQualityModes + (type to AmbientPlaybackQualityMode.REAL_HD_OFFLINE)
+            } else cur.layerQualityModes
+            cur.copy(
+                downloadingTypes = cur.downloadingTypes - type,
+                layerQualityModes = nextModes,
+                cacheTick = cur.cacheTick + 1,
+                qualityMode = if (cur.activeType == type) AmbientPlaybackQualityMode.REAL_HD_OFFLINE else cur.qualityMode,
+                activeSourceLabelHe = if (cur.activeLayers.size == 1 && cur.activeType == type) "הקלטה אמיתית HD • נשמר לאופליין" else cur.activeSourceLabelHe,
+                activeSourceLabelEn = if (cur.activeLayers.size == 1 && cur.activeType == type) "Real HD Recording • Saved Offline" else cur.activeSourceLabelEn
+            )
+        }
+
+        // Seamless hot-swap: switch active ExoPlayer from expiring remote URL directly to local offline file!
+        if (isLayerActive && wasRemote && localFile.exists() && localFile.length() >= MIN_VALID_CACHE_BYTES) {
+            val curGen = genFor(type).get()
+            mainHandler.post {
+                if (genFor(type).get() != curGen) return@post
+                val exo = layerExoPlayers[type] ?: return@post
+                runCatching {
+                    val curPos = exo.currentPosition.coerceAtLeast(0L)
+                    val localFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx))
+                    val item = MediaItem.Builder()
+                        .setUri(localFile.toURI().toString())
+                        .setMediaId("ambient_local_${type.name}_$curGen")
+                        .build()
+                    exo.setMediaSource(localFactory.createMediaSource(item), curPos)
+                    exo.repeatMode = Player.REPEAT_MODE_ONE
+                    exo.playWhenReady = !_state.value.isPaused
+                    exo.prepare()
+                }
+            }
+        }
     }
 
     private data class AmbientResolvedAudio(
@@ -1324,7 +1873,6 @@ object AmbientSoundscapeEngine {
         val savedId = prefs.getString("vid_${type.name}", "").orEmpty()
         val savedTitle = prefs.getString("title_${type.name}", "").orEmpty()
 
-        // Fast path: reuse last verified compact recording ID directly (skips search!)
         if (!forceNextVariant && savedId.length == 11) {
             val fast = resolveCompactAudioByIdRace(savedId, savedTitle.ifBlank { type.labelEn })
             if (fast != null) return@withContext fast
@@ -1332,7 +1880,6 @@ object AmbientSoundscapeEngine {
 
         val pool = candidatePoolMap[type]?.takeIf { it.isNotEmpty() }
             ?: run {
-                // Primary search: Short (< 4 min, EgIYAQ==) -> compact 1.5-4MB HD field recordings!
                 val shortHits = searchRealAmbientCandidates(type.searchQuery, durationParams = "EgIYAQ==")
                 val merged = if (shortHits.size >= 3) shortHits
                 else (shortHits + searchRealAmbientCandidates(type.searchQuery, durationParams = "EgIYAw==") +
@@ -1350,7 +1897,6 @@ object AmbientSoundscapeEngine {
             (activeVariantIndexMap[type] ?: 0) % pool.size
         }
 
-        // Try top 2 candidates in parallel for sub-second speed!
         val toTry = (0 until minOf(pool.size, 3)).map { offset ->
             val idx = (startIdx + offset) % pool.size
             idx to pool[idx]
@@ -1371,17 +1917,14 @@ object AmbientSoundscapeEngine {
         null
     }
 
-    /**
-     * Races ANDROID_VR + TVHTML5 in parallel (~250-550ms) to pull a direct unthrottled 128-160kbps Opus/M4A stream!
-     */
     private suspend fun resolveCompactAudioByIdRace(videoId: String, title: String): AmbientResolvedAudio? = supervisorScope {
         val winner = CompletableDeferred<AmbientResolvedAudio?>()
         val done = AtomicBoolean(false)
         val calls = ConcurrentHashMap.newKeySet<Call>()
 
-        val jobs = listOf(false, true).map { useTv ->
+        val jobs = listOf(0, 1, 2).map { clientIdx ->
             launch(Dispatchers.IO) {
-                val res = fetchSingleClientAmbientAudio(videoId, title, useTv, calls)
+                val res = fetchSingleClientAmbientAudio(videoId, title, clientIdx, calls)
                 if (res != null && done.compareAndSet(false, true)) {
                     winner.complete(res)
                     calls.toList().forEach { runCatching { it.cancel() } }
@@ -1392,7 +1935,7 @@ object AmbientSoundscapeEngine {
             jobs.forEach { it.join() }
             if (done.compareAndSet(false, true)) winner.complete(null)
         }
-        val best = withTimeoutOrNull(2_800L) { winner.await() }
+        val best = withTimeoutOrNull(2_600L) { winner.await() }
         done.set(true)
         calls.toList().forEach { runCatching { it.cancel() } }
         calls.clear()
@@ -1403,27 +1946,38 @@ object AmbientSoundscapeEngine {
     private fun fetchSingleClientAmbientAudio(
         videoId: String,
         title: String,
-        useTv: Boolean,
+        clientIdx: Int,
         calls: MutableSet<Call>
     ): AmbientResolvedAudio? {
-        val ua = if (!useTv) InnerTubeClientProfile.ANDROID_VR.userAgent else InnerTubeClientProfile.TVHTML5.userAgent
-        val idHdr = if (!useTv) "28" else "85"
-        val verHdr = if (!useTv) "1.65.10" else "2.0"
-        val clientJson = if (!useTv) {
-            JSONObject().apply {
-                put("clientName", "ANDROID_VR"); put("clientVersion", "1.65.10")
-                put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
-                put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "en"); put("gl", "US")
-            }
-        } else {
-            JSONObject().apply {
-                put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER"); put("clientVersion", "2.0")
-                put("hl", "en"); put("gl", "US")
-            }
+        val (ua, idHdr, verHdr, clientJson) = when (clientIdx) {
+            0 -> listOf(
+                InnerTubeClientProfile.ANDROID_VR.userAgent, "28", "1.65.10",
+                JSONObject().apply {
+                    put("clientName", "ANDROID_VR"); put("clientVersion", "1.65.10")
+                    put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
+                    put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "en"); put("gl", "US")
+                }
+            )
+            1 -> listOf(
+                InnerTubeClientProfile.TVHTML5.userAgent, "85", "2.0",
+                JSONObject().apply {
+                    put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER"); put("clientVersion", "2.0")
+                    put("hl", "en"); put("gl", "US")
+                }
+            )
+            else -> listOf(
+                InnerTubeClientProfile.VISION_OS.userAgent, "5", "20.14.2",
+                JSONObject().apply {
+                    put("clientName", "IOS"); put("clientVersion", "20.14.2")
+                    put("deviceMake", "Apple"); put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone"); put("osVersion", "18.4.0.22E240"); put("hl", "en"); put("gl", "US")
+                }
+            )
         }
+        val uaStr = ua as String
         val ctx = JSONObject().apply {
-            put("client", clientJson)
-            if (useTv) put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
+            put("client", clientJson as JSONObject)
+            if (clientIdx == 1) put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
         }
         val body = JSONObject().apply {
             put("videoId", videoId); put("contentCheckOk", true); put("racyCheckOk", true); put("context", ctx)
@@ -1431,9 +1985,9 @@ object AmbientSoundscapeEngine {
         val req = Request.Builder()
             .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("User-Agent", ua)
-            .header("X-YouTube-Client-Name", idHdr)
-            .header("X-YouTube-Client-Version", verHdr)
+            .header("User-Agent", uaStr)
+            .header("X-YouTube-Client-Name", idHdr as String)
+            .header("X-YouTube-Client-Version", verHdr as String)
             .build()
         val call = apiHttpClient.newCall(req)
         calls.add(call)
@@ -1449,15 +2003,14 @@ object AmbientSoundscapeEngine {
                         val f = arr.optJSONObject(i) ?: continue
                         val mime = f.optString("mimeType").lowercase()
                         val u = f.optString("url").trim()
-                        if (!mime.startsWith("audio/") || !u.startsWith("http")) continue
+                        if (!mime.startsWith("audio/") || !u.startsWith("http") || u.contains(".m3u8", true)) continue
                         val kbps = (f.optInt("averageBitrate", f.optInt("bitrate", 128_000)) / 1000).coerceAtLeast(48)
                         val clen = f.optString("contentLength").toLongOrNull()
                             ?: Regex("[?&]clen=(\\d+)").find(u)?.groupValues?.get(1)?.toLongOrNull()
                             ?: -1L
-                        candidates.add(AmbientResolvedAudio(u, ua, kbps, clen, title))
+                        candidates.add(AmbientResolvedAudio(u, uaStr, kbps, clen, title))
                     }
                 }
-                // Prefer crisp 128-160kbps Opus/M4A (studio clarity with fast 2-5MB offline downloads)
                 candidates.minByOrNull { kotlin.math.abs(it.bitrateKbps - 135) }
             }
         } catch (_: Throwable) {
@@ -1478,17 +2031,12 @@ object AmbientSoundscapeEngine {
 
     internal fun isCleanAmbientTitle(title: String): Boolean {
         val low = title.lowercase()
-            // CRITICAL FIX: strip "no music" / "without music" BEFORE rejecting "music"!
             .replace(Regex("\\b(no|without|non[-\\s]?|zero)\\s+music\\b"), " ")
             .replace("ללא מוזיקה", " ")
             .replace("בלי מוזיקה", " ")
         return FORBIDDEN_AMBIENT_WORDS.none { w -> low.contains(w) }
     }
 
-    /**
-     * Queries YouTube InnerTube Search for genuine real-world high-quality ambient recordings.
-     * Supports durationParams ("EgIYAQ==" = <4 min compact loop, "EgIYAw==" = 4-20 min).
-     */
     private fun searchRealAmbientCandidates(query: String, durationParams: String? = "EgIYAQ=="): List<Pair<String, String>> {
         if (query.isBlank()) return emptyList()
         return runCatching {
@@ -1545,7 +2093,6 @@ object AmbientSoundscapeEngine {
                                     val durSec = parseDurationTextSeconds(lenTxt)
                                     if (durSec >= 40 && isCleanAmbientTitle(title)) {
                                         var sc = 50
-                                        // Strongly prefer 1.5–10 min recordings (~1.5–9MB -> 1-2s offline download!)
                                         when (durSec) {
                                             in 90..360 -> sc += 55
                                             in 361..900 -> sc += 35
@@ -1577,21 +2124,31 @@ object AmbientSoundscapeEngine {
     }
 
     /**
-     * Studio-Grade 48kHz True Stereo Spatial Offline Synthesizer:
-     * - Primary 0ms reference-grade generator for Pink Noise & Deep Brown Noise.
-     * - Seamless offline fallback for natural soundscapes if completely without internet before caching.
+     * Unified 48kHz True Stereo Multi-Layer Synthesizer:
+     * Mixes ANY combination of active 48kHz stereo noises (Pink, Deep Brown, White) and offline fallback
+     * nature layers simultaneously inside ONE low-overhead AudioTrack!
      */
-    private fun startStereo48kSynth(type: AmbientSoundscapeType) {
-        synthRunning = true
-        workerThread = Thread({
-            runStereo48kSynthesizer(type)
-        }, "SonifyAmbientStereo48k").apply {
-            isDaemon = true
-            start()
+    private fun ensureStereo48kSynthRunning() {
+        if (synthRunning && synthThread?.isAlive == true) return
+        synchronized(this) {
+            if (synthRunning && synthThread?.isAlive == true) return
+            synthRunning = true
+            synthThread = Thread({
+                runMultiLayerStereo48kSynth()
+            }, "SonifyAmbientMultiStereo48k").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
-    private fun runStereo48kSynthesizer(type: AmbientSoundscapeType) {
+    private fun stopStereo48kSynthThread() {
+        synthRunning = false
+        runCatching { synthThread?.interrupt() }
+        synthThread = null
+    }
+
+    private fun runMultiLayerStereo48kSynth() {
         val sampleRate = 48_000
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -1630,8 +2187,10 @@ object AmbientSoundscapeEngine {
         val pR = DoubleArray(7)
         var brownL = 0.0; var brownR = 0.0
         var lpL = 0.0; var lpR = 0.0
+        var whiteLpL = 0.0; var whiteLpR = 0.0
         var wavePhase = 0.0
         var windPhase = 0.0
+        var streamPhase = 0.0
         var thunderEnv = 0.0
         var dropAmpL = 0.0; var dropAmpR = 0.0
         var dropFreq = 1800.0; var dropPhase = 0.0
@@ -1653,108 +2212,117 @@ object AmbientSoundscapeEngine {
         try {
             track.play()
             while (synthRunning && !Thread.currentThread().isInterrupted) {
-                val gain = (currentVolume * fadeMultiplier * 0.54).coerceIn(0.0, 0.92)
+                if (activeSynthLayers.isEmpty()) break
+                if (_state.value.isPaused) {
+                    Thread.sleep(60L)
+                    continue
+                }
+                val duckMult = if (djDuckingActive && _state.value.duckDuringDj) 0.25 else 1.0
+                val baseMaster = (masterVolume * fadeMultiplier * duckMult * 0.54).coerceIn(0.0, 0.92)
+                val layersSnapshot = activeSynthLayers.entries.map { it.key to it.value.toDouble() }
+
                 for (i in 0 until frames) {
                     val wL = rng.nextDouble() * 2.0 - 1.0
                     val wR = rng.nextDouble() * 2.0 - 1.0
-                    var outL = 0.0
-                    var outR = 0.0
+                    val pkL = nextPink(pL, wL)
+                    val pkR = nextPink(pR, wR)
+                    brownL = (brownL + 0.018 * wL) / 1.018
+                    brownR = (brownR + 0.018 * wR) / 1.018
+                    lpL = lpL * 0.80 + pkL * 0.20
+                    lpR = lpR * 0.80 + pkR * 0.20
 
-                    when (type) {
-                        AmbientSoundscapeType.PINK_NOISE -> {
-                            outL = nextPink(pL, wL)
-                            outR = nextPink(pR, wR)
-                        }
-                        AmbientSoundscapeType.DEEP_BROWN -> {
-                            brownL = (brownL + 0.018 * wL) / 1.018
-                            brownR = (brownR + 0.018 * wR) / 1.018
-                            outL = brownL * 3.5
-                            outR = brownR * 3.5
-                        }
-                        AmbientSoundscapeType.SOFT_RAIN, AmbientSoundscapeType.THUNDERSTORM -> {
-                            val pkL = nextPink(pL, wL)
-                            val pkR = nextPink(pR, wR)
-                            lpL = lpL * 0.78 + pkL * 0.22
-                            lpR = lpR * 0.78 + pkR * 0.22
-                            if (rng.nextInt(1400) == 0) {
-                                dropFreq = 1100.0 + rng.nextDouble() * 2200.0
-                                val pan = rng.nextDouble()
-                                dropAmpL = (0.28 + rng.nextDouble() * 0.28) * (1.0 - pan * 0.7)
-                                dropAmpR = (0.28 + rng.nextDouble() * 0.28) * (0.3 + pan * 0.7)
+                    var mixL = 0.0
+                    var mixR = 0.0
+
+                    for ((type, layerVol) in layersSnapshot) {
+                        var outL = 0.0
+                        var outR = 0.0
+                        when (type) {
+                            AmbientSoundscapeType.PINK_NOISE -> {
+                                outL = pkL
+                                outR = pkR
                             }
-                            dropPhase += (2.0 * PI * dropFreq) / sampleRate
-                            val dSin = sin(dropPhase)
-                            dropAmpL *= 0.9965
-                            dropAmpR *= 0.9965
-
-                            var thL = 0.0; var thR = 0.0
-                            if (type == AmbientSoundscapeType.THUNDERSTORM) {
-                                if (thunderEnv < 0.01 && rng.nextInt(sampleRate * 9) == 0) {
-                                    thunderEnv = 0.75 + rng.nextDouble() * 0.45
+                            AmbientSoundscapeType.DEEP_BROWN -> {
+                                outL = brownL * 3.5
+                                outR = brownR * 3.5
+                            }
+                            AmbientSoundscapeType.WHITE_NOISE -> {
+                                // Gentle anti-harshness 14kHz low-pass shelf for silky studio white noise
+                                whiteLpL = whiteLpL * 0.35 + wL * 0.65
+                                whiteLpR = whiteLpR * 0.35 + wR * 0.65
+                                outL = whiteLpL * 0.36
+                                outR = whiteLpR * 0.36
+                            }
+                            AmbientSoundscapeType.SOFT_RAIN, AmbientSoundscapeType.THUNDERSTORM -> {
+                                if (rng.nextInt(1400) == 0) {
+                                    dropFreq = 1100.0 + rng.nextDouble() * 2200.0
+                                    val pan = rng.nextDouble()
+                                    dropAmpL = (0.28 + rng.nextDouble() * 0.28) * (1.0 - pan * 0.7)
+                                    dropAmpR = (0.28 + rng.nextDouble() * 0.28) * (0.3 + pan * 0.7)
                                 }
-                                brownL = (brownL + 0.012 * wL) / 1.012
-                                brownR = (brownR + 0.012 * wR) / 1.012
-                                thL = brownL * 4.5 * thunderEnv
-                                thR = brownR * 4.5 * thunderEnv
-                                thunderEnv *= 0.99996
+                                dropPhase += (2.0 * PI * dropFreq) / sampleRate
+                                val dSin = sin(dropPhase)
+                                dropAmpL *= 0.9965
+                                dropAmpR *= 0.9965
+                                var thL = 0.0; var thR = 0.0
+                                if (type == AmbientSoundscapeType.THUNDERSTORM) {
+                                    if (thunderEnv < 0.01 && rng.nextInt(sampleRate * 9) == 0) {
+                                        thunderEnv = 0.75 + rng.nextDouble() * 0.45
+                                    }
+                                    thL = brownL * 4.5 * thunderEnv
+                                    thR = brownR * 4.5 * thunderEnv
+                                    thunderEnv *= 0.99996
+                                }
+                                outL = lpL * 0.85 + dSin * dropAmpL + thL
+                                outR = lpR * 0.85 + dSin * dropAmpR + thR
                             }
-                            outL = lpL * 0.85 + dSin * dropAmpL + thL
-                            outR = lpR * 0.85 + dSin * dropAmpR + thR
-                        }
-                        AmbientSoundscapeType.OCEAN_WAVES -> {
-                            wavePhase += (2.0 * PI) / (sampleRate * 9.2)
-                            val envL = 0.26 + 0.74 * (0.5 + 0.5 * sin(wavePhase))
-                            val envR = 0.26 + 0.74 * (0.5 + 0.5 * sin(wavePhase - 0.35))
-                            val pkL = nextPink(pL, wL)
-                            val pkR = nextPink(pR, wR)
-                            brownL = (brownL + 0.022 * wL) / 1.022
-                            brownR = (brownR + 0.022 * wR) / 1.022
-                            outL = (brownL * 2.3 + pkL * 0.55) * envL
-                            outR = (brownR * 2.3 + pkR * 0.55) * envR
-                        }
-                        AmbientSoundscapeType.FIREPLACE -> {
-                            brownL = (brownL + 0.02 * wL) / 1.02
-                            brownR = (brownR + 0.02 * wR) / 1.02
-                            if (rng.nextInt(2600) == 0) {
-                                val pop = 0.45 + rng.nextDouble() * 0.55
-                                if (rng.nextBoolean()) crackleAmpL = pop else crackleAmpR = pop
+                            AmbientSoundscapeType.OCEAN_WAVES -> {
+                                wavePhase += (2.0 * PI) / (sampleRate * 9.2)
+                                val envL = 0.26 + 0.74 * (0.5 + 0.5 * sin(wavePhase))
+                                val envR = 0.26 + 0.74 * (0.5 + 0.5 * sin(wavePhase - 0.35))
+                                outL = (brownL * 2.3 + pkL * 0.55) * envL
+                                outR = (brownR * 2.3 + pkR * 0.55) * envR
                             }
-                            crackleAmpL *= 0.985
-                            crackleAmpR *= 0.985
-                            outL = brownL * 2.6 + wL * crackleAmpL * 0.9
-                            outR = brownR * 2.6 + wR * crackleAmpR * 0.9
+                            AmbientSoundscapeType.FOREST_STREAM -> {
+                                streamPhase += (2.0 * PI) / (sampleRate * 2.8)
+                                val ripple = 0.75 + 0.25 * sin(streamPhase) * cos(streamPhase * 1.7)
+                                outL = (lpL * 0.95 + pkL * 0.30) * ripple
+                                outR = (lpR * 0.95 + pkR * 0.30) * (0.80 + 0.20 * cos(streamPhase * 1.3))
+                            }
+                            AmbientSoundscapeType.FIREPLACE -> {
+                                if (rng.nextInt(2600) == 0) {
+                                    val pop = 0.45 + rng.nextDouble() * 0.55
+                                    if (rng.nextBoolean()) crackleAmpL = pop else crackleAmpR = pop
+                                }
+                                crackleAmpL *= 0.985
+                                crackleAmpR *= 0.985
+                                outL = brownL * 2.6 + wL * crackleAmpL * 0.9
+                                outR = brownR * 2.6 + wR * crackleAmpR * 0.9
+                            }
+                            AmbientSoundscapeType.COFFEE_SHOP -> {
+                                windPhase += (2.0 * PI) / (sampleRate * 4.2)
+                                val murmur = 0.65 + 0.35 * sin(windPhase)
+                                outL = lpL * 1.1 * murmur
+                                outR = lpR * 1.1 * (0.7 + 0.3 * cos(windPhase * 0.8))
+                            }
+                            AmbientSoundscapeType.NIGHT_FOREST -> {
+                                windPhase += (2.0 * PI) / (sampleRate * 11.0)
+                                val breeze = 0.4 + 0.6 * (0.5 + 0.5 * sin(windPhase))
+                                cricketPhase += (2.0 * PI * 4250.0) / sampleRate
+                                cricketGatePhase += (2.0 * PI * 3.8) / sampleRate
+                                val pulse = exp(-12.0 * (1.0 - sin(cricketGatePhase)).coerceAtLeast(0.0))
+                                val chirp = sin(cricketPhase) * pulse * 0.06
+                                outL = lpL * 0.8 * breeze + chirp * 0.85
+                                outR = lpR * 0.8 * breeze + chirp * 0.55
+                            }
+                            AmbientSoundscapeType.OFF -> {}
                         }
-                        AmbientSoundscapeType.COFFEE_SHOP -> {
-                            windPhase += (2.0 * PI) / (sampleRate * 4.2)
-                            val murmur = 0.65 + 0.35 * sin(windPhase)
-                            val pkL = nextPink(pL, wL)
-                            val pkR = nextPink(pR, wR)
-                            lpL = lpL * 0.88 + pkL * 0.12
-                            lpR = lpR * 0.88 + pkR * 0.12
-                            outL = lpL * 1.1 * murmur
-                            outR = lpR * 1.1 * (0.7 + 0.3 * cos(windPhase * 0.8))
-                        }
-                        AmbientSoundscapeType.NIGHT_FOREST -> {
-                            windPhase += (2.0 * PI) / (sampleRate * 11.0)
-                            val breeze = 0.4 + 0.6 * (0.5 + 0.5 * sin(windPhase))
-                            val pkL = nextPink(pL, wL)
-                            val pkR = nextPink(pR, wR)
-                            lpL = lpL * 0.90 + pkL * 0.10
-                            lpR = lpR * 0.90 + pkR * 0.10
-                            cricketPhase += (2.0 * PI * 4250.0) / sampleRate
-                            cricketGatePhase += (2.0 * PI * 3.8) / sampleRate
-                            val pulse = exp(-12.0 * (1.0 - sin(cricketGatePhase)).coerceAtLeast(0.0))
-                            val chirp = sin(cricketPhase) * pulse * 0.06
-                            outL = lpL * 0.8 * breeze + chirp * 0.85
-                            outR = lpR * 0.8 * breeze + chirp * 0.55
-                        }
-                        AmbientSoundscapeType.OFF -> {
-                            outL = 0.0; outR = 0.0
-                        }
+                        mixL += outL * layerVol
+                        mixR += outR * layerVol
                     }
 
-                    val sL = (outL * gain).coerceIn(-0.96, 0.96)
-                    val sR = (outR * gain).coerceIn(-0.96, 0.96)
+                    val sL = (mixL * baseMaster).coerceIn(-0.96, 0.96)
+                    val sR = (mixR * baseMaster).coerceIn(-0.96, 0.96)
                     buf[i * 2] = (sL * 32767.0).toInt().toShort()
                     buf[i * 2 + 1] = (sR * 32767.0).toInt().toShort()
                 }
@@ -1762,6 +2330,7 @@ object AmbientSoundscapeEngine {
             }
         } catch (_: Throwable) {
         } finally {
+            synthRunning = false
             runCatching { track.stop() }
             runCatching { track.release() }
         }
@@ -1771,11 +2340,19 @@ object AmbientSoundscapeEngine {
 @Composable
 fun AmbientSoundscapesSheet(
     str: AppStrings,
+    isOfflineMode: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val isEn = str.isEn
     val ambient by AmbientSoundscapeEngine.state.collectAsState()
+    var limitNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isOfflineMode) {
+        AmbientSoundscapeEngine.ensureLoaded(context)
+        AmbientSoundscapeEngine.setOfflineMode(isOfflineMode)
+    }
+
     val (cachedCount, cachedMb) = remember(ambient.cacheTick) {
         AmbientSoundscapeEngine.getOfflineCacheStats(context)
     }
@@ -1793,6 +2370,7 @@ fun AmbientSoundscapesSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 30.dp)
         ) {
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1803,12 +2381,15 @@ fun AmbientSoundscapesSheet(
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(
-                            str.t("צלילי רקע אמיתיים באיכות HD", "Real Studio HD Soundscapes"),
+                            str.t("סטודיו צלילי רקע HD (מיקסר שכבות)", "Studio HD Soundscapes & Mixer"),
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp
+                            fontSize = 17.5.sp
                         )
                         Text(
-                            str.t("הקלטות אמיתיות 48kHz • $cachedCount/$realSoundCount שמורים לאופליין", "Real 48kHz recordings • $cachedCount/$realSoundCount saved offline"),
+                            str.t(
+                                "שלב עד ${AmbientSoundscapeEngine.MAX_ACTIVE_LAYERS} שכבות • $cachedCount/$realSoundCount הקלטות שמורות לאופליין",
+                                "Mix up to ${AmbientSoundscapeEngine.MAX_ACTIVE_LAYERS} layers • $cachedCount/$realSoundCount cached offline"
+                            ),
                             color = SpotifySubtle,
                             fontSize = 11.5.sp
                         )
@@ -1829,10 +2410,50 @@ fun AmbientSoundscapesSheet(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // 1-Tap "Download All Real Sounds for 0ms Offline" Banner
-            if (cachedCount < realSoundCount) {
+            // 1. One-Tap Curated Studio Mix Presets
+            Text(
+                str.t("מיקסים מוכנים בלחיצה:", "One-Tap Studio Mixes:"),
+                color = SpotifySubtle,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(AmbientMixPreset.entries, key = { it.name }) { preset ->
+                    val isPresetActive = ambient.activeLayers.keys == preset.layers.keys
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (isPresetActive) SpotifyGreen else SpotifyCard)
+                            .clickable {
+                                limitNotice = false
+                                AmbientSoundscapeEngine.applyMixPreset(context, preset)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            preset.icon,
+                            null,
+                            tint = if (isPresetActive) Color.Black else SpotifyGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            preset.label(isEn),
+                            color = if (isPresetActive) Color.Black else SpotifyWhite,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // 2. 1-Tap Download All Real HD Recordings (hidden in Offline Mode or once all cached)
+            if (!isOfflineMode && cachedCount < realSoundCount) {
+                Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = { AmbientSoundscapeEngine.downloadAllRealSoundsForOffline(context) },
                     enabled = !ambient.isDownloadingAll,
@@ -1853,67 +2474,168 @@ fun AmbientSoundscapesSheet(
                         Icon(Icons.Rounded.Download, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            str.t("הורד את כל הצלילים האמיתיים לאופליין (טעינת 0ms)", "Download All Real Sounds for 0ms Offline"),
+                            str.t("הורד את כל 7 ההקלטות האמיתיות לאופליין (0ms)", "Download All 7 Real Recordings for 0ms Offline"),
                             color = SpotifyWhite,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
-                Spacer(Modifier.height(6.dp))
             }
 
-            // Active HD Sound Status Banner + Switch Recording Button
-            if (ambient.activeType != AmbientSoundscapeType.OFF) {
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF152E22))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            // 3. Active Mix Control Panel (Play/Pause, Stop All, Master Volume & Per-Layer Volume Sliders)
+            if (ambient.isActive) {
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14281E)),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.4f))
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        if (ambient.isLoading) {
-                            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        } else {
-                            Icon(
-                                if (ambient.qualityMode == AmbientPlaybackQualityMode.REAL_HD_OFFLINE) Icons.Rounded.OfflinePin
-                                else Icons.Rounded.HighQuality,
-                                null,
-                                tint = SpotifyGreen,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = ambient.sourceLabel(isEn).ifBlank { ambient.activeType.label(isEn) },
-                            color = SpotifyWhite,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (!ambient.isLoading && ambient.activeType.preferRealRecording) {
-                        TextButton(
-                            onClick = { AmbientSoundscapeEngine.switchToNextRealRecording(context) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(str.t("החלף הקלטה", "Switch"), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                if (ambient.isLoading) {
+                                    CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                } else {
+                                    Icon(
+                                        if (ambient.qualityMode == AmbientPlaybackQualityMode.REAL_HD_OFFLINE) Icons.Rounded.OfflinePin
+                                        else Icons.Rounded.HighQuality,
+                                        null,
+                                        tint = SpotifyGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = ambient.sourceLabel(isEn).ifBlank { ambient.activeType.label(isEn) },
+                                    color = SpotifyWhite,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(
+                                    onClick = { AmbientSoundscapeEngine.togglePaused() },
+                                    modifier = Modifier.size(34.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f))
+                                ) {
+                                    Icon(
+                                        if (ambient.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                        contentDescription = "Play/Pause",
+                                        tint = SpotifyGreen,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { AmbientSoundscapeEngine.stop() },
+                                    modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF3E1C1C))
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Stop,
+                                        contentDescription = "Stop",
+                                        tint = Color(0xFFFF8A80),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Per-layer independent sliders + Switch Recording when 1+ layers active
+                        Spacer(Modifier.height(8.dp))
+                        ambient.activeLayers.forEach { (layerType, layerVol) ->
+                            val isLayerLoading = layerType in ambient.loadingLayers
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(layerType.icon, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            layerType.label(isEn),
+                                            color = SpotifyWhite,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!isLayerLoading && layerType.preferRealRecording && !isOfflineMode) {
+                                            IconButton(
+                                                onClick = { AmbientSoundscapeEngine.switchToNextRealRecording(context, layerType) },
+                                                modifier = Modifier.size(26.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, "Switch", tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                        Text("${(layerVol * 100).toInt()}%", color = SpotifyGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Slider(
+                                        value = layerVol,
+                                        onValueChange = { AmbientSoundscapeEngine.setLayerVolume(layerType, it) },
+                                        valueRange = 0.10f..1.0f,
+                                        colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen),
+                                        modifier = Modifier.height(28.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = SpotifyGreen.copy(alpha = 0.18f), modifier = Modifier.padding(vertical = 6.dp))
+
+                        // Master Volume Slider
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(str.t("עוצמה ראשית לכל שכבות הרקע", "Master Ambient Volume"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text("${(ambient.volume * 100).toInt()}%", color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Slider(
+                                value = ambient.volume,
+                                onValueChange = { AmbientSoundscapeEngine.setVolume(it) },
+                                valueRange = 0.05f..1.0f,
+                                colors = SliderDefaults.colors(thumbColor = SpotifyWhite, activeTrackColor = SpotifyGreen),
+                                modifier = Modifier.height(30.dp)
+                            )
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            if (limitNotice) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    str.t(
+                        "ניתן לשלב עד ${AmbientSoundscapeEngine.MAX_ACTIVE_LAYERS} צלילי רקע במקביל — כבה שכבה אחת כדי להוסיף אחרת.",
+                        "Up to ${AmbientSoundscapeEngine.MAX_ACTIVE_LAYERS} simultaneous layers — tap an active layer to remove it first."
+                    ),
+                    color = Color(0xFFFFB74D),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                str.t("בחר או שלב צלילים (לחיצה מוסיפה/מסירה שכבה):", "Pick or Layer Sounds (Tap to add/remove layer):"),
+                color = SpotifySubtle,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
 
             AmbientSoundscapeType.entries.forEach { item ->
-                val sel = ambient.activeType == item
+                val isLayerOn = if (item == AmbientSoundscapeType.OFF) !ambient.isActive else item in ambient.activeLayers
+                val isLayerLoading = item in ambient.loadingLayers
                 val isCached = remember(ambient.cacheTick, item) {
                     AmbientSoundscapeEngine.isSoundCachedOffline(context, item)
                 }
@@ -1923,24 +2645,26 @@ fun AmbientSoundscapesSheet(
                         .fillMaxWidth()
                         .padding(vertical = 3.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
-                        .clickable { AmbientSoundscapeEngine.selectSoundscape(context, item) }
+                        .background(if (isLayerOn) Color(0xFF1A3A2E) else SpotifyCard)
+                        .clickable {
+                            val ok = AmbientSoundscapeEngine.toggleLayer(context, item)
+                            limitNotice = !ok
+                        }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(item.icon, null, tint = if (sel) SpotifyGreen else SpotifySubtle, modifier = Modifier.size(22.dp))
+                    Icon(item.icon, null, tint = if (isLayerOn) SpotifyGreen else SpotifySubtle, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(item.label(isEn), color = if (sel) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            if (isCached) {
-                                Icon(Icons.Rounded.OfflinePin, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                            Text(item.label(isEn), color = if (isLayerOn) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            if (isCached || (!item.preferRealRecording && item != AmbientSoundscapeType.OFF)) {
+                                Icon(Icons.Rounded.OfflinePin, null, tint = SpotifyGreen.copy(alpha = 0.85f), modifier = Modifier.size(14.dp))
                             }
                         }
                         Text(item.desc(isEn), color = SpotifySubtle, fontSize = 11.5.sp)
                     }
-                    // Individual offline download indicator / button for real recordings
-                    if (item.preferRealRecording) {
+                    if (item.preferRealRecording && !isOfflineMode) {
                         if (dlPct != null) {
                             Text(
                                 text = "$dlPct%",
@@ -1958,10 +2682,12 @@ fun AmbientSoundscapesSheet(
                             }
                         }
                     }
-                    if (sel && item != AmbientSoundscapeType.OFF) {
+                    if (isLayerOn && item != AmbientSoundscapeType.OFF) {
                         Spacer(Modifier.width(4.dp))
-                        if (ambient.isLoading) {
+                        if (isLayerLoading) {
                             CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        } else if (ambient.isPaused) {
+                            Icon(Icons.Rounded.PauseCircleOutline, null, tint = SpotifySubtle, modifier = Modifier.size(18.dp))
                         } else {
                             SpotifyPlayingBars(isPlaying = true, color = SpotifyGreen, size = 15.dp)
                         }
@@ -1969,43 +2695,92 @@ fun AmbientSoundscapesSheet(
                 }
             }
 
-            if (ambient.activeType != AmbientSoundscapeType.OFF) {
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(str.t("עוצמת צליל הרקע", "Ambient Layer Volume"), color = SpotifySubtle, fontSize = 12.sp)
-                    Text("${(ambient.volume * 100).toInt()}%", color = SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Slider(
-                        value = ambient.volume,
-                        onValueChange = { AmbientSoundscapeEngine.setVolume(it) },
-                        valueRange = 0.05f..1.0f,
-                        colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
+            // 4. Smart Behavior & Sleep Timer Card
+            Spacer(Modifier.height(12.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(
+                        str.t("סנכרון חכם וטיימר שינה", "Smart Sync & Sleep Timer"),
+                        color = SpotifyGreen,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp
                     )
-                }
+                    Spacer(Modifier.height(6.dp))
 
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(str.t("טיימר כיבוי עדין לצליל הרקע:", "Ambient Fade-Out Timer:"), color = SpotifySubtle, fontSize = 12.sp)
-                    ambient.sleepTimerRemainingMin?.let { rem ->
-                        Text(str.t("נותרו $rem דק׳", "${rem}m left"), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(str.t("השהה צליל רקע כשעוצרים את השיר", "Pause Ambience With Music"), color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(str.t("כבוי = מאפשר האזנה לשינה גם ללא מוזיקה", "Off = standalone sleep mode without music"), color = SpotifySubtle, fontSize = 11.sp)
+                        }
+                        Switch(
+                            checked = ambient.pauseWithMusic,
+                            onCheckedChange = { AmbientSoundscapeEngine.setPauseWithMusic(context, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        )
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf(0, 15, 30, 45, 60)) { mins ->
-                        val active = (mins == 0 && ambient.sleepTimerRemainingMin == null) ||
-                            (mins > 0 && ambient.sleepTimerRemainingMin != null && ambient.sleepTimerRemainingMin in (mins - 2)..mins)
-                        FilterChip(
-                            selected = active,
-                            onClick = { AmbientSoundscapeEngine.startSleepTimer(mins) },
-                            label = {
-                                Text(
-                                    if (mins == 0) str.t("ללא", "Off") else str.t("$mins דק׳", "${mins}m"),
-                                    fontSize = 11.5.sp
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(str.t("הנמך בעדינות בקריינות AI DJ", "Duck Gently During AI DJ Voice"), color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Switch(
+                            checked = ambient.duckDuringDj,
+                            onCheckedChange = { AmbientSoundscapeEngine.setDuckDuringDj(context, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(str.t("כבה יחד עם טיימר השינה של המוזיקה", "Stop With Main Sleep Timer"), color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Switch(
+                            checked = ambient.stopWithMainSleepTimer,
+                            onCheckedChange = { AmbientSoundscapeEngine.setStopWithMainSleepTimer(context, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        )
+                    }
+
+                    if (ambient.isActive) {
+                        HorizontalDivider(color = SpotifyDarkSurface, modifier = Modifier.padding(vertical = 8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(str.t("טיימר כיבוי עדין לצליל הרקע:", "Ambient Fade-Out Timer:"), color = SpotifySubtle, fontSize = 12.sp)
+                            ambient.sleepTimerRemainingMin?.let { rem ->
+                                Text(str.t("נותרו $rem דק׳", "${rem}m left"), color = SpotifyGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf(0, 15, 30, 45, 60, 90)) { mins ->
+                                val active = (mins == 0 && ambient.sleepTimerRemainingMin == null) ||
+                                    (mins > 0 && ambient.sleepTimerRemainingMin != null && ambient.sleepTimerRemainingMin in (mins - 2)..mins)
+                                FilterChip(
+                                    selected = active,
+                                    onClick = { AmbientSoundscapeEngine.startSleepTimer(mins) },
+                                    label = {
+                                        Text(
+                                            if (mins == 0) str.t("ללא", "Off") else str.t("$mins דק׳", "${mins}m"),
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
                                 )
                             }
-                        )
+                        }
                     }
                 }
             }
