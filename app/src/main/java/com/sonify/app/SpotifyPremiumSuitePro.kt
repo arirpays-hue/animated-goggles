@@ -61,9 +61,10 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import kotlinx.coroutines.CompletableDeferred
+import androidx.media3.extractor.DefaultExtractorsFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,18 +80,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -100,7 +94,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.cos
@@ -314,19 +307,41 @@ fun AbLoopStudioSheet(
 
 // =====================================================================
 // FEATURE 2: COMPLETE MULTI-LAYER STUDIO HD AMBIENT & SLEEP SOUNDSCAPES
-//            - Battle-tested Search (StreamRepository + YouTube Music WEB_REMIX + YouTube WEB)
-//            - Battle-tested InnerTubeTurboStreamEngine resolver & turbo downloader (multi-candidate retry!)
-//            - Strict cross-soundscape videoId deduplication + 10 distinct 48kHz Stereo DSP engines
-//            - Clean non-overlapping Pause & Stop controls (zero 48dp IconButton collision!)
+//            - Direct HD streaming & downloads from well-known ambient sound sites:
+//              Moodist (moodist.app / jsDelivr CDN) & Blanket (jsDelivr CDN)
+//            - Zero YouTube scraping, zero expiring tokens, zero 403 throttling!
+//            - Magic-byte audio header verification, single-flight downloads,
+//              real .mp3/.ogg local caching, fast 400ms ExoPlayer buffer & per-layer fade
+//            - Up to 3 simultaneous layers, 5 curated presets, smart music/DJ/sleep sync
 // =====================================================================
+data class AmbientSoundVariant(
+    val sourceName: String,
+    val labelHe: String,
+    val labelEn: String,
+    val fileExt: String,
+    val mirrorUrls: List<String>
+) {
+    fun label(isEn: Boolean): String = if (isEn) labelEn else labelHe
+}
+
+private fun moodistMirrors(relPath: String): List<String> = listOf(
+    "https://cdn.jsdelivr.net/gh/remvze/moodist@main/public/sounds/$relPath",
+    "https://moodist.app/sounds/$relPath",
+    "https://raw.githubusercontent.com/remvze/moodist/main/public/sounds/$relPath"
+)
+
+private fun blanketMirrors(fileName: String): List<String> = listOf(
+    "https://cdn.jsdelivr.net/gh/rafaelmardojai/blanket@master/data/resources/sounds/$fileName",
+    "https://raw.githubusercontent.com/rafaelmardojai/blanket/master/data/resources/sounds/$fileName"
+)
+
 enum class AmbientSoundscapeType(
     val labelHe: String,
     val labelEn: String,
     val descHe: String,
     val descEn: String,
     val icon: ImageVector,
-    val searchQuery: String,
-    val backupSearchQuery: String = "",
+    val variants: List<AmbientSoundVariant>,
     val preferRealRecording: Boolean = true
 ) {
     OFF(
@@ -335,78 +350,97 @@ enum class AmbientSoundscapeType(
         "ללא צליל רקע",
         "No ambient layer",
         Icons.Rounded.VolumeOff,
-        "",
-        "",
+        emptyList(),
         preferRealRecording = false
     ),
     SOFT_RAIN(
         "גשם אמיתי על חלון",
         "Real Rain on Window",
-        "הקלטת גשם עדין אמיתית באיכות HD לשינה וריכוז",
-        "Real HD gentle window rain recording",
+        "הקלטת גשם אמיתית מ-Moodist ו-Blanket באיכות HD",
+        "Real HD window rain recording from Moodist & Blanket",
         Icons.Rounded.WaterDrop,
-        "gentle light rain on window glass sound",
-        "soft rain falling sound effect",
+        listOf(
+            AmbientSoundVariant("Moodist", "גשם על חלון", "Rain on Window", "mp3", moodistMirrors("rain/rain-on-window.mp3")),
+            AmbientSoundVariant("Moodist", "גשם עדין", "Light Rain", "mp3", moodistMirrors("rain/light-rain.mp3")),
+            AmbientSoundVariant("Blanket", "גשם רגוע", "Steady Rain", "ogg", blanketMirrors("rain.ogg")),
+            AmbientSoundVariant("Moodist", "גשם על עלים", "Rain on Leaves", "mp3", moodistMirrors("rain/rain-on-leaves.mp3"))
+        ),
         preferRealRecording = true
     ),
     THUNDERSTORM(
         "סופת רעמים וגשם לילה",
         "Night Thunderstorm & Rain",
-        "הקלטת גשם חזק ורעמים רועמים באיכות סטודיו",
-        "Real HD heavy rain & rolling thunder",
+        "הקלטת סופה ורעמים אמיתית מ-Blanket ו-Moodist",
+        "Real HD thunderstorm & heavy rain from Blanket & Moodist",
         Icons.Rounded.Thunderstorm,
-        "loud rolling thunder storm heavy rain sound",
-        "thunderstorm rumble rain sound effect",
+        listOf(
+            AmbientSoundVariant("Blanket", "סופת רעמים וגשם", "Thunderstorm & Rain", "ogg", blanketMirrors("storm.ogg")),
+            AmbientSoundVariant("Moodist", "גשם כבד", "Heavy Rain", "mp3", moodistMirrors("rain/heavy-rain.mp3")),
+            AmbientSoundVariant("Moodist", "רעמים רועמים", "Rolling Thunder", "mp3", moodistMirrors("rain/thunder.mp3"))
+        ),
         preferRealRecording = true
     ),
     OCEAN_WAVES(
         "גלי ים אמיתיים בחוף",
         "Real Ocean Waves",
-        "הקלטת גלי ים מתנפצים על החוף",
-        "Real HD ocean surf & beach waves",
+        "הקלטת גלי ים אמיתיים מ-Moodist ו-Blanket",
+        "Real HD ocean waves from Moodist & Blanket",
         Icons.Rounded.Waves,
-        "ocean waves crashing beach surf sound",
-        "sea waves shore nature sound effect",
+        listOf(
+            AmbientSoundVariant("Moodist", "גלי ים בחוף", "Ocean Waves", "mp3", moodistMirrors("nature/waves.mp3")),
+            AmbientSoundVariant("Blanket", "גלי אוקיינוס", "Ocean Surf", "ogg", blanketMirrors("waves.ogg"))
+        ),
         preferRealRecording = true
     ),
     FIREPLACE(
         "אח בוערת ועץ מתפצפץ",
         "Crackling Fireplace",
-        "הקלטת אח אמיתית עם פצפוץ עצים חם ומרגיע",
-        "Real HD crackling wood fire ambience",
+        "הקלטת אח ומדורה אמיתית מ-Moodist ו-Blanket",
+        "Real HD crackling fireplace from Moodist & Blanket",
         Icons.Rounded.LocalFireDepartment,
-        "fireplace wood logs crackling fire sound",
-        "campfire burning wood crackle sound effect",
+        listOf(
+            AmbientSoundVariant("Moodist", "מדורה ואח בוערת", "Crackling Campfire", "mp3", moodistMirrors("nature/campfire.mp3")),
+            AmbientSoundVariant("Blanket", "אח עצים מתפצפצת", "Wood Fireplace", "ogg", blanketMirrors("fireplace.ogg"))
+        ),
         preferRealRecording = true
     ),
     COFFEE_SHOP(
         "בית קפה שקט לריכוז",
         "Cozy Coffee Shop",
-        "אווירת בית קפה אמיתית עם רחש שיחות וכוסות",
-        "Real HD coffee shop chatter & espresso ambience",
+        "אווירת בית קפה אמיתית מ-Moodist ו-Blanket",
+        "Real HD coffee shop ambience from Moodist & Blanket",
         Icons.Rounded.LocalCafe,
-        "coffee shop cafe people chatter ambience sound",
-        "busy cafe background murmur sound effect",
+        listOf(
+            AmbientSoundVariant("Moodist", "בית קפה", "Cozy Cafe", "mp3", moodistMirrors("places/cafe.mp3")),
+            AmbientSoundVariant("Blanket", "קפה ואווירת עבודה", "Coffee Shop", "ogg", blanketMirrors("coffee-shop.ogg")),
+            AmbientSoundVariant("Moodist", "ספרייה שקטה", "Quiet Library", "mp3", moodistMirrors("places/library.mp3"))
+        ),
         preferRealRecording = true
     ),
     NIGHT_FOREST(
         "יער לילה וצרצרים",
         "Night Forest & Crickets",
-        "הקלטת לילה אמיתית של צרצרים וטבע ביער",
-        "Real HD night crickets & forest ambience",
+        "הקלטת לילה וצרצרים אמיתית מ-Moodist ו-Blanket",
+        "Real HD night crickets & forest from Moodist & Blanket",
         Icons.Rounded.Forest,
-        "crickets chirping summer night forest sound",
-        "night cicadas crickets nature sound effect",
+        listOf(
+            AmbientSoundVariant("Moodist", "צרצרים בלילה", "Night Crickets", "mp3", moodistMirrors("animals/crickets.mp3")),
+            AmbientSoundVariant("Blanket", "ליל קיץ בטבע", "Summer Night", "ogg", blanketMirrors("summer-night.ogg")),
+            AmbientSoundVariant("Moodist", "כפר לילי שקט", "Night Village", "mp3", moodistMirrors("places/night-village.mp3"))
+        ),
         preferRealRecording = true
     ),
     FOREST_STREAM(
         "נחל ופלג מים ביער",
         "Forest Stream & River",
-        "הקלטת זרימת נחל ופלג מים צלול בטבע",
-        "Real HD flowing mountain brook & river stream",
+        "הקלטת נחל ומפל אמיתית מ-Moodist ו-Blanket",
+        "Real HD river stream & waterfall from Moodist & Blanket",
         Icons.Rounded.Water,
-        "babbling brook mountain river stream water sound",
-        "flowing creek waterfall nature sound effect",
+        listOf(
+            AmbientSoundVariant("Moodist", "נהר ופלג מים", "Forest River", "mp3", moodistMirrors("nature/river.mp3")),
+            AmbientSoundVariant("Blanket", "נחל זורם", "Mountain Stream", "ogg", blanketMirrors("stream.ogg")),
+            AmbientSoundVariant("Moodist", "מפל מים בטבע", "Waterfall", "mp3", moodistMirrors("nature/waterfall.mp3"))
+        ),
         preferRealRecording = true
     ),
     PINK_NOISE(
@@ -415,8 +449,7 @@ enum class AmbientSoundscapeType(
         "רעש ורוד סטריאו מאוזן 48kHz (0ms אופליין)",
         "Balanced studio 48kHz stereo pink noise (0ms offline)",
         Icons.Rounded.GraphicEq,
-        "",
-        "",
+        emptyList(),
         preferRealRecording = false
     ),
     DEEP_BROWN(
@@ -425,8 +458,7 @@ enum class AmbientSoundscapeType(
         "תדרים נמוכים עמוקים וחמים 48kHz (0ms אופליין)",
         "Deep warm 48kHz sub-bass brown noise (0ms offline)",
         Icons.Rounded.NightsStay,
-        "",
-        "",
+        emptyList(),
         preferRealRecording = false
     ),
     WHITE_NOISE(
@@ -435,8 +467,7 @@ enum class AmbientSoundscapeType(
         "רעש לבן בהיר למיסוך מלא 48kHz (0ms אופליין)",
         "Crisp bright 48kHz full-spectrum masking noise (0ms offline)",
         Icons.Rounded.Air,
-        "",
-        "",
+        emptyList(),
         preferRealRecording = false
     );
 
@@ -523,14 +554,12 @@ data class AmbientSoundscapeState(
 }
 
 /**
- * Unthrottled Pooled OkHttp DataSource for Ambient HD Streams:
- * Automatically chunks progressive `googlevideo.com/videoplayback` streams into 2MB `&range=` requests
- * so cellular/Wi-Fi playback starts immediately without hitting YouTube's single-stream throttle!
+ * Clean Direct HTTPS DataSource backed by pooled OkHttp for Moodist & Blanket CDN audio files:
+ * Supports HTTP/2, cross-protocol redirects, byte Range requests for seamless ExoPlayer looping,
+ * and automatic retry on transient mobile socket hiccups.
  */
-private class AmbientChunkedHttpDataSource(
-    private val httpClient: OkHttpClient,
-    private val userAgent: String,
-    private val chunkSizeBytes: Long = 2_097_152L
+private class AmbientDirectHttpDataSource(
+    private val httpClient: OkHttpClient
 ) : DataSource {
     private val listeners = ArrayList<TransferListener>(2)
     private var origSpec: DataSpec? = null
@@ -538,9 +567,6 @@ private class AmbientChunkedHttpDataSource(
     private var stream: InputStream? = null
     private var headersMap: Map<String, List<String>> = emptyMap()
     private var opened = false
-    private var chunked = false
-    private var totalClen = -1L
-    private var nextPos = 0L
     private var remaining = C.LENGTH_UNSET.toLong()
 
     override fun addTransferListener(transferListener: TransferListener) {
@@ -549,28 +575,28 @@ private class AmbientChunkedHttpDataSource(
 
     private fun execWithRetry(url: String, rangeHeader: String?): Response {
         var lastErr: IOException? = null
-        for (attempt in 0..1) {
+        for (attempt in 0..2) {
             try {
                 val rb = Request.Builder()
                     .url(url)
-                    .header("User-Agent", userAgent)
-                    .header("Connection", "keep-alive")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36")
+                    .header("Accept", "audio/*,*/*;q=0.9")
                 if (rangeHeader != null) rb.header("Range", rangeHeader)
                 val resp = httpClient.newCall(rb.build()).execute()
                 if (resp.isSuccessful || resp.code == 206) return resp
                 val code = resp.code
                 runCatching { resp.close() }
-                if (code in listOf(408, 429, 500, 502, 503, 504) && attempt == 0) {
-                    Thread.sleep(150L)
+                if (code in listOf(408, 429, 500, 502, 503, 504) && attempt < 2) {
+                    Thread.sleep(160L * (attempt + 1))
                     continue
                 }
                 throw IOException("HTTP $code")
             } catch (e: IOException) {
                 lastErr = e
-                if (attempt == 0) runCatching { Thread.sleep(150L) }
+                if (attempt < 2) runCatching { Thread.sleep(160L * (attempt + 1)) }
             }
         }
-        throw lastErr ?: IOException("Ambient HTTP failed")
+        throw lastErr ?: IOException("Ambient CDN HTTP failed")
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -578,33 +604,18 @@ private class AmbientChunkedHttpDataSource(
         origSpec = dataSpec
         listeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
         val rawUrl = dataSpec.uri.toString()
-        val isGvs = rawUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
-            !rawUrl.contains(".m3u8", ignoreCase = true) &&
-            !rawUrl.contains("range=", ignoreCase = true)
-        val clen = if (isGvs) {
-            Regex("[?&]clen=(\\d+)").find(rawUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
-        } else -1L
-
-        if (isGvs && clen > chunkSizeBytes && dataSpec.length == C.LENGTH_UNSET.toLong() && dataSpec.position < clen) {
-            chunked = true
-            totalClen = clen
-            nextPos = dataSpec.position.coerceAtLeast(0L)
-            remaining = (clen - nextPos).coerceAtLeast(0L)
-            openNextChunk()
-            opened = true
-            listeners.forEach { it.onTransferStart(this, dataSpec, true) }
-            return remaining
-        }
-
-        chunked = false
         val rangeHdr = if (dataSpec.position > 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
-            if (dataSpec.length != C.LENGTH_UNSET.toLong()) "bytes=${dataSpec.position}-${dataSpec.position + dataSpec.length - 1L}"
-            else "bytes=${dataSpec.position}-"
+            if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                "bytes=${dataSpec.position}-${dataSpec.position + dataSpec.length - 1L}"
+            } else {
+                "bytes=${dataSpec.position}-"
+            }
         } else null
+
         val resp = execWithRetry(rawUrl, rangeHdr)
         response = resp
         headersMap = resp.headers.toMultimap()
-        val body = resp.body ?: throw IOException("Empty ambient body")
+        val body = resp.body ?: throw IOException("Empty ambient response")
         stream = body.byteStream()
         val cl = body.contentLength()
         remaining = when {
@@ -617,39 +628,13 @@ private class AmbientChunkedHttpDataSource(
         return remaining
     }
 
-    private fun openNextChunk(): Boolean {
-        closeConn()
-        val spec = origSpec ?: return false
-        if (remaining <= 0L || nextPos >= totalClen) return false
-        val end = minOf(totalClen - 1L, nextPos + chunkSizeBytes - 1L)
-        val base = spec.uri.toString()
-        val sep = if (base.contains("?")) "&" else "?"
-        val resp = execWithRetry("${base}${sep}range=$nextPos-$end", null)
-        response = resp
-        headersMap = resp.headers.toMultimap()
-        val body = resp.body ?: throw IOException("Empty ambient chunk")
-        stream = body.byteStream()
-        return true
-    }
-
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val inp = stream ?: return C.RESULT_END_OF_INPUT
         val toRead = if (remaining != C.LENGTH_UNSET.toLong()) minOf(length.toLong(), remaining).toInt() else length
-        var n = try {
-            inp.read(buffer, offset, toRead)
-        } catch (e: IOException) {
-            if (chunked && remaining > 0L && nextPos < totalClen && openNextChunk()) {
-                stream?.read(buffer, offset, toRead) ?: -1
-            } else throw e
-        }
-        if (n == -1) {
-            if (!chunked || remaining <= 0L || nextPos >= totalClen || !openNextChunk()) return C.RESULT_END_OF_INPUT
-            n = stream?.read(buffer, offset, toRead) ?: -1
-            if (n == -1) return C.RESULT_END_OF_INPUT
-        }
-        if (chunked) nextPos += n
+        val n = inp.read(buffer, offset, toRead)
+        if (n == -1) return C.RESULT_END_OF_INPUT
         if (remaining != C.LENGTH_UNSET.toLong()) remaining = (remaining - n).coerceAtLeast(0L)
         origSpec?.let { spec -> listeners.forEach { it.onBytesTransferred(this, spec, true, n) } }
         return n
@@ -658,39 +643,29 @@ private class AmbientChunkedHttpDataSource(
     override fun getUri(): Uri? = origSpec?.uri
     override fun getResponseHeaders(): Map<String, List<String>> = headersMap
 
-    private fun closeConn() {
+    override fun close() {
         runCatching { stream?.close() }
         stream = null
         runCatching { response?.close() }
         response = null
-    }
-
-    override fun close() {
-        closeConn()
         if (opened) {
             opened = false
             origSpec?.let { spec -> listeners.forEach { it.onTransferEnd(this, spec, true) } }
         }
-        chunked = false
         origSpec = null
-        totalClen = -1L
-        nextPos = 0L
         remaining = C.LENGTH_UNSET.toLong()
     }
 
-    class Factory(
-        private val httpClient: OkHttpClient,
-        private val userAgent: String
-    ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = AmbientChunkedHttpDataSource(httpClient, userAgent)
+    class Factory(private val httpClient: OkHttpClient) : DataSource.Factory {
+        override fun createDataSource(): DataSource = AmbientDirectHttpDataSource(httpClient)
     }
 }
 
 object AmbientSoundscapeEngine {
-    private const val PREF_NAME = "sonify_ambient_hd_v3"
+    private const val PREF_NAME = "sonify_ambient_cdn_v4"
     private const val CACHE_DIR_NAME = "sonify_ambient_hd"
-    private const val MIN_VALID_CACHE_BYTES = 80_000L
-    private const val MAX_AUTO_CACHE_BYTES = 45L * 1024L * 1024L
+    private const val MIN_VALID_CACHE_BYTES = 32_000L
+    private const val MAX_CACHE_FILE_BYTES = 25L * 1024L * 1024L
     const val MAX_ACTIVE_LAYERS = 3
 
     private val _state = MutableStateFlow(AmbientSoundscapeState())
@@ -699,12 +674,13 @@ object AmbientSoundscapeEngine {
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val layerGenerations = ConcurrentHashMap<AmbientSoundscapeType, AtomicLong>()
-    private val candidatePoolMap = ConcurrentHashMap<AmbientSoundscapeType, List<Pair<String, String>>>()
     private val activeVariantIndexMap = ConcurrentHashMap<AmbientSoundscapeType, Int>()
-    private val assignedVideoIdByType = ConcurrentHashMap<AmbientSoundscapeType, String>()
     private val activeDownloadJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
     private val layerResolveJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
     private val layerWatchdogJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
+    private val layerFadeJobs = ConcurrentHashMap<AmbientSoundscapeType, Job>()
+    private val layerFadeMultipliers = ConcurrentHashMap<AmbientSoundscapeType, Float>()
+    private val layerFailoverAttempted = ConcurrentHashMap<AmbientSoundscapeType, Boolean>()
 
     private val layerExoPlayers = ConcurrentHashMap<AmbientSoundscapeType, ExoPlayer>()
     private val layerActiveGens = ConcurrentHashMap<AmbientSoundscapeType, Long>()
@@ -713,70 +689,65 @@ object AmbientSoundscapeEngine {
     private val activeSynthLayers = ConcurrentHashMap<AmbientSoundscapeType, Float>()
     private val allLayerVolumes = ConcurrentHashMap<AmbientSoundscapeType, Float>()
 
-    @Volatile private var boundRepo: StreamRepository? = null
     @Volatile private var prefsLoaded = false
     @Volatile private var cachedAppContext: Context? = null
     @Volatile private var offlineModeEnabled = false
     @Volatile private var pausedByMusicSync = false
     @Volatile private var djDuckingActive = false
     @Volatile private var masterVolume = 0.48f
-    @Volatile private var fadeMultiplier = 1.0f
-    @Volatile private var fadeJob: Job? = null
+    @Volatile private var sleepFadeMultiplier = 1.0f
     @Volatile private var timerJob: Job? = null
     @Volatile private var downloadAllJob: Job? = null
     @Volatile private var synthThread: Thread? = null
     @Volatile private var synthRunning = false
     @Volatile private var ambientWakeLock: PowerManager.WakeLock? = null
 
-    private val apiHttpClient: OkHttpClient by lazy {
+    private val probeHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(10, 4, TimeUnit.MINUTES))
-            .connectTimeout(4500, TimeUnit.MILLISECONDS)
-            .readTimeout(6000, TimeUnit.MILLISECONDS)
-            .callTimeout(7500, TimeUnit.MILLISECONDS)
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
     private val streamHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 4, TimeUnit.MINUTES))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(14, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
-    private val dedicatedDownloadClient: OkHttpClient by lazy {
+    private val downloadHttpClient: OkHttpClient by lazy {
         val disp = Dispatcher().apply {
-            maxRequests = 24
-            maxRequestsPerHost = 12
+            maxRequests = 16
+            maxRequestsPerHost = 8
         }
         OkHttpClient.Builder()
             .dispatcher(disp)
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(14, TimeUnit.SECONDS)
-            .callTimeout(40, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(12, 4, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
-
-    private val FORBIDDEN_AMBIENT_WORDS = listOf(
-        "music", "piano", "guitar", "flute", "violin", "harp", "cello", "jazz", "lofi", "lo-fi",
-        "beats", "song", "melody", "instrumental", "binaural beat", "432hz", "528hz", "solfeggio",
-        "guided", "meditation voice", "talking", "whisper", "lyrics", "remix", "cover", "karaoke",
-        "מוזיקה", "פסנתר", "גיטרה", "שיר", "מנגינה", "מדיטציה מודרכת"
-    )
 
     private fun genFor(type: AmbientSoundscapeType): AtomicLong =
         layerGenerations.getOrPut(type) { AtomicLong(0L) }
 
-    fun bindRepository(repo: StreamRepository) {
-        boundRepo = repo
-    }
+    /**
+     * Kept for backward compatibility with AppViewModel startup wiring.
+     */
+    fun bindRepository(@Suppress("UNUSED_PARAMETER") repo: StreamRepository) = Unit
 
     fun ensureLoaded(context: Context) {
         val appCtx = context.applicationContext
@@ -790,10 +761,14 @@ object AmbientSoundscapeEngine {
             val duckDj = p.getBoolean("duck_during_dj", true)
             val stopSleep = p.getBoolean("stop_with_main_sleep", true)
             AmbientSoundscapeType.entries.filter { it.preferRealRecording }.forEach { t ->
-                val vid = p.getString("vid_${t.name}", "").orEmpty()
-                if (vid.length == 11) assignedVideoIdByType[t] = vid
+                val savedIdx = p.getInt("var_idx_${t.name}", 0)
+                if (t.variants.isNotEmpty()) {
+                    activeVariantIndexMap[t] = savedIdx.coerceIn(0, t.variants.lastIndex)
+                }
             }
             masterVolume = vol
+            // Clean up any stale/corrupt legacy files on startup
+            purgeCorruptCacheFiles(appCtx)
             _state.update {
                 it.copy(
                     volume = vol,
@@ -889,19 +864,102 @@ object AmbientSoundscapeEngine {
         return d
     }
 
-    private fun cachedAudioFile(context: Context, type: AmbientSoundscapeType): File =
-        File(cacheDir(context), "amb_${type.name.lowercase()}.audio")
-
-    fun isSoundCachedOffline(context: Context, type: AmbientSoundscapeType): Boolean {
-        if (type == AmbientSoundscapeType.OFF || !type.preferRealRecording) return false
-        val f = cachedAudioFile(context, type)
-        return f.exists() && f.length() >= MIN_VALID_CACHE_BYTES
+    private fun isValidAudioMagicBytes(bytes: ByteArray, count: Int): Boolean {
+        if (count < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        // ID3v2 MP3
+        if (b0 == 0x49 && b1 == 0x44 && b2 == 0x33) return true
+        // OggS (Vorbis / Opus)
+        if (b0 == 0x4F && b1 == 0x67 && b2 == 0x67 && b3 == 0x53) return true
+        // RIFF (WAV)
+        if (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46) return true
+        // fLaC
+        if (b0 == 0x66 && b1 == 0x4C && b2 == 0x61 && b3 == 0x43) return true
+        // EBML (WebM/MKA)
+        if (b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3) return true
+        // MP4/M4A ftyp at offset 4
+        if (count >= 8 &&
+            (bytes[4].toInt() and 0xFF) == 0x66 &&
+            (bytes[5].toInt() and 0xFF) == 0x74 &&
+            (bytes[6].toInt() and 0xFF) == 0x79 &&
+            (bytes[7].toInt() and 0xFF) == 0x70
+        ) return true
+        // Raw MP3 MPEG sync word (0xFF followed by 0xE0 mask), scanning first 64 bytes for zero-padded MP3s
+        val limit = minOf(count - 1, 64)
+        for (i in 0 until limit) {
+            val c0 = bytes[i].toInt() and 0xFF
+            val c1 = bytes[i + 1].toInt() and 0xFF
+            if (c0 == 0xFF && (c1 and 0xE0) == 0xE0 && (c1 and 0x06) != 0x00) {
+                return true
+            }
+        }
+        return false
     }
 
+    private fun isValidAudioFileOnDisk(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < MIN_VALID_CACHE_BYTES) return false
+        return runCatching {
+            val hdr = ByteArray(64)
+            val n = file.inputStream().use { it.read(hdr) }
+            isValidAudioMagicBytes(hdr, n)
+        }.getOrDefault(false)
+    }
+
+    private fun purgeCorruptCacheFiles(context: Context) {
+        runCatching {
+            val dir = cacheDir(context)
+            dir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                if (f.name.endsWith(".part") || f.name.endsWith(".tmp")) {
+                    runCatching { f.delete() }
+                } else if (f.name.startsWith("amb_") && !isValidAudioFileOnDisk(f)) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+    }
+
+    private fun targetFileFor(context: Context, type: AmbientSoundscapeType, ext: String): File =
+        File(cacheDir(context), "amb_${type.name.lowercase()}.${ext.lowercase()}")
+
+    private fun deleteAllCachedFilesForType(context: Context, type: AmbientSoundscapeType) {
+        val base = "amb_${type.name.lowercase()}"
+        val dir = cacheDir(context)
+        listOf("mp3", "ogg", "wav", "m4a", "audio").forEach { ext ->
+            runCatching { File(dir, "$base.$ext").delete() }
+        }
+    }
+
+    private fun findCachedAudioFile(context: Context, type: AmbientSoundscapeType): File? {
+        if (type == AmbientSoundscapeType.OFF || !type.preferRealRecording) return null
+        val base = "amb_${type.name.lowercase()}"
+        val dir = cacheDir(context)
+        for (ext in listOf("mp3", "ogg", "m4a", "wav", "audio")) {
+            val f = File(dir, "$base.$ext")
+            if (f.exists()) {
+                if (isValidAudioFileOnDisk(f)) return f
+                else runCatching { f.delete() }
+            }
+        }
+        return null
+    }
+
+    fun isSoundCachedOffline(context: Context, type: AmbientSoundscapeType): Boolean =
+        findCachedAudioFile(context, type) != null
+
     fun getOfflineCacheStats(context: Context): Pair<Int, Float> {
-        val files = cacheDir(context).listFiles()?.filter { it.isFile && it.name.endsWith(".audio") && it.length() >= MIN_VALID_CACHE_BYTES }.orEmpty()
-        val mb = files.sumOf { it.length() } / (1024f * 1024f)
-        return files.size to mb
+        var count = 0
+        var totalBytes = 0L
+        AmbientSoundscapeType.entries.filter { it.preferRealRecording }.forEach { t ->
+            findCachedAudioFile(context, t)?.let { f ->
+                count++
+                totalBytes += f.length()
+            }
+        }
+        return count to (totalBytes / (1024f * 1024f))
     }
 
     fun clearOfflineCache(context: Context) {
@@ -913,8 +971,6 @@ object AmbientSoundscapeEngine {
         runCatching {
             cacheDir(appCtx).listFiles()?.forEach { runCatching { it.delete() } }
         }
-        candidatePoolMap.clear()
-        assignedVideoIdByType.clear()
         _state.update {
             it.copy(
                 downloadingTypes = emptyMap(),
@@ -972,9 +1028,10 @@ object AmbientSoundscapeEngine {
 
     private fun effectiveLayerGain(type: AmbientSoundscapeType): Float {
         val layerVol = allLayerVolumes[type] ?: 0.72f
+        val layerFade = layerFadeMultipliers[type] ?: 1.0f
         val duckMult = if (djDuckingActive && _state.value.duckDuringDj) 0.25f else 1.0f
         val pauseMult = if (_state.value.isPaused) 0f else 1.0f
-        return (masterVolume * layerVol * fadeMultiplier * duckMult * pauseMult).coerceIn(0f, 1f)
+        return (masterVolume * layerVol * layerFade * sleepFadeMultiplier * duckMult * pauseMult).coerceIn(0f, 1f)
     }
 
     private fun applyAllLayerVolumes() {
@@ -1012,6 +1069,9 @@ object AmbientSoundscapeEngine {
                     if (_state.value.activeLayers.containsKey(type)) {
                         runCatching {
                             exo.volume = effectiveLayerGain(type)
+                            if (exo.playbackState == Player.STATE_IDLE && exo.mediaItemCount > 0) {
+                                exo.prepare()
+                            }
                             exo.playWhenReady = true
                             exo.play()
                         }
@@ -1028,7 +1088,7 @@ object AmbientSoundscapeEngine {
     fun startSleepTimer(minutes: Int) {
         timerJob?.cancel()
         if (minutes <= 0) {
-            fadeMultiplier = 1f
+            sleepFadeMultiplier = 1f
             applyAllLayerVolumes()
             _state.update { it.copy(sleepTimerRemainingMin = null) }
             return
@@ -1042,7 +1102,7 @@ object AmbientSoundscapeEngine {
                 }
                 _state.update { it.copy(sleepTimerRemainingMin = (remainingSec + 59) / 60) }
                 if (remainingSec <= 6) {
-                    fadeMultiplier = (remainingSec / 6f).coerceIn(0.05f, 1f)
+                    sleepFadeMultiplier = (remainingSec / 6f).coerceIn(0.05f, 1f)
                     applyAllLayerVolumes()
                 }
                 delay(1_000L)
@@ -1120,7 +1180,7 @@ object AmbientSoundscapeEngine {
         existingKeys.filterNot { it in preset.layers.keys }.forEach { removeLayerInternal(it) }
 
         pausedByMusicSync = false
-        fadeMultiplier = 1f
+        sleepFadeMultiplier = 1f
         _state.update { it.copy(isPaused = false) }
 
         preset.layers.forEach { (type, layerVol) ->
@@ -1134,6 +1194,63 @@ object AmbientSoundscapeEngine {
         refreshPrimarySummaryState()
     }
 
+    private data class VerifiedAmbientStream(
+        val variantIndex: Int,
+        val variant: AmbientSoundVariant,
+        val url: String
+    )
+
+    /**
+     * Probes known Moodist / Blanket CDN mirrors with a tiny 512-byte Range request & verifies
+     * audio magic bytes so ExoPlayer ALWAYS gets a live, verified, non-404 audio stream!
+     */
+    private suspend fun resolveVerifiedAmbientCdnUrl(
+        type: AmbientSoundscapeType,
+        startVariantIndex: Int
+    ): VerifiedAmbientStream? = withContext(Dispatchers.IO) {
+        val variants = type.variants
+        if (variants.isEmpty()) return@withContext null
+
+        for (vOffset in variants.indices) {
+            val vIdx = (startVariantIndex + vOffset) % variants.size
+            val variant = variants[vIdx]
+            for (mirrorUrl in variant.mirrorUrls) {
+                val ok = probeAudioMirrorUrl(mirrorUrl)
+                if (ok) {
+                    return@withContext VerifiedAmbientStream(vIdx, variant, mirrorUrl)
+                }
+            }
+        }
+        null
+    }
+
+    private fun probeAudioMirrorUrl(url: String): Boolean {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                .header("Range", "bytes=0-511")
+                .build()
+            probeHttpClient.newCall(req).execute().use { resp ->
+                if (resp.code !in listOf(200, 206)) return@use false
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("application/json")) return@use false
+                val body = resp.body ?: return@use false
+                val buf = ByteArray(128)
+                val n = body.byteStream().use { inp ->
+                    var total = 0
+                    while (total < buf.size) {
+                        val r = inp.read(buf, total, buf.size - total)
+                        if (r <= 0) break
+                        total += r
+                    }
+                    total
+                }
+                isValidAudioMagicBytes(buf, n)
+            }
+        }.getOrDefault(false)
+    }
+
     private fun addOrStartLayer(
         appCtx: Context?,
         type: AmbientSoundscapeType,
@@ -1144,11 +1261,14 @@ object AmbientSoundscapeEngine {
         stopSingleLayerBackend(type)
         layerResolveJobs.remove(type)?.cancel()
         layerWatchdogJobs.remove(type)?.cancel()
+        layerFadeJobs.remove(type)?.cancel()
+        layerFailoverAttempted[type] = false
 
         val clampedVol = initialVol.coerceIn(0.10f, 1.0f)
         allLayerVolumes[type] = clampedVol
+        layerFadeMultipliers[type] = 1.0f
         pausedByMusicSync = false
-        fadeMultiplier = 1f
+        sleepFadeMultiplier = 1f
         acquireWakeLockIfNeeded()
 
         _state.update { cur ->
@@ -1163,7 +1283,7 @@ object AmbientSoundscapeEngine {
         }
 
         // Pure 48kHz Stereo Noise (Pink / Deep Brown / White) -> 0ms offline!
-        if (!type.preferRealRecording || appCtx == null) {
+        if (!type.preferRealRecording || type.variants.isEmpty() || appCtx == null) {
             layerIsStreamingRemote[type] = false
             activeSynthLayers[type] = clampedVol
             ensureStereo48kSynthRunning()
@@ -1184,9 +1304,11 @@ object AmbientSoundscapeEngine {
         }
 
         // Tier 0: 0ms Permanent Offline HD Recording!
-        val localFile = cachedAudioFile(appCtx, type)
-        if (!forceNextVariant && localFile.exists() && localFile.length() >= MIN_VALID_CACHE_BYTES) {
+        val localFile = findCachedAudioFile(appCtx, type)
+        if (!forceNextVariant && localFile != null) {
             layerIsStreamingRemote[type] = false
+            val vIdx = (activeVariantIndexMap[type] ?: 0).coerceIn(0, type.variants.lastIndex)
+            val v = type.variants[vIdx]
             _state.update { cur ->
                 val nextModes = cur.layerQualityModes + (type to AmbientPlaybackQualityMode.REAL_HD_OFFLINE)
                 val nextLoading = cur.loadingLayers - type
@@ -1195,14 +1317,13 @@ object AmbientSoundscapeEngine {
                     loadingLayers = nextLoading,
                     isLoading = nextLoading.isNotEmpty(),
                     qualityMode = AmbientPlaybackQualityMode.REAL_HD_OFFLINE,
-                    activeSourceLabelHe = "הקלטה אמיתית HD • שמור לאופליין (0ms)",
-                    activeSourceLabelEn = "Real HD Recording • Offline Cached (0ms)"
+                    activeSourceLabelHe = "${v.sourceName} HD • ${v.labelHe} (אופליין 0ms)",
+                    activeSourceLabelEn = "${v.sourceName} HD • ${v.labelEn} (Offline 0ms)"
                 )
             }
             playLayerOnExoPlayer(
                 appCtx = appCtx,
                 uriString = localFile.toURI().toString(),
-                userAgent = null,
                 isLocalFile = true,
                 type = type,
                 gen = myGen
@@ -1217,7 +1338,13 @@ object AmbientSoundscapeEngine {
             return
         }
 
-        // Tier 1: Battle-Tested Search + InnerTubeTurbo Resolve + Auto-Save Offline
+        // Tier 1: Direct Moodist / Blanket CDN Stream + Instant Background Offline Save
+        val nextVariantIdx = if (forceNextVariant) {
+            ((activeVariantIndexMap[type] ?: 0) + 1) % type.variants.size
+        } else {
+            (activeVariantIndexMap[type] ?: 0) % type.variants.size
+        }
+
         _state.update { cur ->
             val nextLoading = cur.loadingLayers + type
             val nextModes = cur.layerQualityModes + (type to AmbientPlaybackQualityMode.REAL_HD_STREAM)
@@ -1226,40 +1353,39 @@ object AmbientSoundscapeEngine {
                 loadingLayers = nextLoading,
                 isLoading = true,
                 qualityMode = AmbientPlaybackQualityMode.REAL_HD_STREAM,
-                activeSourceLabelHe = "טוען הקלטה אמיתית באיכות HD...",
-                activeSourceLabelEn = "Loading real HD recording..."
+                activeSourceLabelHe = "מתחבר ל-Moodist / Blanket HD...",
+                activeSourceLabelEn = "Connecting to Moodist / Blanket HD..."
             )
         }
 
         val job = engineScope.launch {
-            val resolved = resolveRealAmbientStreamMultiTier(appCtx, type, forceNextVariant, forDownload = false)
+            val verified = resolveVerifiedAmbientCdnUrl(type, nextVariantIdx)
             if (genFor(type).get() != myGen) return@launch
 
-            if (resolved != null) {
-                val shortLabel = resolved.title.take(32)
-                val kbpsStr = if (resolved.bitrateKbps > 0) "${resolved.bitrateKbps}kbps" else "HD"
+            if (verified != null) {
+                activeVariantIndexMap[type] = verified.variantIndex
+                appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit().putInt("var_idx_${type.name}", verified.variantIndex).apply()
+
                 layerIsStreamingRemote[type] = true
                 _state.update { cur ->
                     cur.copy(
                         qualityMode = AmbientPlaybackQualityMode.REAL_HD_STREAM,
-                        activeSourceLabelHe = "הקלטה אמיתית HD ($kbpsStr) • $shortLabel",
-                        activeSourceLabelEn = "Real HD ($kbpsStr) • $shortLabel"
+                        activeSourceLabelHe = "${verified.variant.sourceName} HD • ${verified.variant.labelHe}",
+                        activeSourceLabelEn = "${verified.variant.sourceName} HD • ${verified.variant.labelEn}"
                     )
                 }
                 playLayerOnExoPlayer(
                     appCtx = appCtx,
-                    uriString = resolved.url,
-                    userAgent = resolved.userAgent,
+                    uriString = verified.url,
                     isLocalFile = false,
                     type = type,
                     gen = myGen
                 )
                 startLayerWatchdog(type, myGen)
 
-                // Silently cache to permanent offline storage in background!
-                if (!resolved.url.contains(".m3u8", true) && (resolved.contentLength <= 0L || resolved.contentLength <= MAX_AUTO_CACHE_BYTES)) {
-                    launchDedicatedOfflineSave(appCtx, type, resolved)
-                }
+                // Immediately save verified recording to permanent offline storage in background!
+                triggerSingleFlightOfflineDownload(appCtx, type, preferredStartVariant = verified.variantIndex, silentOnFailure = true)
             } else {
                 activateLayerOfflineStereoFallback(type, myGen)
             }
@@ -1271,6 +1397,8 @@ object AmbientSoundscapeEngine {
         genFor(type).incrementAndGet()
         layerResolveJobs.remove(type)?.cancel()
         layerWatchdogJobs.remove(type)?.cancel()
+        layerFadeJobs.remove(type)?.cancel()
+        layerFadeMultipliers.remove(type)
         layerIsStreamingRemote.remove(type)
         stopSingleLayerBackend(type)
 
@@ -1324,37 +1452,14 @@ object AmbientSoundscapeEngine {
         }
     }
 
-    /**
-     * Multi-candidate resilient downloader:
-     * Tries up to 4 distinct recordings for this soundscape using InnerTubeTurboStreamEngine.downloadFileTurbo
-     * + direct stream fallback, so transient 403/size issues NEVER reset the download to 0% unnecessarily!
-     */
     fun downloadSoundForOffline(context: Context, type: AmbientSoundscapeType) {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
-        if (!type.preferRealRecording || type == AmbientSoundscapeType.OFF || offlineModeEnabled) return
+        if (!type.preferRealRecording || type.variants.isEmpty() || offlineModeEnabled) return
         if (isSoundCachedOffline(appCtx, type)) return
-        if (activeDownloadJobs[type]?.isActive == true) return
-
         _state.update { it.copy(downloadNoticeHe = "", downloadNoticeEn = "") }
-        updateDownloadProgress(type, 3)
-        val job = engineScope.launch {
-            try {
-                val ok = downloadWithMultiCandidateRetry(appCtx, type)
-                if (!ok) {
-                    clearDownloadProgress(type)
-                    _state.update {
-                        it.copy(
-                            downloadNoticeHe = "לא הצלחנו להוריד את '${type.labelHe}' כרגע — נסה שוב בעוד רגע",
-                            downloadNoticeEn = "Could not download '${type.labelEn}' right now — please retry"
-                        )
-                    }
-                }
-            } finally {
-                activeDownloadJobs.remove(type)
-            }
-        }
-        activeDownloadJobs[type] = job
+        val vIdx = (activeVariantIndexMap[type] ?: 0).coerceIn(0, type.variants.lastIndex)
+        triggerSingleFlightOfflineDownload(appCtx, type, preferredStartVariant = vIdx, silentOnFailure = false)
     }
 
     fun downloadAllRealSoundsForOffline(context: Context) {
@@ -1368,15 +1473,14 @@ object AmbientSoundscapeEngine {
         downloadAllJob = engineScope.launch {
             var successCount = 0
             try {
-                for (wave in targets.chunked(2)) {
+                for (wave in targets.chunked(3)) {
                     supervisorScope {
                         wave.map { t ->
                             async {
                                 if (!isSoundCachedOffline(appCtx, t)) {
-                                    updateDownloadProgress(t, 3)
-                                    val ok = downloadWithMultiCandidateRetry(appCtx, t)
+                                    val vIdx = (activeVariantIndexMap[t] ?: 0).coerceIn(0, t.variants.lastIndex)
+                                    val ok = runSingleFlightDownloadAndAwait(appCtx, t, vIdx)
                                     if (ok) successCount++
-                                    else clearDownloadProgress(t)
                                 }
                             }
                         }.awaitAll()
@@ -1388,49 +1492,181 @@ object AmbientSoundscapeEngine {
                     it.copy(
                         isDownloadingAll = false,
                         cacheTick = it.cacheTick + 1,
-                        downloadNoticeHe = if (remaining > 0 && successCount == 0) "ההורדה נכשלה ברשת הנוכחית — בדוק חיבור ונסה שוב" else "",
-                        downloadNoticeEn = if (remaining > 0 && successCount == 0) "Download failed on current network — check connection & retry" else ""
+                        downloadNoticeHe = if (remaining > 0 && successCount == 0) "ההורדה נכשלה — בדוק חיבור אינטרנט ונסה שוב" else "",
+                        downloadNoticeEn = if (remaining > 0 && successCount == 0) "Download failed — check internet connection & retry" else ""
                     )
                 }
             }
         }
     }
 
-    private suspend fun downloadWithMultiCandidateRetry(
+    private fun triggerSingleFlightOfflineDownload(
         appCtx: Context,
-        type: AmbientSoundscapeType
-    ): Boolean {
-        val candidates = getOrBuildCandidatePool(appCtx, type)
-        if (candidates.isEmpty()) return false
-
-        val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val savedId = prefs.getString("vid_${type.name}", "").orEmpty()
-        val ordered = buildList {
-            if (savedId.length == 11) {
-                candidates.firstOrNull { it.first == savedId }?.let { add(it) }
-                    ?: add(savedId to prefs.getString("title_${type.name}", type.labelEn).orEmpty())
-            }
-            candidates.forEach { pair ->
-                if (none { it.first == pair.first }) add(pair)
-            }
-        }.take(4)
-
-        for ((vid, title) in ordered) {
-            val resolved = resolveSingleVideoIdForAmbient(appCtx, vid, title, forDownload = true) ?: continue
-            if (resolved.url.contains(".m3u8", true)) continue
-            if (resolved.contentLength > MAX_AUTO_CACHE_BYTES) continue
-
-            val ok = downloadAmbientFileResilient(appCtx, type, resolved)
-            if (ok) {
-                assignedVideoIdByType[type] = vid
-                prefs.edit()
-                    .putString("vid_${type.name}", vid)
-                    .putString("title_${type.name}", title)
-                    .apply()
-                return true
+        type: AmbientSoundscapeType,
+        preferredStartVariant: Int,
+        silentOnFailure: Boolean
+    ) {
+        if (isSoundCachedOffline(appCtx, type)) return
+        if (activeDownloadJobs[type]?.isActive == true) return
+        updateDownloadProgress(type, 2)
+        val job = engineScope.launch {
+            try {
+                val ok = downloadAcrossCdnMirrors(appCtx, type, preferredStartVariant)
+                if (!ok) {
+                    clearDownloadProgress(type)
+                    if (!silentOnFailure) {
+                        _state.update {
+                            it.copy(
+                                downloadNoticeHe = "לא הצלחנו להוריד את '${type.labelHe}' כרגע — נסה שוב",
+                                downloadNoticeEn = "Could not download '${type.labelEn}' right now — please retry"
+                            )
+                        }
+                    }
+                }
+            } finally {
+                activeDownloadJobs.remove(type)
             }
         }
-        return false
+        activeDownloadJobs[type] = job
+    }
+
+    private suspend fun runSingleFlightDownloadAndAwait(
+        appCtx: Context,
+        type: AmbientSoundscapeType,
+        preferredStartVariant: Int
+    ): Boolean {
+        if (isSoundCachedOffline(appCtx, type)) return true
+        activeDownloadJobs[type]?.let { existing ->
+            if (existing.isActive) {
+                existing.join()
+                return isSoundCachedOffline(appCtx, type)
+            }
+        }
+        updateDownloadProgress(type, 2)
+        val job = engineScope.launch {
+            try {
+                val ok = downloadAcrossCdnMirrors(appCtx, type, preferredStartVariant)
+                if (!ok) clearDownloadProgress(type)
+            } finally {
+                activeDownloadJobs.remove(type)
+            }
+        }
+        activeDownloadJobs[type] = job
+        job.join()
+        return isSoundCachedOffline(appCtx, type)
+    }
+
+    /**
+     * Clean, rock-solid CDN downloader across all mirrors & variants (Moodist -> Blanket):
+     * - Streams directly to a unique temp file with 64KB buffer
+     * - Validates magic audio bytes on the very first read chunk
+     * - Smoothly reports 1%..99% without ever jumping back to 0%
+     * - Atomically saves as `amb_<type>.mp3` or `.ogg` and hot-swaps active ExoPlayer!
+     */
+    private suspend fun downloadAcrossCdnMirrors(
+        appCtx: Context,
+        type: AmbientSoundscapeType,
+        startVariantIndex: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        val variants = type.variants
+        if (variants.isEmpty()) return@withContext false
+
+        for (vOffset in variants.indices) {
+            val vIdx = (startVariantIndex + vOffset) % variants.size
+            val variant = variants[vIdx]
+            for (mirrorUrl in variant.mirrorUrls) {
+                val savedFile = downloadDirectFromCdnUrl(appCtx, type, variant, mirrorUrl)
+                if (savedFile != null) {
+                    activeVariantIndexMap[type] = vIdx
+                    appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                        .edit().putInt("var_idx_${type.name}", vIdx).apply()
+                    markOfflineSaveComplete(appCtx, type, variant, savedFile)
+                    return@withContext true
+                }
+            }
+        }
+        false
+    }
+
+    private fun downloadDirectFromCdnUrl(
+        appCtx: Context,
+        type: AmbientSoundscapeType,
+        variant: AmbientSoundVariant,
+        url: String
+    ): File? {
+        val dst = targetFileFor(appCtx, type, variant.fileExt)
+        val tmp = File(cacheDir(appCtx), "amb_${type.name.lowercase()}_${System.nanoTime()}.tmp")
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36")
+                .header("Accept", "audio/*,*/*;q=0.9")
+                .build()
+            downloadHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val ct = resp.header("Content-Type").orEmpty().lowercase()
+                if (ct.contains("text/html") || ct.contains("application/json")) return null
+                val body = resp.body ?: return null
+                val cl = body.contentLength()
+                if (cl > MAX_CACHE_FILE_BYTES) return null
+
+                var totalRead = 0L
+                var headerChecked = false
+                var lastUiPushMs = 0L
+                var lastPct = 2
+
+                body.byteStream().use { inp ->
+                    FileOutputStream(tmp).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            if (!headerChecked) {
+                                headerChecked = true
+                                if (!isValidAudioMagicBytes(buf, n)) {
+                                    runCatching { tmp.delete() }
+                                    return null
+                                }
+                            }
+                            out.write(buf, 0, n)
+                            totalRead += n
+                            if (totalRead > MAX_CACHE_FILE_BYTES) {
+                                runCatching { tmp.delete() }
+                                return null
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiPushMs >= 110L) {
+                                lastUiPushMs = now
+                                val pct = if (cl > 0L) {
+                                    ((totalRead * 100L) / cl).toInt().coerceIn(3, 99)
+                                } else {
+                                    (lastPct + 7).coerceAtMost(95)
+                                }
+                                if (pct > lastPct) {
+                                    lastPct = pct
+                                    updateDownloadProgress(type, pct)
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+
+                if (totalRead >= MIN_VALID_CACHE_BYTES && isValidAudioFileOnDisk(tmp)) {
+                    deleteAllCachedFilesForType(appCtx, type)
+                    if (tmp.renameTo(dst)) return dst
+                    // Cross-rename safety copy fallback
+                    tmp.copyTo(dst, overwrite = true)
+                    runCatching { tmp.delete() }
+                    if (isValidAudioFileOnDisk(dst)) return dst
+                }
+                runCatching { tmp.delete() }
+                null
+            }
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            null
+        }
     }
 
     fun switchToNextRealRecording(context: Context, targetType: AmbientSoundscapeType = _state.value.activeType) {
@@ -1439,7 +1675,7 @@ object AmbientSoundscapeEngine {
         ensureLoaded(appCtx)
         activeDownloadJobs.remove(targetType)?.cancel()
         clearDownloadProgress(targetType)
-        runCatching { cachedAudioFile(appCtx, targetType).delete() }
+        deleteAllCachedFilesForType(appCtx, targetType)
         _state.update { it.copy(cacheTick = it.cacheTick + 1) }
         val vol = allLayerVolumes[targetType] ?: 0.75f
         addOrStartLayer(appCtx, targetType, initialVol = vol, forceNextVariant = true)
@@ -1451,13 +1687,15 @@ object AmbientSoundscapeEngine {
         layerResolveJobs.clear()
         layerWatchdogJobs.values.forEach { it.cancel() }
         layerWatchdogJobs.clear()
+        layerFadeJobs.values.forEach { it.cancel() }
+        layerFadeJobs.clear()
+        layerFadeMultipliers.clear()
+        layerFailoverAttempted.clear()
         layerIsStreamingRemote.clear()
-        fadeJob?.cancel()
-        fadeJob = null
         timerJob?.cancel()
         timerJob = null
         pausedByMusicSync = false
-        fadeMultiplier = 1f
+        sleepFadeMultiplier = 1f
         stopAllAudioBackends()
         releaseWakeLock()
         _state.update {
@@ -1530,6 +1768,7 @@ object AmbientSoundscapeEngine {
             }
         }
         val vol = allLayerVolumes[type] ?: 0.72f
+        layerFadeMultipliers[type] = 1.0f
         activeSynthLayers[type] = vol
         ensureStereo48kSynthRunning()
         _state.update { cur ->
@@ -1551,7 +1790,7 @@ object AmbientSoundscapeEngine {
     private fun startLayerWatchdog(type: AmbientSoundscapeType, gen: Long) {
         layerWatchdogJobs.remove(type)?.cancel()
         layerWatchdogJobs[type] = engineScope.launch {
-            val deadline = System.currentTimeMillis() + 6_000L
+            val deadline = System.currentTimeMillis() + 6_500L
             while (System.currentTimeMillis() < deadline && isActive) {
                 if (genFor(type).get() != gen) return@launch
                 if (type !in _state.value.loadingLayers) return@launch
@@ -1565,7 +1804,6 @@ object AmbientSoundscapeEngine {
     private fun playLayerOnExoPlayer(
         appCtx: Context,
         uriString: String,
-        userAgent: String?,
         isLocalFile: Boolean,
         type: AmbientSoundscapeType,
         gen: Long
@@ -1578,7 +1816,11 @@ object AmbientSoundscapeEngine {
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build()
+                val fastLoadControl = DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 45_000, 400, 1_000)
+                    .build()
                 ExoPlayer.Builder(appCtx)
+                    .setLoadControl(fastLoadControl)
                     .setAudioAttributes(attrs, false)
                     .build()
                     .also { created ->
@@ -1610,8 +1852,30 @@ object AmbientSoundscapeEngine {
 
                             override fun onPlayerError(error: PlaybackException) {
                                 val expectedGen = layerActiveGens[type] ?: -1L
-                                if (genFor(type).get() == expectedGen && type in _state.value.activeLayers) {
-                                    layerWatchdogJobs.remove(type)?.cancel()
+                                if (genFor(type).get() != expectedGen || type !in _state.value.activeLayers) return
+                                layerWatchdogJobs.remove(type)?.cancel()
+                                // Try next Moodist/Blanket variant once before falling back to 48kHz DSP!
+                                val alreadyRetried = layerFailoverAttempted[type] == true
+                                if (!alreadyRetried && !offlineModeEnabled && type.variants.size > 1) {
+                                    layerFailoverAttempted[type] = true
+                                    engineScope.launch {
+                                        val nextIdx = ((activeVariantIndexMap[type] ?: 0) + 1) % type.variants.size
+                                        val backup = resolveVerifiedAmbientCdnUrl(type, nextIdx)
+                                        if (genFor(type).get() != expectedGen) return@launch
+                                        if (backup != null) {
+                                            activeVariantIndexMap[type] = backup.variantIndex
+                                            _state.update { cur ->
+                                                cur.copy(
+                                                    activeSourceLabelHe = "${backup.variant.sourceName} HD • ${backup.variant.labelHe}",
+                                                    activeSourceLabelEn = "${backup.variant.sourceName} HD • ${backup.variant.labelEn}"
+                                                )
+                                            }
+                                            playLayerOnExoPlayer(appCtx, backup.url, isLocalFile = false, type = type, gen = expectedGen)
+                                        } else {
+                                            activateLayerOfflineStereoFallback(type, expectedGen)
+                                        }
+                                    }
+                                } else {
                                     activateLayerOfflineStereoFallback(type, expectedGen)
                                 }
                             }
@@ -1620,15 +1884,11 @@ object AmbientSoundscapeEngine {
                     }
             }
 
+            val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
             val factory = if (isLocalFile) {
-                DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx))
+                DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx), extractors)
             } else {
-                DefaultMediaSourceFactory(
-                    AmbientChunkedHttpDataSource.Factory(
-                        httpClient = streamHttpClient,
-                        userAgent = userAgent ?: InnerTubeClientProfile.ANDROID_VR.userAgent
-                    )
-                )
+                DefaultMediaSourceFactory(AmbientDirectHttpDataSource.Factory(streamHttpClient), extractors)
             }
 
             val mediaItem = MediaItem.Builder()
@@ -1639,25 +1899,30 @@ object AmbientSoundscapeEngine {
             exo.repeatMode = Player.REPEAT_MODE_ONE
             exo.setMediaSource(factory.createMediaSource(mediaItem))
             val shouldPlayNow = !_state.value.isPaused
-            fadeMultiplier = 0.18f
+            layerFadeMultipliers[type] = 0.16f
             exo.volume = effectiveLayerGain(type)
             exo.playWhenReady = shouldPlayNow
             exo.prepare()
-            if (shouldPlayNow) startSmoothFadeIn()
+            if (shouldPlayNow) startPerLayerSmoothFadeIn(type, gen)
         }
     }
 
-    private fun startSmoothFadeIn() {
-        fadeJob?.cancel()
-        fadeJob = engineScope.launch {
+    private fun startPerLayerSmoothFadeIn(type: AmbientSoundscapeType, gen: Long) {
+        layerFadeJobs.remove(type)?.cancel()
+        layerFadeJobs[type] = engineScope.launch {
             val steps = 10
             for (i in 1..steps) {
-                fadeMultiplier = (0.18f + (0.82f * i / steps.toFloat())).coerceIn(0.18f, 1f)
-                applyAllLayerVolumes()
+                if (genFor(type).get() != gen) return@launch
+                layerFadeMultipliers[type] = (0.16f + (0.84f * i / steps.toFloat())).coerceIn(0.16f, 1f)
+                val g = effectiveLayerGain(type)
+                mainHandler.post { runCatching { layerExoPlayers[type]?.volume = g } }
                 delay(28L)
             }
-            fadeMultiplier = 1.0f
-            applyAllLayerVolumes()
+            if (genFor(type).get() == gen) {
+                layerFadeMultipliers[type] = 1.0f
+                val g = effectiveLayerGain(type)
+                mainHandler.post { runCatching { layerExoPlayers[type]?.volume = g } }
+            }
         }
     }
 
@@ -1673,124 +1938,12 @@ object AmbientSoundscapeEngine {
         }
     }
 
-    private fun launchDedicatedOfflineSave(
+    private fun markOfflineSaveComplete(
         appCtx: Context,
         type: AmbientSoundscapeType,
-        resolved: AmbientResolvedAudio
+        variant: AmbientSoundVariant,
+        localFile: File
     ) {
-        if (isSoundCachedOffline(appCtx, type)) return
-        if (activeDownloadJobs[type]?.isActive == true) return
-        updateDownloadProgress(type, 2)
-        val job = engineScope.launch {
-            try {
-                val ok = downloadAmbientFileResilient(appCtx, type, resolved)
-                if (!ok) clearDownloadProgress(type)
-            } finally {
-                activeDownloadJobs.remove(type)
-            }
-        }
-        activeDownloadJobs[type] = job
-    }
-
-    /**
-     * Primary: Uses Sonify's battle-tested InnerTubeTurboStreamEngine.downloadFileTurbo (with isBackground = false
-     * so song switches NEVER abort it!).
-     * Fallback: Clean buffered single-stream HTTP download with atomic `.part` -> `.audio` rename.
-     */
-    private suspend fun downloadAmbientFileResilient(
-        appCtx: Context,
-        type: AmbientSoundscapeType,
-        resolved: AmbientResolvedAudio
-    ): Boolean = withContext(Dispatchers.IO) {
-        val dst = cachedAudioFile(appCtx, type)
-        val cleanUrl = resolved.url
-            .replace(Regex("[?&]range=[^&]*"), "")
-            .replace(Regex("[?&]rn=[^&]*"), "")
-            .replace("&&", "&")
-            .replace("?&", "?")
-            .trimEnd('&', '?')
-
-        val urlClen = Regex("[?&]clen=(\\d+)").find(cleanUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
-        val totalBytes = if (resolved.contentLength > 0L) resolved.contentLength else urlClen
-        if (totalBytes > MAX_AUTO_CACHE_BYTES) return@withContext false
-
-        // 1. Battle-tested InnerTubeTurboStreamEngine.downloadFileTurbo (identical engine used for Song Downloads!)
-        val turboOk = runCatching {
-            InnerTubeTurboStreamEngine.downloadFileTurbo(
-                context = appCtx,
-                streamUrl = cleanUrl,
-                targetFile = dst,
-                expectedSizeBytes = totalBytes,
-                userAgent = resolved.userAgent,
-                isBackground = false,
-                maxThreadsOverride = 4,
-                onProgress = { pct, _ ->
-                    if (pct in 1..99) updateDownloadProgress(type, pct)
-                }
-            )
-        }.getOrDefault(false)
-
-        if (turboOk && dst.exists() && dst.length() >= MIN_VALID_CACHE_BYTES) {
-            markOfflineSaveComplete(appCtx, type, dst)
-            return@withContext true
-        }
-
-        // 2. Direct single-stream fallback (if range/parallel was blocked on carrier)
-        val tmp = File(dst.parentFile, "${dst.name}.direct.part")
-        if (tmp.exists()) runCatching { tmp.delete() }
-        return@withContext try {
-            val req = Request.Builder()
-                .url(cleanUrl)
-                .header("User-Agent", resolved.userAgent)
-                .build()
-            dedicatedDownloadClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
-                val ct = resp.header("Content-Type").orEmpty().lowercase()
-                if (ct.contains("text/html") || ct.contains("yt-ump")) return@use false
-                val body = resp.body ?: return@use false
-                val cl = body.contentLength().takeIf { it > 0L } ?: totalBytes
-                if (cl > MAX_AUTO_CACHE_BYTES) return@use false
-                var totalRead = 0L
-                var lastPct = -1
-                body.byteStream().use { inp ->
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            totalRead += n
-                            if (totalRead > MAX_AUTO_CACHE_BYTES) {
-                                runCatching { tmp.delete() }
-                                return@use false
-                            }
-                            if (cl > 0L) {
-                                val pct = ((totalRead * 100L) / cl).toInt().coerceIn(1, 99)
-                                if (pct != lastPct && pct % 4 == 0) {
-                                    lastPct = pct
-                                    updateDownloadProgress(type, pct)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (totalRead >= MIN_VALID_CACHE_BYTES) {
-                    if (dst.exists()) dst.delete()
-                    if (tmp.renameTo(dst)) {
-                        markOfflineSaveComplete(appCtx, type, dst)
-                        return@use true
-                    }
-                }
-                runCatching { tmp.delete() }
-                false
-            }
-        } catch (_: Throwable) {
-            runCatching { tmp.delete() }
-            false
-        }
-    }
-
-    private fun markOfflineSaveComplete(appCtx: Context, type: AmbientSoundscapeType, localFile: File) {
         val isLayerActive = type in _state.value.activeLayers
         val wasRemote = layerIsStreamingRemote[type] == true
         layerIsStreamingRemote[type] = false
@@ -1806,25 +1959,32 @@ object AmbientSoundscapeEngine {
                 downloadNoticeHe = "",
                 downloadNoticeEn = "",
                 qualityMode = if (cur.activeType == type) AmbientPlaybackQualityMode.REAL_HD_OFFLINE else cur.qualityMode,
-                activeSourceLabelHe = if (cur.activeLayers.size == 1 && cur.activeType == type) "הקלטה אמיתית HD • נשמר לאופליין" else cur.activeSourceLabelHe,
-                activeSourceLabelEn = if (cur.activeLayers.size == 1 && cur.activeType == type) "Real HD Recording • Saved Offline" else cur.activeSourceLabelEn
+                activeSourceLabelHe = if (cur.activeLayers.size == 1 && cur.activeType == type) {
+                    "${variant.sourceName} HD • ${variant.labelHe} (נשמר לאופליין)"
+                } else cur.activeSourceLabelHe,
+                activeSourceLabelEn = if (cur.activeLayers.size == 1 && cur.activeType == type) {
+                    "${variant.sourceName} HD • ${variant.labelEn} (Saved Offline)"
+                } else cur.activeSourceLabelEn
             )
         }
 
-        if (isLayerActive && wasRemote && localFile.exists() && localFile.length() >= MIN_VALID_CACHE_BYTES) {
+        // Seamless hot-swap: move active ExoPlayer from remote CDN directly to local offline file!
+        if (isLayerActive && wasRemote && isValidAudioFileOnDisk(localFile)) {
             val curGen = genFor(type).get()
             mainHandler.post {
                 if (genFor(type).get() != curGen) return@post
                 val exo = layerExoPlayers[type] ?: return@post
                 runCatching {
                     val curPos = exo.currentPosition.coerceAtLeast(0L)
-                    val localFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx))
+                    val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
+                    val localFactory = DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx), extractors)
                     val item = MediaItem.Builder()
                         .setUri(localFile.toURI().toString())
                         .setMediaId("ambient_local_${type.name}_$curGen")
                         .build()
                     exo.setMediaSource(localFactory.createMediaSource(item), curPos)
                     exo.repeatMode = Player.REPEAT_MODE_ONE
+                    exo.volume = effectiveLayerGain(type)
                     exo.playWhenReady = !_state.value.isPaused
                     exo.prepare()
                 }
@@ -1832,445 +1992,10 @@ object AmbientSoundscapeEngine {
         }
     }
 
-    private data class AmbientResolvedAudio(
-        val videoId: String,
-        val url: String,
-        val userAgent: String,
-        val bitrateKbps: Int,
-        val contentLength: Long,
-        val title: String
-    )
-
-    private suspend fun getOrBuildCandidatePool(
-        appCtx: Context,
-        type: AmbientSoundscapeType
-    ): List<Pair<String, String>> = withContext(Dispatchers.IO) {
-        candidatePoolMap[type]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
-
-        val usedByOthers = assignedVideoIdByType.entries
-            .filter { it.key != type }
-            .map { it.value }
-            .toSet()
-
-        val found = mutableListOf<Pair<String, String>>()
-        val seen = HashSet<String>()
-
-        fun appendClean(items: List<Pair<String, String>>) {
-            for ((vid, title) in items) {
-                if (vid.length == 11 && vid !in usedByOthers && seen.add(vid)) {
-                    found.add(vid to title)
-                }
-            }
-        }
-
-        // Tier 1: Sonify's own battle-tested StreamRepository search (YouTube Music songs — compact 2-6 min studio tracks!)
-        boundRepo?.let { repo ->
-            val tracks = runCatching {
-                repo.searchTracks(
-                    query = type.searchQuery,
-                    settings = AppSettings(language = AppLanguage.ENGLISH),
-                    podcastsOnly = false,
-                    audiobooksOnly = false,
-                    maxResults = 12
-                )
-            }.getOrDefault(emptyList())
-            val scoredRepo = tracks
-                .filter { t ->
-                    t.source == StreamSource.YOUTUBE &&
-                        t.id.length == 11 &&
-                        isCleanAmbientTitle(t.title) &&
-                        (t.durationMs <= 0L || t.durationMs in 35_000L..1_800_000L)
-                }
-                .sortedBy { t ->
-                    // Prefer crisp 2-6 min recordings (~2-6MB!)
-                    val sec = (t.durationMs / 1000L).toInt()
-                    when (sec) {
-                        in 100..420 -> 0
-                        in 421..900 -> 1
-                        in 35..99 -> 2
-                        else -> 3
-                    }
-                }
-                .map { it.id to it.title }
-            appendClean(scoredRepo)
-        }
-
-        // Tier 2: Direct YouTube Music WEB_REMIX search (compact studio tracks, no WEB consent walls!)
-        if (found.size < 4) {
-            appendClean(searchYouTubeMusicAmbient(type.searchQuery))
-        }
-
-        // Tier 3: YouTube WEB search without overly restrictive params (backup query if needed)
-        if (found.size < 3) {
-            appendClean(searchYouTubeWebAmbient(type.searchQuery))
-            if (found.size < 3 && type.backupSearchQuery.isNotBlank()) {
-                appendClean(searchYouTubeMusicAmbient(type.backupSearchQuery))
-                appendClean(searchYouTubeWebAmbient(type.backupSearchQuery))
-            }
-        }
-
-        val finalPool = found.take(10)
-        if (finalPool.isNotEmpty()) {
-            candidatePoolMap[type] = finalPool
-        }
-        finalPool
-    }
-
-    private suspend fun resolveRealAmbientStreamMultiTier(
-        appCtx: Context,
-        type: AmbientSoundscapeType,
-        forceNextVariant: Boolean,
-        forDownload: Boolean
-    ): AmbientResolvedAudio? = withContext(Dispatchers.IO) {
-        val prefs = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val savedId = prefs.getString("vid_${type.name}", "").orEmpty()
-        val savedTitle = prefs.getString("title_${type.name}", "").orEmpty()
-        val usedByOthers = assignedVideoIdByType.entries.filter { it.key != type }.map { it.value }.toSet()
-
-        if (!forceNextVariant && savedId.length == 11 && savedId !in usedByOthers) {
-            val fast = resolveSingleVideoIdForAmbient(appCtx, savedId, savedTitle.ifBlank { type.labelEn }, forDownload)
-            if (fast != null) {
-                assignedVideoIdByType[type] = savedId
-                return@withContext fast
-            }
-        }
-
-        val pool = getOrBuildCandidatePool(appCtx, type)
-        if (pool.isEmpty()) return@withContext null
-
-        val startIdx = if (forceNextVariant) {
-            ((activeVariantIndexMap[type] ?: 0) + 1) % pool.size
-        } else {
-            (activeVariantIndexMap[type] ?: 0) % pool.size
-        }
-
-        for (offset in 0 until minOf(pool.size, 4)) {
-            val idx = (startIdx + offset) % pool.size
-            val (vid, title) = pool[idx]
-            val resolved = resolveSingleVideoIdForAmbient(appCtx, vid, title, forDownload)
-            if (resolved != null) {
-                activeVariantIndexMap[type] = idx
-                assignedVideoIdByType[type] = vid
-                prefs.edit()
-                    .putString("vid_${type.name}", vid)
-                    .putString("title_${type.name}", title)
-                    .apply()
-                return@withContext resolved
-            }
-        }
-        null
-    }
-
-    /**
-     * Resolves a single videoId using Sonify's battle-tested InnerTubeTurboStreamEngine FIRST,
-     * with direct ANDROID_VR + TVHTML5 (with proper Origin/Referer & IL locale) fallback!
-     */
-    private suspend fun resolveSingleVideoIdForAmbient(
-        appCtx: Context,
-        videoId: String,
-        title: String,
-        forDownload: Boolean
-    ): AmbientResolvedAudio? {
-        // Primary: Battle-tested InnerTubeTurboStreamEngine (already working for all songs in Sonify!)
-        val engineHit = runCatching {
-            InnerTubeTurboStreamEngine.resolveTrackFast(
-                context = appCtx,
-                videoId = videoId,
-                preferredKbps = 128,
-                needVideo = false,
-                forceRefresh = false,
-                isBackground = false,
-                forDownload = forDownload
-            )
-        }.getOrNull()
-
-        if (engineHit != null && engineHit.audioUrl.startsWith("http")) {
-            val clen = if (engineHit.contentLengthBytes > 0L) engineHit.contentLengthBytes
-            else Regex("[?&]clen=(\\d+)").find(engineHit.audioUrl)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
-            if (!forDownload || (!engineHit.audioUrl.contains(".m3u8", true) && (clen <= 0L || clen <= MAX_AUTO_CACHE_BYTES))) {
-                return AmbientResolvedAudio(
-                    videoId = videoId,
-                    url = engineHit.audioUrl,
-                    userAgent = engineHit.sourceClient.userAgent,
-                    bitrateKbps = engineHit.audioBitrateKbps,
-                    contentLength = clen,
-                    title = title
-                )
-            }
-        }
-
-        // Secondary: Direct parallel ANDROID_VR + TVHTML5 race (proper headers + hl=he, gl=IL)
-        return resolveCompactAudioByIdRace(videoId, title)
-    }
-
-    private suspend fun resolveCompactAudioByIdRace(videoId: String, title: String): AmbientResolvedAudio? = supervisorScope {
-        val winner = CompletableDeferred<AmbientResolvedAudio?>()
-        val done = AtomicBoolean(false)
-        val calls = ConcurrentHashMap.newKeySet<Call>()
-
-        val jobs = listOf(false, true).map { useTv ->
-            launch(Dispatchers.IO) {
-                val res = fetchSingleClientAmbientAudio(videoId, title, useTv, calls)
-                if (res != null && done.compareAndSet(false, true)) {
-                    winner.complete(res)
-                    calls.toList().forEach { runCatching { it.cancel() } }
-                }
-            }
-        }
-        launch {
-            jobs.forEach { it.join() }
-            if (done.compareAndSet(false, true)) winner.complete(null)
-        }
-        val best = withTimeoutOrNull(3_200L) { winner.await() }
-        done.set(true)
-        calls.toList().forEach { runCatching { it.cancel() } }
-        calls.clear()
-        jobs.forEach { it.cancel() }
-        best
-    }
-
-    private fun fetchSingleClientAmbientAudio(
-        videoId: String,
-        title: String,
-        useTv: Boolean,
-        calls: MutableSet<Call>
-    ): AmbientResolvedAudio? {
-        val ua = if (!useTv) InnerTubeClientProfile.ANDROID_VR.userAgent else InnerTubeClientProfile.TVHTML5.userAgent
-        val idHdr = if (!useTv) "28" else "85"
-        val verHdr = if (!useTv) "1.65.10" else "2.0"
-        val clientJson = if (!useTv) {
-            JSONObject().apply {
-                put("clientName", "ANDROID_VR"); put("clientVersion", "1.65.10")
-                put("androidSdkVersion", 32); put("osName", "Android"); put("osVersion", "12L")
-                put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("hl", "he"); put("gl", "IL")
-            }
-        } else {
-            JSONObject().apply {
-                put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER"); put("clientVersion", "2.0")
-                put("hl", "he"); put("gl", "IL")
-            }
-        }
-        val ctx = JSONObject().apply {
-            put("client", clientJson)
-            if (useTv) put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
-        }
-        val body = JSONObject().apply {
-            put("videoId", videoId); put("contentCheckOk", true); put("racyCheckOk", true); put("context", ctx)
-        }
-        val rb = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("User-Agent", ua)
-            .header("Content-Type", "application/json")
-            .header("X-YouTube-Client-Name", idHdr)
-            .header("X-YouTube-Client-Version", verHdr)
-        if (useTv) {
-            rb.header("Origin", "https://www.youtube.com")
-            rb.header("Referer", "https://www.youtube.com/")
-        }
-        val call = apiHttpClient.newCall(rb.build())
-        calls.add(call)
-        return try {
-            call.execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val root = JSONObject(resp.body?.string() ?: return null)
-                if (root.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
-                val sd = root.optJSONObject("streamingData") ?: return null
-                val candidates = mutableListOf<AmbientResolvedAudio>()
-                sd.optJSONArray("adaptiveFormats")?.let { arr ->
-                    for (i in 0 until arr.length()) {
-                        val f = arr.optJSONObject(i) ?: continue
-                        val mime = f.optString("mimeType").lowercase()
-                        val u = f.optString("url").trim()
-                        if (!mime.startsWith("audio/") || !u.startsWith("http") || u.contains(".m3u8", true)) continue
-                        val kbps = (f.optInt("averageBitrate", f.optInt("bitrate", 128_000)) / 1000).coerceAtLeast(48)
-                        val clen = f.optString("contentLength").toLongOrNull()
-                            ?: Regex("[?&]clen=(\\d+)").find(u)?.groupValues?.get(1)?.toLongOrNull()
-                            ?: -1L
-                        candidates.add(AmbientResolvedAudio(videoId, u, ua, kbps, clen, title))
-                    }
-                }
-                candidates.minByOrNull { kotlin.math.abs(it.bitrateKbps - 128) }
-            }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            calls.remove(call)
-        }
-    }
-
-    private fun parseDurationTextSeconds(raw: String): Int {
-        val parts = raw.trim().split(":").mapNotNull { it.trim().toIntOrNull() }
-        return when (parts.size) {
-            2 -> parts[0] * 60 + parts[1]
-            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
-            else -> 0
-        }
-    }
-
-    internal fun isCleanAmbientTitle(title: String): Boolean {
-        val low = title.lowercase()
-            .replace(Regex("\\b(no|without|non[-\\s]?|zero)\\s+music\\b"), " ")
-            .replace("ללא מוזיקה", " ")
-            .replace("בלי מוזיקה", " ")
-        return FORBIDDEN_AMBIENT_WORDS.none { w -> low.contains(w) }
-    }
-
-    /**
-     * Direct YouTube Music WEB_REMIX search — returns clean 2–6 min studio nature recordings!
-     */
-    private fun searchYouTubeMusicAmbient(query: String): List<Pair<String, String>> {
-        if (query.isBlank()) return emptyList()
-        return runCatching {
-            val payload = JSONObject().apply {
-                put("query", query)
-                put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D") // Songs filter -> 2-6 min studio tracks!
-                put("context", JSONObject().apply {
-                    put("client", JSONObject().apply {
-                        put("clientName", "WEB_REMIX")
-                        put("clientVersion", "1.20260401.01.00")
-                        put("hl", "en")
-                        put("gl", "IL")
-                    })
-                })
-            }
-            val req = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", InnerTubeClientProfile.WEB_REMIX.userAgent)
-                .header("Origin", "https://music.youtube.com")
-                .header("Referer", "https://music.youtube.com/")
-                .header("X-YouTube-Client-Name", "67")
-                .header("X-YouTube-Client-Version", "1.20260401.01.00")
-                .build()
-
-            apiHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val raw = resp.body?.string() ?: return@use emptyList()
-                val root = JSONObject(raw)
-                val out = mutableListOf<Pair<String, String>>()
-                val seen = HashSet<String>()
-
-                fun walk(node: Any?, depth: Int) {
-                    if (node == null || depth > 24 || out.size >= 14) return
-                    when (node) {
-                        is JSONObject -> {
-                            if (node.has("musicResponsiveListItemRenderer")) {
-                                val item = node.optJSONObject("musicResponsiveListItemRenderer") ?: return
-                                val vid = item.optJSONObject("playlistItemData")?.optString("videoId").orEmpty().trim()
-                                if (vid.length == 11 && seen.add(vid)) {
-                                    val flex = item.optJSONArray("flexColumns")
-                                    val title = flex?.optJSONObject(0)
-                                        ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                                        ?.optJSONObject("text")
-                                        ?.optJSONArray("runs")
-                                        ?.optJSONObject(0)
-                                        ?.optString("text")
-                                        .orEmpty()
-                                        .trim()
-                                    if (title.isNotBlank() && isCleanAmbientTitle(title)) {
-                                        out.add(vid to title)
-                                    }
-                                }
-                                return
-                            }
-                            val keys = node.keys()
-                            while (keys.hasNext()) walk(node.opt(keys.next()), depth + 1)
-                        }
-                        is JSONArray -> {
-                            for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
-                        }
-                    }
-                }
-                walk(root, 0)
-                out
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun searchYouTubeWebAmbient(query: String): List<Pair<String, String>> {
-        if (query.isBlank()) return emptyList()
-        return runCatching {
-            val payload = JSONObject().apply {
-                put("query", query)
-                put("context", JSONObject().apply {
-                    put("client", JSONObject().apply {
-                        put("clientName", "WEB")
-                        put("clientVersion", "2.20260401.01.00")
-                        put("hl", "en")
-                        put("gl", "IL")
-                    })
-                })
-            }
-            val req = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
-                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", "https://www.youtube.com/")
-                .header("X-YouTube-Client-Name", "1")
-                .build()
-
-            apiHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val raw = resp.body?.string() ?: return@use emptyList()
-                val root = JSONObject(raw)
-                val scored = mutableListOf<Triple<Int, String, String>>()
-                val seenIds = HashSet<String>()
-
-                fun extractText(obj: JSONObject?): String {
-                    if (obj == null) return ""
-                    val simple = obj.optString("simpleText").trim()
-                    if (simple.isNotBlank()) return simple
-                    val runs = obj.optJSONArray("runs") ?: return ""
-                    val sb = StringBuilder()
-                    for (i in 0 until runs.length()) {
-                        sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
-                    }
-                    return sb.toString().trim()
-                }
-
-                fun walk(node: Any?, depth: Int) {
-                    if (node == null || depth > 22 || scored.size >= 20) return
-                    when (node) {
-                        is JSONObject -> {
-                            val vr = node.optJSONObject("videoRenderer") ?: node.optJSONObject("compactVideoRenderer")
-                            if (vr != null) {
-                                val vid = vr.optString("videoId").trim()
-                                if (vid.length == 11 && seenIds.add(vid)) {
-                                    val title = extractText(vr.optJSONObject("title"))
-                                    val lenTxt = extractText(vr.optJSONObject("lengthText"))
-                                    val durSec = parseDurationTextSeconds(lenTxt)
-                                    if (durSec in 25..2400 && isCleanAmbientTitle(title)) {
-                                        val sc = when (durSec) {
-                                            in 90..420 -> 100
-                                            in 421..1000 -> 80
-                                            in 25..89 -> 60
-                                            else -> 40
-                                        }
-                                        scored.add(Triple(sc, vid, title))
-                                    }
-                                }
-                                return
-                            }
-                            val keys = node.keys()
-                            while (keys.hasNext()) walk(node.opt(keys.next()), depth + 1)
-                        }
-                        is JSONArray -> {
-                            for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
-                        }
-                    }
-                }
-                walk(root, 0)
-                scored.sortedByDescending { it.first }.map { it.second to it.third }.take(8)
-            }
-        }.getOrDefault(emptyList())
-    }
-
     /**
      * Unified 48kHz True Stereo Multi-Layer Synthesizer:
-     * Every single soundscape has its own dedicated, acoustically distinct filter & texture engine —
-     * ZERO two soundscapes sound alike!
+     * - Primary 0ms infinite seamless engine for Pink / Deep Brown / White noise.
+     * - Distinct acoustic offline fallback for all 7 nature/place soundscapes when offline & uncached.
      */
     private fun ensureStereo48kSynthRunning() {
         if (synthRunning && synthThread?.isAlive == true) return
@@ -2327,7 +2052,6 @@ object AmbientSoundscapeEngine {
         val buf = ShortArray(frames * 2)
         val rng = Random(System.nanoTime())
 
-        // Dedicated filter states so each soundscape has a completely distinct acoustic signature
         val pL = DoubleArray(7)
         val pR = DoubleArray(7)
         var brownL = 0.0; var brownR = 0.0
@@ -2339,7 +2063,6 @@ object AmbientSoundscapeEngine {
         var fireLpL = 0.0; var fireLpR = 0.0
         var whitePrevL = 0.0; var whitePrevR = 0.0
 
-        // Distinct LFO & event states
         var wavePhase = 0.0
         var cafePhase1 = 0.0; var cafePhase2 = 1.4
         var cupAmp = 0.0; var cupFreq = 2900.0; var cupPhase = 0.0
@@ -2371,7 +2094,7 @@ object AmbientSoundscapeEngine {
                     continue
                 }
                 val duckMult = if (djDuckingActive && _state.value.duckDuringDj) 0.25 else 1.0
-                val baseMaster = (masterVolume * fadeMultiplier * duckMult * 0.56).coerceIn(0.0, 0.92)
+                val baseMaster = (masterVolume * sleepFadeMultiplier * duckMult * 0.56).coerceIn(0.0, 0.92)
                 val layersSnapshot = activeSynthLayers.entries.map { it.key to it.value.toDouble() }
 
                 for (i in 0 until frames) {
@@ -2396,12 +2119,10 @@ object AmbientSoundscapeEngine {
                                 outR = pkR * 0.92
                             }
                             AmbientSoundscapeType.DEEP_BROWN -> {
-                                // Ultra-warm deep low-pass cabin rumble (zero treble hiss)
                                 outL = deepBrownL * 5.8
                                 outR = deepBrownR * 5.8
                             }
                             AmbientSoundscapeType.WHITE_NOISE -> {
-                                // Bright airy lifted masking noise (distinct from warm Pink & deep Brown!)
                                 val hiL = (wL - whitePrevL * 0.55) * 0.34
                                 val hiR = (wR - whitePrevR * 0.55) * 0.34
                                 whitePrevL = wL; whitePrevR = wR
@@ -2409,7 +2130,6 @@ object AmbientSoundscapeEngine {
                                 outR = hiR
                             }
                             AmbientSoundscapeType.SOFT_RAIN -> {
-                                // Bright light window-glass rainfall + delicate high-pitched raindrop taps (NO thunder!)
                                 rainHpL = rainHpL * 0.55 + (pkL - brownL * 1.4) * 0.45
                                 rainHpR = rainHpR * 0.55 + (pkR - brownR * 1.4) * 0.45
                                 if (rng.nextInt(550) == 0) {
@@ -2426,7 +2146,6 @@ object AmbientSoundscapeEngine {
                                 outR = rainHpR * 0.72 + d * rainDropAmpR
                             }
                             AmbientSoundscapeType.THUNDERSTORM -> {
-                                // Heavy dark storm downpour + frequent booming sub-bass thunder rumbles every 3–5s!
                                 stormLpL = stormLpL * 0.86 + pkL * 0.14
                                 stormLpR = stormLpR * 0.86 + pkR * 0.14
                                 thunderCooldown--
@@ -2443,7 +2162,6 @@ object AmbientSoundscapeEngine {
                                 outR = stormLpR * 1.05 + thR
                             }
                             AmbientSoundscapeType.OCEAN_WAVES -> {
-                                // Slow dramatic 8.5s ocean surf swell with bright foamy crest wash left<->right
                                 wavePhase += (2.0 * PI) / (sampleRate * 8.5)
                                 val crestL = (0.5 + 0.5 * sin(wavePhase))
                                 val crestR = (0.5 + 0.5 * sin(wavePhase - 0.42))
@@ -2453,7 +2171,6 @@ object AmbientSoundscapeEngine {
                                 outR = (brownR * 2.2 + pkR * 0.75 * crestR) * swellR
                             }
                             AmbientSoundscapeType.FIREPLACE -> {
-                                // Warm low hearth glow + frequent crisp wood pops & snapping sparks!
                                 fireLpL = fireLpL * 0.94 + brownL * 0.06
                                 fireLpR = fireLpR * 0.94 + brownR * 0.06
                                 if (rng.nextInt(950) == 0) {
@@ -2467,7 +2184,6 @@ object AmbientSoundscapeEngine {
                                 outR = fireLpR * 3.8 + (wR - brownR) * crackleAmpR * 0.95
                             }
                             AmbientSoundscapeType.COFFEE_SHOP -> {
-                                // Warm vocal-band café room murmur (syllable cadence modulation) + soft ceramic clinks
                                 cafePhase1 += (2.0 * PI * 3.1) / sampleRate
                                 cafePhase2 += (2.0 * PI * 4.7) / sampleRate
                                 val voiceEnvL = 0.45 + 0.35 * sin(cafePhase1) + 0.20 * sin(cafePhase2 * 0.6)
@@ -2487,7 +2203,6 @@ object AmbientSoundscapeEngine {
                                 outR = cafeBpR * 1.35 * voiceEnvR + clink * 0.5
                             }
                             AmbientSoundscapeType.NIGHT_FOREST -> {
-                                // Quiet night breeze + clear rhythmic stereo 3-pulse cricket chorus!
                                 forestWindPhase += (2.0 * PI) / (sampleRate * 12.0)
                                 val breeze = 0.18 + 0.24 * (0.5 + 0.5 * sin(forestWindPhase))
                                 cricketCarrier += (2.0 * PI * 4350.0) / sampleRate
@@ -2500,7 +2215,6 @@ object AmbientSoundscapeEngine {
                                 outR = brownR * breeze + chirp * 0.55
                             }
                             AmbientSoundscapeType.FOREST_STREAM -> {
-                                // Fast sparkling mountain brook + frequent rising water bubble plops (500->1250Hz)!
                                 streamLpL = streamLpL * 0.65 + pkL * 0.35
                                 streamLpR = streamLpR * 0.65 + pkR * 0.35
                                 streamBpL = streamLpL - brownL * 1.6
@@ -2591,8 +2305,8 @@ fun AmbientSoundscapesSheet(
                         )
                         Text(
                             str.t(
-                                "שלב עד ${AmbientSoundscapeEngine.MAX_ACTIVE_LAYERS} שכבות • $cachedCount/$realSoundCount הקלטות שמורות לאופליין",
-                                "Mix up to ${AmbientSoundscapeEngine.MAX_ACTIVE_LAYERS} layers • $cachedCount/$realSoundCount cached offline"
+                                "Moodist & Blanket HD • $cachedCount/$realSoundCount הקלטות שמורות לאופליין",
+                                "Moodist & Blanket HD • $cachedCount/$realSoundCount saved offline"
                             ),
                             color = SpotifySubtle,
                             fontSize = 11.5.sp
@@ -2697,7 +2411,7 @@ fun AmbientSoundscapesSheet(
                 )
             }
 
-            // 3. Active Mix Control Panel (Clean separated Pause & Stop buttons — ZERO overlap!)
+            // 3. Active Mix Control Panel (Clean separated Pause & Stop buttons)
             if (ambient.isActive) {
                 Spacer(Modifier.height(10.dp))
                 Card(
@@ -2773,7 +2487,6 @@ fun AmbientSoundscapesSheet(
                             }
                         }
 
-                        // Per-layer independent sliders
                         Spacer(Modifier.height(10.dp))
                         ambient.activeLayers.forEach { (layerType, layerVol) ->
                             val isLayerLoading = layerType in ambient.loadingLayers
@@ -2799,7 +2512,7 @@ fun AmbientSoundscapesSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        if (!isLayerLoading && layerType.preferRealRecording && !isOfflineMode) {
+                                        if (!isLayerLoading && layerType.preferRealRecording && layerType.variants.size > 1 && !isOfflineMode) {
                                             Box(
                                                 modifier = Modifier
                                                     .size(26.dp)
