@@ -160,6 +160,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("הגנת רשת חלשה, Buffer ו-WakeLock", "Weak-Network Shield, Buffer & WakeLock", "buffer wakelock קטיעות כיבוי מסך רשת חלשה", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.NetworkCheck, "pb_buffer"),
             SettingsSearchEntry("עוצמה, נרמול, Crossfade, Automix, Autoplay, Canvas ופודקאסטים באודיו בלבד", "Volume, Normalization, Crossfade, Automix, Autoplay, Canvas & Audio-Only Podcasts", "crossfade gapless automix autoplay mono איזון canvas נרמול עוצמה מעברים אודיו בלבד פודקאסט", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline, "pb_volume_trans"),
             SettingsSearchEntry("שפת האפליקציה (עברית / English)", "App Language (Hebrew / English)", "שפה עברית אנגלית language hebrew english", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate, "ui_language"),
+                    SettingsSearchEntry("סמלי חגים יהודיים במסך הפתיחה", "Jewish Holiday Splash Logos", "חנוכה חנוכיה נרות חגים יהודיים סמל פתיחה פסח פורים ראש השנה סוכות שבועות עצמאות hanukkah holiday splash", SettingsSection.UI_LANGUAGE, Icons.Rounded.AutoAwesome, "ui_holiday_splash"),
             SettingsSearchEntry("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)", "עטיפות סגנון ישן קלאסי חיתוך תמונות פלייליסטים covers", SettingsSection.UI_LANGUAGE, Icons.Rounded.Palette, "ui_cover_style"),
             SettingsSearchEntry("פיד AI אינסופי במסך הבית (מסך הבית האינסופי)", "Infinite AI Home Feed", "פיד אינסופי אין סופי מסך הבית המלצות ai infinite home feed load more", SettingsSection.ROOT, Icons.Rounded.AutoAwesome, "feat_home_ui", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("פס שליטה עליון חי וממשק (HyperIsland / Now Bar / פיד אינסופי / כפתור +)", "Live Top Media Pill & Interface (HyperIsland / Now Bar / Infinite Home)", "פס עליון hyperisland now bar pill קפסולה פיד אינסופי אין סופי מסך הבית כפתור יצירה מצב נהיגה שירים לא זמינים infinite home", SettingsSection.UI_LANGUAGE, Icons.Rounded.ViewAgenda, "ui_top_pill"),
@@ -1295,6 +1296,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsAnchorBox("UI_LANGUAGE:ui_np_checklist", anchorYMap, highlightedAnchorKey) {
                         NowPlayingVisibilityChecklistCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("UI_LANGUAGE:ui_holiday_splash", anchorYMap, highlightedAnchorKey) {
+                        JewishHolidaySplashSettingsCard(state = state, vm = vm)
                     }
 
                     SettingsAnchorBox("UI_LANGUAGE:ui_device_adapt", anchorYMap, highlightedAnchorKey) {
