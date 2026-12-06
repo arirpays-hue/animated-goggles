@@ -5,7 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -93,7 +93,7 @@ object UnexploredSearchDiscoveryEngine {
     private val _state = MutableStateFlow(UnexploredDiscoveryState())
     val state: StateFlow<UnexploredDiscoveryState> = _state.asStateFlow()
 
-    // Pre-resolved sample tracks per query so tapping a card opens its samples immediately!
+    // Pre-resolved sample tracks per query so tapping a card opens its samples immediately across the 2D carousel!
     private val preloadedTracksByQuery = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
     @Volatile private var previousBatchIds: Set<String> = emptySet()
     @Volatile private var loadedFromDisk = false
@@ -376,6 +376,11 @@ object UnexploredSearchDiscoveryEngine {
         return if ((System.currentTimeMillis() - hit.second) < REFRESH_INTERVAL_MS && hit.first.isNotEmpty()) {
             hit.first
         } else null
+    }
+
+    fun cacheTracksForQuery(query: String, tracks: List<Track>) {
+        if (query.isBlank() || tracks.isEmpty()) return
+        preloadedTracksByQuery[query.trim().lowercase()] = tracks to System.currentTimeMillis()
     }
 
     fun formatNextRefreshRemaining(generatedAtMs: Long, isEn: Boolean, nowMs: Long = System.currentTimeMillis()): String {
@@ -784,7 +789,7 @@ fun UnexploredGenresDiscoveryShelf(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(cards, key = { "unexp_${it.genreId}" }) { card ->
+            itemsIndexed(cards, key = { _, card -> "unexp_${card.genreId}" }) { idx, card ->
                 val tagLabel = card.hashtag(isEn)
                 Box(
                     modifier = Modifier
@@ -797,7 +802,7 @@ fun UnexploredGenresDiscoveryShelf(
                             )
                         )
                         .clickable {
-                            vm.openSamplesFeedForTag(tagLabel, card.query)
+                            vm.openSamplesFeedForGenreCards(cards, idx)
                         }
                 ) {
                     if (card.coverArtworkUrl.isNotBlank()) {
