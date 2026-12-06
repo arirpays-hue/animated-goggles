@@ -7,11 +7,12 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.ComposeView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private val showLaunchSplashState = mutableStateOf(true)
     private var activeVm: AppViewModel? = null
     private var startupPermsRequested = false
+    private var composeMounted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val launchStartMs = System.currentTimeMillis()
@@ -68,6 +70,7 @@ class MainActivity : ComponentActivity() {
             splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
         }
         super.onCreate(savedInstanceState)
+        window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -83,43 +86,59 @@ class MainActivity : ComponentActivity() {
             extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
         }
 
-        // Instant Frame-0 native Window splash logo (renders BEFORE Compose & AppViewModel boot!)
+        // Pure Native Frame-1 Container: renders the dynamic Holiday/Regular logo in <1ms
+        // BEFORE Jetpack Compose, Recomposer, Material3, or AppViewModel even begin loading!
         val launchHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this)
-        if (showLaunchSplashState.value) {
-            window.setBackgroundDrawable(SonifyInstantSplashDrawable(this, launchHoliday, logoSizeDp = 152f))
-        } else {
-            window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
+        val rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(AndroidColor.parseColor("#121212"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
-        setContent {
-            val showSplash by showLaunchSplashState
-            var appContentReady by remember { mutableStateOf(!showLaunchSplashState.value) }
+        var nativeSplashView: SonifyNativeSplashView? = null
 
-            // Let Frame 1 draw ONLY the splash logo (zero AppViewModel / ExoPlayer / JSON blocking!),
-            // then immediately mount AppViewModel on Frame 2 behind the already-visible logo!
-            LaunchedEffect(Unit) {
-                if (!appContentReady) {
-                    withFrameNanos { }
-                    appContentReady = true
-                }
-                if (showLaunchSplashState.value) {
-                    val targetTotalMs = if (launchHoliday.holiday != JewishHolidayType.REGULAR) 1050L else 680L
-                    val remainingMs = (targetTotalMs - (System.currentTimeMillis() - launchStartMs)).coerceIn(220L, targetTotalMs)
-                    delay(remainingMs)
-                    showLaunchSplashState.value = false
-                    delay(340L)
-                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
-                }
-                requestStartupPermissionsOnce()
-            }
+        fun dismissNativeSplashSmoothly() {
+            val sv = nativeSplashView ?: return
+            nativeSplashView = null
+            showLaunchSplashState.value = false
+            sv.animate()
+                .alpha(0f)
+                .scaleX(1.05f)
+                .scaleY(1.05f)
+                .setDuration(240L)
+                .withEndAction { rootContainer.removeView(sv) }
+                .start()
+        }
 
-            Box(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
-                if (appContentReady) {
+        fun mountComposeAppBehindSplash() {
+            if (composeMounted || isFinishing || isDestroyed) return
+            composeMounted = true
+
+            val composeView = ComposeView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setContent {
                     val vm: AppViewModel = viewModel()
                     activeVm = vm
                     val state by vm.uiState.collectAsState()
                     val incomingLink by pendingDeepLinkState
                     val incomingNavIntent by pendingNavIntentState
+
+                    LaunchedEffect(Unit) {
+                        if (showLaunchSplashState.value) {
+                            // Wait until Home screen has composed its first frame underneath the native splash
+                            withFrameNanos { }
+                            val minSplashMs = if (launchHoliday.holiday != JewishHolidayType.REGULAR) 920L else 480L
+                            val remainingMs = (minSplashMs - (System.currentTimeMillis() - launchStartMs)).coerceAtLeast(0L)
+                            if (remainingMs > 0L) delay(remainingMs)
+                            dismissNativeSplashSmoothly()
+                        }
+                        requestStartupPermissionsOnce()
+                    }
 
                     LaunchedEffect(incomingNavIntent) {
                         val navIntent = incomingNavIntent ?: return@LaunchedEffect
@@ -138,41 +157,31 @@ class MainActivity : ComponentActivity() {
 
                     SonifyRootApp(state = state, vm = vm, showLaunchSplash = false)
                 }
-
-                // Instant Frame-1 Dynamic Holiday & Classic Launch Splash Overlay
-                AnimatedVisibility(
-                    visible = showSplash,
-                    enter = fadeIn(animationSpec = tween(durationMillis = 1)),
-                    exit = fadeOut(animationSpec = tween(durationMillis = 300))
-                ) {
-                    val logoScale by animateFloatAsState(
-                        targetValue = if (showSplash) 1f else 1.05f,
-                        animationSpec = tween(durationMillis = 300),
-                        label = "launch_logo_scale"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(SpotifyBlack)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {}
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SonifyDynamicBrandLogo(
-                            size = 152.dp,
-                            holidayOverride = launchHoliday,
-                            animateFlames = true,
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = logoScale
-                                scaleY = logoScale
-                            }
-                        )
-                    }
-                }
             }
+            // Insert ComposeView at index 0 (strictly BEHIND nativeSplashView) for zero flicker!
+            rootContainer.addView(composeView, 0)
+        }
+
+        if (showLaunchSplashState.value) {
+            val sv = SonifyNativeSplashView(
+                context = this,
+                info = launchHoliday,
+                logoSizeDp = 152f,
+                onFirstFramePainted = { mountComposeAppBehindSplash() }
+            ).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            nativeSplashView = sv
+            rootContainer.addView(sv)
+            setContentView(rootContainer)
+            // Safety fallback in case onDraw callback is deferred by window manager
+            rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 90L)
+        } else {
+            setContentView(rootContainer)
+            mountComposeAppBehindSplash()
         }
     }
 
