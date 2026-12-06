@@ -20,7 +20,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,13 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,7 +88,9 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 if (showLaunchSplashState.value) {
-                    delay(720L)
+                    val activeHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this@MainActivity)
+                    val splashMs = if (activeHoliday.holiday != JewishHolidayType.REGULAR) 1150L else 720L
+                    delay(splashMs)
                     showLaunchSplashState.value = false
                 }
                 requestStartupPermissionsOnce()
@@ -341,12 +340,19 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 132.dp)
                 )
 
-                // Spotify-style centered green logo launch splash overlay with smooth fade-out into Home
+                // Dynamic Holiday & Classic Launch Splash Overlay (surprise icons on Jewish holidays & Hanukkah 1..8 candles!)
                 AnimatedVisibility(
                     visible = showLaunchSplash,
                     enter = fadeIn(animationSpec = tween(durationMillis = 1)),
                     exit = fadeOut(animationSpec = tween(durationMillis = 360))
                 ) {
+                    val splashContext = LocalContext.current
+                    val activeHoliday = remember(splashContext) {
+                        JewishHolidayCalendarEngine.resolveActiveHolidayNow(splashContext)
+                    }
+                    val holidayPrefs = remember(splashContext) {
+                        JewishHolidayCalendarEngine.ensurePrefsLoaded(splashContext)
+                    }
                     val logoScale by animateFloatAsState(
                         targetValue = if (showLaunchSplash) 1f else 1.05f,
                         animationSpec = tween(durationMillis = 360),
@@ -363,59 +369,39 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        SpotifyStyleSplashLogo(
-                            size = 152.dp,
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = logoScale
-                                scaleY = logoScale
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        ) {
+                            SonifyDynamicBrandLogo(
+                                size = 152.dp,
+                                holidayOverride = activeHoliday,
+                                animateFlames = true,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = logoScale
+                                    scaleY = logoScale
+                                }
+                            )
+                            val holidaySub = activeHoliday.subtitle(isEn)
+                            if (holidayPrefs.showHolidayGreetingOnSplash &&
+                                activeHoliday.holiday != JewishHolidayType.REGULAR &&
+                                holidaySub.isNotBlank()
+                            ) {
+                                Spacer(Modifier.height(22.dp))
+                                Text(
+                                    text = holidaySub,
+                                    color = SpotifyWhite.copy(alpha = 0.88f),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SpotifyStyleSplashLogo(
-    size: Dp = 152.dp,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val radius = minOf(w, h) / 2f
-
-        // Crisp signature green circle (#1DB954)
-        drawCircle(
-            color = SpotifyGreen,
-            radius = radius,
-            center = center
-        )
-
-        fun drawWave(
-            x0: Float, y0: Float,
-            c1x: Float, c1y: Float,
-            c2x: Float, c2y: Float,
-            x3: Float, y3: Float,
-            strokeFrac: Float
-        ) {
-            val path = Path().apply {
-                moveTo(w * x0, h * y0)
-                cubicTo(w * c1x, h * c1y, w * c2x, h * c2y, w * x3, h * y3)
-            }
-            drawPath(
-                path = path,
-                color = SpotifyBlack,
-                style = Stroke(width = w * strokeFrac, cap = StrokeCap.Round)
-            )
-        }
-
-        // 3 slightly tilted curved sound-wave arcs matching the exact Spotify launch screen mark
-        drawWave(0.225f, 0.388f, 0.420f, 0.330f, 0.635f, 0.348f, 0.790f, 0.442f, 0.082f)
-        drawWave(0.262f, 0.544f, 0.432f, 0.494f, 0.618f, 0.510f, 0.746f, 0.590f, 0.068f)
-        drawWave(0.298f, 0.690f, 0.442f, 0.650f, 0.595f, 0.662f, 0.702f, 0.728f, 0.055f)
     }
 }
 
