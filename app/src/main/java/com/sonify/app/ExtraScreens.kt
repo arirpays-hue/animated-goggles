@@ -46,6 +46,7 @@ import com.google.zxing.MultiFormatWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -61,7 +62,7 @@ private fun formatSecStamp(sec: Int): String {
 }
 
 private fun extractActionableLinkInMessage(text: String): String? {
-    val m = Regex("(sonify://[^\\s]+|sonify:(?:track|jam|blend|chat|plshare|playlist):[^\\s]+|https?://(?:sonify\\.link|youtu\\.be|music\\.youtube\\.com|www\\.youtube\\.com|m\\.youtube\\.com|youtube\\.com|open\\.spotify\\.com)[^\\s]+)", RegexOption.IGNORE_CASE).find(text)
+    val m = Regex("(sonify://[^\\s]+|sonify:(?:track|jam|blend|chat|plshare|plbundle|plpart|playlist):[^\\s]+|https?://(?:sonify\\.link|youtu\\.be|music\\.youtube\\.com|www\\.youtube\\.com|m\\.youtube\\.com|youtube\\.com|open\\.spotify\\.com)[^\\s]+)", RegexOption.IGNORE_CASE).find(text)
     return m?.value?.trim()?.trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
 }
 
@@ -278,13 +279,28 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             replyingToMsg = null
             return
         }
+        val detectedBundle = SonifyShareLinks.parsePlaylistBundleUrl(clean)
+        if (detectedBundle != null) {
+            val plLink = SonifyShareLinks.extractFirstLinkFromSharedText(clean)
+            val cntTxt = if (detectedBundle.totalTracks > 0) " (${detectedBundle.totalTracks} ${str.songs})" else ""
+            vm.sendMessage(
+                text = str.t("פלייליסט משותף: \"${detectedBundle.name}\"$cntTxt", "Shared playlist: \"${detectedBundle.name}\"$cntTxt"),
+                friendThread = activeFriendName,
+                sharedPlaylistName = "${detectedBundle.name}$cntTxt",
+                sharedPlaylistCode = plLink,
+                replyTo = activeReply
+            )
+            msgInput = ""
+            replyingToMsg = null
+            return
+        }
         val detectedPl = BlendTasteCodec.decodeSharedPlaylist(clean)
         if (detectedPl != null) {
             val plLink = SonifyShareLinks.extractFirstLinkFromSharedText(clean)
             vm.sendMessage(
                 text = str.t("פלייליסט משותף: \"${detectedPl.name}\" (${detectedPl.trackIds.size} שירים)", "Shared playlist: \"${detectedPl.name}\" (${detectedPl.trackIds.size} songs)"),
                 friendThread = activeFriendName,
-                sharedPlaylistName = detectedPl.name,
+                sharedPlaylistName = "${detectedPl.name} (${detectedPl.trackIds.size} ${str.songs})",
                 sharedPlaylistCode = plLink,
                 replyTo = activeReply
             )
@@ -309,7 +325,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                     )
                 )
             }
-            state.playlists.filter { BlendTasteCodec.canSharePlaylist(it) }.take(12).forEach { add(it) }
+            state.playlists.filter { BlendTasteCodec.canSharePlaylist(it) }.forEach { add(it) }
         }
     }
 
@@ -894,7 +910,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                 text = when {
                                                     embeddedLink.contains("jam", true) -> str.t("הצטרף ל-Jam באפליקציה", "Join Jam in App")
                                                     embeddedLink.contains("chat", true) -> str.t("הצטרף לחדר צ'אט", "Join Chat Room")
-                                                    embeddedLink.contains("plshare", true) || embeddedLink.contains("playlist", true) -> str.t("פתח פלייליסט ב-Sonify", "Open Playlist in Sonify")
+                                                    embeddedLink.contains("plshare", true) || embeddedLink.contains("plbundle", true) || embeddedLink.contains("playlist", true) -> str.t("פתח פלייליסט ב-Sonify", "Open Playlist in Sonify")
                                                     else -> str.t("פתח ב-Sonify", "Open in Sonify")
                                                 },
                                                 color = SpotifyWhite,
@@ -1144,23 +1160,17 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(shareablePlaylists, key = { "shpl_${it.id}" }) { pl ->
+                        val shareCount = remember(pl.id, pl.tracks.size) { BlendTasteCodec.shareableTrackStubs(pl).size }
                         FilterChip(
                             selected = false,
                             onClick = {
-                                val code = vm.buildSharedPlaylistCode(pl)
-                                if (code.isBlank()) {
-                                    vm.notifyStatus(str.t("הפלייליסט ריק או מכיל קבצים מקומיים בלבד", "Playlist is empty or local-only"))
-                                } else {
-                                    vm.sendMessage(
-                                        text = str.t("שיתפתי איתך את הפלייליסט \"${pl.name}\"!", "Shared playlist \"${pl.name}\"!"),
-                                        friendThread = activeFriendName,
-                                        sharedPlaylistName = pl.name,
-                                        sharedPlaylistCode = code
-                                    )
-                                }
+                                vm.sharePlaylistToChatUnlimited(pl, activeFriendName)
                                 showSharePlaylistPicker = false
                             },
-                            label = { Text(pl.name.take(22), fontSize = 11.5.sp) }
+                            label = {
+                                val suffix = if (shareCount > 0) " ($shareCount)" else ""
+                                Text("${pl.name.take(20)}$suffix", fontSize = 11.5.sp)
+                            }
                         )
                     }
                 }
@@ -1406,16 +1416,50 @@ fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
 }
 
 // =====================================================================
-// 6. REAL QR CODE GENERATOR & SCANNER SHEET (Direct sonify:// Deep Links!)
+// 6. UNLIMITED QR CODE GENERATOR & SCANNER SHEET (Single Crisp Mesh QR + Offline Multi-Part QR!)
 // =====================================================================
 @Composable
 fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppStrings, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val uiState by vm.uiState.collectAsState()
     var manualInput by remember { mutableStateOf("") }
 
-    val qrBitmap = remember(codeData) {
-        if (codeData.isBlank()) null
+    val playlistForQr = uiState.showCodeSheetPlaylist
+    val isPreparing = uiState.isPreparingShareLink
+    val scanMultiProgress = uiState.qrMultiPartProgress
+    val shareableCount = remember(playlistForQr) {
+        playlistForQr?.let { BlendTasteCodec.shareableTrackStubs(it).size } ?: 0
+    }
+    val supportsOfflineMultiQr = playlistForQr != null && shareableCount > SonifyShareLinks.INLINE_PLAYLIST_SOFT_LIMIT
+
+    var useOfflineMultiQr by remember(playlistForQr?.id, codeData, isPreparing) {
+        mutableStateOf(supportsOfflineMultiQr && codeData.isBlank() && !isPreparing)
+    }
+    val multiQrFrames = remember(playlistForQr?.id, useOfflineMultiQr) {
+        if (useOfflineMultiQr && playlistForQr != null) {
+            SonifyShareLinks.buildMultiPartQrFrames(playlistForQr, vm.effectiveJamName(), maxCharsPerFrame = 420)
+        } else emptyList()
+    }
+    var activeFrameIdx by remember(multiQrFrames) { mutableIntStateOf(0) }
+    var autoCycleMultiQr by remember(useOfflineMultiQr) { mutableStateOf(false) }
+
+    LaunchedEffect(useOfflineMultiQr, autoCycleMultiQr, multiQrFrames.size) {
+        if (useOfflineMultiQr && autoCycleMultiQr && multiQrFrames.size > 1) {
+            while (true) {
+                delay(1_400L)
+                activeFrameIdx = (activeFrameIdx + 1) % multiQrFrames.size
+            }
+        }
+    }
+
+    val displayedQrPayload = when {
+        useOfflineMultiQr && multiQrFrames.isNotEmpty() -> multiQrFrames[activeFrameIdx.coerceIn(0, multiQrFrames.lastIndex)]
+        else -> codeData
+    }
+
+    val qrBitmap = remember(displayedQrPayload) {
+        if (displayedQrPayload.isBlank() || displayedQrPayload.length > 2_800) null
         else runCatching {
             val size = 720
             val hints = mapOf(
@@ -1423,7 +1467,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                 EncodeHintType.MARGIN to 1,
                 EncodeHintType.CHARACTER_SET to "UTF-8"
             )
-            val matrix = MultiFormatWriter().encode(codeData, BarcodeFormat.QR_CODE, size, size, hints)
+            val matrix = MultiFormatWriter().encode(displayedQrPayload, BarcodeFormat.QR_CODE, size, size, hints)
             Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
                 for (x in 0 until size) {
                     for (y in 0 until size) {
@@ -1441,62 +1485,228 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
         }
     }
 
+    fun launchCameraScan() {
+        val opts = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt(
+                scanMultiProgress?.let { (done, total) ->
+                    str.t("נסרק $done/$total — כוון לברקוד הבא", "Scanned $done/$total — point at next QR")
+                } ?: str.t("כוון את המצלמה לקוד QR של Sonify", "Point camera at a Sonify QR code")
+            )
+            setBeepEnabled(false)
+            setOrientationLocked(false)
+        }
+        scanLauncher.launch(opts)
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+            if (playlistForQr != null && shareableCount > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    str.t("פלייליסט מלא • $shareableCount שירים (ללא הגבלה)", "Full Playlist • $shareableCount songs (Unlimited)"),
+                    color = SpotifyGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // Multi-Part Offline QR Scan Progress Banner (for Receiver)
+            if (scanMultiProgress != null) {
+                val (done, total) = scanMultiProgress
+                Spacer(Modifier.height(10.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A3A2E)), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            str.t("סריקת פלייליסט אופליין: נסרקו $done מתוך $total חלקים", "Offline Playlist Scan: $done / $total parts scanned"),
+                            color = SpotifyGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { (done.toFloat() / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                            color = SpotifyGreen,
+                            trackColor = Color.White.copy(alpha = 0.2f)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { launchCameraScan() },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("סרוק את החלק הבא (${done + 1}/$total)", "Scan Next Part (${done + 1}/$total)"), fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+
+            // Toggle between Single Crisp Mesh QR (Online Unlimited) vs Offline Multi-Part QR Frames
+            if (supportsOfflineMultiQr) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(
+                        selected = !useOfflineMultiQr,
+                        onClick = {
+                            useOfflineMultiQr = false
+                            autoCycleMultiQr = false
+                            if (codeData.isBlank() && !isPreparing && playlistForQr != null) {
+                                vm.openPlaylistQrCodeUnlimited(playlistForQr)
+                            }
+                        },
+                        label = { Text(str.t("QR קצר אחד (אונליין)", "1 Short QR (Online)"), fontSize = 11.5.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = useOfflineMultiQr,
+                        onClick = { useOfflineMultiQr = true },
+                        label = { Text(str.t("QR מרובה (אופליין)", "Multi-QR (Offline)"), fontSize = 11.5.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
 
-            if (qrBitmap != null) {
-                Box(modifier = Modifier.size(236.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
+            if (isPreparing && !useOfflineMultiQr) {
+                Box(
+                    modifier = Modifier.size(236.dp).clip(RoundedCornerShape(16.dp)).background(SpotifyCard),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                        CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 3.dp)
+                        Text(
+                            str.t("מכין ברקוד קצר וחד לכל $shareableCount השירים...", "Building crisp QR for all $shareableCount songs..."),
+                            color = SpotifyWhite,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            } else if (qrBitmap != null) {
+                Box(modifier = Modifier.size(242.dp).clip(RoundedCornerShape(16.dp)).background(Color.White).padding(10.dp)) {
                     Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "QR Code", modifier = Modifier.fillMaxSize())
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(codeData, color = SpotifySubtle, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(codeData))
-                            vm.notifyStatus(str.t("הקישור הועתק ללוח!", "Link copied!"))
-                        },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
+
+                // Multi-Part Offline QR Controls (Prev / Frame Indicator / Next / Auto-Play)
+                if (useOfflineMultiQr && multiQrFrames.size > 1) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.ContentCopy, null, tint = SpotifyWhite, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(str.t("העתק קישור", "Copy Link"), color = SpotifyWhite, fontSize = 12.sp)
+                        OutlinedButton(
+                            onClick = {
+                                autoCycleMultiQr = false
+                                activeFrameIdx = if (activeFrameIdx > 0) activeFrameIdx - 1 else multiQrFrames.lastIndex
+                            },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) { Text(str.t("הקודם", "Prev"), color = SpotifyWhite, fontSize = 12.sp) }
+
+                        Text(
+                            str.t("ברקוד ${activeFrameIdx + 1} מתוך ${multiQrFrames.size}", "QR ${activeFrameIdx + 1} / ${multiQrFrames.size}"),
+                            color = SpotifyGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp
+                        )
+
+                        OutlinedButton(
+                            onClick = {
+                                autoCycleMultiQr = false
+                                activeFrameIdx = (activeFrameIdx + 1) % multiQrFrames.size
+                            },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) { Text(str.t("הבא", "Next"), color = SpotifyWhite, fontSize = 12.sp) }
                     }
-                    Button(
-                        onClick = {
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "$title\n$codeData")
-                            }, "Share"))
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { autoCycleMultiQr = !autoCycleMultiQr },
                         shape = RoundedCornerShape(50),
-                        modifier = Modifier.weight(1f)
+                        border = BorderStroke(1.dp, if (autoCycleMultiQr) SpotifyGreen else SpotifyCard),
+                        modifier = Modifier.fillMaxWidth().height(36.dp)
                     ) {
-                        Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
+                        Icon(if (autoCycleMultiQr) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text(str.t("שתף קישור", "Share Link"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(
+                            if (autoCycleMultiQr) str.t("עצור מעבר אוטומטי", "Pause Auto-Cycle")
+                            else str.t("החלפה אוטומטית בין הברקודים", "Auto-Cycle QR Frames"),
+                            color = SpotifyWhite,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                val linkForCopyShare = codeData.ifBlank { playlistForQr?.let { SonifyShareLinks.playlistUrl(it) }.orEmpty() }
+                if (linkForCopyShare.isNotBlank()) {
+                    Text(
+                        text = if (linkForCopyShare.length > 90) "${linkForCopyShare.take(72)}..." else linkForCopyShare,
+                        color = SpotifySubtle,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(linkForCopyShare))
+                                vm.notifyStatus(str.t("הקישור הועתק ללוח!", "Link copied!"))
+                            },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, tint = SpotifyWhite, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("העתק קישור", "Copy Link"), color = SpotifyWhite, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "$title\n$linkForCopyShare")
+                                }, "Share"))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Share, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("שתף קישור", "Share Link"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
                 HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 16.dp))
+            } else if (displayedQrPayload.length > 2_800 && supportsOfflineMultiQr) {
+                Text(
+                    str.t("הפלייליסט גדול מאוד — עבור ל-\"QR מרובה (אופליין)\" או התחבר לאינטרנט ל-QR קצר אחד.", "Very large playlist — switch to Multi-QR (Offline) or go online for 1 short QR."),
+                    color = SpotifySubtle,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(12.dp))
             }
 
             Button(
-                onClick = {
-                    val opts = ScanOptions().apply {
-                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                        setPrompt(str.t("כוון את המצלמה לקוד QR של Sonify", "Point camera at a Sonify QR code"))
-                        setBeepEnabled(false)
-                        setOrientationLocked(false)
-                    }
-                    scanLauncher.launch(opts)
-                },
+                onClick = { launchCameraScan() },
                 colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard, contentColor = SpotifyWhite),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth()
