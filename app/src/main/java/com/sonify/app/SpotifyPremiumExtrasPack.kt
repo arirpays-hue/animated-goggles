@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import java.util.Calendar
 
 // =====================================================================
@@ -923,7 +922,7 @@ fun SpotifyPremiumExtrasSettingsContent(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Spotify Premium Plus", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text("Sonify Plus", color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                         Text(
                             str.t("Sound Capsule, פודקאסטים מתקדמים, מסנני אווירה, Wind-Down ועוד", "Sound Capsule, Podcast Pro, Liked Moods, Wind-Down & more"),
                             color = SpotifySubtle,
@@ -1001,7 +1000,7 @@ fun SpotifyPremiumExtrasSettingsContent(
             ) { on -> updateP { it.copy(autoClearFinishedPodcastProgress = on) } }
 
             Spacer(Modifier.height(6.dp))
-            Text(str.t("יעד/מכסת שעות ספרי אודיו חודשית (כמו 15 שע׳ בפרימיום):", "Monthly Audiobook Hours Goal (Spotify 15h Meter):"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(str.t("יעד/מכסת שעות ספרי אודיו חודשית:", "Monthly Audiobook Hours Goal:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(listOf(0, 10, 15, 30, 50)) { hrs ->
@@ -1024,7 +1023,7 @@ fun SpotifyPremiumExtrasSettingsContent(
 
             SpExtraSwitch(
                 str.t("שירים מומלצים בתחתית פלייליסטים אישיים", "Recommended Songs at Bottom of Playlists"),
-                str.t("מציע שירים מתאימים עם כפתור הוספה מהירה ורענון (בדיוק כמו בספוטיפיי)", "Suggests matching songs with 1-tap Add & Refresh right below your playlist"),
+                str.t("מציע שירים מתאימים עם כפתור הוספה מהירה ורענון ישירות מתחת לפלייליסט", "Suggests matching songs with 1-tap Add & Refresh right below your playlist"),
                 prefs.playlistRecommendedSongsEnabled
             ) { on -> updateP { it.copy(playlistRecommendedSongsEnabled = on) } }
 
@@ -1045,7 +1044,7 @@ fun SpotifyPremiumExtrasSettingsContent(
 
             SpExtraSwitch(
                 str.t("כיבוי אוטומטי ל-Private Session אחרי 6 שעות", "Auto-Disable Private Session After 6 Hours"),
-                str.t("כמו בספוטיפיי: מבטיח שלא תישאר בטעות בסשן פרטי לנצח ותאבד המלצות", "Just like Spotify: ensures Private Session turns off after 6h so recommendations stay fresh"),
+                str.t("מבטיח שלא תישאר בטעות בסשן פרטי לנצח ותאבד המלצות", "Ensures Private Session turns off after 6h so recommendations stay fresh"),
                 prefs.privateSessionAutoDisable6h
             ) { on -> updateP { it.copy(privateSessionAutoDisable6h = on) } }
         }
