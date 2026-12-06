@@ -269,13 +269,23 @@ data class CompanionAppStatus(
  */
 object CompanionAppsBridge {
 
-    fun isCarModeActive(context: Context): Boolean {
-        if (SonifyCarRuntimeBridge.activeConnectedCarClients.value.isNotEmpty()) return true
+    fun isCarPackage(packageName: String): Boolean {
+        val low = packageName.lowercase()
+        return low == "com.google.android.projection.gearhead" ||
+            low.contains("android.car") ||
+            low.contains("automotive")
+    }
+
+    fun isTrueAndroidAutoConnected(context: Context): Boolean {
+        val hasCarClient = SonifyCarRuntimeBridge.activeConnectedCarClients.value.any { isCarPackage(it) }
+        if (hasCarClient) return true
         return runCatching {
             val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
             uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR
         }.getOrDefault(false)
     }
+
+    fun isCarModeActive(context: Context): Boolean = isTrueAndroidAutoConnected(context)
 
     fun findInstalledPackage(context: Context, packages: List<String>): String? {
         val pm = context.packageManager
