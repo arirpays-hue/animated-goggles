@@ -769,7 +769,11 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
             }
             if (cached != null) {
                 val dynamicLocalIds = setOf("offline_backup", "on_repeat", "repeat_rewind")
-                val nonLocalMixes = cached.homeMixPlaylists.filterNot { it.id in dynamicLocalIds }
+                val lockedWeeklyDiscover = if (filter != HomeFilter.PODCASTS && filter != HomeFilter.AUDIOBOOKS) {
+                    withContext(Dispatchers.IO) { DiscoverWeeklySchedulerStore.loadValidWeeklyPlaylist(appCtx, isEn) }
+                } else null
+                val nonLocalMixes = cached.homeMixPlaylists
+                    .filterNot { it.id in dynamicLocalIds || (lockedWeeklyDiscover != null && it.id == "home_discover") }
                 val refreshedMixes = if (filter != HomeFilter.PODCASTS && filter != HomeFilter.AUDIOBOOKS) {
                     val photoHint1 = nonLocalMixes.firstOrNull { it.artistCoverUrl.isNotBlank() }?.artistCoverUrl.orEmpty()
                     val photoHint2 = nonLocalMixes.getOrNull(1)?.artistCoverUrl.orEmpty().ifBlank { photoHint1 }
@@ -777,6 +781,10 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
                         buildOfflineBackupPlaylist()?.let { add(it) }
                         buildOnRepeatPlaylist(photoHint1)?.let { add(it) }
                         buildRepeatRewindPlaylist(photoHint2)?.let { add(it) }
+                        if (lockedWeeklyDiscover != null) {
+                            val filteredWeekly = filterByTaste(lockedWeeklyDiscover.tracks).ifEmpty { lockedWeeklyDiscover.tracks }
+                            add(lockedWeeklyDiscover.copy(tracks = filteredWeekly))
+                        }
                         addAll(nonLocalMixes)
                     }
                 } else {
@@ -940,7 +948,43 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
         val photo2 = p2Job.await()
         val photo3 = p3Job.await()
 
-        val discoverTracks = (communityTaste + list4).distinctBy { it.id }.take(25)
+        // True 7-Day Discover Weekly Lock: only regenerates once every 7 full days!
+        val existingLockedWeekly = if (!isPod && !isBook) {
+            withContext(Dispatchers.IO) { DiscoverWeeklySchedulerStore.loadValidWeeklyPlaylist(appCtx, isEn) }
+        } else null
+
+        val weeklyDiscoverPlaylist: Playlist? = if (!isPod && !isBook) {
+            if (existingLockedWeekly != null) {
+                val filteredWeekly = filterByTaste(existingLockedWeekly.tracks).ifEmpty { existingLockedWeekly.tracks }
+                existingLockedWeekly.copy(tracks = filteredWeekly)
+            } else {
+                val freshDiscoverTracks = repo.interleaveTracksByArtist(
+                    (communityTaste + list4).distinctBy { it.id },
+                    maxPerArtist = 2,
+                    topWindowSinglePerArtist = 8
+                ).take(25)
+                if (freshDiscoverTracks.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    val countdown = DiscoverWeeklySchedulerStore.formatNextWeeklyRefresh(nowMs, isEn, nowMs)
+                    val newlyBuilt = Playlist(
+                        id = "home_discover",
+                        name = "Discover Weekly",
+                        creator = if (communityTaste.isNotEmpty()) "Sonify Community AI" else "Sonify",
+                        description = if (isEn) "Your weekly mix • $countdown" else "המיקס השבועי שלך • $countdown",
+                        coverUrl = freshDiscoverTracks.first().artworkUrl,
+                        artistCoverUrl = photo1,
+                        tracks = freshDiscoverTracks,
+                        isRemote = true,
+                        aiSeedPrompt = q4,
+                        aiStyleTag = "DISCOVER"
+                    )
+                    withContext(Dispatchers.IO) {
+                        DiscoverWeeklySchedulerStore.saveWeeklyPlaylist(appCtx, newlyBuilt, generatedAtMs = nowMs)
+                    }
+                    newlyBuilt
+                } else null
+            }
+        } else null
 
         val mixes = when (filter) {
             HomeFilter.AUDIOBOOKS -> buildList {
@@ -961,22 +1005,7 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
                 buildOfflineBackupPlaylist()?.let { add(it) }
                 buildOnRepeatPlaylist(photo1)?.let { add(it) }
                 buildRepeatRewindPlaylist(photo2)?.let { add(it) }
-                if (discoverTracks.isNotEmpty()) {
-                    add(
-                        Playlist(
-                            id = "home_discover",
-                            name = "Discover Weekly",
-                            creator = if (communityTaste.isNotEmpty()) "Sonify Community AI" else "Sonify",
-                            description = if (isEn) "Songs real listeners with your taste loved on YouTube Music" else "שירים שאנשים בטעם שלך אהבו ב-YouTube Music",
-                            coverUrl = discoverTracks.first().artworkUrl,
-                            artistCoverUrl = photo1,
-                            tracks = discoverTracks,
-                            isRemote = true,
-                            aiSeedPrompt = q4,
-                            aiStyleTag = "DISCOVER"
-                        )
-                    )
-                }
+                weeklyDiscoverPlaylist?.let { add(it) }
                 val mix1Title = seed1?.let { "Daily Mix 1 • $it" } ?: if (isEn) "Daily Mix 1 • Israeli" else "Daily Mix 1 • ישראלי"
                 val mix2Title = seed2?.let { "Daily Mix 2 • $it" } ?: if (isEn) "Daily Mix 2 • Global Pop" else "Daily Mix 2 • פופ עולמי"
                 val mix3Title = seed3?.let { "Daily Mix 3 • $it" } ?: if (isEn) "Daily Mix 3 • Hip-Hop" else "Daily Mix 3 • היפ-הופ"
@@ -1463,6 +1492,24 @@ fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
     }
     SampleSpeedBoostEngine.warmUpConnections()
     samplesJob?.cancel()
+    val preloadedForTag = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(query)
+    if (!preloadedForTag.isNullOrEmpty()) {
+        _uiState.update { cur ->
+            val active = cur.samplesFeed ?: return@update cur
+            cur.copy(samplesFeed = active.copy(tracks = preloadedForTag, isLoading = false))
+        }
+        if (preloadedForTag.size > 1) {
+            SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                context = getApplication(),
+                tracks = preloadedForTag,
+                currentIndex = 0,
+                repo = repo,
+                audioEngine = audioEngine,
+                existingCache = resolvedStreamCache
+            )
+        }
+        return
+    }
     samplesJob = viewModelScope.launch {
         val found = repo.fetchSamplesForQuery(query, _uiState.value.settings)
         _uiState.update { cur ->
