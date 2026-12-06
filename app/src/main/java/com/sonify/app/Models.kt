@@ -4,8 +4,11 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 
 fun upgradeArtworkUrlGlobal(url: String): String {
     val trimmed = url.trim()
@@ -541,15 +544,86 @@ data class FriendTasteProfile(
     val trackIds: List<String> = emptyList()
 )
 
+data class SharedPlaylistTrackStub(
+    val id: String,
+    val title: String = "",
+    val artist: String = "",
+    val durationMs: Long = 0L
+) {
+    fun toTrack(): Track = Track(
+        id = id,
+        title = title.ifBlank { "Track $id" },
+        artist = artist.ifBlank { "Sonify" },
+        artworkUrl = if (id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else "",
+        durationMs = durationMs.coerceAtLeast(0L),
+        source = StreamSource.YOUTUBE
+    )
+}
+
 data class SharedPlaylistToken(
     val name: String,
     val creator: String,
-    val trackIds: List<String>
+    val trackIds: List<String>,
+    val trackStubs: List<SharedPlaylistTrackStub> = emptyList()
+)
+
+data class PlaylistBundlePointer(
+    val shareId: String,
+    val name: String,
+    val totalTracks: Int,
+    val chunkCount: Int
+)
+
+data class MultiPartQrFrame(
+    val bundleId: String,
+    val partIndex: Int, // 1-based
+    val totalParts: Int,
+    val dataChunk: String
 )
 
 object BlendTasteCodec {
     private val BLEND_TOKEN_REGEX = Regex("(?:sonify:blend:|sonify://blend/|/blend/)([A-Za-z0-9_\\-+=]{8,})", RegexOption.IGNORE_CASE)
     private val PLSHARE_TOKEN_REGEX = Regex("(?:sonify:plshare:|sonify://plshare/|/plshare/)([A-Za-z0-9_\\-+=]{8,})", RegexOption.IGNORE_CASE)
+
+    fun compressDeflate(bytes: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.BEST_COMPRESSION, true)
+        return try {
+            deflater.setInput(bytes)
+            deflater.finish()
+            val out = ByteArrayOutputStream((bytes.size / 2).coerceAtLeast(64))
+            val buf = ByteArray(1024)
+            while (!deflater.finished()) {
+                val count = deflater.deflate(buf)
+                if (count <= 0) break
+                out.write(buf, 0, count)
+            }
+            out.toByteArray()
+        } finally {
+            deflater.end()
+        }
+    }
+
+    fun decompressDeflate(bytes: ByteArray): ByteArray? {
+        val inflater = Inflater(true)
+        return try {
+            inflater.setInput(bytes)
+            val out = ByteArrayOutputStream((bytes.size * 3).coerceAtLeast(128))
+            val buf = ByteArray(2048)
+            while (!inflater.finished()) {
+                val count = inflater.inflate(buf)
+                if (count > 0) out.write(buf, 0, count)
+                else if (inflater.needsInput() || inflater.needsDictionary()) break
+            }
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            inflater.end()
+        }
+    }
+
+    private fun sanitizeTsvField(raw: String, maxLen: Int): String =
+        raw.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(maxLen)
 
     fun encodeTaste(name: String, artists: List<String>, trackIds: List<String>): String {
         val obj = JSONObject().apply {
@@ -574,31 +648,92 @@ object BlendTasteCodec {
         }.getOrNull()
     }
 
-    fun shareableTrackIds(pl: Playlist): List<String> =
+    /**
+     * Unlimited shareable track extractor (NO artificial 25/45 song cap!).
+     */
+    fun shareableTrackStubs(pl: Playlist): List<SharedPlaylistTrackStub> =
         pl.tracks
             .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
-            .map { it.id }
-            .distinct()
-            .take(45)
+            .distinctBy { it.id }
+            .map { trk ->
+                SharedPlaylistTrackStub(
+                    id = trk.id,
+                    title = sanitizeTsvField(trk.title, 68),
+                    artist = sanitizeTsvField(trk.artist, 44),
+                    durationMs = trk.durationMs.coerceAtLeast(0L)
+                )
+            }
+
+    fun shareableTrackIds(pl: Playlist): List<String> =
+        shareableTrackStubs(pl).map { it.id }
 
     fun canSharePlaylist(pl: Playlist): Boolean =
-        (pl.isRemote && SonifyShareLinks.isRealRemotePlaylistId(pl.id)) || shareableTrackIds(pl).isNotEmpty()
+        (pl.isRemote && SonifyShareLinks.isRealRemotePlaylistId(pl.id)) || shareableTrackStubs(pl).isNotEmpty()
 
-    fun encodeSharedPlaylist(pl: Playlist): String {
-        val ids = shareableTrackIds(pl)
-        val obj = JSONObject().apply {
-            put("n", pl.name.trim().ifBlank { "פלייליסט משותף" }.take(36))
-            put("c", pl.creator.trim().ifBlank { "חבר" }.take(22))
-            put("t", JSONArray().apply { ids.forEach { put(it) } })
+    fun encodeTrackStubsTsv(stubs: List<SharedPlaylistTrackStub>): String {
+        val sb = StringBuilder(stubs.size * 48)
+        stubs.forEachIndexed { idx, s ->
+            if (idx > 0) sb.append('\n')
+            sb.append(s.id)
+                .append('\t').append(sanitizeTsvField(s.title, 68))
+                .append('\t').append(sanitizeTsvField(s.artist, 44))
+                .append('\t').append((s.durationMs / 1000L).coerceAtLeast(0L))
         }
-        val b64 = Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-        return "sonify:plshare:$b64"
+        return sb.toString()
     }
 
-    fun decodeSharedPlaylist(raw: String): SharedPlaylistToken? {
-        val b64 = PLSHARE_TOKEN_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim() ?: return null
+    fun decodeTrackStubsTsv(tsv: String): List<SharedPlaylistTrackStub> {
+        if (tsv.isBlank()) return emptyList()
+        return tsv.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            val id = parts.getOrNull(0)?.trim().orEmpty()
+            if (id.length != 11) null
+            else SharedPlaylistTrackStub(
+                id = id,
+                title = parts.getOrNull(1)?.trim().orEmpty(),
+                artist = parts.getOrNull(2)?.trim().orEmpty(),
+                durationMs = (parts.getOrNull(3)?.trim()?.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1000L
+            )
+        }.distinctBy { it.id }.toList()
+    }
+
+    /**
+     * Compact DEFLATE-compressed full-playlist payload (`z<base64>`), supporting unlimited songs
+     * with embedded title/artist/duration for instant zero-rate-limit import!
+     */
+    fun encodeSharedPlaylistPayloadB64(pl: Playlist, creatorOverride: String = ""): String {
+        val stubs = shareableTrackStubs(pl)
+        val safeName = sanitizeTsvField(pl.name.ifBlank { "פלייליסט משותף" }, 48)
+        val safeCreator = sanitizeTsvField(creatorOverride.ifBlank { pl.creator }.ifBlank { "חבר" }, 28)
+        val raw = buildString(stubs.size * 52 + 64) {
+            append("V2\n")
+            append(safeName).append('\t').append(safeCreator).append('\n')
+            append(encodeTrackStubsTsv(stubs))
+        }
+        val compressed = compressDeflate(raw.toByteArray(Charsets.UTF_8))
+        return "z" + Base64.encodeToString(compressed, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    fun decodeSharedPlaylistPayloadB64(b64Token: String): SharedPlaylistToken? {
+        val clean = b64Token.trim()
+        if (clean.isBlank()) return null
+        if (clean.startsWith("z")) {
+            val compBytes = runCatching { Base64.decode(clean.substring(1), Base64.URL_SAFE) }.getOrNull() ?: return null
+            val plainBytes = decompressDeflate(compBytes) ?: return null
+            val text = String(plainBytes, Charsets.UTF_8)
+            val lines = text.lines()
+            if (lines.size >= 3 && lines[0].trim() == "V2") {
+                val meta = lines[1].split('\t')
+                val name = meta.getOrNull(0)?.trim().orEmpty().ifBlank { "פלייליסט משותף" }
+                val creator = meta.getOrNull(1)?.trim().orEmpty().ifBlank { "חבר" }
+                val stubs = decodeTrackStubsTsv(lines.drop(2).joinToString("\n"))
+                if (stubs.isEmpty()) return null
+                return SharedPlaylistToken(name = name, creator = creator, trackIds = stubs.map { it.id }, trackStubs = stubs)
+            }
+        }
+        // Backwards compatibility with legacy uncompressed JSON tokens
         return runCatching {
-            val json = JSONObject(String(Base64.decode(b64, Base64.URL_SAFE), Charsets.UTF_8))
+            val json = JSONObject(String(Base64.decode(clean, Base64.URL_SAFE), Charsets.UTF_8))
             val name = json.optString("n", "פלייליסט משותף").trim().ifBlank { "פלייליסט משותף" }
             val creator = json.optString("c", "חבר").trim().ifBlank { "חבר" }
             val arr = json.optJSONArray("t") ?: JSONArray()
@@ -606,13 +741,25 @@ object BlendTasteCodec {
             if (ids.isEmpty()) null else SharedPlaylistToken(name, creator, ids)
         }.getOrNull()
     }
+
+    fun encodeSharedPlaylist(pl: Playlist): String {
+        val payload = encodeSharedPlaylistPayloadB64(pl)
+        return "sonify:plshare:$payload"
+    }
+
+    fun decodeSharedPlaylist(raw: String): SharedPlaylistToken? {
+        val b64 = PLSHARE_TOKEN_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim() ?: return null
+        return decodeSharedPlaylistPayloadB64(b64)
+    }
 }
 
 /**
  * Direct App Deep Links using the registered `sonify://` custom scheme + safe query parsing
- * for both hierarchical (`sonify://...`, `https://...`) and opaque (`sonify:jam:...`) links.
+ * for tracks, Jam, Blend, Chat, unlimited Playlist Bundles (`plbundle`), and Offline Multi-Part QRs (`plpart`).
  */
 object SonifyShareLinks {
+    const val INLINE_PLAYLIST_SOFT_LIMIT = 25
+
     fun trackUrl(track: Track, posMs: Long = 0L): String {
         val sec = (posMs / 1000L).toInt().coerceAtLeast(0)
         val q = if (sec > 3) "?t=$sec" else ""
@@ -639,12 +786,54 @@ object SonifyShareLinks {
     fun playlistUrl(pl: Playlist): String {
         return when {
             pl.isRemote && isRealRemotePlaylistId(pl.id) -> "sonify://playlist/${pl.id.trim()}"
-            BlendTasteCodec.shareableTrackIds(pl).isNotEmpty() -> {
-                val token = BlendTasteCodec.encodeSharedPlaylist(pl).removePrefix("sonify:plshare:")
+            BlendTasteCodec.shareableTrackStubs(pl).isNotEmpty() -> {
+                val token = BlendTasteCodec.encodeSharedPlaylistPayloadB64(pl)
                 "sonify://plshare/$token"
             }
             else -> ""
         }
+    }
+
+    fun playlistBundleUrl(shareId: String, name: String, totalTracks: Int, chunkCount: Int): String {
+        val cleanId = shareId.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val encName = Uri.encode(name.trim().ifBlank { "פלייליסט משותף" }.take(32))
+        return "sonify://plbundle/$cleanId?c=${chunkCount.coerceAtLeast(1)}&t=${totalTracks.coerceAtLeast(1)}&n=$encName"
+    }
+
+    fun parsePlaylistBundleUrl(raw: String): PlaylistBundlePointer? {
+        val m = Regex("(?:sonify://plbundle/|sonify:plbundle:|sonify\\.link/plbundle/)([A-Za-z0-9]{6,16})", RegexOption.IGNORE_CASE).find(raw)
+            ?: return null
+        val shareId = m.groupValues[1].uppercase()
+        val chunks = extractQueryParam(raw, "c")?.toIntOrNull()?.coerceIn(1, 500) ?: 1
+        val total = extractQueryParam(raw, "t")?.toIntOrNull()?.coerceAtLeast(1) ?: 0
+        val name = extractQueryParam(raw, "n")?.takeIf { it.isNotBlank() } ?: "פלייליסט משותף"
+        return PlaylistBundlePointer(shareId = shareId, name = name, totalTracks = total, chunkCount = chunks)
+    }
+
+    /**
+     * Splits ANY unlimited playlist into ultra-crisp scannable offline QR frames (`sonify://plpart/<id>/<idx>/<total>/<chunk>`).
+     */
+    fun buildMultiPartQrFrames(pl: Playlist, creatorOverride: String = "", maxCharsPerFrame: Int = 420): List<String> {
+        val stubs = BlendTasteCodec.shareableTrackStubs(pl)
+        if (stubs.isEmpty()) return emptyList()
+        val payload = BlendTasteCodec.encodeSharedPlaylistPayloadB64(pl, creatorOverride)
+        val bundleId = UUID.randomUUID().toString().replace("-", "").take(6).uppercase()
+        val slices = payload.chunked(maxCharsPerFrame.coerceIn(220, 700))
+        val total = slices.size
+        return slices.mapIndexed { idx, slice ->
+            "sonify://plpart/$bundleId/${idx + 1}/$total/$slice"
+        }
+    }
+
+    fun parseMultiPartQrFrame(raw: String): MultiPartQrFrame? {
+        val m = Regex("(?:sonify://plpart/|sonify:plpart:)([A-Za-z0-9]{4,12})/(\\d+)/(\\d+)/([A-Za-z0-9_\\-+=]+)", RegexOption.IGNORE_CASE).find(raw.trim())
+            ?: return null
+        val bundleId = m.groupValues[1].uppercase()
+        val partIdx = m.groupValues[2].toIntOrNull() ?: return null
+        val total = m.groupValues[3].toIntOrNull() ?: return null
+        val chunk = m.groupValues[4].trim()
+        if (partIdx < 1 || total < 1 || partIdx > total || chunk.isBlank()) return null
+        return MultiPartQrFrame(bundleId, partIdx, total, chunk)
     }
 
     fun jamUrl(code: String, track: Track? = null, posMs: Long = 0L): String {
@@ -697,7 +886,7 @@ object SonifyShareLinks {
     }
 
     fun extractFirstLinkFromSharedText(rawText: String): String {
-        val sonifyMatch = Regex("(sonify://[^\\s]+|sonify:(?:track|jam|blend|chat|plshare|playlist):[^\\s]+)", RegexOption.IGNORE_CASE).find(rawText)
+        val sonifyMatch = Regex("(sonify://[^\\s]+|sonify:(?:track|jam|blend|chat|plshare|plbundle|plpart|playlist):[^\\s]+)", RegexOption.IGNORE_CASE).find(rawText)
         val urlMatch = sonifyMatch ?: Regex("(https?://[^\\s]+)", RegexOption.IGNORE_CASE).find(rawText)
         val raw = urlMatch?.value?.trim() ?: rawText.trim()
         return raw.trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
