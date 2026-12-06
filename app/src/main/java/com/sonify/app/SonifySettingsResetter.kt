@@ -45,7 +45,8 @@ object SonifySettingsResetter {
         "com.sonify.app.InnerTubeStreamPrefsStore",
         "com.sonify.app.DeviceInterfaceAdaptationStore",
         "com.sonify.app.WorkoutCommutePrefsStore",
-        "com.sonify.app.SmartChargingBatteryGate"
+        "com.sonify.app.SmartChargingBatteryGate",
+        "com.sonify.app.SonifyAndroidAutoStore"
     )
 
     fun resetAllSettingsToDefaults(context: Context, vm: AppViewModel) {
