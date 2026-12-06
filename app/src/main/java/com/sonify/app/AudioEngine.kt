@@ -8,11 +8,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaDescription
 import android.media.MediaMetadata as PlatformMediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -1361,6 +1363,20 @@ class AudioEngine(private val context: Context) {
                         onMediaSeekTo?.invoke(pos) ?: seekTo(pos)
                     }
                 }
+                override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
+                    if (!mediaId.isNullOrBlank()) {
+                        SonifyCarRuntimeBridge.handlePlayFromMediaId(context, mediaId)
+                    }
+                }
+                override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+                    SonifyCarRuntimeBridge.handlePlayFromSearch(context, query)
+                }
+                override fun onSkipToQueueItem(id: Long) {
+                    SonifyCarRuntimeBridge.handleSkipToQueueItem(id)
+                }
+                override fun onCustomAction(action: String, extras: Bundle?) {
+                    SonifyCarRuntimeBridge.handleCustomAction(context, action)
+                }
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     val keyEvent: KeyEvent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -1415,6 +1431,30 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    fun getMediaSessionToken(): MediaSession.Token? = mediaSession?.sessionToken
+
+    fun updateMediaSessionQueue(tracks: List<Track>, queueTitle: String = "Up Next") {
+        val prefs = SonifyAndroidAutoStore.ensureLoaded(context)
+        if (!prefs.showQueueInCar && !prefs.bluetoothAvrcpEnhanced) {
+            runCatching { mediaSession?.setQueue(emptyList()) }
+            return
+        }
+        runCatching {
+            val items = tracks.take(40).mapIndexed { idx, t ->
+                val descBuilder = MediaDescription.Builder()
+                    .setMediaId(t.id)
+                    .setTitle(t.title)
+                    .setSubtitle(t.artist)
+                if (t.artworkUrl.startsWith("http")) {
+                    descBuilder.setIconUri(Uri.parse(t.artworkUrl))
+                }
+                MediaSession.QueueItem(descBuilder.build(), idx.toLong())
+            }
+            mediaSession?.setQueueTitle(queueTitle)
+            mediaSession?.setQueue(items)
+        }
+    }
+
     fun updateMediaSessionMetadata(track: Track, artworkBitmap: Bitmap? = null) {
         lastMetaTrack = track
         if (artworkBitmap != null) lastMetaBitmap = artworkBitmap
@@ -1466,13 +1506,16 @@ class AudioEngine(private val context: Context) {
                 PlaybackState.ACTION_PLAY_PAUSE or
                 PlaybackState.ACTION_SKIP_TO_NEXT or
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackState.ACTION_SEEK_TO
+                PlaybackState.ACTION_SEEK_TO or
+                PlaybackState.ACTION_PLAY_FROM_MEDIA_ID or
+                PlaybackState.ACTION_PLAY_FROM_SEARCH or
+                PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
             val stateCode = when {
                 isPlaying -> PlaybackState.STATE_PLAYING
                 isBuffering -> PlaybackState.STATE_BUFFERING
                 else -> PlaybackState.STATE_PAUSED
             }
-            val pbState = PlaybackState.Builder()
+            val pbBuilder = PlaybackState.Builder()
                 .setActions(actions)
                 .setState(
                     stateCode,
@@ -1480,8 +1523,31 @@ class AudioEngine(private val context: Context) {
                     if (isPlaying && !isBuffering) currentSettings.playbackSpeed else 0f,
                     SystemClock.elapsedRealtime()
                 )
-                .build()
-            mediaSession?.setPlaybackState(pbState)
+            val aaPrefs = SonifyAndroidAutoStore.ensureLoaded(context)
+            if (aaPrefs.enableCustomActionsInPlayer) {
+                val liveSt = SonifyCarRuntimeBridge.getLiveViewModel()?.uiState?.value
+                val isEn = liveSt?.strings?.isEn ?: false
+                val isCurLiked = liveSt?.let { st -> lastMetaTrack?.id?.let { id -> st.likedTracks.any { it.id == id } } } == true
+                val slots = listOf(aaPrefs.customActionSlot1, aaPrefs.customActionSlot2, aaPrefs.customActionSlot3)
+                    .filter { it != CarCustomPlayerAction.NONE }
+                    .distinct()
+                slots.forEach { slot ->
+                    val iconRes = when (slot) {
+                        CarCustomPlayerAction.LIKE -> if (isCurLiked) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off
+                        CarCustomPlayerAction.SHUFFLE -> android.R.drawable.ic_menu_sort_by_size
+                        CarCustomPlayerAction.REPEAT -> android.R.drawable.ic_menu_rotate
+                        CarCustomPlayerAction.REWIND_15 -> android.R.drawable.ic_media_rew
+                        CarCustomPlayerAction.FORWARD_30 -> android.R.drawable.ic_media_ff
+                        CarCustomPlayerAction.START_RADIO -> android.R.drawable.ic_menu_compass
+                        CarCustomPlayerAction.CYCLE_CAR_EQ -> android.R.drawable.ic_menu_preferences
+                        CarCustomPlayerAction.NONE -> android.R.drawable.ic_media_play
+                    }
+                    pbBuilder.addCustomAction(
+                        PlaybackState.CustomAction.Builder(slot.actionId, slot.label(isEn), iconRes).build()
+                    )
+                }
+            }
+            mediaSession?.setPlaybackState(pbBuilder.build())
         }
     }
 
