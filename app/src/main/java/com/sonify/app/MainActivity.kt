@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -62,11 +63,11 @@ class MainActivity : ComponentActivity() {
     private var startupPermsRequested = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val launchStartMs = System.currentTimeMillis()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
         }
         super.onCreate(savedInstanceState)
-        window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -82,40 +83,96 @@ class MainActivity : ComponentActivity() {
             extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
         }
 
-        setContent {
-            val vm: AppViewModel = viewModel()
-            activeVm = vm
-            val state by vm.uiState.collectAsState()
-            val incomingLink by pendingDeepLinkState
-            val incomingNavIntent by pendingNavIntentState
-            val showSplash by showLaunchSplashState
+        // Instant Frame-0 native Window splash logo (renders BEFORE Compose & AppViewModel boot!)
+        val launchHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this)
+        if (showLaunchSplashState.value) {
+            window.setBackgroundDrawable(SonifyInstantSplashDrawable(this, launchHoliday, logoSizeDp = 152f))
+        } else {
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
+        }
 
+        setContent {
+            val showSplash by showLaunchSplashState
+            var appContentReady by remember { mutableStateOf(!showLaunchSplashState.value) }
+
+            // Let Frame 1 draw ONLY the splash logo (zero AppViewModel / ExoPlayer / JSON blocking!),
+            // then immediately mount AppViewModel on Frame 2 behind the already-visible logo!
             LaunchedEffect(Unit) {
+                if (!appContentReady) {
+                    withFrameNanos { }
+                    appContentReady = true
+                }
                 if (showLaunchSplashState.value) {
-                    val activeHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this@MainActivity)
-                    val splashMs = if (activeHoliday.holiday != JewishHolidayType.REGULAR) 1150L else 720L
-                    delay(splashMs)
+                    val targetTotalMs = if (launchHoliday.holiday != JewishHolidayType.REGULAR) 1050L else 680L
+                    val remainingMs = (targetTotalMs - (System.currentTimeMillis() - launchStartMs)).coerceIn(220L, targetTotalMs)
+                    delay(remainingMs)
                     showLaunchSplashState.value = false
+                    delay(340L)
+                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
                 }
                 requestStartupPermissionsOnce()
             }
 
-            LaunchedEffect(incomingNavIntent) {
-                val navIntent = incomingNavIntent ?: return@LaunchedEffect
-                pendingNavIntentState.value = null
-                val handled = vm.handleAppNavigationIntent(navIntent)
-                if (!handled) {
-                    extractDeepLink(navIntent)?.let { vm.handleIncomingDeepLink(it) }
+            Box(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
+                if (appContentReady) {
+                    val vm: AppViewModel = viewModel()
+                    activeVm = vm
+                    val state by vm.uiState.collectAsState()
+                    val incomingLink by pendingDeepLinkState
+                    val incomingNavIntent by pendingNavIntentState
+
+                    LaunchedEffect(incomingNavIntent) {
+                        val navIntent = incomingNavIntent ?: return@LaunchedEffect
+                        pendingNavIntentState.value = null
+                        val handled = vm.handleAppNavigationIntent(navIntent)
+                        if (!handled) {
+                            extractDeepLink(navIntent)?.let { vm.handleIncomingDeepLink(it) }
+                        }
+                    }
+
+                    LaunchedEffect(incomingLink) {
+                        val link = incomingLink ?: return@LaunchedEffect
+                        pendingDeepLinkState.value = null
+                        vm.handleIncomingDeepLink(link)
+                    }
+
+                    SonifyRootApp(state = state, vm = vm, showLaunchSplash = false)
+                }
+
+                // Instant Frame-1 Dynamic Holiday & Classic Launch Splash Overlay
+                AnimatedVisibility(
+                    visible = showSplash,
+                    enter = fadeIn(animationSpec = tween(durationMillis = 1)),
+                    exit = fadeOut(animationSpec = tween(durationMillis = 300))
+                ) {
+                    val logoScale by animateFloatAsState(
+                        targetValue = if (showSplash) 1f else 1.05f,
+                        animationSpec = tween(durationMillis = 300),
+                        label = "launch_logo_scale"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SpotifyBlack)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SonifyDynamicBrandLogo(
+                            size = 152.dp,
+                            holidayOverride = launchHoliday,
+                            animateFlames = true,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = logoScale
+                                scaleY = logoScale
+                            }
+                        )
+                    }
                 }
             }
-
-            LaunchedEffect(incomingLink) {
-                val link = incomingLink ?: return@LaunchedEffect
-                pendingDeepLinkState.value = null
-                vm.handleIncomingDeepLink(link)
-            }
-
-            SonifyRootApp(state = state, vm = vm, showLaunchSplash = showSplash)
         }
     }
 
