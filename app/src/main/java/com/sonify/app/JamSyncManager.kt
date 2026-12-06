@@ -1,6 +1,5 @@
 package com.sonify.app
 
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.CancellationException
@@ -45,81 +44,77 @@ sealed class ParsedSonifyLink {
 object SonifyLinkCodec {
 
     fun buildSmartJamLink(code: String, track: Track?, positionMs: Long): String {
-        val cleanCode = code.trim().uppercase()
+        val cleanCode = code.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         if (track == null || track.source != StreamSource.YOUTUBE || track.id.length != 11) {
-            return "sonify:jam:$cleanCode"
+            return "sonify://jam/$cleanCode"
         }
         val sec = (positionMs / 1000L).coerceAtLeast(0L)
-        return "sonify:jam:$cleanCode?v=${track.id}&t=$sec"
+        return "sonify://jam/$cleanCode?v=${track.id}&t=$sec"
     }
 
     fun buildSmartTrackLink(track: Track, positionMs: Long): String {
         val sec = (positionMs / 1000L).coerceAtLeast(0L)
-        return if (sec > 3) "sonify:track:${track.id}?t=$sec" else "sonify:track:${track.id}"
-    }
-
-    private fun parseYoutubeTimeSeconds(raw: String?): Int {
-        val clean = raw?.trim().orEmpty()
-        if (clean.isBlank()) return 0
-        clean.trimEnd('s', 'S').toIntOrNull()?.let { return it.coerceAtLeast(0) }
-        val h = Regex("(\\d+)h", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val m = Regex("(\\d+)m", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val s = Regex("(\\d+)s", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        return (h * 3600 + m * 60 + s).coerceAtLeast(0)
+        return if (sec > 3) "sonify://track/${track.id}?t=$sec" else "sonify://track/${track.id}"
     }
 
     fun parse(rawInput: String): ParsedSonifyLink {
-        val input = rawInput.trim().trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
+        val extracted = SonifyShareLinks.extractFirstLinkFromSharedText(rawInput)
+        val input = extracted.trim().trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
         if (input.isBlank()) return ParsedSonifyLink.SearchQuery("")
 
-        if (input.startsWith("sonify:jam:", ignoreCase = true)) {
-            val after = input.substringAfter("sonify:jam:")
-            val code = after.substringBefore("?").trim().uppercase()
-            val queryPart = after.substringAfter("?", "")
-            val vId = Regex("(?:^|&)v=([a-zA-Z0-9_-]{11})").find(queryPart)?.groupValues?.get(1)
-            val tSec = parseYoutubeTimeSeconds(Regex("(?:^|&)t=([^&]+)").find(queryPart)?.groupValues?.get(1))
+        val jamMatch = Regex("(?:sonify://jam/|sonify:jam:|sonify\\.link/jam/)([A-Za-z0-9\\-_]{4,12})", RegexOption.IGNORE_CASE).find(input)
+        if (jamMatch != null) {
+            val code = jamMatch.groupValues[1].uppercase().replace(Regex("[^A-Z0-9]"), "")
+            val vId = SonifyShareLinks.extractQueryParam(input, "v")?.takeIf { it.length == 11 }
+            val tSec = SonifyShareLinks.parseTimeSeconds(SonifyShareLinks.extractQueryParam(input, "t"))
             if (code.length >= 4) return ParsedSonifyLink.JamLink(code, vId, tSec)
         }
 
-        if (input.startsWith("sonify:track:", ignoreCase = true)) {
-            val after = input.substringAfter("sonify:track:")
-            val id = after.substringBefore("?").trim()
-            val queryPart = after.substringAfter("?", "")
-            val tSec = parseYoutubeTimeSeconds(Regex("(?:^|&)t=([^&]+)").find(queryPart)?.groupValues?.get(1))
+        val trackMatch = Regex("(?:sonify://track/|sonify:track:|sonify\\.link/track/)([A-Za-z0-9_\\-]{6,})", RegexOption.IGNORE_CASE).find(input)
+        if (trackMatch != null) {
+            val id = trackMatch.groupValues[1].trim()
+            val tSec = SonifyShareLinks.parseTimeSeconds(SonifyShareLinks.extractQueryParam(input, "t"))
             if (id.isNotBlank()) return ParsedSonifyLink.TrackLink(id, tSec)
         }
 
-        if (input.startsWith("sonify:playlist:", ignoreCase = true)) {
-            val pid = input.substringAfter("sonify:playlist:").substringBefore("?").trim()
+        val plMatch = Regex("(?:sonify://playlist/|sonify:playlist:|sonify\\.link/playlist/)([^?&#\\s]+)", RegexOption.IGNORE_CASE).find(input)
+        if (plMatch != null) {
+            val pid = plMatch.groupValues[1].trim()
             if (pid.isNotBlank()) return ParsedSonifyLink.PlaylistLink(pid)
         }
 
         if (input.contains("list=", ignoreCase = true) && !input.contains("watch?v=", ignoreCase = true)) {
-            val pid = input.substringAfter("list=").substringBefore("&").trim()
+            val pid = SonifyShareLinks.extractQueryParam(input, "list")
+                ?: input.substringAfter("list=").substringBefore("&").trim()
             if (pid.isNotBlank()) return ParsedSonifyLink.PlaylistLink(pid)
         }
 
         if (input.contains("youtu.be/", ignoreCase = true) ||
             input.contains("youtube.com/watch", ignoreCase = true) ||
-            input.contains("youtube.com/shorts/", ignoreCase = true)
+            input.contains("youtube.com/shorts/", ignoreCase = true) ||
+            input.contains("youtube.com/live/", ignoreCase = true)
         ) {
-            val uri = runCatching { Uri.parse(input) }.getOrNull()
             val vid = when {
                 input.contains("youtu.be/", ignoreCase = true) ->
                     input.substringAfter("youtu.be/").substringBefore("?").substringBefore("/").take(11)
                 input.contains("youtube.com/shorts/", ignoreCase = true) ->
                     input.substringAfter("youtube.com/shorts/").substringBefore("?").substringBefore("/").take(11)
-                else -> uri?.getQueryParameter("v")?.take(11).orEmpty()
+                input.contains("youtube.com/live/", ignoreCase = true) ->
+                    input.substringAfter("youtube.com/live/").substringBefore("?").substringBefore("/").take(11)
+                else -> SonifyShareLinks.extractQueryParam(input, "v")?.take(11).orEmpty()
             }
-            val tSec = parseYoutubeTimeSeconds(uri?.getQueryParameter("t"))
+            val tSec = SonifyShareLinks.parseTimeSeconds(
+                SonifyShareLinks.extractQueryParam(input, "t") ?: SonifyShareLinks.extractQueryParam(input, "start")
+            )
             if (vid.length == 11) return ParsedSonifyLink.TrackLink(vid, tSec)
         }
 
-        if (input.matches(Regex("^[A-Za-z0-9]{6}$"))) {
-            return ParsedSonifyLink.JamLink(input.uppercase())
+        val normalizedCode = input.uppercase().replace(Regex("[\\s\\-_]+"), "")
+        if (normalizedCode.matches(Regex("^[A-Z0-9]{6}$"))) {
+            return ParsedSonifyLink.JamLink(normalizedCode)
         }
 
-        return ParsedSonifyLink.SearchQuery(input)
+        return ParsedSonifyLink.SearchQuery(rawInput.trim())
     }
 }
 
@@ -131,16 +126,24 @@ class JamSyncManager {
     private val streamClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
     private val postClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(11, TimeUnit.SECONDS)
         .build()
 
-    val clientId: String = UUID.randomUUID().toString().take(8)
+    @Volatile var clientId: String = UUID.randomUUID().toString().take(8)
+        private set
+
+    fun setPersistentClientId(id: String) {
+        val clean = id.trim()
+        if (clean.length >= 6) clientId = clean.take(16)
+    }
+
     private var listenJob: Job? = null
     @Volatile private var activeCall: okhttp3.Call? = null
     private val connectionGen = AtomicLong(0L)
@@ -184,11 +187,11 @@ class JamSyncManager {
             val seenIds = LinkedHashSet<String>()
 
             while (isActive && connectionGen.get() == myGen && currentTopic.isNotBlank()) {
-                val sinceParam = lastSeenMsgId?.takeIf { it.isNotBlank() } ?: "45s"
+                val sinceParam = lastSeenMsgId?.takeIf { it.isNotBlank() } ?: "60s"
                 val url = "$currentBaseUrl/$currentTopic/json?since=$sinceParam"
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Sonify-Jam/12.2")
+                    .header("User-Agent", "Sonify-Jam/12.3")
                     .build()
 
                 try {
@@ -217,15 +220,24 @@ class JamSyncManager {
                                         if (!isConnectedFlag && connectionGen.get() == myGen) {
                                             isConnectedFlag = true
                                             postToMain { if (connectionGen.get() == myGen) onConnectionChanged(true) }
-                                            publish(JamRemoteEvent("JOIN", clientId, senderName, System.currentTimeMillis()))
+                                        }
+                                    }
+                                    "keepalive" -> {
+                                        if (!isConnectedFlag && connectionGen.get() == myGen) {
+                                            isConnectedFlag = true
+                                            postToMain { if (connectionGen.get() == myGen) onConnectionChanged(true) }
                                         }
                                     }
                                     "message" -> {
+                                        if (!isConnectedFlag && connectionGen.get() == myGen) {
+                                            isConnectedFlag = true
+                                            postToMain { if (connectionGen.get() == myGen) onConnectionChanged(true) }
+                                        }
                                         val msgId = envelope.optString("id").trim()
                                         if (msgId.isNotBlank()) {
                                             if (msgId in seenIds) continue
                                             seenIds.add(msgId)
-                                            if (seenIds.size > 160) {
+                                            if (seenIds.size > 180) {
                                                 seenIds.iterator().let { it.next(); it.remove() }
                                             }
                                             lastSeenMsgId = msgId
@@ -256,10 +268,13 @@ class JamSyncManager {
         }
     }
 
-    fun publish(event: JamRemoteEvent) {
+    fun publish(event: JamRemoteEvent, onResult: ((Boolean) -> Unit)? = null) {
         val topic = currentTopic
         val base = currentBaseUrl
-        if (topic.isBlank() || (!base.startsWith("https://", true) && !base.startsWith("http://", true))) return
+        if (topic.isBlank() || (!base.startsWith("https://", true) && !base.startsWith("http://", true))) {
+            onResult?.let { cb -> postToMain { cb(false) } }
+            return
+        }
 
         val payload = JSONObject().apply {
             put("type", event.type)
@@ -284,14 +299,23 @@ class JamSyncManager {
         }.toString()
 
         scope.launch {
-            runCatching {
-                val req = Request.Builder()
-                    .url("$base/$topic")
-                    .post(payload.toRequestBody("text/plain; charset=utf-8".toMediaType()))
-                    .header("User-Agent", "Sonify-Jam/12.2")
-                    .build()
-                postClient.newCall(req).execute().close()
+            var delivered = false
+            for (attempt in 0..1) {
+                val ok = runCatching {
+                    val req = Request.Builder()
+                        .url("$base/$topic")
+                        .post(payload.toRequestBody("text/plain; charset=utf-8".toMediaType()))
+                        .header("User-Agent", "Sonify-Jam/12.3")
+                        .build()
+                    postClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (ok) {
+                    delivered = true
+                    break
+                }
+                if (attempt == 0) delay(800L)
             }
+            onResult?.let { cb -> postToMain { cb(delivered) } }
         }
     }
 
