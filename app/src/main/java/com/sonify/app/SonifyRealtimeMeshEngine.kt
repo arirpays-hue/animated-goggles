@@ -757,3 +757,340 @@ internal object MeshMainThread {
         else handler.post(block)
     }
 }
+
+// =====================================================================
+// 7. UNLIMITED PLAYLIST MESH RELAY (ZERO TRACK LIMIT + TINY CRISP QR!)
+// =====================================================================
+
+/**
+ * Publishes & fetches playlists of ANY size (50, 500, 2,000, 10,000+ songs) with zero accounts:
+ * - Packs full track metadata (id, title, artist, duration) into DEFLATE-compressed, AES-256-GCM encrypted chunks (<3.2KB each).
+ * - Redundantly stores chunks across BOTH MQTT Retained topics (EMQX/HiveMQ) AND ntfy.sh 24h relay + LAN UDP local serving.
+ * - Produces a tiny ~65-char `sonify://plbundle/<id>?c=<chunks>&t=<total>&n=<name>` link that renders as an ultra-crisp QR!
+ */
+object SonifyUnlimitedPlaylistRelay {
+    private data class CachedPublishedBundle(
+        val shareId: String,
+        val pointerUrl: String,
+        val token: SharedPlaylistToken,
+        val encryptedChunks: List<String>,
+        val publishedAtMs: Long
+    )
+
+    private val publishedById = ConcurrentHashMap<String, CachedPublishedBundle>()
+    private val ntfyHelper = NtfyRelayTransport()
+    private val lanUdpHelper = LanUdpPeerRelay(port = 45873)
+
+    private fun mqttChunkTopic(shareId: String, idx: Int) = "sonify/v13/plbundle/$shareId/$idx"
+    private fun ntfyBundleTopic(shareId: String) = "sonify_plbundle_v1_$shareId"
+
+    private fun computeStableShareId(name: String, creator: String, stubs: List<SharedPlaylistTrackStub>): String {
+        val sig = buildString {
+            append(name.trim()).append('|').append(creator.trim()).append('|').append(stubs.size)
+            stubs.forEach { append('|').append(it.id) }
+        }
+        val hash = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray(Charsets.UTF_8))
+        val hex = hash.take(5).joinToString("") { "%02X".format(it) }
+        return "PL$hex"
+    }
+
+    private fun buildEncryptedChunks(
+        shareId: String,
+        name: String,
+        creator: String,
+        stubs: List<SharedPlaylistTrackStub>
+    ): List<String> {
+        val rawSlices = mutableListOf<List<SharedPlaylistTrackStub>>()
+        val current = mutableListOf<SharedPlaylistTrackStub>()
+
+        for (stub in stubs) {
+            current.add(stub)
+            // Quick dynamic packing check so every chunk stays well under ntfy.sh's 4KB message cap
+            val tsv = BlendTasteCodec.encodeTrackStubsTsv(current)
+            val compSize = BlendTasteCodec.compressDeflate(tsv.toByteArray(Charsets.UTF_8)).size
+            val estimatedWrappedB64 = ((compSize + 96) * 4) / 3 + 90
+            if (estimatedWrappedB64 > 2_850 && current.size > 1) {
+                val overflow = current.removeAt(current.lastIndex)
+                rawSlices.add(ArrayList(current))
+                current.clear()
+                current.add(overflow)
+            }
+        }
+        if (current.isNotEmpty()) rawSlices.add(ArrayList(current))
+
+        val totalChunks = rawSlices.size.coerceAtLeast(1)
+        return rawSlices.mapIndexed { idx, slice ->
+            val tsv = BlendTasteCodec.encodeTrackStubsTsv(slice)
+            val compB64 = Base64.encodeToString(
+                BlendTasteCodec.compressDeflate(tsv.toByteArray(Charsets.UTF_8)),
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+            )
+            val chunkJson = JSONObject().apply {
+                put("i", idx)
+                put("c", totalChunks)
+                put("n", name.take(48))
+                put("cr", creator.take(28))
+                put("t", stubs.size)
+                put("d", compB64)
+            }.toString()
+            SonifyRoomCrypto.encrypt(shareId, "plbundle", chunkJson)
+        }
+    }
+
+    private fun ensureLanResponderRunning() {
+        lanUdpHelper.start { rm, ch, rawPayload ->
+            if (ch == "plpull") {
+                val cleanId = rm.trim().uppercase()
+                val cached = publishedById[cleanId] ?: return@start
+                cached.encryptedChunks.forEach { encChunk ->
+                    lanUdpHelper.broadcast(cleanId, "plchunk", encChunk)
+                }
+            }
+        }
+    }
+
+    fun publishUnlimitedPlaylist(
+        scope: CoroutineScope,
+        playlist: Playlist,
+        creatorName: String,
+        serverBaseUrl: String,
+        onProgress: (doneChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
+        onComplete: (url: String?, totalTracks: Int, usedFallbackInline: Boolean) -> Unit
+    ) {
+        val stubs = BlendTasteCodec.shareableTrackStubs(playlist)
+        if (stubs.isEmpty()) {
+            MeshMainThread.post { onComplete(null, 0, false) }
+            return
+        }
+
+        val safeName = playlist.name.trim().ifBlank { "פלייליסט משותף" }
+        val safeCreator = creatorName.trim().ifBlank { playlist.creator.trim() }.ifBlank { "חבר" }
+        val shareId = computeStableShareId(safeName, safeCreator, stubs)
+
+        // Reuse recently published bundle instantly (0ms!)
+        publishedById[shareId]?.let { existing ->
+            if ((System.currentTimeMillis() - existing.publishedAtMs) < 30L * 60_000L) {
+                ensureLanResponderRunning()
+                MeshMainThread.post { onComplete(existing.pointerUrl, stubs.size, false) }
+                return
+            }
+        }
+
+        scope.launch(Dispatchers.IO) {
+            val encryptedChunks = buildEncryptedChunks(shareId, safeName, safeCreator, stubs)
+            val totalChunks = encryptedChunks.size
+            val pointerUrl = SonifyShareLinks.playlistBundleUrl(shareId, safeName, stubs.size, totalChunks)
+            val token = SharedPlaylistToken(
+                name = safeName,
+                creator = safeCreator,
+                trackIds = stubs.map { it.id },
+                trackStubs = stubs
+            )
+            publishedById[shareId] = CachedPublishedBundle(
+                shareId = shareId,
+                pointerUrl = pointerUrl,
+                token = token,
+                encryptedChunks = encryptedChunks,
+                publishedAtMs = System.currentTimeMillis()
+            )
+            ensureLanResponderRunning()
+
+            val base = ntfyHelper.sanitizeBase(serverBaseUrl)
+            val mqttPub = MqttWsBrokerClient("plpub")
+            val mqttReady = AtomicBoolean(false)
+            mqttPub.start(
+                topics = setOf(mqttChunkTopic(shareId, 0)),
+                onStatus = { up, _ -> if (up) mqttReady.set(true) },
+                onMessage = { _, _ -> }
+            )
+
+            // Give MQTT up to 2.2s to finish TLS+CONNACK so we can push retained chunks cleanly
+            var waited = 0
+            while (!mqttReady.get() && waited < 2_200) {
+                delay(120L)
+                waited += 120
+            }
+
+            var mqttDeliveredCount = 0
+            var ntfyDeliveredCount = 0
+            var anyLanSent = false
+
+            encryptedChunks.forEachIndexed { idx, enc ->
+                if (lanUdpHelper.broadcast(shareId, "plchunk", enc)) anyLanSent = true
+                if (mqttReady.get() && mqttPub.publish(mqttChunkTopic(shareId, idx), enc, retain = true)) {
+                    mqttDeliveredCount++
+                }
+                if (ntfyHelper.postBlocking(ntfyBundleTopic(shareId), base, enc)) {
+                    ntfyDeliveredCount++
+                }
+                MeshMainThread.post { onProgress(idx + 1, totalChunks) }
+                if (totalChunks > 6 && idx + 1 < totalChunks) {
+                    delay(110L)
+                }
+            }
+
+            // Small flush delay before closing temporary publisher socket
+            if (mqttDeliveredCount > 0) delay(450L)
+            mqttPub.stop()
+
+            val succeeded = (mqttDeliveredCount == totalChunks) || (ntfyDeliveredCount == totalChunks) ||
+                (mqttDeliveredCount > 0 && ntfyDeliveredCount > 0) || anyLanSent
+
+            if (succeeded) {
+                MeshMainThread.post { onComplete(pointerUrl, stubs.size, false) }
+            } else {
+                // Offline fallback: return full compressed inline link (zero track limit!)
+                val inlineUrl = SonifyShareLinks.playlistUrl(playlist)
+                MeshMainThread.post { onComplete(inlineUrl.ifBlank { null }, stubs.size, true) }
+            }
+        }
+    }
+
+    fun fetchUnlimitedPlaylist(
+        scope: CoroutineScope,
+        pointer: PlaylistBundlePointer,
+        serverBaseUrl: String,
+        onProgress: (receivedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
+        onComplete: (SharedPlaylistToken?) -> Unit
+    ) {
+        val shareId = pointer.shareId.trim().uppercase()
+        // Instant 0ms local hit (same device / sender preview)
+        publishedById[shareId]?.let { cached ->
+            MeshMainThread.post { onComplete(cached.token) }
+            return
+        }
+
+        scope.launch(Dispatchers.IO) {
+            val expectedChunks = pointer.chunkCount.coerceIn(1, 500)
+            val collected = ConcurrentHashMap<Int, List<SharedPlaylistTrackStub>>()
+            val resolvedName = java.util.concurrent.atomic.AtomicReference(pointer.name)
+            val resolvedCreator = java.util.concurrent.atomic.AtomicReference("חבר")
+            val dynamicExpected = AtomicInteger(expectedChunks)
+            val lastCountReported = AtomicInteger(0)
+
+            fun ingestEncryptedChunk(rawEnc: String) {
+                val plain = SonifyRoomCrypto.decrypt(shareId, "plbundle", rawEnc) ?: return
+                if (!plain.trimStart().startsWith("{")) return
+                runCatching {
+                    val obj = JSONObject(plain)
+                    val idx = obj.optInt("i", -1)
+                    val totalC = obj.optInt("c", expectedChunks).coerceIn(1, 500)
+                    if (idx < 0 || idx >= totalC) return@runCatching
+                    dynamicExpected.set(totalC)
+                    obj.optString("n").trim().takeIf { it.isNotBlank() }?.let { resolvedName.set(it) }
+                    obj.optString("cr").trim().takeIf { it.isNotBlank() }?.let { resolvedCreator.set(it) }
+                    val compB64 = obj.optString("d").trim()
+                    if (compB64.isBlank()) return@runCatching
+                    val compBytes = Base64.decode(compB64, Base64.URL_SAFE)
+                    val tsvBytes = BlendTasteCodec.decompressDeflate(compBytes) ?: return@runCatching
+                    val stubs = BlendTasteCodec.decodeTrackStubsTsv(String(tsvBytes, Charsets.UTF_8))
+                    if (stubs.isNotEmpty() && collected.putIfAbsent(idx, stubs) == null) {
+                        val nowCount = collected.size
+                        if (nowCount > lastCountReported.getAndSet(nowCount)) {
+                            MeshMainThread.post { onProgress(nowCount, dynamicExpected.get()) }
+                        }
+                    }
+                }
+            }
+
+            // 1. Subscribe to MQTT retained chunks simultaneously
+            val mqttSub = MqttWsBrokerClient("plsub")
+            val topics = (0 until expectedChunks).map { mqttChunkTopic(shareId, it) }.toSet()
+            mqttSub.start(
+                topics = topics,
+                onStatus = { _, _ -> },
+                onMessage = { _, payload -> ingestEncryptedChunk(payload) }
+            )
+
+            // 2. Listen & broadcast LAN UDP pull for instant offline Wi-Fi transfer
+            val lanRx = LanUdpPeerRelay(port = 45873)
+            lanRx.start { rm, ch, rawPayload ->
+                if (ch == "plchunk" && rm.equals(shareId, ignoreCase = true)) {
+                    ingestEncryptedChunk(rawPayload)
+                }
+            }
+            lanRx.broadcast(shareId, "plpull", "PULL")
+
+            // 3. Poll ntfy 24h persistent relay immediately
+            val base = ntfyHelper.sanitizeBase(serverBaseUrl)
+            ntfyHelper.pollCatchUpBlocking(ntfyBundleTopic(shareId), base, "24h").forEach { raw ->
+                ingestEncryptedChunk(raw)
+            }
+
+            // Wait up to 9s for all chunks to arrive from MQTT retained / LAN UDP / second ntfy poll
+            var elapsed = 0
+            while (collected.size < dynamicExpected.get() && elapsed < 9_000) {
+                delay(220L)
+                elapsed += 220
+                if (elapsed == 3_300 || elapsed == 6_600) {
+                    ntfyHelper.pollCatchUpBlocking(ntfyBundleTopic(shareId), base, "24h").forEach { raw ->
+                        ingestEncryptedChunk(raw)
+                    }
+                    lanRx.broadcast(shareId, "plpull", "PULL")
+                }
+            }
+
+            mqttSub.stop()
+            lanRx.stop()
+
+            if (collected.isEmpty()) {
+                MeshMainThread.post { onComplete(null) }
+                return@launch
+            }
+
+            val assembled = buildList {
+                val maxIdx = maxOf(dynamicExpected.get(), (collected.keys.maxOrNull() ?: 0) + 1)
+                for (i in 0 until maxIdx) {
+                    collected[i]?.let { addAll(it) }
+                }
+            }.distinctBy { it.id }
+
+            val result = if (assembled.isEmpty()) null else SharedPlaylistToken(
+                name = resolvedName.get(),
+                creator = resolvedCreator.get(),
+                trackIds = assembled.map { it.id },
+                trackStubs = assembled
+            )
+            MeshMainThread.post { onComplete(result) }
+        }
+    }
+}
+
+// =====================================================================
+// 8. OFFLINE MULTI-PART QR ACCUMULATOR (ZERO-INTERNET UNLIMITED QR SCAN)
+// =====================================================================
+
+object MultiPartQrAccumulator {
+    @Volatile private var activeBundleId: String = ""
+    @Volatile private var totalParts: Int = 0
+    private val parts = ConcurrentHashMap<Int, String>()
+
+    data class ScanOutcome(
+        val scannedCount: Int,
+        val totalParts: Int,
+        val completedToken: SharedPlaylistToken? = null
+    )
+
+    fun ingestFrame(frame: MultiPartQrFrame): ScanOutcome {
+        if (activeBundleId != frame.bundleId || totalParts != frame.totalParts) {
+            activeBundleId = frame.bundleId
+            totalParts = frame.totalParts
+            parts.clear()
+        }
+        parts[frame.partIndex] = frame.dataChunk
+        val count = parts.size
+        if (count >= totalParts) {
+            val fullPayload = (1..totalParts).joinToString("") { idx -> parts[idx].orEmpty() }
+            val decoded = BlendTasteCodec.decodeSharedPlaylistPayloadB64(fullPayload)
+            clear()
+            return ScanOutcome(count, totalParts, completedToken = decoded)
+        }
+        return ScanOutcome(count, totalParts, completedToken = null)
+    }
+
+    fun clear() {
+        activeBundleId = ""
+        totalParts = 0
+        parts.clear()
+    }
+}
