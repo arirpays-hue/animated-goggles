@@ -26,6 +26,24 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
+    <!-- Allow Android 11+ package visibility for Android Auto, Waze, Maps, Assistant, Scrobblers & EQs -->
+    <queries>
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.waze" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.google.android.apps.googleassistant" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.arn.scrobble" />
+        <package android:name="fm.last.android" />
+        <package android:name="com.shazam.android" />
+        <package android:name="com.pittvandewitt.wavelet" />
+        <package android:name="com.maxmpz.equalizer" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="waze" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
@@ -34,6 +52,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Sonify"
         android:usesCleartextTraffic="true">
+
+        <!-- Official Android Auto Media Descriptor -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.notification.SmallIcon"
+            android:resource="@drawable/ic_launcher" />
 
         <activity
             android:name=".MainActivity"
@@ -96,7 +122,24 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+
+            <!-- Google Assistant & Car Voice Search ("Hey Google, play X on Sonify") -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
+
+        <!-- Android Auto, Waze Audio Player, Google Maps, Assistant & Wear OS MediaBrowserService -->
+        <service
+            android:name=".SonifyCarMediaBrowserService"
+            android:enabled="true"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
 
         <!-- Foreground Media Playback Service (HyperIsland / Now Bar / Top Media Pill & Lockscreen) -->
         <service
