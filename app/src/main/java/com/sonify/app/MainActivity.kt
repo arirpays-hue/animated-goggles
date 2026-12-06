@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.widget.FrameLayout
@@ -36,7 +37,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +62,11 @@ class MainActivity : ComponentActivity() {
     private var startupPermsRequested = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
+        }
         super.onCreate(savedInstanceState)
+        window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -350,9 +354,6 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     val activeHoliday = remember(splashContext) {
                         JewishHolidayCalendarEngine.resolveActiveHolidayNow(splashContext)
                     }
-                    val holidayPrefs = remember(splashContext) {
-                        JewishHolidayCalendarEngine.ensurePrefsLoaded(splashContext)
-                    }
                     val logoScale by animateFloatAsState(
                         targetValue = if (showLaunchSplash) 1f else 1.05f,
                         animationSpec = tween(durationMillis = 360),
@@ -369,35 +370,15 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 24.dp)
-                        ) {
-                            SonifyDynamicBrandLogo(
-                                size = 152.dp,
-                                holidayOverride = activeHoliday,
-                                animateFlames = true,
-                                modifier = Modifier.graphicsLayer {
-                                    scaleX = logoScale
-                                    scaleY = logoScale
-                                }
-                            )
-                            val holidaySub = activeHoliday.subtitle(isEn)
-                            if (holidayPrefs.showHolidayGreetingOnSplash &&
-                                activeHoliday.holiday != JewishHolidayType.REGULAR &&
-                                holidaySub.isNotBlank()
-                            ) {
-                                Spacer(Modifier.height(22.dp))
-                                Text(
-                                    text = holidaySub,
-                                    color = SpotifyWhite.copy(alpha = 0.88f),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
+                        SonifyDynamicBrandLogo(
+                            size = 152.dp,
+                            holidayOverride = activeHoliday,
+                            animateFlames = true,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = logoScale
+                                scaleY = logoScale
                             }
-                        }
+                        )
                     }
                 }
             }
