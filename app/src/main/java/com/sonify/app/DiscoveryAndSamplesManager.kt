@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -1449,84 +1450,670 @@ private fun AppViewModel.startSamplePlaybackWatchdog(track: Track, hookStartMs: 
     }
 }
 
-fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
+
+// =====================================================================
+// SPOTIFY-STYLE 2D SAMPLES CAROUSEL (Horizontal Styles x Vertical Tracks)
+// + Clickable Hashtag Style Resolver + Thin-Result Auto-Enrichment
+// =====================================================================
+data class SampleStyleChannel(
+    val id: String,
+    val tagLabel: String,
+    val subtitle: String,
+    val query: String,
+    val fallbackQuery: String = "",
+    val accentHex: Long = 0xFF1F3B33L,
+    val tracks: List<Track> = emptyList(),
+    val isLoading: Boolean = false,
+    val lastTrackIndex: Int = 0
+)
+
+data class SampleStylesCarouselState(
+    val channels: List<SampleStyleChannel> = emptyList(),
+    val activeChannelIndex: Int = 0,
+    val sessionId: Long = 0L
+)
+
+object SampleStylesCarouselManager {
+    private val _state = MutableStateFlow(SampleStylesCarouselState())
+    val state: StateFlow<SampleStylesCarouselState> = _state.asStateFlow()
+
+    private val sessionSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun startSession(channels: List<SampleStyleChannel>, activeIndex: Int) {
+        if (channels.isEmpty()) return
+        val safeIdx = activeIndex.coerceIn(0, channels.lastIndex)
+        _state.value = SampleStylesCarouselState(
+            channels = channels,
+            activeChannelIndex = safeIdx,
+            sessionId = sessionSeq.incrementAndGet()
+        )
+    }
+
+    fun setActiveIndex(index: Int) {
+        _state.update { cur ->
+            if (cur.channels.isEmpty()) cur
+            else cur.copy(activeChannelIndex = index.coerceIn(0, cur.channels.lastIndex))
+        }
+    }
+
+    fun saveChannelTrackIndex(channelId: String, trackIndex: Int) {
+        _state.update { cur ->
+            val idx = cur.channels.indexOfFirst { it.id == channelId }
+            if (idx < 0) return@update cur
+            val ch = cur.channels[idx]
+            val safeIdx = trackIndex.coerceAtLeast(0)
+            if (ch.lastTrackIndex == safeIdx) return@update cur
+            val updated = cur.channels.toMutableList()
+            updated[idx] = ch.copy(lastTrackIndex = safeIdx)
+            cur.copy(channels = updated)
+        }
+    }
+
+    fun updateChannelTracks(channelId: String, tracks: List<Track>, isLoading: Boolean) {
+        _state.update { cur ->
+            val idx = cur.channels.indexOfFirst { it.id == channelId }
+            if (idx < 0) return@update cur
+            val updated = cur.channels.toMutableList()
+            val ch = updated[idx]
+            val clampedTrackIdx = if (tracks.isEmpty()) 0 else ch.lastTrackIndex.coerceIn(0, tracks.lastIndex)
+            updated[idx] = ch.copy(
+                tracks = tracks,
+                isLoading = isLoading,
+                lastTrackIndex = clampedTrackIdx
+            )
+            cur.copy(channels = updated)
+        }
+    }
+
+    /**
+     * Focuses an existing channel matching `channel.id` or normalized `tagLabel`,
+     * or inserts the new hashtag style right after the current channel and focuses it.
+     * Returns Pair(targetIndex, resolvedChannel).
+     */
+    fun upsertAndFocusChannel(newChannel: SampleStyleChannel): Pair<Int, SampleStyleChannel> {
+        val cur = _state.value
+        val normTag = normalizeTagKey(newChannel.tagLabel)
+        val existingIdx = cur.channels.indexOfFirst {
+            it.id == newChannel.id || normalizeTagKey(it.tagLabel) == normTag
+        }
+        if (existingIdx >= 0) {
+            val existing = cur.channels[existingIdx]
+            _state.value = cur.copy(activeChannelIndex = existingIdx)
+            return existingIdx to existing
+        }
+        val list = cur.channels.toMutableList()
+        val insertIdx = if (list.isEmpty()) 0 else (cur.activeChannelIndex + 1).coerceIn(0, list.size)
+        list.add(insertIdx, newChannel)
+        _state.value = cur.copy(
+            channels = list,
+            activeChannelIndex = insertIdx
+        )
+        return insertIdx to newChannel
+    }
+
+    fun clear() {
+        _state.value = SampleStylesCarouselState(sessionId = sessionSeq.incrementAndGet())
+    }
+
+    fun normalizeTagKey(tag: String): String =
+        tag.trim().removePrefix("#").trim().lowercase()
+}
+
+object SampleHashtagStyleResolver {
+
+    private data class TagPreset(
+        val keys: List<String>,
+        val labelHe: String,
+        val labelEn: String,
+        val primaryQuery: String,
+        val fallbackQuery: String,
+        val accentHex: Long
+    )
+
+    private val presets: List<TagPreset> = listOf(
+        TagPreset(listOf("ישראלי", "israeli", "מוזיקה ישראלית"), "#ישראלי", "#israeli", "מוזיקה ישראלית להיטים חדשים עומר אדם אושר כהן אודיה", "שירים ישראליים להיטים", 0xFF0D73ECL),
+        TagPreset(listOf("להיטים", "hits", "trending", "מומלץ", "פופולרי"), "#להיטים", "#trending", "top hits 2026 official audio pop", "להיטים הכי מושמעים", 0xFFE8115BL),
+        TagPreset(listOf("וייב", "vibes", "vibe", "אווירה"), "#וייב", "#vibes", "chill aesthetic vibes pop r&b songs", "chill vibes music", 0xFF503750L),
+        TagPreset(listOf("צ'יל", "ציל", "chill", "רגוע", "שקט"), "#צ'יל", "#chill", "chill lofi indie pop soft vibes", "chill music relax songs", 0xFFD84000L),
+        TagPreset(listOf("פופ נוסטלגי", "נוסטלגיה", "nostalgia", "throwback"), "#פופ נוסטלגי", "#nostalgia", "2010s nostalgic pop hits OneRepublic Rixton Maroon 5 Katy Perry", "nostalgic pop throwback hits", 0xFF3E4A89L),
+        TagPreset(listOf("פופ שמח", "שמח", "happy", "feelgood"), "#פופ שמח", "#happy", "happy upbeat feel good pop hits Bruno Mars Dua Lipa", "feel good upbeat pop songs", 0xFF1DB954L),
+        TagPreset(listOf("פופ", "pop"), "#פופ", "#pop", "pop hits The Weeknd Dua Lipa Ariana Grande Harry Styles", "top pop songs", 0xFF477D95L),
+        TagPreset(listOf("רגש", "עצוב", "sad", "heartache", "heartbroken", "melancholy"), "#רגש", "#sad", "emotional sad ballads Lewis Capaldi Billie Eilish Isak Danielson Adele", "sad emotional songs", 0xFF4A4E69L),
+        TagPreset(listOf("slow", "איטי", "בלדות", "ballads"), "#בלדות", "#slow", "slow emotional acoustic ballads piano vocals", "slow chill ballads", 0xFF5C5552L),
+        TagPreset(listOf("לילה", "late-night", "latenight", "night"), "#לילה", "#late-night", "late night drive vibes The Weeknd Frank Ocean Chase Atlantic", "late night chill music", 0xFF1E3264L),
+        TagPreset(listOf("אנרגיה", "energy", "hype", "אימון", "workout", "עוצמה"), "#אנרגיה", "#workout", "high energy workout gym hype songs phonk rap", "workout gym music hits", 0xFF6B162CL),
+        TagPreset(listOf("גילוי", "discover", "indiepop", "אינדי פופ"), "#גילוי", "#discover", "indie pop alternative discovery songs", "fresh indie pop hits", 0xFF006450L),
+        TagPreset(listOf("אקוסטי", "acoustic", "גיטרה"), "#אקוסטי", "#acoustic", "acoustic guitar unplugged vocal songs", "acoustic covers hits", 0xFFBC5900L),
+        TagPreset(listOf("רוק", "rock"), "#רוק", "#rock", "rock hits Arctic Monkeys Coldplay Queen Linkin Park", "best rock songs", 0xFF8E2424L),
+        TagPreset(listOf("היפ הופ", "ראפ", "hiphop", "hip-hop", "rap"), "#היפ הופ", "#hiphop", "hip hop rap hits Kendrick Lamar Travis Scott Drake", "top rap hip hop songs", 0xFF4527A0L),
+        TagPreset(listOf("אלקטרוני", "דאנס", "electronic", "dance", "edm"), "#אלקטרוני", "#electronic", "electronic dance edm hits Fred again Calvin Harris Disclosure", "dance electronic hits", 0xFF00838FL),
+        TagPreset(listOf("רומנטי", "אהבה", "romance", "love"), "#אהבה", "#romance", "romantic love songs Ed Sheeran Bruno Mars Adele", "best love songs", 0xFF8C1932L)
+    )
+
+    fun resolve(rawTag: String, isEn: Boolean): SampleStyleChannel {
+        val clean = rawTag.trim().removePrefix("#").trim()
+        val low = clean.lowercase()
+        val displayHash = if (clean.isBlank()) (if (isEn) "#discover" else "#גילוי") else "#$clean"
+
+        // 1. Check UnexploredSearchDiscoveryEngine curated 24-genre catalog first
+        val catalogHit = UnexploredSearchDiscoveryEngine.genreCatalog.firstOrNull { g ->
+            g.hashtagHe.removePrefix("#").equals(clean, ignoreCase = true) ||
+                g.hashtagEn.removePrefix("#").equals(clean, ignoreCase = true) ||
+                g.titleHe.equals(clean, ignoreCase = true) ||
+                g.titleEn.equals(clean, ignoreCase = true) ||
+                g.id.equals(low.replace(" ", "_"), ignoreCase = true)
+        }
+        if (catalogHit != null) {
+            val tagLbl = catalogHit.hashtag(isEn)
+            val fallbackQ = if (catalogHit.hashtagHe.any { it in '\u0590'..'\u05FF' } && !isEn) {
+                "${catalogHit.hashtagHe.removePrefix("#")} שירים"
+            } else {
+                "${catalogHit.titleEn} songs hits"
+            }
+            return SampleStyleChannel(
+                id = "genre_${catalogHit.id}",
+                tagLabel = tagLbl,
+                subtitle = catalogHit.displayTitle(isEn),
+                query = catalogHit.searchQuery,
+                fallbackQuery = fallbackQ,
+                accentHex = catalogHit.accentHex
+            )
+        }
+
+        // 2. Check rich mood / vibe / sub-genre hashtag dictionary
+        val presetHit = presets.firstOrNull { p ->
+            p.keys.any { it.equals(low, ignoreCase = true) }
+        }
+        if (presetHit != null) {
+            val preserveEnglishIfUserTappedEn = clean.isNotBlank() && clean.none { it in '\u0590'..'\u05FF' }
+            val chosenLabel = when {
+                isEn -> presetHit.labelEn
+                preserveEnglishIfUserTappedEn -> displayHash
+                else -> presetHit.labelHe
+            }
+            return SampleStyleChannel(
+                id = "tag_${presetHit.keys.first().replace(" ", "_")}",
+                tagLabel = chosenLabel,
+                subtitle = if (isEn) "Style Samples" else "דגימות בסגנון",
+                query = presetHit.primaryQuery,
+                fallbackQuery = presetHit.fallbackQuery,
+                accentHex = presetHit.accentHex
+            )
+        }
+
+        // 3. Universal fallback for ANY dynamic hashtag
+        val isHebrewTag = clean.any { it in '\u0590'..'\u05FF' }
+        val q1 = if (isHebrewTag) "$clean שירים להיטים" else "$clean music hits"
+        val q2 = if (isHebrewTag) "$clean מוזיקה" else "$clean songs"
+        return SampleStyleChannel(
+            id = "tag_${low.replace(Regex("[^a-z0-9\\u0590-\\u05FF]+"), "_")}",
+            tagLabel = displayHash,
+            subtitle = if (isEn) "Style Discovery" else "גילוי סגנון",
+            query = q1,
+            fallbackQuery = q2,
+            accentHex = 0xFF1F3B33L
+        )
+    }
+
+    fun fallbackQueryForCard(card: UnexploredSampleCard): String {
+        val cleanHe = card.hashtagHe.removePrefix("#").trim()
+        val cleanEn = card.titleEn.trim()
+        return if (card.query.any { it in '\u0590'..'\u05FF' }) {
+            "$cleanHe שירים להיטים"
+        } else {
+            "$cleanEn top songs"
+        }
+    }
+
+    fun buildRichHashtagsForTrack(track: Track, currentStyleTag: String, isEn: Boolean): List<String> {
+        val l = "${track.title} ${track.artist} ${track.album}".lowercase()
+        val curNorm = SampleStylesCarouselManager.normalizeTagKey(currentStyleTag)
+        val isHebrewTrack = track.title.any { it in '\u0590'..'\u05FF' } || track.artist.any { it in '\u0590'..'\u05FF' }
+
+        val candidates = mutableListOf<String>()
+        when {
+            l.contains("sad") || l.contains("goodbye") || l.contains("broken") || l.contains("cry") || l.contains("heart") || l.contains("lonely") || l.contains("דמעות") || l.contains("שבור") -> {
+                if (isEn) candidates.addAll(listOf("sad", "heartbroken", "melancholy", "slow"))
+                else candidates.addAll(listOf("רגש", "בלדות", "לילה", "sad"))
+            }
+            l.contains("workout") || l.contains("gym") || l.contains("phonk") || l.contains("enemy") || l.contains("power") || l.contains("trap") -> {
+                if (isEn) candidates.addAll(listOf("workout", "energy", "hiphop", "rock"))
+                else candidates.addAll(listOf("אנרגיה", "היפ הופ", "רוק", "להיטים"))
+            }
+            l.contains("rock") || l.contains("רוק") || l.contains("משינה") || l.contains("היהודים") || l.contains("ברי סחרוף") || l.contains("דודי לוי") || l.contains("אביב גפן") -> {
+                if (isEn) candidates.addAll(listOf("rock", "israelirock", "nostalgia", "acoustic"))
+                else candidates.addAll(listOf("רוק ישראלי", "רוק", "זמר עברי", "אקוסטי"))
+            }
+            l.contains("אייל גולן") || l.contains("עומר אדם") || l.contains("אושר כהן") || l.contains("פאר טסי") || l.contains("עדן חסון") || l.contains("מזרח") -> {
+                if (isEn) candidates.addAll(listOf("mizrahi", "israeli", "happy", "love"))
+                else candidates.addAll(listOf("מזרחית", "ישראלי", "להיטים", "אהבה"))
+            }
+            l.contains("טונה") || l.contains("רביד") || l.contains("ראפ") || l.contains("hip") || l.contains("rap") -> {
+                if (isEn) candidates.addAll(listOf("hiphop", "israelihiphop", "vibes", "energy"))
+                else candidates.addAll(listOf("היפ הופ ישראלי", "היפ הופ", "וייב", "ישראלי"))
+            }
+            l.contains("jazz") || l.contains("blues") || l.contains("piano") || l.contains("classical") -> {
+                if (isEn) candidates.addAll(listOf("jazz", "chill", "late-night", "acoustic"))
+                else candidates.addAll(listOf("ג'אז", "צ'יל", "לילה", "אקוסטי"))
+            }
+            l.contains("house") || l.contains("trance") || l.contains("edm") || l.contains("remix") || l.contains("club") -> {
+                if (isEn) candidates.addAll(listOf("deephouse", "electronic", "trance", "energy"))
+                else candidates.addAll(listOf("דיפ האוס", "אלקטרוני", "טראנס", "אנרגיה"))
+            }
+            isHebrewTrack -> {
+                candidates.addAll(listOf("ישראלי", "להיטים", "וייב", "פופ נוסטלגי"))
+            }
+            else -> {
+                if (isEn) candidates.addAll(listOf("pop", "nostalgia", "vibes", "discover"))
+                else candidates.addAll(listOf("פופ", "פופ נוסטלגי", "וייב", "להיטים"))
+            }
+        }
+
+        // Put styles that differ from the active header first so every chip opens a fresh style!
+        val distinct = candidates.distinctBy { SampleStylesCarouselManager.normalizeTagKey(it) }
+        val nonActive = distinct.filterNot { SampleStylesCarouselManager.normalizeTagKey(it) == curNorm }
+        val ordered = if (nonActive.size >= 3) nonActive else (nonActive + distinct).distinctBy { SampleStylesCarouselManager.normalizeTagKey(it) }
+        return ordered.take(3)
+    }
+}
+
+private var samplesAdjacentPrefetchJob: Job? = null
+
+private fun AppViewModel.captureSampleReturnSnapshotIfNeeded() {
+    if (sampleReturnSnapshot != null) return
+    val st = _uiState.value
+    st.currentTrack?.let { cur ->
+        sampleReturnSnapshot = SampleReturnSnapshot(
+            track = cur,
+            queue = st.queue.ifEmpty { listOf(cur) },
+            positionMs = st.positionMs,
+            durationMs = st.durationMs.coerceAtLeast(cur.durationMs),
+            wasPlaying = st.isPlaying,
+            wasVideoMode = st.isVideoMode,
+            wasAiDjActive = st.isAiDjActive,
+            activeDjStyleLabel = st.activeDjStyleLabel,
+            lyrics = st.lyrics,
+            showTranslatedLyrics = st.showTranslatedLyrics,
+            nowPlayingExtras = st.nowPlayingExtras,
+            resolvedStreams = st.resolvedStreams,
+            activeVideoClipId = st.activeVideoClipId
+        )
+    }
+}
+
+/**
+ * Fetches rich samples (10..18 tracks) for any style channel, automatically enriching thin
+ * results (such as 2-track artist-bundle searches like `#רוק ישראלי`) via fallbackQuery!
+ */
+private suspend fun AppViewModel.fetchEnrichedSamplesForChannel(channel: SampleStyleChannel): List<Track> {
+    val settings = _uiState.value.settings
+    val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(channel.query).orEmpty()
+    if (cached.size >= 8) return cached
+
+    val primary = runCatching { repo.fetchSamplesForQuery(channel.query, settings) }.getOrDefault(emptyList())
+    val combined = (cached + primary).distinctBy { it.id }.toMutableList()
+
+    if (combined.size < 8) {
+        val fb = channel.fallbackQuery.ifBlank {
+            val clean = channel.tagLabel.removePrefix("#").trim()
+            if (clean.any { it in '\u0590'..'\u05FF' }) "$clean שירים" else "$clean hits"
+        }
+        if (fb.isNotBlank() && !fb.equals(channel.query, ignoreCase = true)) {
+            val extra = runCatching { repo.fetchSamplesForQuery(fb, settings) }.getOrDefault(emptyList())
+            extra.forEach { t ->
+                if (combined.none { it.id == t.id }) combined.add(t)
+            }
+        }
+    }
+
+    val finalTracks = combined.take(18)
+    if (finalTracks.isNotEmpty()) {
+        UnexploredSearchDiscoveryEngine.cacheTracksForQuery(channel.query, finalTracks)
+    }
+    return finalTracks
+}
+
+private fun AppViewModel.loadChannelTracksAndSync(channel: SampleStyleChannel, isForeground: Boolean) {
+    if (isForeground) {
+        samplesJob?.cancel()
+        samplesJob = viewModelScope.launch {
+            val found = fetchEnrichedSamplesForChannel(channel)
+            SampleStylesCarouselManager.updateChannelTracks(channel.id, found, isLoading = false)
+            val carouselNow = SampleStylesCarouselManager.state.value
+            val activeCh = carouselNow.channels.getOrNull(carouselNow.activeChannelIndex)
+            if (activeCh?.id == channel.id) {
+                _uiState.update { cur ->
+                    val active = cur.samplesFeed ?: return@update cur
+                    cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
+                }
+                if (found.size > 1) {
+                    SampleSpeedBoostEngine.prewarmUpcomingSamples(
+                        context = getApplication(),
+                        tracks = found,
+                        currentIndex = activeCh.lastTrackIndex.coerceIn(0, found.lastIndex),
+                        repo = repo,
+                        audioEngine = audioEngine,
+                        existingCache = resolvedStreamCache
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun AppViewModel.preloadAdjacentStyleChannels(activeIndex: Int) {
+    val channels = SampleStylesCarouselManager.state.value.channels
+    if (channels.size <= 1) return
+    val neighbors = listOf(activeIndex + 1, activeIndex - 1)
+        .filter { it in channels.indices }
+        .map { channels[it] }
+        .filter { it.tracks.size < 6 && !it.isLoading }
+    if (neighbors.isEmpty()) return
+
+    samplesAdjacentPrefetchJob?.cancel()
+    samplesAdjacentPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+        delay(650L) // Never compete with the active sample's first-audio buffer!
+        for (nb in neighbors) {
+            if (_uiState.value.samplesFeed == null) break
+            val found = fetchEnrichedSamplesForChannel(nb)
+            if (found.isNotEmpty()) {
+                SampleStylesCarouselManager.updateChannelTracks(nb.id, found, isLoading = false)
+            }
+        }
+    }
+}
+
+private fun AppViewModel.buildCompanionGenreChannels(
+    excludeNormalizedTags: Set<String>,
+    isEn: Boolean,
+    limit: Int
+): List<SampleStyleChannel> {
+    val existingCards = UnexploredSearchDiscoveryEngine.state.value.cards
+    val out = mutableListOf<SampleStyleChannel>()
+    val seen = excludeNormalizedTags.toMutableSet()
+
+    existingCards.forEach { card ->
+        if (out.size >= limit) return@forEach
+        val lbl = card.hashtag(isEn)
+        val key = SampleStylesCarouselManager.normalizeTagKey(lbl)
+        if (seen.add(key)) {
+            val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(card.query).orEmpty()
+            out.add(
+                SampleStyleChannel(
+                    id = "genre_${card.genreId}",
+                    tagLabel = lbl,
+                    subtitle = card.displayTitle(isEn),
+                    query = card.query,
+                    fallbackQuery = SampleHashtagStyleResolver.fallbackQueryForCard(card),
+                    accentHex = card.accentHex,
+                    tracks = cached,
+                    isLoading = cached.isEmpty()
+                )
+            )
+        }
+    }
+
+    UnexploredSearchDiscoveryEngine.genreCatalog.forEach { g ->
+        if (out.size >= limit) return@forEach
+        val lbl = g.hashtag(isEn)
+        val key = SampleStylesCarouselManager.normalizeTagKey(lbl)
+        if (seen.add(key)) {
+            val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(g.searchQuery).orEmpty()
+            val fb = if (g.searchQuery.any { it in '\u0590'..'\u05FF' }) "${g.hashtagHe.removePrefix("#")} שירים" else "${g.titleEn} top songs"
+            out.add(
+                SampleStyleChannel(
+                    id = "genre_${g.id}",
+                    tagLabel = lbl,
+                    subtitle = g.displayTitle(isEn),
+                    query = g.searchQuery,
+                    fallbackQuery = fb,
+                    accentHex = g.accentHex,
+                    tracks = cached,
+                    isLoading = cached.isEmpty()
+                )
+            )
+        }
+    }
+    return out
+}
+
+/**
+ * Opens Spotify-style 2D Song Samples directly from the Search Screen's
+ * "רוצים לגלות משהו חדש?" shelf, with ALL styles immediately swipeable sideways!
+ */
+fun AppViewModel.openSamplesFeedForGenreCards(cards: List<UnexploredSampleCard>, startIndex: Int) {
     val st = _uiState.value
     val s = st.strings
+    val isEn = s.isEn
     if (st.settings.offlineMode) {
         _uiState.update { it.copy(statusMessage = s.t("דגימות שירים דורשות חיבור לאינטרנט", "Song samples require internet")) }
         return
     }
-    if (sampleReturnSnapshot == null) {
-        st.currentTrack?.let { cur ->
-            sampleReturnSnapshot = SampleReturnSnapshot(
-                track = cur,
-                queue = st.queue.ifEmpty { listOf(cur) },
-                positionMs = st.positionMs,
-                durationMs = st.durationMs.coerceAtLeast(cur.durationMs),
-                wasPlaying = st.isPlaying,
-                wasVideoMode = st.isVideoMode,
-                wasAiDjActive = st.isAiDjActive,
-                activeDjStyleLabel = st.activeDjStyleLabel,
-                lyrics = st.lyrics,
-                showTranslatedLyrics = st.showTranslatedLyrics,
-                nowPlayingExtras = st.nowPlayingExtras,
-                resolvedStreams = st.resolvedStreams,
-                activeVideoClipId = st.activeVideoClipId
+    if (cards.isEmpty()) return
+
+    captureSampleReturnSnapshotIfNeeded()
+    val safeStart = startIndex.coerceIn(0, cards.lastIndex)
+    val baseChannels = cards.map { card ->
+        val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(card.query).orEmpty()
+        SampleStyleChannel(
+            id = "genre_${card.genreId}",
+            tagLabel = card.hashtag(isEn),
+            subtitle = card.displayTitle(isEn),
+            query = card.query,
+            fallbackQuery = SampleHashtagStyleResolver.fallbackQueryForCard(card),
+            accentHex = card.accentHex,
+            tracks = cached,
+            isLoading = cached.isEmpty()
+        )
+    }
+    val seenTags = baseChannels.map { SampleStylesCarouselManager.normalizeTagKey(it.tagLabel) }.toSet()
+    val extraChannels = buildCompanionGenreChannels(seenTags, isEn, limit = 4)
+    val allChannels = baseChannels + extraChannels
+    val activeCh = allChannels[safeStart]
+
+    SampleStylesCarouselManager.startSession(allChannels, safeStart)
+    sampleUserPaused = false
+    val needsEnrich = activeCh.tracks.size < 8
+
+    _uiState.update {
+        it.copy(
+            isSampleVideoReady = false,
+            sampleFirstFrameRendered = false,
+            samplesFeed = SamplesFeedState(
+                title = activeCh.tagLabel,
+                subtitle = activeCh.subtitle,
+                sourceArtist = activeCh.tagLabel,
+                tracks = activeCh.tracks,
+                isLoading = activeCh.tracks.isEmpty(),
+                isMuted = false
+            )
+        )
+    }
+    SampleSpeedBoostEngine.warmUpConnections()
+    if (activeCh.tracks.size > 1) {
+        SampleSpeedBoostEngine.prewarmUpcomingSamples(
+            context = getApplication(),
+            tracks = activeCh.tracks,
+            currentIndex = 0,
+            repo = repo,
+            audioEngine = audioEngine,
+            existingCache = resolvedStreamCache
+        )
+    }
+    if (needsEnrich) {
+        loadChannelTracksAndSync(activeCh, isForeground = true)
+    }
+    preloadAdjacentStyleChannels(safeStart)
+}
+
+/**
+ * Called when the user taps ANY `#hashtag` inside Song Samples!
+ * Immediately switches/adds that hashtag style into the horizontal carousel & fetches matching samples.
+ */
+fun AppViewModel.openSamplesFeedForHashtag(rawTag: String) {
+    val st = _uiState.value
+    val s = st.strings
+    val isEn = s.isEn
+    if (st.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("דגימות שירים דורשות חיבור לאינטרנט", "Song samples require internet")) }
+        return
+    }
+    val resolved = SampleHashtagStyleResolver.resolve(rawTag, isEn)
+    val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(resolved.query).orEmpty()
+    val prepared = resolved.copy(tracks = cached, isLoading = cached.isEmpty())
+
+    if (st.samplesFeed == null || SampleStylesCarouselManager.state.value.channels.isEmpty()) {
+        captureSampleReturnSnapshotIfNeeded()
+        val seen = setOf(SampleStylesCarouselManager.normalizeTagKey(prepared.tagLabel))
+        val companions = buildCompanionGenreChannels(seen, isEn, limit = 7)
+        SampleStylesCarouselManager.startSession(listOf(prepared) + companions, 0)
+        sampleUserPaused = false
+        _uiState.update {
+            it.copy(
+                isSampleVideoReady = false,
+                sampleFirstFrameRendered = false,
+                samplesFeed = SamplesFeedState(
+                    title = prepared.tagLabel,
+                    subtitle = prepared.subtitle,
+                    sourceArtist = prepared.tagLabel,
+                    tracks = prepared.tracks,
+                    isLoading = prepared.tracks.isEmpty(),
+                    isMuted = false
+                )
             )
         }
+        SampleSpeedBoostEngine.warmUpConnections()
+        if (prepared.tracks.size < 8) {
+            loadChannelTracksAndSync(prepared, isForeground = true)
+        }
+        preloadAdjacentStyleChannels(0)
+        return
     }
+
+    // Already inside Samples screen: upsert/focus the clicked hashtag style smoothly!
+    val (targetIdx, activeCh) = SampleStylesCarouselManager.upsertAndFocusChannel(prepared)
+    val mutedNow = st.samplesFeed.isMuted
+    sampleUserPaused = false
+    _uiState.update { cur ->
+        cur.copy(
+            isSampleVideoReady = false,
+            sampleFirstFrameRendered = false,
+            samplesFeed = SamplesFeedState(
+                title = activeCh.tagLabel,
+                subtitle = activeCh.subtitle,
+                sourceArtist = activeCh.tagLabel,
+                tracks = activeCh.tracks,
+                isLoading = activeCh.tracks.isEmpty(),
+                isMuted = mutedNow
+            )
+        )
+    }
+    if (activeCh.tracks.size < 8) {
+        loadChannelTracksAndSync(activeCh, isForeground = true)
+    }
+    preloadAdjacentStyleChannels(targetIdx)
+}
+
+/**
+ * Called when the user swipes sideways between styles in the 2D Samples screen!
+ */
+fun AppViewModel.switchSamplesStylePage(newChannelIndex: Int) {
+    val curCarousel = SampleStylesCarouselManager.state.value
+    if (newChannelIndex !in curCarousel.channels.indices) return
+    val ch = curCarousel.channels[newChannelIndex]
+    val st = _uiState.value
+    val feed = st.samplesFeed ?: return
+
+    SampleStylesCarouselManager.setActiveIndex(newChannelIndex)
+    sampleUserPaused = false
+
+    val needsLoad = ch.tracks.size < 8
+    if (ch.tracks.isEmpty()) {
+        SampleStylesCarouselManager.updateChannelTracks(ch.id, emptyList(), isLoading = true)
+    }
+
+    _uiState.update {
+        it.copy(
+            isSampleVideoReady = false,
+            sampleFirstFrameRendered = false,
+            samplesFeed = feed.copy(
+                title = ch.tagLabel,
+                subtitle = ch.subtitle,
+                sourceArtist = ch.tagLabel,
+                tracks = ch.tracks,
+                isLoading = ch.tracks.isEmpty()
+            )
+        )
+    }
+
+    if (ch.tracks.size > 1) {
+        SampleSpeedBoostEngine.prewarmUpcomingSamples(
+            context = getApplication(),
+            tracks = ch.tracks,
+            currentIndex = ch.lastTrackIndex.coerceIn(0, ch.tracks.lastIndex),
+            repo = repo,
+            audioEngine = audioEngine,
+            existingCache = resolvedStreamCache
+        )
+    }
+    if (needsLoad) {
+        loadChannelTracksAndSync(ch, isForeground = true)
+    }
+    preloadAdjacentStyleChannels(newChannelIndex)
+}
+
+fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
+    val st = _uiState.value
+    val s = st.strings
+    val isEn = s.isEn
+    if (st.settings.offlineMode) {
+        _uiState.update { it.copy(statusMessage = s.t("דגימות שירים דורשות חיבור לאינטרנט", "Song samples require internet")) }
+        return
+    }
+    captureSampleReturnSnapshotIfNeeded()
+    val resolvedMeta = SampleHashtagStyleResolver.resolve(tagLabel, isEn)
+    val preloaded = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(query).orEmpty()
+    val mainCh = resolvedMeta.copy(
+        tagLabel = tagLabel,
+        subtitle = s.t("גילוי מהיר", "Quick Discovery"),
+        query = query.ifBlank { resolvedMeta.query },
+        tracks = preloaded,
+        isLoading = preloaded.isEmpty()
+    )
+    val seen = setOf(SampleStylesCarouselManager.normalizeTagKey(tagLabel))
+    val companions = buildCompanionGenreChannels(seen, isEn, limit = 7)
+    SampleStylesCarouselManager.startSession(listOf(mainCh) + companions, 0)
+
     sampleUserPaused = false
     _uiState.update {
         it.copy(
             isSampleVideoReady = false,
             sampleFirstFrameRendered = false,
             samplesFeed = SamplesFeedState(
-                title = tagLabel,
-                subtitle = s.t("גילוי מהיר", "Quick Discovery"),
-                sourceArtist = tagLabel,
-                tracks = emptyList(),
-                isLoading = true,
+                title = mainCh.tagLabel,
+                subtitle = mainCh.subtitle,
+                sourceArtist = mainCh.tagLabel,
+                tracks = preloaded,
+                isLoading = preloaded.isEmpty(),
                 isMuted = false
             )
         )
     }
     SampleSpeedBoostEngine.warmUpConnections()
-    samplesJob?.cancel()
-    val preloadedForTag = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(query)
-    if (!preloadedForTag.isNullOrEmpty()) {
-        _uiState.update { cur ->
-            val active = cur.samplesFeed ?: return@update cur
-            cur.copy(samplesFeed = active.copy(tracks = preloadedForTag, isLoading = false))
-        }
-        if (preloadedForTag.size > 1) {
-            SampleSpeedBoostEngine.prewarmUpcomingSamples(
-                context = getApplication(),
-                tracks = preloadedForTag,
-                currentIndex = 0,
-                repo = repo,
-                audioEngine = audioEngine,
-                existingCache = resolvedStreamCache
-            )
-        }
-        return
+    if (preloaded.size > 1) {
+        SampleSpeedBoostEngine.prewarmUpcomingSamples(
+            context = getApplication(),
+            tracks = preloaded,
+            currentIndex = 0,
+            repo = repo,
+            audioEngine = audioEngine,
+            existingCache = resolvedStreamCache
+        )
     }
-    samplesJob = viewModelScope.launch {
-        val found = repo.fetchSamplesForQuery(query, _uiState.value.settings)
-        _uiState.update { cur ->
-            val active = cur.samplesFeed ?: return@update cur
-            cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
-        }
-        if (found.size > 1) {
-            SampleSpeedBoostEngine.prewarmUpcomingSamples(
-                context = getApplication(),
-                tracks = found,
-                currentIndex = 0,
-                repo = repo,
-                audioEngine = audioEngine,
-                existingCache = resolvedStreamCache
-            )
-        }
+    if (preloaded.size < 8) {
+        loadChannelTracksAndSync(mainCh, isForeground = true)
     }
+    preloadAdjacentStyleChannels(0)
 }
 
 fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
@@ -1584,13 +2171,33 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
         )
     }
 
+    val seedChannelId = "seed_${mode}_${seedTrack.id}"
+    val isEn = s.isEn
+    val seedCh = SampleStyleChannel(
+        id = seedChannelId,
+        tagLabel = title,
+        subtitle = subtitle,
+        query = "${seedTrack.title} ${seedTrack.artist}",
+        tracks = emptyList(),
+        isLoading = true
+    )
+    val seedTags = SampleHashtagStyleResolver.buildRichHashtagsForTrack(seedTrack, title, isEn)
+        .map { tag -> SampleHashtagStyleResolver.resolve(tag, isEn) }
+    val seenSeed = (listOf(title) + seedTags.map { it.tagLabel }).map { SampleStylesCarouselManager.normalizeTagKey(it) }.toSet()
+    val extraSeed = buildCompanionGenreChannels(seenSeed, isEn, limit = 4)
+    SampleStylesCarouselManager.startSession(listOf(seedCh) + seedTags + extraSeed, 0)
+
     SampleSpeedBoostEngine.warmUpConnections()
     samplesJob?.cancel()
     samplesJob = viewModelScope.launch {
         val found = repo.fetchSamplesForCard(mode, seedTrack, _uiState.value.settings)
-        _uiState.update { cur ->
-            val active = cur.samplesFeed ?: return@update cur
-            cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
+        SampleStylesCarouselManager.updateChannelTracks(seedChannelId, found, isLoading = false)
+        val curCarousel = SampleStylesCarouselManager.state.value
+        if (curCarousel.channels.getOrNull(curCarousel.activeChannelIndex)?.id == seedChannelId) {
+            _uiState.update { cur ->
+                val active = cur.samplesFeed ?: return@update cur
+                cur.copy(samplesFeed = active.copy(tracks = found, isLoading = false))
+            }
         }
         if (found.size > 1) {
             SampleSpeedBoostEngine.prewarmUpcomingSamples(
@@ -1602,6 +2209,7 @@ fun AppViewModel.openSamplesFeed(mode: String, seedTrack: Track) {
                 existingCache = resolvedStreamCache
             )
         }
+        preloadAdjacentStyleChannels(0)
     }
 }
 
@@ -1848,6 +2456,8 @@ fun AppViewModel.playFullTrackFromSample(track: Track, list: List<Track>) {
     samplePlayJob?.cancel()
     samplePrefetchJob?.cancel()
     sampleWatchdogJob?.cancel()
+    samplesAdjacentPrefetchJob?.cancel()
+    SampleStylesCarouselManager.clear()
     SampleSpeedBoostEngine.cancelPrewarm()
     SongPeakMomentEngine.publishActivePeak(null)
     sampleUserPaused = false
@@ -1872,6 +2482,8 @@ fun AppViewModel.closeSamplesFeed() {
     samplePlayJob?.cancel()
     samplePrefetchJob?.cancel()
     sampleWatchdogJob?.cancel()
+    samplesAdjacentPrefetchJob?.cancel()
+    SampleStylesCarouselManager.clear()
     SampleSpeedBoostEngine.cancelPrewarm()
     SongPeakMomentEngine.publishActivePeak(null)
     sampleUserPaused = false
