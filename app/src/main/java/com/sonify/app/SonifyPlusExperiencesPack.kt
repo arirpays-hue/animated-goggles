@@ -48,7 +48,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 // =====================================================================
-// 1. SPOTIFY PREMIUM ULTRA PREFERENCES, SEALED BOTTLES & DATA STORE
+// 1. SONIFY PLUS EXPERIENCES PREFERENCES, SEALED BOTTLES & DATA STORE
 // =====================================================================
 
 enum class BottleContainerType(val labelHe: String, val labelEn: String, val icon: ImageVector, val accentHex: Long) {
@@ -80,8 +80,8 @@ data class SealedPlaylistBottle(
     }
 }
 
-data class SpotifyPremiumUltraPrefs(
-    // Smart Offline Downloads (Spotify Premium Auto-Sync on Wi-Fi)
+data class SonifyPlusExperiencesPrefs(
+    // Smart Offline Downloads (Auto-Sync on Wi-Fi)
     val smartDownloadsEnabled: Boolean = false,
     val smartDownloadsTrackCount: Int = 20,
     val smartDownloadsMaxStorageMb: Int = 1024,
@@ -105,20 +105,20 @@ data class SpotifyPremiumUltraPrefs(
     val eatPlaylistBestScore: Int = 0
 )
 
-object SpotifyPremiumUltraStore {
-    private const val PREF_NAME = "sonify_spotify_premium_ultra_v1"
+object SonifyPlusExperiencesStore {
+    private const val PREF_NAME = "sonify_plus_experiences_v1"
 
-    private val _prefs = MutableStateFlow(SpotifyPremiumUltraPrefs())
-    val prefs: StateFlow<SpotifyPremiumUltraPrefs> = _prefs.asStateFlow()
+    private val _prefs = MutableStateFlow(SonifyPlusExperiencesPrefs())
+    val prefs: StateFlow<SonifyPlusExperiencesPrefs> = _prefs.asStateFlow()
 
     @Volatile private var loaded = false
 
-    fun ensureLoaded(context: Context): SpotifyPremiumUltraPrefs {
+    fun ensureLoaded(context: Context): SonifyPlusExperiencesPrefs {
         if (loaded) return _prefs.value
         synchronized(this) {
             if (loaded) return _prefs.value
             val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val snap = SpotifyPremiumUltraPrefs(
+            val snap = SonifyPlusExperiencesPrefs(
                 smartDownloadsEnabled = p.getBoolean("smart_dl_on", false),
                 smartDownloadsTrackCount = p.getInt("smart_dl_count", 20).coerceIn(5, 80),
                 smartDownloadsMaxStorageMb = p.getInt("smart_dl_max_mb", 1024).coerceIn(250, 8192),
@@ -137,7 +137,7 @@ object SpotifyPremiumUltraStore {
         }
     }
 
-    fun update(context: Context, transform: (SpotifyPremiumUltraPrefs) -> SpotifyPremiumUltraPrefs): SpotifyPremiumUltraPrefs {
+    fun update(context: Context, transform: (SonifyPlusExperiencesPrefs) -> SonifyPlusExperiencesPrefs): SonifyPlusExperiencesPrefs {
         val next = transform(ensureLoaded(context))
         _prefs.value = next
         loaded = true
@@ -145,7 +145,7 @@ object SpotifyPremiumUltraStore {
         return next
     }
 
-    private fun persist(context: Context, p: SpotifyPremiumUltraPrefs) {
+    private fun persist(context: Context, p: SonifyPlusExperiencesPrefs) {
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("smart_dl_on", p.smartDownloadsEnabled)
             .putInt("smart_dl_count", p.smartDownloadsTrackCount)
@@ -234,7 +234,7 @@ object SpotifyPremiumUltraStore {
     fun resetToDefaults(context: Context) {
         val cur = ensureLoaded(context)
         // Preserve user's sealed bottles, excluded tracks, per-show speeds & game high score!
-        val fresh = SpotifyPremiumUltraPrefs(
+        val fresh = SonifyPlusExperiencesPrefs(
             perShowSpeedMap = cur.perShowSpeedMap,
             excludedTrackIds = cur.excludedTrackIds,
             bottles = cur.bottles,
@@ -321,7 +321,7 @@ object SpotifyPremiumUltraStore {
 }
 
 // =====================================================================
-// 2. SPOTIFY NICHE MIXES STUDIO ("Mixes for Every Specific Vibe")
+// 2. SONIFY PLUS NICHE MIXES STUDIO ("Mixes for Every Specific Vibe")
 // =====================================================================
 
 data class NicheMixBlueprint(
@@ -338,7 +338,7 @@ data class NicheMixBlueprint(
     fun subtitle(isEn: Boolean): String = if (isEn) subtitleEn else subtitleHe
 }
 
-object SpotifyNicheMixCatalog {
+object SonifyPlusNicheMixCatalog {
     val mixes: List<NicheMixBlueprint> = listOf(
         NicheMixBlueprint("rain_drive", "נסיעת לילה בגשם", "Late Night Rain Drive", "סינת', R&B ובלדות כביש מהיר", "Moody R&B, synth & highway vibes", "late night drive moody R&B The Weeknd Chase Atlantic", 0xFF1E3264L, Icons.Rounded.DirectionsCar),
         NicheMixBlueprint("gym_160", "אימון שיא 160 BPM", "Beast Mode 160 BPM", "קצב גבוה, פונק והיפ-הופ לאימון", "High-energy phonk, rap & workout anthems", "high energy gym workout rap phonk Imagine Dragons", 0xFF8E2424L, Icons.Rounded.FitnessCenter),
@@ -425,7 +425,7 @@ fun NicheMixesStudioSheet(
             }
 
             Spacer(Modifier.height(16.dp))
-            SpotifyNicheMixCatalog.mixes.chunked(2).forEach { pair ->
+            SonifyPlusNicheMixCatalog.mixes.chunked(2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -468,7 +468,7 @@ fun NicheMixesStudioSheet(
 }
 
 // =====================================================================
-// 3. SPOTIFY "PLAYLIST IN A BOTTLE" (Interactive Time-Locked Capsule!)
+// 3. "PLAYLIST IN A BOTTLE" (Interactive Time-Locked Capsule!)
 // =====================================================================
 
 @Composable
@@ -480,8 +480,8 @@ fun PlaylistInABottleSheet(
     val context = LocalContext.current
     val str = state.strings
     val isEn = str.isEn
-    val ultra by SpotifyPremiumUltraStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SpotifyPremiumUltraStore.ensureLoaded(context) }
+    val ultra by SonifyPlusExperiencesStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifyPlusExperiencesStore.ensureLoaded(context) }
 
     var creatingNew by remember { mutableStateOf(ultra.bottles.isEmpty()) }
     var bottleName by remember { mutableStateOf(if (isEn) "My 2027 Music Bottle" else "הבקבוק המוזיקלי שלי") }
@@ -585,7 +585,7 @@ fun PlaylistInABottleSheet(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { SpotifyPremiumUltraStore.deleteBottle(context, bottle.id) },
+                                    onClick = { SonifyPlusExperiencesStore.deleteBottle(context, bottle.id) },
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(Icons.Rounded.DeleteOutline, null, tint = SpotifyMuted, modifier = Modifier.size(18.dp))
@@ -610,7 +610,7 @@ fun PlaylistInABottleSheet(
                                 } else {
                                     OutlinedButton(
                                         onClick = {
-                                            SpotifyPremiumUltraStore.unlockBottleEarly(context, bottle.id)
+                                            SonifyPlusExperiencesStore.unlockBottleEarly(context, bottle.id)
                                             vm.notifyStatus(str.t("הבקבוק \"${bottle.name}\" נפתח!", "Unlocked \"${bottle.name}\"!"))
                                         },
                                         shape = RoundedCornerShape(50),
@@ -720,7 +720,7 @@ fun PlaylistInABottleSheet(
                             promptNotes = prompts,
                             tracks = chosen
                         )
-                        SpotifyPremiumUltraStore.addBottle(context, newBottle)
+                        SonifyPlusExperiencesStore.addBottle(context, newBottle)
                         selectedTrackIds = emptySet()
                         creatingNew = false
                         vm.notifyStatus(str.t("הבקבוק נאטם עם ${chosen.size} שירים ל-$unlockDays ימים!", "Bottle sealed with ${chosen.size} songs for $unlockDays days!"))
@@ -740,7 +740,7 @@ fun PlaylistInABottleSheet(
 }
 
 // =====================================================================
-// 4. SPOTIFY "ONLY YOU" LISTENING PERSONALITY & AUDIO BIRTH CHART
+// 4. "ONLY YOU" LISTENING PERSONALITY & AUDIO BIRTH CHART
 // =====================================================================
 
 private data class ListeningPersonalityResult(
@@ -957,7 +957,7 @@ private fun PersonalityTraitBar(label: String, pct: Int) {
 }
 
 // =====================================================================
-// 5. SPOTIFY'S FAMOUS "EAT THIS PLAYLIST!" SNAKE MINI-GAME!
+// 5. "EAT THIS PLAYLIST!" SNAKE MINI-GAME!
 // =====================================================================
 
 private enum class SnakeDir(val dx: Int, val dy: Int) {
@@ -974,8 +974,8 @@ fun EatThisPlaylistGameDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val ultra by SpotifyPremiumUltraStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SpotifyPremiumUltraStore.ensureLoaded(context) }
+    val ultra by SonifyPlusExperiencesStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifyPlusExperiencesStore.ensureLoaded(context) }
 
     val gridSize = 14
     var snake by remember { mutableStateOf(listOf(7 to 7, 6 to 7, 5 to 7)) }
@@ -1018,14 +1018,14 @@ fun EatThisPlaylistGameDialog(
             val hitSelf = newHead in snake.dropLast(1)
             if (hitWall || hitSelf) {
                 gameOver = true
-                SpotifyPremiumUltraStore.recordEatPlaylistScore(context, score)
+                SonifyPlusExperiencesStore.recordEatPlaylistScore(context, score)
             } else {
                 val ate = newHead == food
                 val nextSnake = if (ate) listOf(newHead) + snake else listOf(newHead) + snake.dropLast(1)
                 snake = nextSnake
                 if (ate) {
                     score++
-                    SpotifyPremiumUltraStore.recordEatPlaylistScore(context, score)
+                    SonifyPlusExperiencesStore.recordEatPlaylistScore(context, score)
                     food = spawnFood(nextSnake)
                     if (tracks.isNotEmpty()) {
                         val trk = tracks[(score - 1) % tracks.size]
@@ -1210,11 +1210,11 @@ fun EatThisPlaylistGameDialog(
 }
 
 // =====================================================================
-// 6. EXTRA SETTINGS CARDS FOR SPOTIFY PREMIUM PLUS PAGE
+// 6. EXTRA SETTINGS CARDS FOR SONIFY PLUS PAGE
 // =====================================================================
 
 @Composable
-fun SpotifyPremiumUltraSettingsExtension(
+fun SonifyPlusExperiencesSettingsExtension(
     state: UiState,
     vm: AppViewModel,
     onOpenNicheMixes: () -> Unit,
@@ -1225,17 +1225,17 @@ fun SpotifyPremiumUltraSettingsExtension(
     val context = LocalContext.current
     val str = state.strings
     val isEn = str.isEn
-    val ultra by SpotifyPremiumUltraStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SpotifyPremiumUltraStore.ensureLoaded(context) }
+    val ultra by SonifyPlusExperiencesStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifyPlusExperiencesStore.ensureLoaded(context) }
 
-    fun updateU(transform: (SpotifyPremiumUltraPrefs) -> SpotifyPremiumUltraPrefs) {
-        SpotifyPremiumUltraStore.update(context, transform)
+    fun updateU(transform: (SonifyPlusExperiencesPrefs) -> SonifyPlusExperiencesPrefs) {
+        SonifyPlusExperiencesStore.update(context, transform)
         vm.applyEffectiveAudioSettings()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
-        // Spotify Signature Experiences Hub
+        // Sonify Plus Signature Experiences Hub
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
