@@ -4746,13 +4746,41 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(str.t("אורחים יכולים לערוך ניגון ותור", "Guests can control playback & queue"), color = SpotifyWhite, fontSize = 13.sp)
-                            Switch(checked = state.jamState.guestsCanControlQueue, onCheckedChange = { vm.toggleJamPermission("queue") }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        OutlinedButton(
+                            onClick = { vm.forceSyncJamNow() },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Sync, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.jamState.isHost) str.t("שדר סנכרון לכל המשתתפים עכשיו", "Broadcast Sync to All Now")
+                                else str.t("סנכרן עכשיו עם המארח", "Sync Now with Host"),
+                                color = SpotifyWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(str.t("אורחים יכולים לשלוט בווליום", "Guests can control volume"), color = SpotifyWhite, fontSize = 13.sp)
-                            Switch(checked = state.jamState.guestsCanControlVolume, onCheckedChange = { vm.toggleJamPermission("volume") }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Spacer(Modifier.height(8.dp))
+                        if (state.jamState.isHost) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(str.t("אורחים יכולים לערוך ניגון ותור", "Guests can control playback & queue"), color = SpotifyWhite, fontSize = 13.sp)
+                                Switch(checked = state.jamState.guestsCanControlQueue, onCheckedChange = { vm.toggleJamPermission("queue") }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(str.t("אורחים יכולים לשלוט בווליום", "Guests can control volume"), color = SpotifyWhite, fontSize = 13.sp)
+                                Switch(checked = state.jamState.guestsCanControlVolume, onCheckedChange = { vm.toggleJamPermission("volume") }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                            }
+                        } else {
+                            Text(
+                                text = buildList {
+                                    add(if (state.jamState.guestsCanControlQueue) str.t("שליטה בניגון: מופעלת", "Playback control: ON") else str.t("שליטה בניגון: מארח בלבד", "Playback control: Host only"))
+                                    if (state.jamState.guestsCanControlVolume) add(str.t("סנכרון ווליום: פעיל", "Volume sync: ON"))
+                                }.joinToString(" • "),
+                                color = SpotifySubtle,
+                                fontSize = 11.5.sp
+                            )
                         }
                         Spacer(Modifier.height(8.dp))
                         Button(onClick = { vm.endJamSession() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF6B6B), contentColor = Color.Black), shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
