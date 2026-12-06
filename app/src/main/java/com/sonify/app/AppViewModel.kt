@@ -331,6 +331,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         JewishHolidayCalendarEngine.syncFromHebcalAsync(getApplication())
         SonifyAndroidAutoStore.ensureLoaded(getApplication())
         SpotifyPremiumExtrasStore.ensureLoaded(getApplication())
+        SonifyPlusExperiencesStore.ensureLoaded(getApplication())
         SonifyCarRuntimeBridge.attach(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
@@ -654,6 +655,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                val ultraCfg = SonifyPlusExperiencesStore.ensureLoaded(getApplication())
+                if (adaptive.detectedType != DetectedAudioOutputType.PHONE_SPEAKER && ultraCfg.safeHearingLimiterEnabled) {
+                    val didCapHeadphone = audioEngine.applySpeakerSafeVolumeCapIfNeeded(ultraCfg.safeHearingMaxVolumePct)
+                    if (didCapHeadphone) {
+                        val stSafe = _uiState.value
+                        notifyStatus(stSafe.strings.t("הגנת שמיעה פעילה • ווליום אוזניות הוגבל ל-${ultraCfg.safeHearingMaxVolumePct}%", "Safe Hearing ON • Headphone volume capped at ${ultraCfg.safeHearingMaxVolumePct}%"))
+                    }
+                }
                 if (switchedFromSpeakerToExternal && labCfg.autoResumeOnBluetoothConnect) {
                     val stNow = _uiState.value
                     if (stNow.currentTrack != null && !stNow.isPlaying && !stNow.isResolvingStream && stNow.samplesFeed == null) {
@@ -936,21 +945,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             baseCalibrated
         }
         val spExtras = SpotifyPremiumExtrasStore.ensureLoaded(ctx)
+        val spUltra = SonifyPlusExperiencesStore.ensureLoaded(ctx)
         val isPodOrBook = curTrack?.isPodcastOrAudiobook == true
-        val speedAdjusted = if (isPodOrBook && spExtras.autoSwitchPodcastSpeed) {
-            calibrated.copy(playbackSpeed = spExtras.podcastCustomSpeed)
+        val perShowSpeed = if (isPodOrBook && curTrack != null) {
+            SonifyPlusExperiencesStore.getSpeedForShow(ctx, curTrack.artist)
+        } else null
+        val speedAdjusted = when {
+            isPodOrBook && perShowSpeed != null -> calibrated.copy(playbackSpeed = perShowSpeed)
+            isPodOrBook && spExtras.autoSwitchPodcastSpeed -> calibrated.copy(playbackSpeed = spExtras.podcastCustomSpeed)
+            else -> calibrated
+        }
+        val voiceBoosted = if (isPodOrBook && spUltra.podcastVoiceBoostEnabled) {
+            val voiceCurve = listOf(-3, -3, -2, 0, 3, 5, 4, 2, 0, -1)
+            val mergedVoice = List(10) { i ->
+                ((if (speedAdjusted.eqEnabled) speedAdjusted.eqBands.getOrElse(i) { 0 } else 0) + voiceCurve[i])
+                    .coerceIn(-12, 12)
+            }
+            speedAdjusted.copy(eqEnabled = true, eqBands = mergedVoice)
         } else {
-            calibrated
+            speedAdjusted
         }
         val finalCalibrated = if (SpotifyPremiumExtrasStore.isWindDownNightActiveNow(ctx)) {
             val nightRollOff = listOf(1, 1, 0, 0, 0, -1, -2, -3, -4, -4)
             val mergedNight = List(10) { i ->
-                ((if (speedAdjusted.eqEnabled) speedAdjusted.eqBands.getOrElse(i) { 0 } else 0) + nightRollOff[i])
+                ((if (voiceBoosted.eqEnabled) voiceBoosted.eqBands.getOrElse(i) { 0 } else 0) + nightRollOff[i])
                     .coerceIn(-12, 12)
             }
-            speedAdjusted.copy(eqEnabled = true, eqBands = mergedNight)
+            voiceBoosted.copy(eqEnabled = true, eqBands = mergedNight)
         } else {
-            speedAdjusted
+            voiceBoosted
         }
         audioEngine.applySettings(finalCalibrated)
         val audioLabNow = SonifyAudioLabStore.ensureLoaded(ctx)
@@ -1595,6 +1618,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         if (newSettings.privateSession != prev.privateSession) {
             SpotifyPremiumExtrasStore.markPrivateSessionChanged(getApplication(), newSettings.privateSession)
+        }
+        if (newSettings.playbackSpeed != prev.playbackSpeed) {
+            val activeTrk = _uiState.value.currentTrack
+            if (activeTrk?.isPodcastOrAudiobook == true && SonifyPlusExperiencesStore.ensureLoaded(getApplication()).perShowPodcastSpeedEnabled) {
+                SonifyPlusExperiencesStore.saveSpeedForShow(getApplication(), activeTrk.artist, newSettings.playbackSpeed)
+            }
         }
         AppStatePersistence.saveSettings(prefs, newSettings)
         if (newSettings.language != prev.language || newSettings.offlineMode != prev.offlineMode) {
