@@ -340,18 +340,29 @@ fun AppViewModel.toggleSmartShuffleForPlaylist(playlist: Playlist) {
     _uiState.update { it.copy(isLoadingSmartPlaylist = true, statusMessage = s.t("Smart Shuffle • מוסיף שירים תואמי-סגנון...", "Smart Shuffle • Blending matching songs...")) }
 
     viewModelScope.launch {
-        val seedArtists = playlist.tracks.map { it.artist }.distinct().shuffled().take(3)
         val existingIds = playlist.tracks.map { it.id }.toSet()
-        val communityPicks = st.communityTasteTracks.filterNot { it.id in existingIds || isTrackHiddenOrSnoozed(it.id) }.shuffled().take(3)
-        val searchedPicks = coroutineScope {
-            seedArtists.map { artist ->
-                async { runCatching { repo.searchTracks("$artist similar songs", _uiState.value.settings, maxResults = 8) }.getOrDefault(emptyList()) }
-            }.awaitAll().flatten()
-        }.filterNot { it.id in existingIds || isTrackHiddenOrSnoozed(it.id) }
+        val existingSigs = playlist.tracks.map { repo.canonicalTrackSignature(it) }.toSet()
+        val hiddenAll = st.hiddenTrackIds + st.snoozedTracks.keys
+        val radioPicks = runCatching {
+            repo.fetchPlaylistSmartRecommendations(
+                playlist = playlist,
+                settings = _uiState.value.settings,
+                excludedArtists = st.excludedArtistsFromTaste,
+                hiddenTrackIds = hiddenAll,
+                maxResults = 9
+            )
+        }.getOrDefault(emptyList())
 
-        val candidates = (communityPicks + searchedPicks)
-            .distinctBy { it.id }
+        val communityPicks = st.communityTasteTracks
+            .filterNot { it.id in existingIds || isTrackHiddenOrSnoozed(it.id) || repo.canonicalTrackSignature(it) in existingSigs }
             .shuffled()
+            .take(2)
+
+        val candidates = repo.interleaveTracksByArtist(
+            (radioPicks + communityPicks).distinctBy { it.id },
+            maxPerArtist = 2,
+            topWindowSinglePerArtist = 7
+        )
             .take(7)
             .map { it.copy(isSmartInjected = true) }
 
@@ -486,16 +497,38 @@ fun AppViewModel.loadMoreTracksForPlaylist(pl: Playlist) {
     val s = _uiState.value.strings
     _uiState.update { it.copy(isExpandingPlaylist = true, statusMessage = s.t("מוסיף פריטים דומים...", "Adding more items...")) }
     viewModelScope.launch {
-        val seedQuery = pl.aiSeedPrompt.ifBlank { pl.tracks.randomOrNull()?.artist ?: pl.name }
-        val extra = repo.searchTracks(
-            query = "$seedQuery similar hits",
-            settings = _uiState.value.settings,
-            podcastsOnly = pl.isPodcastPlaylist,
-            audiobooksOnly = pl.isAudiobookPlaylist,
-            maxResults = 25
-        )
-            .filterNot { cand -> pl.tracks.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
-            .take(15)
+        val stCur = _uiState.value
+        val hiddenAll = stCur.hiddenTrackIds + stCur.snoozedTracks.keys
+        val existingSigs = pl.tracks.map { repo.canonicalTrackSignature(it) }.toSet()
+        val smartExtra = if (!pl.isPodcastPlaylist && !pl.isAudiobookPlaylist && pl.tracks.isNotEmpty()) {
+            runCatching {
+                repo.fetchPlaylistSmartRecommendations(
+                    playlist = pl,
+                    settings = stCur.settings,
+                    excludedArtists = stCur.excludedArtistsFromTaste,
+                    hiddenTrackIds = hiddenAll,
+                    maxResults = 15
+                )
+            }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val extra = if (smartExtra.size >= 5) {
+            smartExtra
+        } else {
+            val seedQuery = pl.aiSeedPrompt.ifBlank { pl.tracks.randomOrNull()?.artist ?: pl.name }
+            val fallbackSearch = repo.searchTracks(
+                query = "$seedQuery similar hits",
+                settings = stCur.settings,
+                podcastsOnly = pl.isPodcastPlaylist,
+                audiobooksOnly = pl.isAudiobookPlaylist,
+                maxResults = 25
+            ).filterNot { cand ->
+                pl.tracks.any { it.id == cand.id } ||
+                    isTrackHiddenOrSnoozed(cand.id) ||
+                    repo.canonicalTrackSignature(cand) in existingSigs
+            }
+            (smartExtra + fallbackSearch).distinctBy { it.id }.take(15)
+        }
         if (extra.isEmpty()) {
             _uiState.update { it.copy(isExpandingPlaylist = false, statusMessage = s.t("לא נמצאו פריטים נוספים", "No more items found")) }
             return@launch
@@ -885,19 +918,21 @@ fun AppViewModel.createAiPlaylist(config: AiPlaylistConfig) {
     val countHint = if (config.autoCountByAi) s.t("ה-AI בוחר את כמות השירים האידיאלית...", "AI choosing optimal track count...") else s.t("AI Studio בונה פלייליסט של ${config.targetCount} שירים...", "AI Studio building ${config.targetCount} tracks...")
     _uiState.update { it.copy(showCreateSheet = false, isBuildingAiPlaylist = true, statusMessage = countHint) }
     viewModelScope.launch {
-        val (title, tracks) = repo.buildAiPlaylist(config, _uiState.value.settings, _uiState.value.likedTracks)
+        val built = repo.buildAiPlaylistRich(config, _uiState.value.settings, _uiState.value.likedTracks)
+        val title = built.title
+        val tracks = built.tracks
         if (tracks.isEmpty()) { _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא נמצאו שירים — נסה תיאור אחר", "No tracks found — try another prompt")) }; return@launch }
         val mainArtist = tracks.firstOrNull()?.artist.orEmpty()
         val artPhoto = if (mainArtist.isNotBlank()) runCatching { repo.fetchArtistPhotoUrl(mainArtist) }.getOrDefault("") else ""
         val pl = Playlist(
             name = title,
             creator = "AI Studio",
-            description = "${config.prompt} • ${config.energyPref} • ${config.eraPref}",
+            description = built.subtitle.ifBlank { "${config.prompt} • ${config.energyPref} • ${config.eraPref}" },
             coverUrl = tracks.first().artworkUrl,
             artistCoverUrl = artPhoto,
             tracks = tracks,
             aiSeedPrompt = config.prompt,
-            aiStyleTag = "MIX"
+            aiStyleTag = built.styleTag.ifBlank { "MIX" }
         )
         savePlaylists(listOf(pl) + _uiState.value.playlists)
         _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("נבנה פלייליסט עם ${tracks.size} שירים!", "Built ${tracks.size}-track playlist!")) }
@@ -996,12 +1031,42 @@ fun AppViewModel.launchAiDj(config: AiDjConfig) {
                 stats = st.stats,
                 excludedArtists = st.excludedArtistsFromTaste
             ).map { it.name }
-            val randomSeed = rankedTasteArtists.take(8).shuffled().firstOrNull() ?: "להיטים מובילים 2026"
-            val fresh = repo.searchTracks("$randomSeed similar songs", updatedSettings, maxResults = 20)
+            val randomSeedArtist = rankedTasteArtists.take(6).shuffled().firstOrNull()
+            val seedTrackId = st.likedTracks.firstOrNull { trk ->
+                randomSeedArtist != null && trk.artist.contains(randomSeedArtist, true) && trk.id.length == 11
+            }?.id
+            val freshRadio = if (randomSeedArtist != null) {
+                repo.fetchArtistRadioMixTracks(
+                    artistName = randomSeedArtist,
+                    seedTrackId = seedTrackId,
+                    settings = updatedSettings,
+                    excludedArtists = st.excludedArtistsFromTaste,
+                    hiddenTrackIds = skippedIds + st.hiddenTrackIds + st.snoozedTracks.keys,
+                    maxResults = 18
+                )
+            } else {
+                repo.searchTracks("להיטים ישראליים 2026", updatedSettings, maxResults = 18)
+            }
+            val liveCommunity = if (st.communityTasteTracks.size >= 8) {
+                st.communityTasteTracks
+            } else {
+                runCatching {
+                    repo.fetchCommunityTasteRecommendations(
+                        likedTracks = st.likedTracks,
+                        recentTracks = st.recentTracks,
+                        followedArtists = st.followedArtists,
+                        stats = st.stats,
+                        excludedArtists = st.excludedArtistsFromTaste,
+                        hiddenTrackIds = st.hiddenTrackIds + st.snoozedTracks.keys,
+                        settings = updatedSettings,
+                        maxResults = 16
+                    )
+                }.getOrDefault(emptyList())
+            }
             val trueRecentFavs = st.recentTracks.filter { t ->
                 PersonalTasteAiEngine.computeTrackAffinityScore(appCtx, t, likedIds, st.stats.trackPlayCounts[t.id] ?: 0) >= 7.0f
             }
-            (st.communityTasteTracks.shuffled().take(12) + fresh + st.trendingSongs.shuffled().take(8) + st.likedTracks.shuffled().take(8) + trueRecentFavs.shuffled().take(5))
+            val combined = (liveCommunity.shuffled().take(12) + freshRadio + st.likedTracks.shuffled().take(8) + trueRecentFavs.shuffled().take(5) + st.trendingSongs.shuffled().take(6))
                 .filterNot { trk ->
                     isTrackHiddenOrSnoozed(trk.id) ||
                         trk.id in skippedIds ||
@@ -1009,8 +1074,7 @@ fun AppViewModel.launchAiDj(config: AiDjConfig) {
                         demotedArtists.any { da -> trk.artist.contains(da, true) }
                 }
                 .distinctBy { it.id }
-                .shuffled()
-                .take(30)
+            repo.interleaveTracksByArtist(combined.shuffled(), maxPerArtist = 2, topWindowSinglePerArtist = 8).take(30)
         }
 
         if (rawMix.isEmpty()) {
