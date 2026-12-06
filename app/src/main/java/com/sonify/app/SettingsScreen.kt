@@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
 private enum class LocalExtraSettingsPage {
     NONE,
     FEATURES,
+    SPOTIFY_PREMIUM,
     ANDROID_AUTO,
     ABOUT
 }
@@ -91,6 +92,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showAmbientSoundscapesSheet by remember { mutableStateOf(false) }
     var showAutomixStudioSheet by remember { mutableStateOf(false) }
     var showListeningCardSheet by remember { mutableStateOf(false) }
+    var showSoundCapsuleSheet by remember { mutableStateOf(false) }
     var quickDeckLaunchMode by remember { mutableStateOf<QuickDeckMode?>(null) }
 
     val searchableIndex = remember {
@@ -121,6 +123,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 icon = Icons.Rounded.Email,
                 extraPage = LocalExtraSettingsPage.ABOUT,
                 isDeveloperSupportEmail = true
+            ),
+            SettingsSearchEntry(
+                titleHe = "Spotify Premium Plus: Sound Capsule, פודקאסטים, מסנני אווירה ו-Wind-Down",
+                titleEn = "Spotify Premium Plus: Sound Capsule, Podcast Pro, Liked Moods & Wind-Down",
+                keywords = "spotify premium plus פרימיום sound capsule קפסולת צלילים time capsule קפסולת זמן forgotten gems שירים שנשכחו podcast pro פודקאסט מהירות דילוג wind down לילה duplicate כפילויות mood filter אווירה שירים שאהבתי recommended מומלצים audiobook 15h ספרי אודיו credits קרדיטים",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.WorkspacePremium,
+                targetKey = "sp_premium_top",
+                extraPage = LocalExtraSettingsPage.SPOTIFY_PREMIUM
             ),
             SettingsSearchEntry(
                 titleHe = "Android Auto, תפריט מסך רכב ואינטגרציות (Waze, Maps, Assistant)",
@@ -282,6 +293,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Text(
                 text = when {
                     extraPage == LocalExtraSettingsPage.FEATURES -> str.t("פיצ'רים ותכונות", "Features & Smart Tools")
+                    extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("Spotify Premium Plus", "Spotify Premium Plus")
                     extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> str.t("Android Auto ואינטגרציות", "Android Auto & Integrations")
                     extraPage == LocalExtraSettingsPage.ABOUT -> str.t("אודות ועדכונים", "About & Updates")
                     else -> when (state.settingsSection) {
@@ -409,6 +421,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     )
                 }
 
+                extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> {
+                    SettingsAnchorBox("SPOTIFY_PREMIUM:sp_premium_top", anchorYMap, highlightedAnchorKey) {
+                        SpotifyPremiumExtrasSettingsContent(
+                            state = state,
+                            vm = vm,
+                            onOpenSoundCapsule = { showSoundCapsuleSheet = true }
+                        )
+                    }
+                }
+
                 extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> {
                     SettingsAnchorBox("ANDROID_AUTO:aa_top", anchorYMap, highlightedAnchorKey) {
                         AndroidAutoAndIntegrationsSettingsContent(
@@ -520,6 +542,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             QuickSettingsChip(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה מהיר", "Drive Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
                             QuickSettingsChip(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
                         }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            QuickSettingsChip(Icons.Rounded.AutoAwesome, str.t("קפסולת צלילים", "Sound Capsule"), Modifier.weight(1f)) { showSoundCapsuleSheet = true }
+                            QuickSettingsChip(Icons.Rounded.HistoryToggleOff, str.t("קפסולת זמן", "Time Capsule"), Modifier.weight(1f)) { vm.createTimeCapsulePlaylist() }
+                            QuickSettingsChip(Icons.Rounded.Diamond, str.t("נשכחו", "Forgotten"), Modifier.weight(1f)) { vm.createForgottenGemsPlaylist() }
+                        }
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
                         val eqSummary = buildList {
@@ -538,6 +565,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             str.t("ניעור, הפיכת מסך, סאונד למכשיר, קליפים, מחוות ויציבות", "Shake, Flip-to-Pause, Adaptive Device Sound, Clips & Gestures"),
                             isEn
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.FEATURES) }
+                        SettingsNavTile(
+                            Icons.Rounded.WorkspacePremium,
+                            str.t("Spotify Premium Plus", "Spotify Premium Plus"),
+                            str.t("Sound Capsule, קפסולת זמן, Podcast Pro, מסנני אווירה ו-Wind-Down", "Sound Capsule, Time Capsule, Podcast Pro, Mood Filters & Wind-Down"),
+                            isEn
+                        ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.SPOTIFY_PREMIUM) }
                         SettingsNavTile(
                             Icons.Rounded.DirectionsCar,
                             str.t("Android Auto ואינטגרציות", "Android Auto & Integrations"),
@@ -1407,7 +1440,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsSectionCard(str.t("פרטיות ותוכן", "Privacy & Content"), anchorFullKey = "PRIVACY_TASTE:pr_privacy", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         SettingsSwitchRow(str.t("אפשר תוכן בוטה (Explicit)", "Allow Explicit Content"), "", s.allowExplicit) { vm.updateSettings(s.copy(allowExplicit = it)) }
-                        SettingsSwitchRow(str.t("סשן פרטי", "Private Session"), str.t("לא שומר היסטוריה וסטטיסטיקות", "Pauses history & stats"), s.privateSession) { vm.updateSettings(s.copy(privateSession = it)) }
+                        val spPrivPrefs by SpotifyPremiumExtrasStore.prefs.collectAsState()
+                        SettingsSwitchRow(str.t("סשן פרטי", "Private Session"), str.t("לא שומר היסטוריה וסטטיסטיקות ולא משפיע על הטעם", "Pauses history, stats & taste recommendations"), s.privateSession) { vm.updateSettings(s.copy(privateSession = it)) }
+                        SettingsSwitchRow(str.t("כיבוי אוטומטי לסשן פרטי אחרי 6 שעות", "Auto-Disable Private Session after 6h"), str.t("כמו בספוטיפיי — מחזיר המלצות אוטומטית אחרי 6 שעות", "Matches Spotify's 6-hour Private Session safety timeout"), spPrivPrefs.privateSessionAutoDisable6h) { on ->
+                            SpotifyPremiumExtrasStore.update(context) { it.copy(privateSessionAutoDisable6h = on) }
+                        }
                         SettingsSwitchRow(str.t("שתף פעילות האזנה", "Share Listening Activity"), str.t("מציג לחברים בצ'אט וב-Jam מה מתנגן אצלך כרגע", "Shares your currently playing song with Jam & Chat friends"), s.shareListeningActivity) { vm.updateSettings(s.copy(shareListeningActivity = it)) }
                         SettingsSwitchRow(str.t("הצג אמנים שהושמעו לאחרונה", "Show Recently Played Artists"), "", s.showRecentlyPlayedArtists) { vm.updateSettings(s.copy(showRecentlyPlayedArtists = it)) }
                         Spacer(Modifier.height(8.dp))
@@ -1622,6 +1659,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showListeningCardSheet = false }
+        )
+    }
+
+    if (showSoundCapsuleSheet) {
+        SoundCapsuleAndTimeCapsuleSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showSoundCapsuleSheet = false }
         )
     }
 
