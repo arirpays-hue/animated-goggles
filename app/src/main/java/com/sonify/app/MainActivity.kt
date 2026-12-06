@@ -253,7 +253,11 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return null
         return when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.isNotBlank() }
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+            Intent.ACTION_SEND -> {
+                intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+                    ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.takeIf { it.isNotBlank() }
+            }
             else -> null
         }
     }
@@ -432,7 +436,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                                 text = if (state.isBuildingAiPlaylist) {
                                     str.t("ה-AI בונה את הפלייליסט שלך...", "AI is building your playlist...")
                                 } else {
-                                    str.t("מעצב עטיפת ספוטיפיי לפלייליסט...", "Designing Spotify playlist cover...")
+                                    str.t("מעצב עטיפה לפלייליסט...", "Designing playlist cover...")
                                 },
                                 color = SpotifyWhite,
                                 fontSize = 13.sp,
