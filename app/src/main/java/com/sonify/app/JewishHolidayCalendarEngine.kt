@@ -143,7 +143,15 @@ object JewishHolidayCalendarEngine {
      */
     fun resolveActiveHolidayNow(context: Context, nowMs: Long = System.currentTimeMillis()): ActiveHolidayInfo {
         val cfg = ensurePrefsLoaded(context)
-        ensureHebcalDiskLoaded(context)
+        if (!hebcalLoadedFromDisk) {
+            val appCtx = context.applicationContext
+            bgScope.launch {
+                ensureHebcalDiskLoaded(appCtx)
+                if (hebcalEntriesByDate.isNotEmpty()) {
+                    resolveActiveHolidayNow(appCtx)
+                }
+            }
+        }
 
         val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Jerusalem")).apply {
             timeInMillis = nowMs
