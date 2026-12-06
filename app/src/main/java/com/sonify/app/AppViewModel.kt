@@ -327,6 +327,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyStabilityStore.ensureLoaded(getApplication())
         PersonalTasteAiEngine.ensureLoaded(getApplication())
         DeviceAcousticScannerStore.ensureLoaded(getApplication())
+        JewishHolidayCalendarEngine.resolveActiveHolidayNow(getApplication())
+        JewishHolidayCalendarEngine.syncFromHebcalAsync(getApplication())
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
