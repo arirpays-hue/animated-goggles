@@ -21,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 
 private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 private val sampleSwitchToken = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1551,6 +1552,22 @@ object SampleStylesCarouselManager {
         return insertIdx to newChannel
     }
 
+    private val cachedTracksByQuery = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
+
+    fun getCachedTracksForQuery(query: String): List<Track>? {
+        val key = query.trim().lowercase()
+        val localHit = cachedTracksByQuery[key]
+        if (localHit != null && (System.currentTimeMillis() - localHit.second) < UnexploredSearchDiscoveryEngine.REFRESH_INTERVAL_MS && localHit.first.isNotEmpty()) {
+            return localHit.first
+        }
+        return UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(query)
+    }
+
+    fun cacheTracksForQuery(query: String, tracks: List<Track>) {
+        if (query.isBlank() || tracks.isEmpty()) return
+        cachedTracksByQuery[query.trim().lowercase()] = tracks to System.currentTimeMillis()
+    }
+
     fun clear() {
         _state.value = SampleStylesCarouselState(sessionId = sessionSeq.incrementAndGet())
     }
@@ -1747,7 +1764,7 @@ private fun AppViewModel.captureSampleReturnSnapshotIfNeeded() {
  */
 private suspend fun AppViewModel.fetchEnrichedSamplesForChannel(channel: SampleStyleChannel): List<Track> {
     val settings = _uiState.value.settings
-    val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(channel.query).orEmpty()
+    val cached = SampleStylesCarouselManager.getCachedTracksForQuery(channel.query).orEmpty()
     if (cached.size >= 8) return cached
 
     val primary = runCatching { repo.fetchSamplesForQuery(channel.query, settings) }.getOrDefault(emptyList())
@@ -1768,7 +1785,7 @@ private suspend fun AppViewModel.fetchEnrichedSamplesForChannel(channel: SampleS
 
     val finalTracks = combined.take(18)
     if (finalTracks.isNotEmpty()) {
-        UnexploredSearchDiscoveryEngine.cacheTracksForQuery(channel.query, finalTracks)
+        SampleStylesCarouselManager.cacheTracksForQuery(channel.query, finalTracks)
     }
     return finalTracks
 }
@@ -1837,7 +1854,7 @@ private fun AppViewModel.buildCompanionGenreChannels(
         val lbl = card.hashtag(isEn)
         val key = SampleStylesCarouselManager.normalizeTagKey(lbl)
         if (seen.add(key)) {
-            val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(card.query).orEmpty()
+            val cached = SampleStylesCarouselManager.getCachedTracksForQuery(card.query).orEmpty()
             out.add(
                 SampleStyleChannel(
                     id = "genre_${card.genreId}",
@@ -1858,7 +1875,7 @@ private fun AppViewModel.buildCompanionGenreChannels(
         val lbl = g.hashtag(isEn)
         val key = SampleStylesCarouselManager.normalizeTagKey(lbl)
         if (seen.add(key)) {
-            val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(g.searchQuery).orEmpty()
+            val cached = SampleStylesCarouselManager.getCachedTracksForQuery(g.searchQuery).orEmpty()
             val fb = if (g.searchQuery.any { it in '\u0590'..'\u05FF' }) "${g.hashtagHe.removePrefix("#")} שירים" else "${g.titleEn} top songs"
             out.add(
                 SampleStyleChannel(
@@ -1894,7 +1911,7 @@ fun AppViewModel.openSamplesFeedForGenreCards(cards: List<UnexploredSampleCard>,
     captureSampleReturnSnapshotIfNeeded()
     val safeStart = startIndex.coerceIn(0, cards.lastIndex)
     val baseChannels = cards.map { card ->
-        val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(card.query).orEmpty()
+        val cached = SampleStylesCarouselManager.getCachedTracksForQuery(card.query).orEmpty()
         SampleStyleChannel(
             id = "genre_${card.genreId}",
             tagLabel = card.hashtag(isEn),
@@ -1959,7 +1976,7 @@ fun AppViewModel.openSamplesFeedForHashtag(rawTag: String) {
         return
     }
     val resolved = SampleHashtagStyleResolver.resolve(rawTag, isEn)
-    val cached = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(resolved.query).orEmpty()
+    val cached = SampleStylesCarouselManager.getCachedTracksForQuery(resolved.query).orEmpty()
     val prepared = resolved.copy(tracks = cached, isLoading = cached.isEmpty())
 
     if (st.samplesFeed == null || SampleStylesCarouselManager.state.value.channels.isEmpty()) {
@@ -2072,7 +2089,7 @@ fun AppViewModel.openSamplesFeedForTag(tagLabel: String, query: String) {
     }
     captureSampleReturnSnapshotIfNeeded()
     val resolvedMeta = SampleHashtagStyleResolver.resolve(tagLabel, isEn)
-    val preloaded = UnexploredSearchDiscoveryEngine.getCachedTracksForQuery(query).orEmpty()
+    val preloaded = SampleStylesCarouselManager.getCachedTracksForQuery(query).orEmpty()
     val mainCh = resolvedMeta.copy(
         tagLabel = tagLabel,
         subtitle = s.t("גילוי מהיר", "Quick Discovery"),
