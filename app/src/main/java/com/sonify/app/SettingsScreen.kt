@@ -93,6 +93,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showAutomixStudioSheet by remember { mutableStateOf(false) }
     var showListeningCardSheet by remember { mutableStateOf(false) }
     var showSoundCapsuleSheet by remember { mutableStateOf(false) }
+    var showNicheMixesSheet by remember { mutableStateOf(false) }
+    var showPlaylistBottleSheet by remember { mutableStateOf(false) }
+    var showOnlyYouSheet by remember { mutableStateOf(false) }
+    var showEatPlaylistFromSettings by remember { mutableStateOf(false) }
     var quickDeckLaunchMode by remember { mutableStateOf<QuickDeckMode?>(null) }
 
     val searchableIndex = remember {
@@ -125,9 +129,18 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 isDeveloperSupportEmail = true
             ),
             SettingsSearchEntry(
-                titleHe = "Spotify Premium Plus: Sound Capsule, פודקאסטים, מסנני אווירה ו-Wind-Down",
-                titleEn = "Spotify Premium Plus: Sound Capsule, Podcast Pro, Liked Moods & Wind-Down",
-                keywords = "spotify premium plus פרימיום sound capsule קפסולת צלילים time capsule קפסולת זמן forgotten gems שירים שנשכחו podcast pro פודקאסט מהירות דילוג wind down לילה duplicate כפילויות mood filter אווירה שירים שאהבתי recommended מומלצים audiobook 15h ספרי אודיו credits קרדיטים",
+                titleHe = "פלייליסט בבקבוק, מיקסי נישה, Only You, אכול פלייליסט והגנת שמיעה",
+                titleEn = "Playlist in a Bottle, Niche Mixes, Only You, Eat Playlist & Safe Hearing",
+                keywords = "bottle בקבוק פלייליסט בבקבוק niche mix מיקס נישה only you אישיות מפה מוזיקלית birth chart eat this playlist סנייק snake משחק smart downloads הורדות חכמות voice boost הגברת קול פודקאסט safe hearing הגנת שמיעה אוזניות ווליום exclude track החרג שיר",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.AutoAwesome,
+                targetKey = "sp_premium_top",
+                extraPage = LocalExtraSettingsPage.SPOTIFY_PREMIUM
+            ),
+            SettingsSearchEntry(
+                titleHe = "Sonify Plus: Sound Capsule, פודקאסטים, מסנני אווירה ו-Wind-Down",
+                titleEn = "Sonify Plus: Sound Capsule, Podcast Pro, Liked Moods & Wind-Down",
+                keywords = "sonify plus pro פרימיום sound capsule קפסולת צלילים time capsule קפסולת זמן forgotten gems שירים שנשכחו podcast pro פודקאסט מהירות דילוג wind down לילה duplicate כפילויות mood filter אווירה שירים שאהבתי recommended מומלצים audiobook 15h ספרי אודיו credits קרדיטים",
                 section = SettingsSection.ROOT,
                 icon = Icons.Rounded.WorkspacePremium,
                 targetKey = "sp_premium_top",
@@ -191,7 +204,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("עוצמה, נרמול, Crossfade, Automix, Autoplay, Canvas ופודקאסטים באודיו בלבד", "Volume, Normalization, Crossfade, Automix, Autoplay, Canvas & Audio-Only Podcasts", "crossfade gapless automix autoplay mono איזון canvas נרמול עוצמה מעברים אודיו בלבד פודקאסט", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.PlayCircleOutline, "pb_volume_trans"),
             SettingsSearchEntry("שפת האפליקציה (עברית / English)", "App Language (Hebrew / English)", "שפה עברית אנגלית language hebrew english", SettingsSection.UI_LANGUAGE, Icons.Rounded.Translate, "ui_language"),
                     SettingsSearchEntry("סמלי חגים יהודיים במסך הפתיחה", "Jewish Holiday Splash Logos", "חנוכה חנוכיה נרות חגים יהודיים סמל פתיחה פסח פורים ראש השנה סוכות שבועות עצמאות hanukkah holiday splash", SettingsSection.UI_LANGUAGE, Icons.Rounded.AutoAwesome, "ui_holiday_splash"),
-            SettingsSearchEntry("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)", "עטיפות סגנון ישן קלאסי חיתוך תמונות פלייליסטים covers", SettingsSection.UI_LANGUAGE, Icons.Rounded.Palette, "ui_cover_style"),
+            SettingsSearchEntry("סגנון תמונות פלייליסטים (קלאסי / מודרני / חיתוך)", "Playlist Cover Style (Classic / Modern / Cutout)", "עטיפות סגנון ישן קלאסי מודרני חיתוך תמונות פלייליסטים covers", SettingsSection.UI_LANGUAGE, Icons.Rounded.Palette, "ui_cover_style"),
             SettingsSearchEntry("פיד AI אינסופי במסך הבית (מסך הבית האינסופי)", "Infinite AI Home Feed", "פיד אינסופי אין סופי מסך הבית המלצות ai infinite home feed load more", SettingsSection.ROOT, Icons.Rounded.AutoAwesome, "feat_home_ui", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("פס שליטה עליון חי וממשק (HyperIsland / Now Bar / פיד אינסופי / כפתור +)", "Live Top Media Pill & Interface (HyperIsland / Now Bar / Infinite Home)", "פס עליון hyperisland now bar pill קפסולה פיד אינסופי אין סופי מסך הבית כפתור יצירה מצב נהיגה שירים לא זמינים infinite home", SettingsSection.UI_LANGUAGE, Icons.Rounded.ViewAgenda, "ui_top_pill"),
             SettingsSearchEntry("סטודיו צלילי רקע HD ומיקסר שכבות (גשם, נחל, אח, ים, קפה, רעש לבן)", "Studio HD Ambient Soundscapes & Layer Mixer (Rain, Stream, Cafe, Noise)", "צלילי רקע אווירה מיקסר שכבות גשם נחל ים אח קפה יער רעש לבן ורוד חום פוקוס שינה ambient soundscapes mixer spa", SettingsSection.ROOT, Icons.Rounded.Spa, "feat_home_ui", LocalExtraSettingsPage.FEATURES),
@@ -293,7 +306,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Text(
                 text = when {
                     extraPage == LocalExtraSettingsPage.FEATURES -> str.t("פיצ'רים ותכונות", "Features & Smart Tools")
-                    extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("Spotify Premium Plus", "Spotify Premium Plus")
+                    extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("Sonify Plus", "Sonify Plus")
                     extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> str.t("Android Auto ואינטגרציות", "Android Auto & Integrations")
                     extraPage == LocalExtraSettingsPage.ABOUT -> str.t("אודות ועדכונים", "About & Updates")
                     else -> when (state.settingsSection) {
@@ -423,11 +436,21 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                 extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> {
                     SettingsAnchorBox("SPOTIFY_PREMIUM:sp_premium_top", anchorYMap, highlightedAnchorKey) {
-                        SpotifyPremiumExtrasSettingsContent(
-                            state = state,
-                            vm = vm,
-                            onOpenSoundCapsule = { showSoundCapsuleSheet = true }
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SpotifyPremiumExtrasSettingsContent(
+                                state = state,
+                                vm = vm,
+                                onOpenSoundCapsule = { showSoundCapsuleSheet = true }
+                            )
+                            SonifyPlusExperiencesSettingsExtension(
+                                state = state,
+                                vm = vm,
+                                onOpenNicheMixes = { showNicheMixesSheet = true },
+                                onOpenBottle = { showPlaylistBottleSheet = true },
+                                onOpenOnlyYou = { showOnlyYouSheet = true },
+                                onOpenEatPlaylist = { showEatPlaylistFromSettings = true }
+                            )
+                        }
                     }
                 }
 
@@ -567,7 +590,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.FEATURES) }
                         SettingsNavTile(
                             Icons.Rounded.WorkspacePremium,
-                            str.t("Spotify Premium Plus", "Spotify Premium Plus"),
+                            str.t("Sonify Plus", "Sonify Plus"),
                             str.t("Sound Capsule, קפסולת זמן, Podcast Pro, מסנני אווירה ו-Wind-Down", "Sound Capsule, Time Capsule, Podcast Pro, Mood Filters & Wind-Down"),
                             isEn
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.SPOTIFY_PREMIUM) }
@@ -1383,7 +1406,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         }
                     }
 
-                    SettingsSectionCard(str.t("סגנון תמונות פלייליסטים (ישן / ספוטיפיי / חיתוך)", "Playlist Cover Style (Classic / Spotify / Cutout)"), anchorFullKey = "UI_LANGUAGE:ui_cover_style", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
+                    SettingsSectionCard(str.t("סגנון תמונות פלייליסטים (קלאסי / מודרני / חיתוך)", "Playlist Cover Style (Classic / Modern / Cutout)"), anchorFullKey = "UI_LANGUAGE:ui_cover_style", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         PlaylistCoverStyleMode.entries.forEach { mode ->
                             val selected = s.playlistCoverStyle == mode
                             Row(
@@ -1442,7 +1465,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("אפשר תוכן בוטה (Explicit)", "Allow Explicit Content"), "", s.allowExplicit) { vm.updateSettings(s.copy(allowExplicit = it)) }
                         val spPrivPrefs by SpotifyPremiumExtrasStore.prefs.collectAsState()
                         SettingsSwitchRow(str.t("סשן פרטי", "Private Session"), str.t("לא שומר היסטוריה וסטטיסטיקות ולא משפיע על הטעם", "Pauses history, stats & taste recommendations"), s.privateSession) { vm.updateSettings(s.copy(privateSession = it)) }
-                        SettingsSwitchRow(str.t("כיבוי אוטומטי לסשן פרטי אחרי 6 שעות", "Auto-Disable Private Session after 6h"), str.t("כמו בספוטיפיי — מחזיר המלצות אוטומטית אחרי 6 שעות", "Matches Spotify's 6-hour Private Session safety timeout"), spPrivPrefs.privateSessionAutoDisable6h) { on ->
+                        SettingsSwitchRow(str.t("כיבוי אוטומטי לסשן פרטי אחרי 6 שעות", "Auto-Disable Private Session after 6h"), str.t("מחזיר המלצות והיסטוריה אוטומטית אחרי 6 שעות", "Automatically ends Private Session after 6 hours"), spPrivPrefs.privateSessionAutoDisable6h) { on ->
                             SpotifyPremiumExtrasStore.update(context) { it.copy(privateSessionAutoDisable6h = on) }
                         }
                         SettingsSwitchRow(str.t("שתף פעילות האזנה", "Share Listening Activity"), str.t("מציג לחברים בצ'אט וב-Jam מה מתנגן אצלך כרגע", "Shares your currently playing song with Jam & Chat friends"), s.shareListeningActivity) { vm.updateSettings(s.copy(shareListeningActivity = it)) }
@@ -1667,6 +1690,44 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showSoundCapsuleSheet = false }
+        )
+    }
+
+    if (showNicheMixesSheet) {
+        NicheMixesStudioSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showNicheMixesSheet = false }
+        )
+    }
+
+    if (showPlaylistBottleSheet) {
+        PlaylistInABottleSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showPlaylistBottleSheet = false }
+        )
+    }
+
+    if (showOnlyYouSheet) {
+        OnlyYouPersonalitySheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showOnlyYouSheet = false }
+        )
+    }
+
+    if (showEatPlaylistFromSettings) {
+        val gamePool = (state.likedTracks + state.recentTracks + state.trendingSongs)
+            .filterNot { it.isPodcastOrAudiobook }
+            .distinctBy { it.id }
+            .take(30)
+        EatThisPlaylistGameDialog(
+            playlistName = str.t("האוסף שלך", "Your Favorites"),
+            tracks = gamePool,
+            vm = vm,
+            isEn = isEn,
+            onDismiss = { showEatPlaylistFromSettings = false }
         )
     }
 
