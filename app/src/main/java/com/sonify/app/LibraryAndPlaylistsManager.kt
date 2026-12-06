@@ -426,6 +426,157 @@ internal fun AppViewModel.savePlaylists(updated: List<Playlist>) {
 
 fun AppViewModel.buildSharedPlaylistCode(playlist: Playlist): String = SonifyShareLinks.playlistUrl(playlist)
 
+/**
+ * Prepares a share link for ANY playlist with ZERO song-count limit:
+ * - Remote YouTube playlists -> direct `sonify://playlist/<id>` (instant).
+ * - Custom playlists <= 25 tracks -> compact DEFLATE inline `sonify://plshare/z...` (works forever offline).
+ * - Custom playlists > 25 tracks (50, 200, 1,000, 5,000+ songs) -> publishes an AES-256 encrypted
+ *   multi-chunk Mesh Bundle and returns a tiny ~65-char `sonify://plbundle/<id>?c=...&t=...&n=...`
+ *   that works in Chat, WhatsApp, AND renders as a super-crisp single QR code!
+ */
+fun AppViewModel.prepareUnlimitedPlaylistShareLink(
+    playlist: Playlist,
+    onReady: (link: String, trackCount: Int) -> Unit
+) {
+    val st = _uiState.value
+    val s = st.strings
+    if (playlist.isRemote && SonifyShareLinks.isRealRemotePlaylistId(playlist.id)) {
+        onReady("sonify://playlist/${playlist.id.trim()}", playlist.tracks.size)
+        return
+    }
+    val stubs = BlendTasteCodec.shareableTrackStubs(playlist)
+    if (stubs.isEmpty()) {
+        notifyStatus(s.t("הפלייליסט ריק או מכיל קבצים מקומיים בלבד שלא ניתן לשתף", "Playlist is empty or local-only and cannot be shared"))
+        return
+    }
+    if (stubs.size <= SonifyShareLinks.INLINE_PLAYLIST_SOFT_LIMIT || st.settings.offlineMode) {
+        val inlineLink = SonifyShareLinks.playlistUrl(playlist)
+        if (inlineLink.isNotBlank()) onReady(inlineLink, stubs.size)
+        else notifyStatus(s.t("לא ניתן ליצור קישור לפלייליסט זה", "Could not generate link for this playlist"))
+        return
+    }
+
+    _uiState.update {
+        it.copy(
+            isPreparingShareLink = true,
+            statusMessage = s.t("מכין שיתוף ללא הגבלה (${stubs.size} שירים)...", "Preparing unlimited share (${stubs.size} songs)...")
+        )
+    }
+    SonifyUnlimitedPlaylistRelay.publishUnlimitedPlaylist(
+        scope = viewModelScope,
+        playlist = playlist,
+        creatorName = effectiveJamName(),
+        serverBaseUrl = st.settings.jamSyncServerUrl,
+        onComplete = { url, total, usedFallback ->
+            _uiState.update { it.copy(isPreparingShareLink = false) }
+            if (url.isNullOrBlank()) {
+                notifyStatus(s.t("שגיאה בהכנת קישור השיתוף — נסה שוב", "Failed to prepare share link — try again"))
+            } else {
+                if (usedFallback) {
+                    notifyStatus(s.t("נוצר קישור אופליין מלא ($total שירים)", "Created full offline link ($total songs)"))
+                }
+                onReady(url, total)
+            }
+        }
+    )
+}
+
+fun AppViewModel.openPlaylistQrCodeUnlimited(playlist: Playlist) {
+    val st = _uiState.value
+    val s = st.strings
+    if (!BlendTasteCodec.canSharePlaylist(playlist)) {
+        notifyStatus(s.t("הפלייליסט ריק או מכיל קבצים מקומיים בלבד", "Playlist is empty or local-only"))
+        return
+    }
+    val stubs = BlendTasteCodec.shareableTrackStubs(playlist)
+    val isRemoteId = playlist.isRemote && SonifyShareLinks.isRealRemotePlaylistId(playlist.id)
+
+    // Instant QR for remote playlists or <= 25 songs
+    if (isRemoteId || stubs.size <= SonifyShareLinks.INLINE_PLAYLIST_SOFT_LIMIT) {
+        val directUrl = SonifyShareLinks.playlistUrl(playlist)
+        _uiState.update {
+            it.copy(
+                showCodeSheetFor = playlist.name to directUrl,
+                showCodeSheetPlaylist = playlist,
+                isPreparingShareLink = false
+            )
+        }
+        return
+    }
+
+    // Offline large playlist -> open directly with playlist attached so VisualCodeSheet auto-activates Multi-Part Offline QR!
+    if (st.settings.offlineMode) {
+        _uiState.update {
+            it.copy(
+                showCodeSheetFor = playlist.name to "",
+                showCodeSheetPlaylist = playlist,
+                isPreparingShareLink = false
+            )
+        }
+        return
+    }
+
+    // Large playlist online -> open sheet immediately with spinner & publish tiny ~65-char crisp QR bundle!
+    _uiState.update {
+        it.copy(
+            showCodeSheetFor = playlist.name to "",
+            showCodeSheetPlaylist = playlist,
+            isPreparingShareLink = true
+        )
+    }
+    SonifyUnlimitedPlaylistRelay.publishUnlimitedPlaylist(
+        scope = viewModelScope,
+        playlist = playlist,
+        creatorName = effectiveJamName(),
+        serverBaseUrl = st.settings.jamSyncServerUrl,
+        onComplete = { url, total, _ ->
+            _uiState.update { cur ->
+                if (cur.showCodeSheetPlaylist?.id != playlist.id) cur.copy(isPreparingShareLink = false)
+                else cur.copy(
+                    showCodeSheetFor = playlist.name to url.orEmpty(),
+                    isPreparingShareLink = false,
+                    statusMessage = if (!url.isNullOrBlank()) {
+                        s.t("ברקוד מוכן לכל $total השירים!", "QR code ready for all $total songs!")
+                    } else {
+                        s.t("אין חיבור לשרת — עבר למצב ברקוד אופליין מרובה", "Offline — use Multi-Part Offline QR tab")
+                    }
+                )
+            }
+        }
+    )
+}
+
+fun AppViewModel.sharePlaylistToChatUnlimited(playlist: Playlist, friendThread: String = _uiState.value.activeChatFriend) {
+    val s = _uiState.value.strings
+    prepareUnlimitedPlaylistShareLink(playlist) { link, count ->
+        val countSuffix = if (count > 0) " ($count ${s.songs})" else ""
+        sendMessage(
+            text = s.t("שיתפתי איתך את הפלייליסט \"${playlist.name}\"$countSuffix!", "Shared playlist \"${playlist.name}\"$countSuffix!"),
+            friendThread = friendThread,
+            sharedPlaylistName = "${playlist.name}$countSuffix",
+            sharedPlaylistCode = link
+        )
+    }
+}
+
+fun AppViewModel.sharePlaylistExternallyUnlimited(
+    playlist: Playlist,
+    onReadyToShare: (link: String, shareBodyText: String) -> Unit
+) {
+    val s = _uiState.value.strings
+    prepareUnlimitedPlaylistShareLink(playlist) { link, count ->
+        val body = if (playlist.id == "virtual_liked") {
+            s.t("השירים שאהבתי ב-Sonify ($count שירים):\n$link", "My Liked Songs on Sonify ($count songs):\n$link")
+        } else {
+            s.t(
+                "הפלייליסט שלי \"${playlist.name}\" ($count שירים) ב-Sonify — לחץ לפתיחה באפליקציה:\n$link",
+                "My playlist \"${playlist.name}\" ($count songs) on Sonify — tap to open:\n$link"
+            )
+        }
+        onReadyToShare(link, body)
+    }
+}
+
 fun AppViewModel.openRemotePlaylist(remote: RemotePlaylist) {
     _uiState.update {
         it.copy(
@@ -884,7 +1035,7 @@ fun AppViewModel.importPlaylist(name: String, rawInput: String) {
     val s = _uiState.value.strings
     val trimmed = rawInput.trim()
     if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור פלייליסט (YouTube / Sonify / חיצוני) או רשימת שירים", "Paste a link or track list")) }; return }
-    if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true) || trimmed.contains("sonify://", true)) {
+    if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("plbundle", true) || trimmed.contains("plpart", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true) || trimmed.contains("sonify://", true)) {
         _uiState.update { it.copy(showImportSheet = false) }
         openSonifyCodeOrLink(trimmed)
         return
