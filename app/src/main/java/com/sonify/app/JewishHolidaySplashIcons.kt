@@ -9,6 +9,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.content.Context
+import android.graphics.Canvas as NativeCanvas
+import android.graphics.ColorFilter as NativeColorFilter
+import android.graphics.Paint as NativePaint
+import android.graphics.Path as NativePath
+import android.graphics.PixelFormat
+import android.graphics.RectF as NativeRectF
+import android.graphics.drawable.Drawable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,7 +75,7 @@ fun SonifyDynamicBrandLogo(
     val flamePulse = if (animateFlames && (resolvedInfo.holiday == JewishHolidayType.HANUKKAH || resolvedInfo.holiday == JewishHolidayType.LAG_BAOMER)) {
         val infinite = rememberInfiniteTransition(label = "holiday_flame_pulse")
         infinite.animateFloat(
-            initialValue = 0.94f,
+            initialValue = 1.00f,
             targetValue = 1.06f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
@@ -788,4 +796,403 @@ fun JewishHolidaySplashSettingsCard(
             }
         }
     }
+}
+
+
+// =====================================================================
+// INSTANT FRAME-0 NATIVE WINDOW SPLASH DRAWABLE (Zero Cold-Start Delay!)
+// Draws the EXACT same 152.dp centered logo natively on MainActivity's Window
+// BEFORE Jetpack Compose & AppViewModel even finish initializing!
+// =====================================================================
+class SonifyInstantSplashDrawable(
+    context: Context,
+    private val info: ActiveHolidayInfo,
+    private val logoSizeDp: Float = 152f
+) : Drawable() {
+
+    private val density = context.resources.displayMetrics.density
+    private val greenColor = 0xFF1DB954.toInt()
+    private val darkColor = 0xFF121212.toInt()
+
+    private val fillPaint = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
+        style = NativePaint.Style.FILL
+    }
+    private val strokePaint = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
+        style = NativePaint.Style.STROKE
+        strokeCap = NativePaint.Cap.ROUND
+        strokeJoin = NativePaint.Join.ROUND
+    }
+
+    override fun draw(canvas: NativeCanvas) {
+        canvas.drawColor(darkColor)
+        val b = bounds
+        if (b.width() <= 0 || b.height() <= 0) return
+
+        val diameter = logoSizeDp * density
+        val r = diameter / 2f
+        val cx = b.exactCenterX()
+        val cy = b.exactCenterY()
+
+        // Signature green circle (#1DB954)
+        fillPaint.color = greenColor
+        canvas.drawCircle(cx, cy, r, fillPaint)
+
+        when (info.holiday) {
+            JewishHolidayType.REGULAR -> drawNativeWaves(canvas, cx - r, cy - r, diameter)
+            JewishHolidayType.HANUKKAH -> drawNativeChanukiah(canvas, cx, cy, r, info.hanukkahCandles.coerceIn(1, 8))
+            JewishHolidayType.ROSH_HASHANAH -> drawNativeShofar(canvas, cx, cy, r)
+            JewishHolidayType.YOM_KIPPUR -> drawNativeTablets(canvas, cx, cy, r)
+            JewishHolidayType.SUKKOT -> drawNativeFourSpecies(canvas, cx, cy, r)
+            JewishHolidayType.SIMCHAT_TORAH -> drawNativeTorahScroll(canvas, cx, cy, r)
+            JewishHolidayType.TU_BISHVAT -> drawNativeTree(canvas, cx, cy, r)
+            JewishHolidayType.PURIM -> drawNativePurimMask(canvas, cx, cy, r)
+            JewishHolidayType.PESACH -> drawNativePesach(canvas, cx, cy, r)
+            JewishHolidayType.YOM_HAATZMAUT -> drawNativeStarOfDavid(canvas, cx, cy, r)
+            JewishHolidayType.LAG_BAOMER -> drawNativeBonfire(canvas, cx, cy, r)
+            JewishHolidayType.SHAVUOT -> drawNativeShavuot(canvas, cx, cy, r)
+            JewishHolidayType.TU_BAV -> drawNativeTuBav(canvas, cx, cy, r)
+        }
+    }
+
+    private fun drawNativeWaves(canvas: NativeCanvas, left: Float, top: Float, size: Float) {
+        strokePaint.color = darkColor
+        fun wave(x0: Float, y0: Float, c1x: Float, c1y: Float, c2x: Float, c2y: Float, x3: Float, y3: Float, sf: Float) {
+            strokePaint.strokeWidth = size * sf
+            val p = NativePath().apply {
+                moveTo(left + size * x0, top + size * y0)
+                cubicTo(left + size * c1x, top + size * c1y, left + size * c2x, top + size * c2y, left + size * x3, top + size * y3)
+            }
+            canvas.drawPath(p, strokePaint)
+        }
+        wave(0.225f, 0.388f, 0.420f, 0.330f, 0.635f, 0.348f, 0.790f, 0.442f, 0.082f)
+        wave(0.262f, 0.544f, 0.432f, 0.494f, 0.618f, 0.510f, 0.746f, 0.590f, 0.068f)
+        wave(0.298f, 0.690f, 0.442f, 0.650f, 0.595f, 0.662f, 0.702f, 0.728f, 0.055f)
+    }
+
+    private fun drawNativeChanukiah(canvas: NativeCanvas, cx: Float, cy: Float, r: Float, candlesLit: Int) {
+        val strokeW = 0.085f * r
+        val arcCenterY = cy - 0.180f * r
+        val branchTopY = cy - 0.305f * r
+        val shamashTopY = cy - 0.405f * r
+        val baseTopY = cy + 0.732f * r
+        val baseBotY = cy + 0.808f * r
+        val branchRadii = floatArrayOf(0.1667f * r, 0.3333f * r, 0.5000f * r, 0.6667f * r)
+
+        strokePaint.color = darkColor
+        strokePaint.strokeWidth = strokeW
+        for (br in branchRadii) {
+            val uPath = NativePath().apply {
+                moveTo(cx - br, branchTopY)
+                lineTo(cx - br, arcCenterY)
+                arcTo(NativeRectF(cx - br, arcCenterY - br, cx + br, arcCenterY + br), 180f, -180f, false)
+                lineTo(cx + br, branchTopY)
+            }
+            canvas.drawPath(uPath, strokePaint)
+        }
+
+        canvas.drawLine(cx, shamashTopY, cx, baseTopY + 0.02f * r, strokePaint)
+
+        fillPaint.color = darkColor
+        val basePath = NativePath().apply {
+            moveTo(cx - 0.258f * r, baseBotY)
+            quadTo(cx - 0.242f * r, baseTopY, cx - 0.190f * r, baseTopY)
+            lineTo(cx + 0.190f * r, baseTopY)
+            quadTo(cx + 0.242f * r, baseTopY, cx + 0.258f * r, baseBotY)
+            close()
+        }
+        canvas.drawPath(basePath, fillPaint)
+
+        drawNativeFlame(canvas, cx, cy - 0.495f * r, 0.142f * r, 0.200f * r)
+
+        val candleOrderX = floatArrayOf(
+            cx + branchRadii[3], cx + branchRadii[2], cx + branchRadii[1], cx + branchRadii[0],
+            cx - branchRadii[0], cx - branchRadii[1], cx - branchRadii[2], cx - branchRadii[3]
+        )
+        val count = candlesLit.coerceIn(1, 8)
+        for (i in 0 until count) {
+            drawNativeFlame(canvas, candleOrderX[i], cy - 0.390f * r, 0.136f * r, 0.195f * r)
+        }
+    }
+
+    private fun drawNativeFlame(canvas: NativeCanvas, fx: Float, baseY: Float, width: Float, height: Float) {
+        val hw = width / 2f
+        val topY = baseY - height
+        fillPaint.color = darkColor
+        val outer = NativePath().apply {
+            moveTo(fx, topY)
+            cubicTo(fx + hw * 1.12f, baseY - height * 0.44f, fx + hw * 1.15f, baseY - height * 0.02f, fx, baseY)
+            cubicTo(fx - hw * 1.15f, baseY - height * 0.02f, fx - hw * 1.12f, baseY - height * 0.44f, fx, topY)
+            close()
+        }
+        canvas.drawPath(outer, fillPaint)
+
+        val inH = height * 0.50f
+        val inHw = hw * 0.48f
+        val cutBot = baseY + height * 0.08f
+        val cutTop = baseY - inH
+        fillPaint.color = greenColor
+        val inner = NativePath().apply {
+            moveTo(fx, cutTop)
+            cubicTo(fx + inHw * 1.05f, baseY - inH * 0.45f, fx + inHw * 1.05f, cutBot, fx, cutBot)
+            cubicTo(fx - inHw * 1.05f, cutBot, fx - inHw * 1.05f, baseY - inH * 0.45f, fx, cutTop)
+            close()
+        }
+        canvas.drawPath(inner, fillPaint)
+    }
+
+    private fun drawNativeShofar(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        fillPaint.color = darkColor
+        val p = NativePath().apply {
+            moveTo(cx - 0.58f * r, cy + 0.30f * r)
+            cubicTo(cx - 0.32f * r, cy + 0.28f * r, cx - 0.05f * r, cy + 0.18f * r, cx + 0.14f * r, cy - 0.28f * r)
+            lineTo(cx + 0.36f * r, cy - 0.08f * r)
+            cubicTo(cx + 0.14f * r, cy + 0.32f * r, cx - 0.22f * r, cy + 0.44f * r, cx - 0.56f * r, cy + 0.39f * r)
+            close()
+        }
+        canvas.drawPath(p, fillPaint)
+        strokePaint.color = darkColor
+        val wcx = cx + 0.22f * r; val wcy = cy - 0.20f * r
+        floatArrayOf(0.18f * r, 0.32f * r, 0.46f * r).forEachIndexed { idx, wr ->
+            strokePaint.strokeWidth = (0.068f - idx * 0.008f) * r
+            canvas.drawArc(NativeRectF(wcx - wr, wcy - wr, wcx + wr, wcy + wr), -68f, 78f, false, strokePaint)
+        }
+    }
+
+    private fun drawNativeTablets(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        val tw = 0.42f * r; val th = 0.86f * r; val gap = 0.05f * r; val topY = cy - 0.44f * r
+        floatArrayOf(cx - gap / 2f - tw, cx + gap / 2f).forEach { lx ->
+            val archR = tw / 2f
+            fillPaint.color = darkColor
+            val p = NativePath().apply {
+                moveTo(lx, topY + th); lineTo(lx, topY + archR)
+                arcTo(NativeRectF(lx, topY, lx + tw, topY + tw), 180f, 180f, false)
+                lineTo(lx + tw, topY + th); close()
+            }
+            canvas.drawPath(p, fillPaint)
+            strokePaint.color = greenColor; strokePaint.strokeWidth = 0.048f * r
+            for (row in 0 until 5) {
+                val ly = topY + archR + 0.06f * r + row * 0.125f * r
+                canvas.drawLine(lx + 0.09f * r, ly, lx + tw - 0.09f * r, ly, strokePaint)
+            }
+        }
+    }
+
+    private fun drawNativeFourSpecies(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        val lx = cx - 0.14f * r
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.085f * r
+        canvas.drawLine(lx, cy - 0.56f * r, lx, cy + 0.54f * r, strokePaint)
+        strokePaint.strokeWidth = 0.065f * r
+        floatArrayOf(-0.32f, -0.14f, 0.04f, 0.22f).forEachIndexed { idx, fy ->
+            val yp = cy + fy * r; val sp = (0.24f + idx * 0.035f) * r; val rise = 0.18f * r
+            canvas.drawLine(lx, yp, lx - sp, yp - rise, strokePaint)
+            canvas.drawLine(lx, yp, lx + sp, yp - rise, strokePaint)
+        }
+        val ex = cx + 0.34f * r; val ey = cy + 0.24f * r
+        fillPaint.color = darkColor
+        canvas.drawOval(NativeRectF(ex - 0.19f * r, ey - 0.25f * r, ex + 0.19f * r, ey + 0.25f * r), fillPaint)
+        canvas.drawCircle(ex, ey - 0.27f * r, 0.048f * r, fillPaint)
+        strokePaint.color = greenColor; strokePaint.strokeWidth = 0.04f * r
+        canvas.drawArc(NativeRectF(ex - 0.11f * r, ey - 0.16f * r, ex + 0.11f * r, ey + 0.14f * r), 210f, 70f, false, strokePaint)
+    }
+
+    private fun drawNativeTorahScroll(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        val lx = cx - 0.44f * r; val rx = cx + 0.44f * r; val st = cy - 0.36f * r; val sb = cy + 0.36f * r
+        fillPaint.color = darkColor
+        canvas.drawRoundRect(NativeRectF(lx, st, rx, sb), 0.06f * r, 0.06f * r, fillPaint)
+        strokePaint.color = greenColor; strokePaint.strokeWidth = 0.045f * r
+        for (row in 0 until 4) {
+            val ly = st + 0.16f * r + row * 0.14f * r
+            canvas.drawLine(cx - 0.26f * r, ly, cx + 0.26f * r, ly, strokePaint)
+        }
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.11f * r
+        floatArrayOf(lx, rx).forEach { x ->
+            canvas.drawLine(x, cy - 0.56f * r, x, cy + 0.56f * r, strokePaint)
+            canvas.drawCircle(x, cy - 0.55f * r, 0.085f * r, fillPaint)
+            canvas.drawCircle(x, cy + 0.55f * r, 0.085f * r, fillPaint)
+        }
+    }
+
+    private fun drawNativeTree(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.075f * r
+        canvas.drawLine(cx - 0.34f * r, cy + 0.56f * r, cx + 0.34f * r, cy + 0.56f * r, strokePaint)
+        strokePaint.strokeWidth = 0.12f * r
+        canvas.drawLine(cx, cy + 0.54f * r, cx, cy - 0.06f * r, strokePaint)
+        fillPaint.color = darkColor
+        canvas.drawCircle(cx, cy - 0.26f * r, 0.27f * r, fillPaint)
+        canvas.drawCircle(cx - 0.24f * r, cy - 0.08f * r, 0.23f * r, fillPaint)
+        canvas.drawCircle(cx + 0.24f * r, cy - 0.08f * r, 0.23f * r, fillPaint)
+        strokePaint.color = greenColor; strokePaint.strokeWidth = 0.045f * r
+        canvas.drawLine(cx, cy + 0.14f * r, cx - 0.14f * r, cy - 0.05f * r, strokePaint)
+        canvas.drawLine(cx, cy + 0.14f * r, cx + 0.14f * r, cy - 0.05f * r, strokePaint)
+        fillPaint.color = greenColor
+        canvas.drawCircle(cx, cy - 0.28f * r, 0.045f * r, fillPaint)
+        canvas.drawCircle(cx - 0.24f * r, cy - 0.12f * r, 0.04f * r, fillPaint)
+        canvas.drawCircle(cx + 0.24f * r, cy - 0.12f * r, 0.04f * r, fillPaint)
+    }
+
+    private fun drawNativePurimMask(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        fillPaint.color = darkColor
+        val m = NativePath().apply {
+            moveTo(cx, cy - 0.16f * r)
+            cubicTo(cx + 0.22f * r, cy - 0.32f * r, cx + 0.54f * r, cy - 0.36f * r, cx + 0.66f * r, cy - 0.18f * r)
+            cubicTo(cx + 0.62f * r, cy + 0.18f * r, cx + 0.34f * r, cy + 0.32f * r, cx + 0.14f * r, cy + 0.20f * r)
+            quadTo(cx, cy + 0.10f * r, cx - 0.14f * r, cy + 0.20f * r)
+            cubicTo(cx - 0.34f * r, cy + 0.32f * r, cx - 0.62f * r, cy + 0.18f * r, cx - 0.66f * r, cy - 0.18f * r)
+            cubicTo(cx - 0.54f * r, cy - 0.36f * r, cx - 0.22f * r, cy - 0.32f * r, cx, cy - 0.16f * r)
+            close()
+        }
+        canvas.drawPath(m, fillPaint)
+        fillPaint.color = greenColor
+        floatArrayOf(cx - 0.28f * r, cx + 0.28f * r).forEach { ex ->
+            val ey = cy - 0.02f * r
+            val eye = NativePath().apply {
+                moveTo(ex - 0.15f * r, ey); quadTo(ex, ey - 0.11f * r, ex + 0.15f * r, ey)
+                quadTo(ex, ey + 0.11f * r, ex - 0.15f * r, ey); close()
+            }
+            canvas.drawPath(eye, fillPaint)
+        }
+        fillPaint.color = darkColor
+        val crown = NativePath().apply {
+            moveTo(cx - 0.18f * r, cy - 0.32f * r); lineTo(cx - 0.10f * r, cy - 0.50f * r)
+            lineTo(cx, cy - 0.38f * r); lineTo(cx + 0.10f * r, cy - 0.50f * r)
+            lineTo(cx + 0.18f * r, cy - 0.32f * r); close()
+        }
+        canvas.drawPath(crown, fillPaint)
+    }
+
+    private fun drawNativePesach(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        val gx = cx - 0.22f * r
+        fillPaint.color = darkColor
+        val cup = NativePath().apply {
+            moveTo(gx - 0.24f * r, cy - 0.44f * r); lineTo(gx + 0.24f * r, cy - 0.44f * r)
+            lineTo(gx + 0.20f * r, cy - 0.06f * r)
+            cubicTo(gx + 0.16f * r, cy + 0.12f * r, gx - 0.16f * r, cy + 0.12f * r, gx - 0.20f * r, cy - 0.06f * r)
+            close()
+        }
+        canvas.drawPath(cup, fillPaint)
+        strokePaint.color = greenColor; strokePaint.strokeWidth = 0.042f * r
+        canvas.drawLine(gx - 0.15f * r, cy - 0.30f * r, gx + 0.15f * r, cy - 0.30f * r, strokePaint)
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.085f * r
+        canvas.drawLine(gx, cy + 0.08f * r, gx, cy + 0.48f * r, strokePaint)
+        canvas.drawLine(gx - 0.20f * r, cy + 0.50f * r, gx + 0.20f * r, cy + 0.50f * r, strokePaint)
+
+        val mx = cx + 0.30f * r; val my = cy + 0.16f * r; val mh = 0.28f * r
+        canvas.drawRoundRect(NativeRectF(mx - mh, my - mh, mx + mh, my + mh), 0.06f * r, 0.06f * r, fillPaint)
+        fillPaint.color = greenColor
+        for (row in -1..1) for (col in -1..1) {
+            canvas.drawCircle(mx + col * 0.14f * r, my + row * 0.14f * r, 0.032f * r, fillPaint)
+        }
+    }
+
+    private fun drawNativeStarOfDavid(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.082f * r
+        canvas.drawLine(cx - 0.54f * r, cy - 0.52f * r, cx + 0.54f * r, cy - 0.52f * r, strokePaint)
+        canvas.drawLine(cx - 0.54f * r, cy + 0.52f * r, cx + 0.54f * r, cy + 0.52f * r, strokePaint)
+        val sr = 0.39f * r
+        strokePaint.strokeWidth = 0.072f * r
+        for (baseDeg in floatArrayOf(-90f, 90f)) {
+            val tri = NativePath().apply {
+                for (i in 0 until 3) {
+                    val a = (baseDeg + i * 120.0) * PI / 180.0
+                    val px = cx + (sr * cos(a)).toFloat(); val py = cy + (sr * sin(a)).toFloat()
+                    if (i == 0) moveTo(px, py) else lineTo(px, py)
+                }
+                close()
+            }
+            canvas.drawPath(tri, strokePaint)
+        }
+    }
+
+    private fun drawNativeBonfire(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        val ly = cy + 0.44f * r
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.095f * r
+        canvas.drawLine(cx - 0.44f * r, ly + 0.08f * r, cx + 0.44f * r, ly - 0.08f * r, strokePaint)
+        canvas.drawLine(cx - 0.44f * r, ly - 0.08f * r, cx + 0.44f * r, ly + 0.08f * r, strokePaint)
+        val fby = cy + 0.30f * r; val fh = 0.84f * r; val fw = 0.62f * r
+        fillPaint.color = darkColor
+        val outer = NativePath().apply {
+            moveTo(cx, fby - fh)
+            cubicTo(cx + fw * 0.62f, fby - fh * 0.56f, cx + fw * 0.64f, fby, cx, fby)
+            cubicTo(cx - fw * 0.64f, fby, cx - fw * 0.62f, fby - fh * 0.56f, cx, fby - fh)
+            close()
+        }
+        canvas.drawPath(outer, fillPaint)
+        val inh = fh * 0.48f; val inw = fw * 0.42f; val inby = fby - 0.08f * r
+        fillPaint.color = greenColor
+        val inner = NativePath().apply {
+            moveTo(cx, inby - inh)
+            cubicTo(cx + inw * 0.60f, inby - inh * 0.45f, cx + inw * 0.55f, inby, cx, inby)
+            cubicTo(cx - inw * 0.55f, inby, cx - inw * 0.60f, inby - inh * 0.45f, cx, inby - inh)
+            close()
+        }
+        canvas.drawPath(inner, fillPaint)
+    }
+
+    private fun drawNativeShavuot(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        val tw = 0.25f * r; val th = 0.54f * r; val gap = 0.04f * r; val topY = cy - 0.28f * r
+        floatArrayOf(cx - gap / 2f - tw, cx + gap / 2f).forEach { lx ->
+            val arch = tw / 2f
+            fillPaint.color = darkColor
+            val p = NativePath().apply {
+                moveTo(lx, topY + th); lineTo(lx, topY + arch)
+                arcTo(NativeRectF(lx, topY, lx + tw, topY + tw), 180f, 180f, false)
+                lineTo(lx + tw, topY + th); close()
+            }
+            canvas.drawPath(p, fillPaint)
+            strokePaint.color = greenColor; strokePaint.strokeWidth = 0.036f * r
+            for (i in 0 until 3) {
+                val ly = topY + arch + 0.06f * r + i * 0.11f * r
+                canvas.drawLine(lx + 0.05f * r, ly, lx + tw - 0.05f * r, ly, strokePaint)
+            }
+        }
+        strokePaint.color = darkColor; strokePaint.strokeWidth = 0.055f * r
+        fillPaint.color = darkColor
+        for (dir in floatArrayOf(-1f, 1f)) {
+            val stalk = NativePath().apply {
+                moveTo(cx + dir * 0.18f * r, cy + 0.50f * r)
+                quadTo(cx + dir * 0.56f * r, cy + 0.16f * r, cx + dir * 0.48f * r, cy - 0.42f * r)
+            }
+            canvas.drawPath(stalk, strokePaint)
+            for (k in 0 until 4) {
+                val t = k / 3f
+                val gx = cx + dir * (0.48f + (1f - t) * 0.05f) * r
+                val gy = cy - 0.36f * r + k * 0.17f * r
+                canvas.drawOval(NativeRectF(gx - 0.075f * r, gy - 0.045f * r, gx + 0.075f * r, gy + 0.045f * r), fillPaint)
+            }
+        }
+    }
+
+    private fun drawNativeTuBav(canvas: NativeCanvas, cx: Float, cy: Float, r: Float) {
+        fillPaint.color = darkColor
+        val heart = NativePath().apply {
+            moveTo(cx, cy + 0.52f * r)
+            cubicTo(cx - 0.68f * r, cy + 0.14f * r, cx - 0.64f * r, cy - 0.44f * r, cx - 0.24f * r, cy - 0.44f * r)
+            cubicTo(cx - 0.08f * r, cy - 0.44f * r, cx, cy - 0.30f * r, cx, cy - 0.22f * r)
+            cubicTo(cx, cy - 0.30f * r, cx + 0.08f * r, cy - 0.44f * r, cx + 0.24f * r, cy - 0.44f * r)
+            cubicTo(cx + 0.64f * r, cy - 0.44f * r, cx + 0.68f * r, cy + 0.14f * r, cx, cy + 0.52f * r)
+            close()
+        }
+        canvas.drawPath(heart, fillPaint)
+        strokePaint.color = greenColor; strokePaint.strokeWidth = 0.065f * r
+        val w1 = NativePath().apply { moveTo(cx - 0.28f * r, cy - 0.06f * r); quadTo(cx, cy - 0.18f * r, cx + 0.28f * r, cy - 0.03f * r) }
+        canvas.drawPath(w1, strokePaint)
+        strokePaint.strokeWidth = 0.055f * r
+        val w2 = NativePath().apply { moveTo(cx - 0.20f * r, cy + 0.12f * r); quadTo(cx, cy + 0.02f * r, cx + 0.20f * r, cy + 0.15f * r) }
+        canvas.drawPath(w2, strokePaint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = alpha
+        strokePaint.alpha = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: NativeColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+        strokePaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
