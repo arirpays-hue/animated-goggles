@@ -676,19 +676,6 @@ class SonifyCarMediaBrowserService : MediaBrowserService() {
         result.sendResult(items)
     }
 
-    override fun onSearch(query: String, extras: Bundle?, result: Result<MutableList<MediaBrowser.MediaItem>>) {
-        val prefs = SonifyAndroidAutoStore.ensureLoaded(applicationContext)
-        if (!prefs.enableVoiceSearch && !prefs.googleAssistantEnabled) {
-            result.sendResult(mutableListOf())
-            return
-        }
-        result.detach()
-        SonifyCarRuntimeBridge.searchTracksForCar(applicationContext, query) { tracks ->
-            val out = tracks.map { t -> playableTrack(t, "recent") }.toMutableList()
-            result.sendResult(out)
-        }
-    }
-
     private fun buildCarSettingsMenuItems(
         out: MutableList<MediaBrowser.MediaItem>,
         state: UiState?,
