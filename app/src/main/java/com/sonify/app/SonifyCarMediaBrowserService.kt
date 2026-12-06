@@ -68,12 +68,15 @@ object SonifyCarRuntimeBridge {
 
     fun recordConnectedClient(packageName: String) {
         if (packageName.isBlank()) return
+        val isRealCar = CompanionAppsBridge.isCarPackage(packageName)
+        if (!isRealCar) return
         val updated = _activeConnectedCarClients.value + packageName
         _activeConnectedCarClients.value = updated
-        // Re-apply audio profile so Car Acoustic Mastering engages automatically
+        // Re-apply audio profile & refresh Car MediaSession buttons ONLY when real Android Auto connects
         mainHandler.post {
             val vm = vmRef?.get() ?: return@post
             vm.applyEffectiveAudioSettings()
+            vm.audioEngine.forceRefreshMediaSessionState()
             val prefs = SonifyAndroidAutoStore.ensureLoaded(vm.getApplication())
             if (prefs.resetMusicSpeedInCar && vm.uiState.value.currentTrack?.isPodcastOrAudiobook != true &&
                 vm.uiState.value.settings.playbackSpeed != 1.0f
