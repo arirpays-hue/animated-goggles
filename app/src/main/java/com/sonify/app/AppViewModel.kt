@@ -329,6 +329,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         DeviceAcousticScannerStore.ensureLoaded(getApplication())
         JewishHolidayCalendarEngine.resolveActiveHolidayNow(getApplication())
         JewishHolidayCalendarEngine.syncFromHebcalAsync(getApplication())
+        SonifyAndroidAutoStore.ensureLoaded(getApplication())
+        SonifyCarRuntimeBridge.attach(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
@@ -438,6 +440,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     savePodcastProgress(trk.id, st.positionMs, forceDisk = true)
                 }
                 syncTopMediaPill(trk, playing, force = true)
+                audioEngine.updateMediaSessionQueue(st.queue, st.strings.t("תור ההשמעה", "Up Next"))
+                CompanionAppsBridge.emitExternalAppBroadcasts(getApplication(), trk, playing, st.positionMs, st.durationMs.coerceAtLeast(trk.durationMs))
                 val isLiked = st.likedTracks.any { it.id == trk.id }
                 val dur = st.durationMs.coerceAtLeast(trk.durationMs)
                 val permille = if (dur > 0) ((st.positionMs * 1000L) / dur).toInt() else 0
@@ -907,10 +911,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isPodcastOrBook = curTrack?.isPodcastOrAudiobook == true,
             learnedPref = learned
         )
-        val calibrated = DeviceAcousticScannerEngine.applyCalibrationToSettings(
+        val baseCalibrated = DeviceAcousticScannerEngine.applyCalibrationToSettings(
             effective = effective,
             scannerState = DeviceAcousticScannerStore.state.value
         )
+        val aaPrefs = SonifyAndroidAutoStore.ensureLoaded(ctx)
+        val calibrated = if (aaPrefs.enabled && CompanionAppsBridge.isCarModeActive(ctx) &&
+            aaPrefs.carAudioProfile != CarAudioAcousticProfile.BALANCED
+        ) {
+            val offsets = aaPrefs.carAudioProfile.eqOffsetsDb
+            val mergedBands = List(10) { i ->
+                ((if (baseCalibrated.eqEnabled) baseCalibrated.eqBands.getOrElse(i) { 0 } else 0) + offsets.getOrElse(i) { 0 })
+                    .coerceIn(-12, 12)
+            }
+            baseCalibrated.copy(eqEnabled = true, eqBands = mergedBands)
+        } else {
+            baseCalibrated
+        }
         audioEngine.applySettings(calibrated)
         val audioLabNow = SonifyAudioLabStore.ensureLoaded(ctx)
         SonifyPitchEngine.applyLivePitch(
@@ -1088,6 +1105,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AbLoopManager.clear()
         jamSync.disconnect(effectiveJamName(), sendLeave = true)
         chatSync.disconnect()
+        SonifyCarRuntimeBridge.detach(this)
         audioEngine.releaseSession()
         super.onCleared()
     }
@@ -1782,6 +1800,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     statusMessage = if (found.isEmpty()) s.t("לא נמצאו קובצי אודיו במכשיר", "No local audio files found")
                     else s.t("נמצאו ${found.size} קובצי שמע — זמינים בפלייליסט קבצי המכשיר", "Found ${found.size} audio files in Device Audio playlist")
                 )
+            }
+        }
+    }
+
+    // ---------- Android Auto / Google Assistant / Waze Voice Search Play ----------
+    fun handlePlayFromSearchQuery(rawQuery: String) {
+        val q = rawQuery.trim()
+        val st = _uiState.value
+        val s = st.strings
+        if (q.isBlank()) {
+            val fallback = st.recentTracks.ifEmpty { st.likedTracks }.ifEmpty { collectAllOfflineTracks(st) }
+            if (fallback.isNotEmpty()) {
+                playTrack(fallback.first(), fallback, autoPlay = true)
+            }
+            return
+        }
+        // Check if query matches one of the user's playlists by name first!
+        val matchedPl = st.playlists.firstOrNull { it.name.contains(q, ignoreCase = true) && it.tracks.isNotEmpty() }
+        if (matchedPl != null) {
+            playTrack(matchedPl.tracks.first(), matchedPl.tracks, sourcePlaylist = matchedPl, autoPlay = true)
+            notifyStatus(s.t("מנגן פלייליסט: ${matchedPl.name}", "Playing playlist: ${matchedPl.name}"))
+            return
+        }
+        notifyStatus(s.t("מחפש ומנגן: $q...", "Searching & playing: $q..."))
+        viewModelScope.launch {
+            val cur = _uiState.value
+            val aaPrefs = SonifyAndroidAutoStore.ensureLoaded(getApplication())
+            val localPool = (cur.likedTracks + cur.recentTracks + collectAllOfflineTracks(cur) + cur.localAudioTracks).distinctBy { it.id }
+            val results = if (cur.settings.offlineMode) {
+                OfflineSmartSearchEngine.searchOfflineTracksSmart(q, localPool, cur.strings.isEn).results
+            } else {
+                val remote = runCatching { repo.searchTracks(q, cur.settings, maxResults = 20) }.getOrDefault(emptyList())
+                if (remote.isNotEmpty()) remote
+                else OfflineSmartSearchEngine.searchOfflineTracksSmart(q, localPool, cur.strings.isEn).results
+            }
+            val safe = SonifyCarRuntimeBridge.filterForCarSafety(results, cur, aaPrefs)
+            if (safe.isNotEmpty()) {
+                playTrack(safe.first(), safe, autoPlay = true)
+            } else {
+                notifyStatus(s.t("לא נמצאו תוצאות עבור "$q"", "No results found for "$q""))
             }
         }
     }
