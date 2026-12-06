@@ -246,6 +246,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal val recentDjOpenerIds = ArrayDeque<String>()
 
     @Volatile internal var isApplyingRemoteJam = false
+    @Volatile internal var ignoreLocalJamBroadcastUntilMs: Long = 0L
     @Volatile internal var pendingUiSeekMs: Long = -1L
     @Volatile internal var uiSeekOriginPosMs: Long = -1L
     @Volatile internal var uiSeekLockUntilMs: Long = 0L
@@ -332,6 +333,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyAndroidAutoStore.ensureLoaded(getApplication())
         SpotifyPremiumExtrasStore.ensureLoaded(getApplication())
         SonifyPlusExperiencesStore.ensureLoaded(getApplication())
+        ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
