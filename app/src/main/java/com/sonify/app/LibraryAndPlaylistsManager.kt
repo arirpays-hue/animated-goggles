@@ -1128,3 +1128,109 @@ fun AppViewModel.switchAiDjVibe() {
         }
     }
 }
+
+
+// ---------- Spotify Premium Plus Playlist Creators & Smart Duplicate-Guarded Add ----------
+fun AppViewModel.addSingleTrackToPlaylistWithGuard(playlistId: String, track: Track) {
+    val st = _uiState.value
+    val s = st.strings
+    val target = st.playlists.firstOrNull { it.id == playlistId } ?: return
+    val dupGuard = SpotifyPremiumExtrasStore.ensureLoaded(getApplication()).duplicateTrackGuardEnabled
+    if (dupGuard && target.tracks.any { it.id == track.id }) {
+        notifyStatus(s.t("השיר כבר קיים ב-\"${target.name}\" (הגנת כפילויות)", "Already in \"${target.name}\" (Duplicate Guard)"))
+        return
+    }
+    val updatedPl = target.copy(
+        tracks = target.tracks + track,
+        coverUrl = target.coverUrl.ifBlank { track.artworkUrl }
+    )
+    updateOpenedAndSavedPlaylist(updatedPl)
+    notifyStatus(s.t("נוסף ל-\"${target.name}\"", "Added to \"${target.name}\""))
+}
+
+fun AppViewModel.saveFilteredLikedMoodAsPlaylist(mood: LikedMoodFilter, tracks: List<Track>) {
+    val st = _uiState.value
+    val s = st.strings
+    if (tracks.isEmpty()) return
+    val name = s.t("שירים שאהבתי • ${mood.labelHe}", "Liked Songs • ${mood.labelEn}")
+    val pl = Playlist(
+        name = name,
+        creator = effectiveJamName(),
+        description = s.t("נוצר אוטומטית ממסנן האווירה בשירים שאהבתי", "Created from Liked Songs Mood Filter"),
+        coverUrl = tracks.first().artworkUrl,
+        tracks = tracks.distinctBy { it.id }
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    _uiState.update {
+        it.copy(
+            openedPlaylist = pl,
+            statusMessage = s.t("נוצר פלייליסט \"$name\" (${pl.tracks.size} שירים)", "Created \"$name\" (${pl.tracks.size} tracks)")
+        )
+    }
+}
+
+fun AppViewModel.createTimeCapsulePlaylist() {
+    val st = _uiState.value
+    val s = st.strings
+    val oldestLiked = st.likedTracks.reversed().filterNot { it.isPodcastOrAudiobook }
+    val pool = (oldestLiked + st.recentTracks.reversed().filterNot { it.isPodcastOrAudiobook })
+        .distinctBy { it.id }
+        .take(30)
+    if (pool.isEmpty()) {
+        notifyStatus(s.t("אהוב או האזן לכמה שירים כדי ליצור קפסולת זמן", "Like or play a few songs first to build a Time Capsule"))
+        return
+    }
+    val name = s.t("קפסולת הזמן שלך • Time Capsule", "Your Time Capsule")
+    val pl = Playlist(
+        name = name,
+        creator = "Sonify Sound Capsule",
+        description = s.t("השירים הראשונים והאהובים ביותר מהארכיון שלך", "Your earliest favorites & nostalgic classics"),
+        coverUrl = pool.first().artworkUrl,
+        customCoverBgHex = 0xFF3E4A89,
+        tracks = pool,
+        aiStyleTag = "CAPSULE"
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    _uiState.update {
+        it.copy(
+            showSettings = false,
+            openedPlaylist = pl,
+            selectedTab = MainTab.LIBRARY,
+            statusMessage = s.t("קפסולת הזמן נוצרה (${pool.size} שירים)!", "Time Capsule created (${pool.size} tracks)!")
+        )
+    }
+}
+
+fun AppViewModel.createForgottenGemsPlaylist() {
+    val st = _uiState.value
+    val s = st.strings
+    val recentIds = st.recentTracks.take(25).map { it.id }.toSet()
+    val forgotten = st.likedTracks
+        .filterNot { it.isPodcastOrAudiobook || it.id in recentIds }
+        .reversed()
+        .take(30)
+    val finalTracks = if (forgotten.size >= 3) forgotten else st.likedTracks.filterNot { it.isPodcastOrAudiobook }.reversed().take(25)
+    if (finalTracks.isEmpty()) {
+        notifyStatus(s.t("אין עדיין מספיק שירים שאהבת ליצירת שירים שנשכחו", "Not enough liked songs yet for Forgotten Gems"))
+        return
+    }
+    val name = s.t("שירים שנשכחו • Forgotten Gems", "Forgotten Gems")
+    val pl = Playlist(
+        name = name,
+        creator = "Sonify Sound Capsule",
+        description = s.t("שירים שאהבת בעבר ולא שמעת לאחרונה", "Songs you loved before but haven't played lately"),
+        coverUrl = finalTracks.first().artworkUrl,
+        customCoverBgHex = 0xFF00695C,
+        tracks = finalTracks,
+        aiStyleTag = "GEMS"
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    _uiState.update {
+        it.copy(
+            showSettings = false,
+            openedPlaylist = pl,
+            selectedTab = MainTab.LIBRARY,
+            statusMessage = s.t("נוצר פלייליסט \"שירים שנשכחו\" (${finalTracks.size} שירים)!", "Forgotten Gems created (${finalTracks.size} tracks)!")
+        )
+    }
+}
