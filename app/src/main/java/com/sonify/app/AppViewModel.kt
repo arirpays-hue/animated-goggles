@@ -63,6 +63,9 @@ data class UiState(
     val showImportSheet: Boolean = false,
     val showRecoverSheet: Boolean = false,
     val showCodeSheetFor: Pair<String, String>? = null,
+    val showCodeSheetPlaylist: Playlist? = null,
+    val isPreparingShareLink: Boolean = false,
+    val qrMultiPartProgress: Pair<Int, Int>? = null,
     val editingCoverPlaylistId: String? = null,
     val isGeneratingCover: Boolean = false,
     val coverRefreshKey: Int = 0,
@@ -1395,7 +1398,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowHistorySheet(show: Boolean) = _uiState.update { it.copy(showHistorySheet = show) }
     fun setShowImportSheet(show: Boolean) = _uiState.update { it.copy(showImportSheet = show) }
     fun setShowRecoverSheet(show: Boolean) = _uiState.update { it.copy(showRecoverSheet = show) }
-    fun setShowCodeFor(item: Pair<String, String>?) = _uiState.update { it.copy(showCodeSheetFor = item) }
+    fun setShowCodeFor(item: Pair<String, String>?) = _uiState.update {
+        if (item == null) {
+            MultiPartQrAccumulator.clear()
+            it.copy(showCodeSheetFor = null, showCodeSheetPlaylist = null, isPreparingShareLink = false, qrMultiPartProgress = null)
+        } else {
+            it.copy(showCodeSheetFor = item, showCodeSheetPlaylist = null, isPreparingShareLink = false)
+        }
+    }
     fun setEditingCoverPlaylist(id: String?) = _uiState.update { it.copy(editingCoverPlaylistId = id) }
 
     private fun restoreLastPlaybackSessionIfEnabled() {
