@@ -2368,6 +2368,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val density = LocalDensity.current
 
     var searchInPl by remember(playlist.id) { mutableStateOf("") }
+    var selectedLikedMood by remember(playlist.id) { mutableStateOf(LikedMoodFilter.ALL) }
+    var inPlaylistSort by remember(playlist.id) { mutableStateOf(PlaylistSortOption.CUSTOM) }
+    var showInPlaylistSortMenu by remember(playlist.id) { mutableStateOf(false) }
+    val spExtrasPl by SpotifyPremiumExtrasStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SpotifyPremiumExtrasStore.ensureLoaded(context) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember(playlist.name) { mutableStateOf(playlist.name) }
     var showPlOptions by remember { mutableStateOf(false) }
@@ -2416,11 +2421,18 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val visibleByOffline = remember(playlist.tracks, state.settings.offlineMode, state.settings.showUnplayableSongs, state.offlineTrackIds) {
         filterTracksForOfflineSetting(playlist.tracks, state)
     }
-    val plSearchOutcome = remember(visibleByOffline, searchInPl, isEn) {
-        if (searchInPl.isBlank()) SmartOfflineSearchOutcome(visibleByOffline, emptyList())
-        else OfflineSmartSearchEngine.searchOfflineTracksSmart(searchInPl, visibleByOffline, isEn)
+    val moodFilteredPool = remember(visibleByOffline, selectedLikedMood, playlist.id, state.offlineTrackIds, spExtrasPl.likedSongsMoodFiltersEnabled) {
+        if (playlist.id == "virtual_liked" && spExtrasPl.likedSongsMoodFiltersEnabled && selectedLikedMood != LikedMoodFilter.ALL) {
+            visibleByOffline.filter { LikedSongsMoodClassifier.matches(it, selectedLikedMood, state.offlineTrackIds) }
+        } else visibleByOffline
     }
-    val filteredTracks = plSearchOutcome.results
+    val plSearchOutcome = remember(moodFilteredPool, searchInPl, isEn) {
+        if (searchInPl.isBlank()) SmartOfflineSearchOutcome(moodFilteredPool, emptyList())
+        else OfflineSmartSearchEngine.searchOfflineTracksSmart(searchInPl, moodFilteredPool, isEn)
+    }
+    val filteredTracks = remember(plSearchOutcome.results, inPlaylistSort, state.offlineTrackIds) {
+        applyInPlaylistSort(plSearchOutcome.results, inPlaylistSort, state.offlineTrackIds)
+    }
     var localPlTracks by remember(playlist.id) { mutableStateOf(filteredTracks) }
     var plOptimisticLockUntilMs by remember(playlist.id) { mutableLongStateOf(0L) }
     var plDragFromIdx by remember(playlist.id) { mutableStateOf<Int?>(null) }
@@ -2464,7 +2476,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val isUserOwned = !playlist.isRemote && !playlist.id.startsWith("virtual_")
     val isBulkDownloadingThis = state.activeBulkDownloadPlaylistId == playlist.id
     val allDownloaded = playlist.tracks.isNotEmpty() && playlist.tracks.all { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
-    val canDragReorderPl = editOrderMode && isUserOwned && searchInPl.isBlank()
+    val canDragReorderPl = editOrderMode && isUserOwned && searchInPl.isBlank() && inPlaylistSort == PlaylistSortOption.CUSTOM
     var plDragItemHeightPx by remember(playlist.id) { mutableFloatStateOf(with(density) { 66.dp.toPx() }) }
     var plDragPointerY by remember(playlist.id) { mutableFloatStateOf(0f) }
     var plDragGrabOffsetY by remember(playlist.id) { mutableFloatStateOf(0f) }
@@ -2863,6 +2875,65 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             Icon(Icons.Rounded.Close, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
                         }
                     }
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (inPlaylistSort != PlaylistSortOption.CUSTOM) SpotifyGreen.copy(alpha = 0.22f) else SpotifyDarkSurface)
+                                .clickable { showInPlaylistSortMenu = true }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Sort,
+                                null,
+                                tint = if (inPlaylistSort != PlaylistSortOption.CUSTOM) SpotifyGreen else SpotifySubtle,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = if (inPlaylistSort == PlaylistSortOption.CUSTOM) str.t("מיין", "Sort") else inPlaylistSort.label(isEn).substringBefore(" ("),
+                                color = if (inPlaylistSort != PlaylistSortOption.CUSTOM) SpotifyGreen else SpotifyWhite,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showInPlaylistSortMenu,
+                            onDismissRequest = { showInPlaylistSortMenu = false },
+                            containerColor = SpotifyDarkSurface
+                        ) {
+                            PlaylistSortOption.entries.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            opt.label(isEn),
+                                            color = if (inPlaylistSort == opt) SpotifyGreen else SpotifyWhite,
+                                            fontWeight = if (inPlaylistSort == opt) FontWeight.ExtraBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        inPlaylistSort = opt
+                                        showInPlaylistSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (isLikedPlaylist && spExtrasPl.likedSongsMoodFiltersEnabled) {
+                    LikedSongsMoodFilterBar(
+                        tracks = visibleByOffline,
+                        offlineIds = state.offlineTrackIds,
+                        selectedFilter = selectedLikedMood,
+                        isEn = isEn,
+                        onSelectFilter = { selectedLikedMood = it },
+                        onSaveMoodAsPlaylist = { mood, tracks ->
+                            vm.saveFilteredLikedMoodAsPlaylist(mood, tracks)
+                        }
+                    )
                 }
             }
 
@@ -3203,6 +3274,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         )
                         }
                     }
+                }
+            }
+
+            if (isUserOwned && spExtrasPl.playlistRecommendedSongsEnabled && !state.settings.offlineMode) {
+                item(key = "pl_recommended_songs") {
+                    PlaylistRecommendedSongsSection(playlist = playlist, state = state, vm = vm)
                 }
             }
 
@@ -4223,6 +4300,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
     val openedOwnedPl = state.openedPlaylist?.takeIf { !it.isRemote && !it.id.startsWith("virtual_") && it.tracks.any { t -> t.id == track.id } }
 
     var subMode by remember { mutableIntStateOf(0) }
+    var showCreditsSheet by remember(track.id) { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = { vm.openTrackOptions(null) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
@@ -4285,6 +4363,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     if (!isUnknownArtist) {
                         OptionSheetRow(Icons.Rounded.Person, str.t("עבור לדף האמן", "Go to Artist")) { vm.openTrackOptions(null); vm.openArtistPage(track.artist, track.artworkUrl) }
                     }
+                    OptionSheetRow(Icons.Rounded.Info, str.t("צפה בקרדיטים לשיר (Credits)", "View Song Credits")) { showCreditsSheet = true }
                     if (!state.settings.offlineMode && !isLocal) {
                         OptionSheetRow(Icons.Rounded.Radio, str.startRadio) { vm.startSongOrArtistRadio(track) }
                         if (track.source == StreamSource.YOUTUBE) {
@@ -4376,6 +4455,17 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+    if (showCreditsSheet) {
+        SongCreditsBottomSheet(
+            track = track,
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showCreditsSheet = false
+                vm.openTrackOptions(null)
+            }
+        )
     }
 }
 
