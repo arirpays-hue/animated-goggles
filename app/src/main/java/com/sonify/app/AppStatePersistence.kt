@@ -408,6 +408,7 @@ object AppStatePersistence {
                 put("id", m.id); put("th", m.friendThread); put("sender", m.sender); put("text", m.text); put("ts", m.timestampMs)
                 put("tSec", m.trackTimestampSec ?: -1); put("plName", m.sharedPlaylistName ?: "")
                 put("plCode", m.sharedPlaylistCode ?: ""); put("jam", m.sharedJamCode ?: "")
+                put("me", m.isFromMe); put("blend", m.sharedBlendCode ?: ""); put("fail", m.deliveryFailed)
                 m.sharedTrack?.let { put("track", encodeTracks(listOf(it))) }
             })
         }
@@ -420,14 +421,24 @@ object AppStatePersistence {
                 val o = arr.optJSONObject(i) ?: continue
                 val tSec = o.optInt("tSec", -1)
                 val trk = o.optString("track").takeIf { it.isNotBlank() }?.let { decodeTracks(it).firstOrNull() }
+                val sender = o.optString("sender", "אתה")
+                val hasMe = o.has("me")
+                val isFromMe = if (hasMe) o.optBoolean("me", false) else (sender == "אתה" || sender == "You")
                 add(
                     ChatMessage(
-                        id = o.optString("id"), friendThread = o.optString("th", "כללי"),
-                        sender = o.optString("sender", "אתה"), text = o.optString("text"),
-                        sharedTrack = trk, sharedPlaylistName = o.optString("plName").takeIf { it.isNotBlank() },
+                        id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        friendThread = o.optString("th", "כללי"),
+                        sender = sender,
+                        text = o.optString("text"),
+                        sharedTrack = trk,
+                        sharedPlaylistName = o.optString("plName").takeIf { it.isNotBlank() },
                         sharedPlaylistCode = o.optString("plCode").takeIf { it.isNotBlank() },
                         sharedJamCode = o.optString("jam").takeIf { it.isNotBlank() },
-                        trackTimestampSec = if (tSec >= 0) tSec else null, timestampMs = o.optLong("ts")
+                        trackTimestampSec = if (tSec >= 0) tSec else null,
+                        timestampMs = o.optLong("ts"),
+                        isFromMe = isFromMe,
+                        sharedBlendCode = o.optString("blend").takeIf { it.isNotBlank() },
+                        deliveryFailed = o.optBoolean("fail", false)
                     )
                 )
             }
