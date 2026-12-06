@@ -498,7 +498,12 @@ data class ChatMessage(
     val timestampMs: Long = System.currentTimeMillis(),
     val isFromMe: Boolean = false,
     val sharedBlendCode: String? = null,
-    val deliveryFailed: Boolean = false
+    val deliveryFailed: Boolean = false,
+    val deliveryStatus: String = "SENT", // SENDING, SENT, DELIVERED, FAILED
+    val replyToId: String? = null,
+    val replyToSender: String? = null,
+    val replyToPreview: String? = null,
+    val reactions: Map<String, Int> = emptyMap()
 )
 
 data class ListeningStats(
