@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
                         if (showLaunchSplashState.value) {
                             // Wait until Home screen has composed its first frame underneath the native splash
                             withFrameNanos { }
-                            val minSplashMs = if (launchHoliday.holiday != JewishHolidayType.REGULAR) 920L else 480L
+                            val minSplashMs = if (launchHoliday.holiday != JewishHolidayType.REGULAR) 820L else 280L
                             val remainingMs = (minSplashMs - (System.currentTimeMillis() - launchStartMs)).coerceAtLeast(0L)
                             if (remainingMs > 0L) delay(remainingMs)
                             dismissNativeSplashSmoothly()
@@ -167,7 +167,13 @@ class MainActivity : ComponentActivity() {
                 context = this,
                 info = launchHoliday,
                 logoSizeDp = 152f,
-                onFirstFramePainted = { mountComposeAppBehindSplash() }
+                onFirstFramePainted = {
+                    // Wait one VSync after Frame 1 draw commits to RenderThread so the logo is
+                    // guaranteed on-screen BEFORE ComposeView / AppViewModel initializes!
+                    rootContainer.postOnAnimation {
+                        rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 32L)
+                    }
+                }
             ).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -177,8 +183,8 @@ class MainActivity : ComponentActivity() {
             nativeSplashView = sv
             rootContainer.addView(sv)
             setContentView(rootContainer)
-            // Safety fallback in case onDraw callback is deferred by window manager
-            rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 90L)
+            // Safety fallback only if window draw is delayed unexpectedly
+            rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 280L)
         } else {
             setContentView(rootContainer)
             mountComposeAppBehindSplash()
