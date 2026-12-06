@@ -71,7 +71,6 @@ class MainActivity : ComponentActivity() {
             splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
         }
         super.onCreate(savedInstanceState)
-        window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -93,6 +92,11 @@ class MainActivity : ComponentActivity() {
         // Pure Native Frame-1 Container: renders the dynamic Holiday/Regular logo in <1ms
         // BEFORE Jetpack Compose, Recomposer, Material3, or AppViewModel even begin loading!
         val launchHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this)
+        if (showLaunchSplashState.value) {
+            window.setBackgroundDrawable(SonifyInstantSplashDrawable(this, launchHoliday, logoSizeDp = 152f))
+        } else {
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
+        }
         val rootContainer = FrameLayout(this).apply {
             setBackgroundColor(AndroidColor.parseColor("#121212"))
             layoutParams = ViewGroup.LayoutParams(
@@ -112,7 +116,10 @@ class MainActivity : ComponentActivity() {
                 .scaleX(1.05f)
                 .scaleY(1.05f)
                 .setDuration(240L)
-                .withEndAction { rootContainer.removeView(sv) }
+                .withEndAction {
+                    rootContainer.removeView(sv)
+                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
+                }
                 .start()
         }
 
