@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -127,8 +126,6 @@ fun SonifyHolidaySplashOverlay(
     val info = holidayOverride ?: remember(context) {
         JewishHolidayCalendarEngine.resolveActiveHolidayNow(context)
     }
-    val prefs = remember(context) { JewishHolidayCalendarEngine.ensurePrefsLoaded(context) }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -136,28 +133,11 @@ fun SonifyHolidaySplashOverlay(
             .then(if (onDismissClick != null) Modifier.clickable(onClick = onDismissClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 24.dp)
-        ) {
-            SonifyDynamicBrandLogo(
-                size = logoSize,
-                holidayOverride = info,
-                animateFlames = true
-            )
-            val sub = info.subtitle(isEn)
-            if (showGreetingText && prefs.showHolidayGreetingOnSplash && info.holiday != JewishHolidayType.REGULAR && sub.isNotBlank()) {
-                Spacer(Modifier.height(22.dp))
-                Text(
-                    text = sub,
-                    color = SpotifyWhite.copy(alpha = 0.88f),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
+        SonifyDynamicBrandLogo(
+            size = logoSize,
+            holidayOverride = info,
+            animateFlames = true
+        )
     }
 }
 
@@ -191,10 +171,11 @@ private fun DrawScope.drawClassicSonifyWaves(w: Float, h: Float) {
 }
 
 /**
- * Exact Chanukiah Vector:
- * - Elevated central Shamash stem + rounded pedestal base
- * - 4 concentric semicircular U-branches on left & right (8 branches + 1 Shamash)
- * - Flames light up from RIGHT to LEFT as `candlesLit` grows from 1 to 8 (+ Shamash always lit!)
+ * Exact Chanukiah Vector (pixel-matched to user reference):
+ * - 4 concentric U-branches with tall straight vertical candle arms (`y = -0.305r` to `-0.18r`)
+ *   spaced at exact multiples of `r / 6` with uniform `0.085r` bold stroke
+ * - Elevated central Shamash stem (`-0.405r` down to `+0.745r`) + sleek trapezoid pedestal base
+ * - Iconic bold open-bottom teardrop flames lighting strictly RIGHT -> LEFT (1..8) + Shamash always lit
  */
 private fun DrawScope.drawHanukkahChanukiah(
     cx: Float,
@@ -203,57 +184,62 @@ private fun DrawScope.drawHanukkahChanukiah(
     candlesLit: Int,
     flamePulse: Float
 ) {
-    val strokeW = 0.078f * r
-    val arcCenterY = cy - 0.16f * r
-    val shamashTopY = cy - 0.28f * r
-    val baseY = cy + 0.58f * r
+    val strokeW = 0.085f * r
+    val arcCenterY = cy - 0.180f * r
+    val branchTopY = cy - 0.305f * r
+    val shamashTopY = cy - 0.405f * r
+    val baseTopY = cy + 0.732f * r
+    val baseBotY = cy + 0.808f * r
 
-    val branchRadii = listOf(0.165f * r, 0.315f * r, 0.465f * r, 0.615f * r)
+    val branchRadii = listOf(
+        0.1667f * r,
+        0.3333f * r,
+        0.5000f * r,
+        0.6667f * r
+    )
 
-    // 1. Four concentric U-shaped branches
+    // 1. Four concentric U-branches with tall straight vertical arms + smooth 180° semicircles
+    val branchStroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
     branchRadii.forEach { br ->
-        drawArc(
-            color = HolidayCutoutBlack,
-            startAngle = 0f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(cx - br, arcCenterY - br),
-            size = Size(br * 2f, br * 2f),
-            style = Stroke(width = strokeW, cap = StrokeCap.Round)
-        )
+        val uPath = Path().apply {
+            moveTo(cx - br, branchTopY)
+            lineTo(cx - br, arcCenterY)
+            arcTo(
+                rect = Rect(cx - br, arcCenterY - br, cx + br, arcCenterY + br),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = -180f,
+                forceMoveTo = false
+            )
+            lineTo(cx + br, branchTopY)
+        }
+        drawPath(uPath, HolidayCutoutBlack, style = branchStroke)
     }
 
-    // 2. Central Shamash stem (rises above the 8 side branches)
+    // 2. Central Shamash stem (rises cleanly above the 8 side branches)
     drawLine(
         color = HolidayCutoutBlack,
         start = Offset(cx, shamashTopY),
-        end = Offset(cx, baseY),
-        strokeWidth = strokeW * 1.15f,
+        end = Offset(cx, baseTopY + 0.02f * r),
+        strokeWidth = strokeW,
         cap = StrokeCap.Round
     )
 
-    // 3. Rounded pedestal base
+    // 3. Sleek trapezoid pedestal base with softly rounded shoulders
     val basePath = Path().apply {
-        moveTo(cx - 0.25f * r, baseY + 0.04f * r)
-        lineTo(cx + 0.25f * r, baseY + 0.04f * r)
-        lineTo(cx + 0.21f * r, baseY - 0.05f * r)
-        lineTo(cx - 0.21f * r, baseY - 0.05f * r)
+        moveTo(cx - 0.258f * r, baseBotY)
+        quadraticBezierTo(cx - 0.242f * r, baseTopY, cx - 0.190f * r, baseTopY)
+        lineTo(cx + 0.190f * r, baseTopY)
+        quadraticBezierTo(cx + 0.242f * r, baseTopY, cx + 0.258f * r, baseBotY)
         close()
     }
     drawPath(basePath, HolidayCutoutBlack)
-    drawRoundRect(
-        color = HolidayCutoutBlack,
-        topLeft = Offset(cx - 0.25f * r, baseY - 0.03f * r),
-        size = Size(0.50f * r, 0.095f * r),
-        cornerRadius = CornerRadius(0.045f * r, 0.045f * r)
-    )
 
     // 4. Shamash Flame (ALWAYS lit during Hanukkah)
     drawTeardropFlame(
         tipBaseX = cx,
-        tipBaseY = shamashTopY - 0.06f * r,
-        width = 0.125f * r * flamePulse,
-        height = 0.19f * r * flamePulse
+        tipBaseY = cy - 0.495f * r,
+        width = 0.142f * r * flamePulse,
+        height = 0.200f * r * flamePulse
     )
 
     // 5. Candles 1..8 light up strictly RIGHT -> LEFT (1st candle on far right!)
@@ -271,9 +257,9 @@ private fun DrawScope.drawHanukkahChanukiah(
     for (i in 0 until count) {
         drawTeardropFlame(
             tipBaseX = candleOrderX[i],
-            tipBaseY = arcCenterY - 0.06f * r,
-            width = 0.11f * r * flamePulse,
-            height = 0.165f * r * flamePulse
+            tipBaseY = cy - 0.390f * r,
+            width = 0.136f * r * flamePulse,
+            height = 0.195f * r * flamePulse
         )
     }
 }
@@ -284,34 +270,35 @@ private fun DrawScope.drawTeardropFlame(tipBaseX: Float, tipBaseY: Float, width:
     val outer = Path().apply {
         moveTo(tipBaseX, topY)
         cubicTo(
-            tipBaseX + halfW * 1.15f, tipBaseY - height * 0.42f,
-            tipBaseX + halfW * 1.08f, tipBaseY,
+            tipBaseX + halfW * 1.12f, tipBaseY - height * 0.44f,
+            tipBaseX + halfW * 1.15f, tipBaseY - height * 0.02f,
             tipBaseX, tipBaseY
         )
         cubicTo(
-            tipBaseX - halfW * 1.08f, tipBaseY,
-            tipBaseX - halfW * 1.15f, tipBaseY - height * 0.42f,
+            tipBaseX - halfW * 1.15f, tipBaseY - height * 0.02f,
+            tipBaseX - halfW * 1.12f, tipBaseY - height * 0.44f,
             tipBaseX, topY
         )
         close()
     }
     drawPath(outer, HolidayCutoutBlack)
 
-    val innerH = height * 0.46f
-    val innerHalfW = halfW * 0.42f
-    val innerBaseY = tipBaseY - height * 0.14f
-    val innerTopY = innerBaseY - innerH
+    // Iconic open-bottom arch green cutout matching the exact bold flame silhouette
+    val innerH = height * 0.50f
+    val innerHalfW = halfW * 0.48f
+    val cutBotY = tipBaseY + height * 0.08f
+    val cutTopY = tipBaseY - innerH
     val inner = Path().apply {
-        moveTo(tipBaseX, innerTopY)
+        moveTo(tipBaseX, cutTopY)
         cubicTo(
-            tipBaseX + innerHalfW * 1.1f, innerBaseY - innerH * 0.35f,
-            tipBaseX + innerHalfW, innerBaseY,
-            tipBaseX, innerBaseY
+            tipBaseX + innerHalfW * 1.05f, tipBaseY - innerH * 0.45f,
+            tipBaseX + innerHalfW * 1.05f, cutBotY,
+            tipBaseX, cutBotY
         )
         cubicTo(
-            tipBaseX - innerHalfW, innerBaseY,
-            tipBaseX - innerHalfW * 1.1f, innerBaseY - innerH * 0.35f,
-            tipBaseX, innerTopY
+            tipBaseX - innerHalfW * 1.05f, cutBotY,
+            tipBaseX - innerHalfW * 1.05f, tipBaseY - innerH * 0.45f,
+            tipBaseX, cutTopY
         )
         close()
     }
@@ -693,7 +680,6 @@ fun JewishHolidaySplashSettingsCard(
 ) {
     val context = LocalContext.current
     val str = state.strings
-    val isEn = str.isEn
     val scope = rememberCoroutineScope()
 
     val prefs by JewishHolidayCalendarEngine.prefs.collectAsState()
@@ -769,38 +755,6 @@ fun JewishHolidaySplashSettingsCard(
             )
 
             if (prefs.enabled) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SpotifyCard)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(
-                            str.t("הצג ברכת חג ומספר נר בפתיחה", "Show Holiday Greeting & Candle Count"),
-                            color = SpotifyWhite,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            str.t("מופיע בעדינות מתחת לסמל רק ביום החג", "Appears subtly under the logo only on holiday days"),
-                            color = SpotifySubtle,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Switch(
-                        checked = prefs.showHolidayGreetingOnSplash,
-                        onCheckedChange = { show ->
-                            JewishHolidayCalendarEngine.updatePrefs(context) { it.copy(showHolidayGreetingOnSplash = show) }
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
-                    )
-                }
-
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = {
