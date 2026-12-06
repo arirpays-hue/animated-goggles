@@ -214,21 +214,53 @@ fun AppViewModel.closeCategoryHub() {
 }
 
 // ---------- Home Feed, Daylist & Infinite AI Feed ----------
-private fun computeDaylistMeta(isEn: Boolean, filter: HomeFilter): Pair<String, String> {
+private fun computeDaylistMeta(
+    isEn: Boolean,
+    filter: HomeFilter,
+    topArtistHint: String? = null,
+    preferHebrew: Boolean = false
+): Pair<String, String> {
     if (filter == HomeFilter.AUDIOBOOKS) return (if (isEn) "Audiobook Pick of the Hour" else "ספר האודיו לשעה זו") to (if (isEn) "classic literature full audiobook" else "ספר שמע מלא בעברית")
     if (filter == HomeFilter.PODCASTS) return (if (isEn) "Podcast Episodes For You" else "פרקי פודקאסט נבחרים להיום") to (if (isEn) "top trending podcast episodes" else "פודקאסט ישראלי סיפורים")
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val seed = topArtistHint?.takeIf { it.isNotBlank() }
     return when (hour) {
-        in 5..11 -> (if (isEn) "Daylist • Morning Energy" else "Daylist • אנרגיית בוקר") to "upbeat pop morning"
-        in 12..16 -> (if (isEn) "Daylist • Afternoon Flow" else "Daylist • קצב צהריים") to "top hits 2026"
-        in 17..21 -> (if (isEn) "Daylist • Evening & Workout" else "Daylist • אווירת ערב ואימון") to "workout energy hip hop"
-        else -> (if (isEn) "Daylist • Late Night Chill" else "Daylist • צ'יל לילי מאוחר") to "late night chill r&b"
+        in 5..11 -> (if (isEn) "Daylist • Morning Energy" else "Daylist • אנרגיית בוקר") to when {
+            seed != null -> "$seed morning upbeat hits"
+            preferHebrew -> "בוקר ישראלי להיטים שמחים"
+            else -> "upbeat pop morning"
+        }
+        in 12..16 -> (if (isEn) "Daylist • Afternoon Flow" else "Daylist • קצב צהריים") to when {
+            seed != null -> "$seed hits mix"
+            preferHebrew -> "להיטים ישראליים 2026"
+            else -> "top hits 2026"
+        }
+        in 17..21 -> (if (isEn) "Daylist • Evening & Workout" else "Daylist • אווירת ערב ואימון") to when {
+            seed != null -> "$seed energy workout"
+            preferHebrew -> "אימון ישראלי להיטים קצביים"
+            else -> "workout energy hip hop"
+        }
+        else -> (if (isEn) "Daylist • Late Night Chill" else "Daylist • צ'יל לילי מאוחר") to when {
+            seed != null -> "$seed chill night"
+            preferHebrew -> "לילה ישראלי שקט רגוע"
+            else -> "late night chill r&b"
+        }
     }
 }
 
 internal fun AppViewModel.filterByTaste(tracks: List<Track>): List<Track> {
-    val excl = _uiState.value.excludedArtistsFromTaste
-    return tracks.filterNot { isTrackHiddenOrSnoozed(it.id) || excl.any { a -> it.artist.contains(a, true) } }
+    val st = _uiState.value
+    val excl = st.excludedArtistsFromTaste
+    val appCtx = getApplication<Application>()
+    val likedIds = st.likedTracks.map { it.id }.toSet()
+    val skippedIds = PersonalTasteAiEngine.getFrequentlySkippedTrackIds(appCtx, likedIds)
+    val demotedArtists = PersonalTasteAiEngine.getDemotedArtistsToAvoid(appCtx, st.followedArtists)
+    return tracks.filterNot { trk ->
+        isTrackHiddenOrSnoozed(trk.id) ||
+            trk.id in skippedIds ||
+            excl.any { a -> trk.artist.contains(a, true) } ||
+            demotedArtists.any { da -> trk.artist.contains(da, true) }
+    }
 }
 
 private fun AppViewModel.buildOfflineBackupPlaylist(): Playlist? {
@@ -773,8 +805,6 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
         _uiState.update { it.copy(isLoadingHome = true, infiniteSections = emptyList(), isLoadingMoreHome = false) }
         val isPod = filter == HomeFilter.PODCASTS
         val isBook = filter == HomeFilter.AUDIOBOOKS
-        val (dayTitle, dayQuery) = computeDaylistMeta(isEn, filter)
-
         val stNow = _uiState.value
         val tasteSeeds = PersonalTasteAiEngine.computeRankedTasteArtists(
             context = getApplication(),
@@ -788,6 +818,9 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
         val seed1 = tasteSeeds.getOrNull(0)
         val seed2 = tasteSeeds.getOrNull(1)
         val seed3 = tasteSeeds.getOrNull(2)
+        val seed4 = tasteSeeds.getOrNull(3)
+        val preferHeb = repo.computeUserHebrewRatio(stNow.likedTracks, stNow.recentTracks) >= 0.48f
+        val (dayTitle, dayQuery) = computeDaylistMeta(isEn, filter, topArtistHint = seed1, preferHebrew = preferHeb)
 
         val (q1, q2, q3, q4, q5) = when (filter) {
             HomeFilter.AUDIOBOOKS -> if (isEn) {
@@ -801,17 +834,38 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
                 Quint("פודקאסט ישראלי מומלץ", "פודקאסט ישראלי מדע וטכנולוגיה", "פודקאסט ישראלי עושים היסטוריה", "פודקאסט ישראלי עסקים יזמות כלכלה", "פודקאסט ישראלי קומדיה סטנדאפ שיחות")
             }
             else -> Quint(
-                seed1?.let { "$it top hits" } ?: "להיטים ישראליים",
-                seed2?.let { "$it similar artists hits" } ?: "The Weeknd Dua Lipa pop",
-                seed3?.let { "$it best songs" } ?: "hip hop rap hits",
-                seed1?.let { "$it discovery indie" } ?: "indie alternative rock",
-                "new music releases 2026"
+                seed1?.let { "$it mix" } ?: "להיטים ישראליים",
+                seed2?.let { "$it mix" } ?: "The Weeknd Dua Lipa pop",
+                seed3?.let { "$it mix" } ?: "hip hop rap hits",
+                seed4?.let { "$it similar songs" } ?: seed1?.let { "$it $seed2" } ?: if (preferHeb) "להיטים ישראליים חדשים" else "new discovery hits",
+                when {
+                    seed1 != null && preferHeb -> "$seed1 חדש 2025 2026"
+                    seed1 != null -> "$seed1 new release 2025 2026"
+                    preferHeb -> "להיטים ישראליים חדשים 2026"
+                    else -> "new music releases 2026"
+                }
             )
         }
 
-        val d1 = async { runCatching { repo.searchTracks(q1, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
-        val d2 = async { runCatching { repo.searchTracks(q2, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
-        val d3 = async { runCatching { repo.searchTracks(q3, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
+        val hiddenAll = stNow.hiddenTrackIds + stNow.snoozedTracks.keys
+        val d1 = async {
+            if (!isPod && !isBook && seed1 != null) {
+                val sId = stNow.likedTracks.firstOrNull { it.artist.contains(seed1, true) && it.id.length == 11 }?.id
+                runCatching { repo.fetchArtistRadioMixTracks(seed1, sId, s, stNow.excludedArtistsFromTaste, hiddenAll, maxResults = 24) }.getOrDefault(emptyList())
+            } else runCatching { repo.searchTracks(q1, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList())
+        }
+        val d2 = async {
+            if (!isPod && !isBook && seed2 != null) {
+                val sId = stNow.likedTracks.firstOrNull { it.artist.contains(seed2, true) && it.id.length == 11 }?.id
+                runCatching { repo.fetchArtistRadioMixTracks(seed2, sId, s, stNow.excludedArtistsFromTaste, hiddenAll, maxResults = 24) }.getOrDefault(emptyList())
+            } else runCatching { repo.searchTracks(q2, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList())
+        }
+        val d3 = async {
+            if (!isPod && !isBook && seed3 != null) {
+                val sId = stNow.likedTracks.firstOrNull { it.artist.contains(seed3, true) && it.id.length == 11 }?.id
+                runCatching { repo.fetchArtistRadioMixTracks(seed3, sId, s, stNow.excludedArtistsFromTaste, hiddenAll, maxResults = 24) }.getOrDefault(emptyList())
+            } else runCatching { repo.searchTracks(q3, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList())
+        }
         val d4 = async { runCatching { repo.searchTracks(q4, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
         val d5 = async { runCatching { repo.searchTracks(q5, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
         val dDay = async { runCatching { repo.searchTracks(dayQuery, s, isPod, isBook, maxResults = 25) }.getOrDefault(emptyList()) }
@@ -940,7 +994,7 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
         }
         val dayPlaylist = if (dayT.isNotEmpty()) Playlist("home_daylist_${filter.name}", dayTitle, "Sonify", "", dayT.first().artworkUrl, artistCoverUrl = photo1, tracks = dayT, isRemote = true, aiSeedPrompt = dayQuery, aiStyleTag = dayTag) else null
 
-        val finalTrending = (list1.take(10) + list2.take(10)).distinctBy { it.id }
+        val finalTrending = repo.interleaveTracksByArtist((communityTaste.take(10) + list1.take(8) + list2.take(8)).distinctBy { it.id }, maxPerArtist = 2, topWindowSinglePerArtist = 8).take(20)
         _uiState.update { state ->
             state.copy(
                 isLoadingHome = false,
