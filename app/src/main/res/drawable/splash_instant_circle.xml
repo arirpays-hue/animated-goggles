@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Exact 152dp diameter (#1DB954) circle matching SonifyNativeSplashView(152f) at 0ms cold start -->
+    <path
+        android:fillColor="#1DB954"
+        android:pathData="M144,68a76,76 0 1,0 0,152a76,76 0 1,0 0,-152z" />
+</vector>
