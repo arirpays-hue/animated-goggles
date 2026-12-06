@@ -1975,9 +1975,9 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
 
-                // "רוצים לגלות משהו חדש?" Vertical #Hashtag Samples Shelf
+                // "רוצים לגלות משהו חדש?" Dynamic Unexplored Genres Samples Shelf (Refreshes every 6h!)
                 item(key = "search_discover_tags") {
-                    DiscoverSomethingNewShelf(state = state, vm = vm)
+                    UnexploredGenresDiscoveryShelf(state = state, vm = vm)
                 }
 
                 // All Remaining Categories with Unique Per-Category Visual Design
@@ -4267,17 +4267,17 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     }
                 }
                 else -> {
-                    OptionSheetRow(if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (isLiked) str.t("הסר משירים שאהבת", "Remove from Liked") else str.t("שמור בשירים שאהבת", "Save to Liked"), tint = if (isLiked) SpotifyGreen else SpotifyWhite) { vm.toggleLike(track); vm.openTrackOptions(null) }
+                    OptionSheetRow(if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (isLiked) str.t("הסר משירים שאהבת", "Remove from Liked") else str.t("שמור בשירים שאהבת", "Save to Liked"), tint = SpotifyWhite) { vm.toggleLike(track); vm.openTrackOptions(null) }
                     OptionSheetRow(Icons.Rounded.PlaylistAdd, str.t("הוסף / הסר מפלייליסטים", "Add to Playlists")) { subMode = 1 }
                     if (openedOwnedPl != null) {
-                        OptionSheetRow(Icons.Rounded.RemoveCircleOutline, str.t("הסר מפלייליסט זה", "Remove from this playlist"), tint = Color(0xFFFF8A80)) {
+                        OptionSheetRow(Icons.Rounded.RemoveCircleOutline, str.t("הסר מפלייליסט זה", "Remove from this playlist"), tint = SpotifyWhite) {
                             vm.removeTrackFromPlaylist(openedOwnedPl.id, track.id); vm.openTrackOptions(null)
                         }
                     }
                     OptionSheetRow(Icons.Rounded.SkipNext, str.t("השמע הבא (מיד אחרי השיר הנוכחי)", "Play Next")) { vm.playNextInQueue(track); vm.openTrackOptions(null) }
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("הוסף לתור ההשמעה", "Add to Queue")) { vm.addToQueue(track); vm.openTrackOptions(null) }
                     if (state.currentTrack?.id == track.id && !state.settings.offlineMode && !isLocal) {
-                        OptionSheetRow(Icons.Rounded.Refresh, str.t("רענן זרם שמע מחדש (תיקון תקיעה/דיליי)", "Reload Fresh Stream"), tint = SpotifyGreen) {
+                        OptionSheetRow(Icons.Rounded.Refresh, str.t("רענן זרם שמע מחדש (תיקון תקיעה/דיליי)", "Reload Fresh Stream"), tint = SpotifyWhite) {
                             vm.openTrackOptions(null)
                             vm.forceReloadCurrentStreamAtPosition(silent = false)
                         }
@@ -4300,7 +4300,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                                     "מצב ניגון קבוע לשיר: ${curPref.labelHe} (לחץ להחלפה)",
                                     "Song Playback Mode: ${curPref.labelEn} (tap)"
                                 ),
-                                tint = if (curPref != TrackPreferredPlaybackMode.AUTO) SpotifyGreen else SpotifyWhite
+                                tint = SpotifyWhite
                             ) {
                                 SonifyPowerPrefsStore.setTrackPreferredMode(context, track.id, nextPref)
                                 vm.notifyStatus(str.t("הוגדר לשיר: ${nextPref.labelHe}", "Set for track: ${nextPref.labelEn}"))
@@ -4320,7 +4320,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                                         "מצב ניגון קבוע ל-${track.artist}: ${curArtPref.labelHe}",
                                         "Artist Mode (${track.artist}): ${curArtPref.labelEn}"
                                     ),
-                                    tint = if (curArtPref != TrackPreferredPlaybackMode.AUTO) SpotifyGreen else SpotifyWhite
+                                    tint = SpotifyWhite
                                 ) {
                                     SonifyPowerPrefsStore.setArtistPreferredMode(context, track.artist, nextArtPref)
                                     vm.notifyStatus(str.t("הוגדר ל-${track.artist}: ${nextArtPref.labelHe}", "Set for ${track.artist}: ${nextArtPref.labelEn}"))
@@ -4345,8 +4345,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                                 }
                                 else -> str.t("הורד אודיו להאזנה אופליין", "Download Audio Offline")
                             }
-                            val offlineRowTint = if (isOffline || isDownloading) SpotifyGreen else SpotifyWhite
-                            OptionSheetRow(offlineRowIcon, offlineRowLabel, tint = offlineRowTint) {
+                            OptionSheetRow(offlineRowIcon, offlineRowLabel, tint = SpotifyWhite) {
                                 vm.downloadOffline(track)
                                 vm.openTrackOptions(null)
                             }
@@ -4370,7 +4369,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         Icons.Rounded.Snooze,
                         if (isSnoozed) str.t("בטל השהיית 30 יום (נותרו $snoozeDays ימים)", "Unsnooze ($snoozeDays days left)")
                         else str.t("השהה שיר ל-30 יום (Snooze)", "Snooze for 30 days"),
-                        tint = if (isSnoozed) SpotifyGreen else SpotifyWhite
+                        tint = SpotifyWhite
                     ) { vm.toggleSnoozeTrack(track) }
                     OptionSheetRow(Icons.Rounded.VisibilityOff, if (isHidden) str.t("הצג שיר מחדש", "Unhide Song") else str.t("הסתר שיר זה", "Hide Song"), tint = Color(0xFFFF8A80)) { vm.toggleHideTrack(track) }
                 }
