@@ -2627,53 +2627,79 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
         return
     }
 
+    // 1. Offline Multi-Part QR Frame (`sonify://plpart/<bundleId>/<idx>/<total>/<chunk>`)
+    val multiPartFrame = SonifyShareLinks.parseMultiPartQrFrame(trimmed)
+    if (multiPartFrame != null) {
+        val outcome = MultiPartQrAccumulator.ingestFrame(multiPartFrame)
+        if (outcome.completedToken != null) {
+            setShowCodeFor(null)
+            importDecodedSharedPlaylistToken(outcome.completedToken)
+        } else {
+            _uiState.update {
+                it.copy(
+                    qrMultiPartProgress = outcome.scannedCount to outcome.totalParts,
+                    statusMessage = s.t(
+                        "נסרק חלק ${outcome.scannedCount} מתוך ${outcome.totalParts} — סרוק את הברקוד הבא!",
+                        "Scanned part ${outcome.scannedCount}/${outcome.totalParts} — scan next QR!"
+                    )
+                )
+            }
+        }
+        return
+    }
+
+    // 2. Unlimited Encrypted Mesh Playlist Bundle (`sonify://plbundle/<shareId>?c=...&t=...&n=...`)
+    val bundlePtr = SonifyShareLinks.parsePlaylistBundleUrl(trimmed)
+    if (bundlePtr != null) {
+        setShowCodeFor(null)
+        val countHint = if (bundlePtr.totalTracks > 0) " (${bundlePtr.totalTracks} ${s.songs})" else ""
+        _uiState.update {
+            it.copy(
+                isBuildingAiPlaylist = true,
+                statusMessage = s.t(
+                    "טוען פלייליסט משותף \"${bundlePtr.name}\"$countHint...",
+                    "Loading shared playlist \"${bundlePtr.name}\"$countHint..."
+                )
+            )
+        }
+        SonifyUnlimitedPlaylistRelay.fetchUnlimitedPlaylist(
+            scope = viewModelScope,
+            pointer = bundlePtr,
+            serverBaseUrl = _uiState.value.settings.jamSyncServerUrl,
+            onProgress = { done, total ->
+                _uiState.update {
+                    it.copy(
+                        statusMessage = s.t(
+                            "מוריד פלייליסט \"${bundlePtr.name}\" ($done/$total חלקים)...",
+                            "Fetching \"${bundlePtr.name}\" ($done/$total chunks)..."
+                        )
+                    )
+                }
+            },
+            onComplete = { token ->
+                if (token == null) {
+                    _uiState.update {
+                        it.copy(
+                            isBuildingAiPlaylist = false,
+                            statusMessage = s.t(
+                                "לא הצלחנו למשוך את הפלייליסט — בקש מהחבר לשתף שוב או לסרוק QR אופליין",
+                                "Could not fetch shared playlist — ask friend to re-share or use Offline QR"
+                            )
+                        )
+                    }
+                } else {
+                    importDecodedSharedPlaylistToken(token)
+                }
+            }
+        )
+        return
+    }
+
+    // 3. Inline Compressed or Legacy Shared Playlist (`sonify://plshare/...`)
     val sharedPl = BlendTasteCodec.decodeSharedPlaylist(trimmed)
     if (sharedPl != null) {
         setShowCodeFor(null)
-        if (_uiState.value.settings.offlineMode) {
-            notifyStatus(s.t("ייבוא פלייליסט משותף דורש חיבור לאינטרנט", "Importing a shared playlist requires internet"))
-            return
-        }
-        val existing = _uiState.value.playlists.firstOrNull { pl ->
-            pl.name.equals(sharedPl.name, ignoreCase = true) &&
-                pl.tracks.size == sharedPl.trackIds.size &&
-                pl.tracks.map { it.id }.toSet() == sharedPl.trackIds.toSet()
-        }
-        if (existing != null) {
-            _uiState.update {
-                it.copy(
-                    openedPlaylist = existing,
-                    selectedTab = MainTab.LIBRARY,
-                    statusMessage = s.t("נפתח הפלייליסט \"${existing.name}\"", "Opened \"${existing.name}\"")
-                )
-            }
-            return
-        }
-        _uiState.update { it.copy(isBuildingAiPlaylist = true, statusMessage = s.t("מייבא פלייליסט משותף \"${sharedPl.name}\"...", "Importing shared playlist \"${sharedPl.name}\"...")) }
-        viewModelScope.launch {
-            // Chunk metadata lookups (6 at a time) so YouTube never rate-limits shared playlists!
-            val tracks = mutableListOf<Track>()
-            for (batch in sharedPl.trackIds.chunked(6)) {
-                val resolvedBatch = coroutineScope {
-                    batch.map { id -> async(Dispatchers.IO) { runCatching { repo.fetchTrackMetadataById(id) }.getOrNull() } }.awaitAll()
-                }.filterNotNull()
-                tracks.addAll(resolvedBatch)
-            }
-            if (tracks.isEmpty()) {
-                _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא הצלחנו לטעון את השירים בפלייליסט המשותף", "Could not load tracks for shared playlist")) }
-                return@launch
-            }
-            val pl = Playlist(
-                name = sharedPl.name,
-                creator = "${s.t("משותף מ-", "Shared by ")}${sharedPl.creator}",
-                coverUrl = tracks.firstOrNull()?.artworkUrl ?: "",
-                tracks = tracks,
-                isCollaborative = true,
-                collaborators = listOf(effectiveJamName(), sharedPl.creator)
-            )
-            savePlaylists(listOf(pl) + _uiState.value.playlists)
-            _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("הפלייליסט \"${pl.name}\" נשמר (${tracks.size} שירים)!", "Saved shared playlist (${tracks.size} tracks)!")) }
-        }
+        importDecodedSharedPlaylistToken(sharedPl)
         return
     }
     if (trimmed.contains("sonify://plshare/", true) || trimmed.contains("sonify:plshare:", true)) {
@@ -2762,6 +2788,100 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
                 selectTab(MainTab.SEARCH)
                 performSearch(parsed.query)
             }
+        }
+    }
+}
+
+private fun AppViewModel.importDecodedSharedPlaylistToken(sharedPl: SharedPlaylistToken) {
+    val s = _uiState.value.strings
+    val existing = _uiState.value.playlists.firstOrNull { pl ->
+        pl.name.equals(sharedPl.name, ignoreCase = true) &&
+            pl.tracks.size == sharedPl.trackIds.size &&
+            pl.tracks.map { it.id }.toSet() == sharedPl.trackIds.toSet()
+    }
+    if (existing != null) {
+        _uiState.update {
+            it.copy(
+                isBuildingAiPlaylist = false,
+                openedPlaylist = existing,
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("נפתח הפלייליסט \"${existing.name}\"", "Opened \"${existing.name}\"")
+            )
+        }
+        return
+    }
+
+    // Fast path: when full trackStubs (title + artist + duration) are embedded, import ANY number of songs in <50ms with 0 HTTP calls!
+    val hasRichStubs = sharedPl.trackStubs.isNotEmpty() &&
+        sharedPl.trackStubs.count { it.title.isNotBlank() } >= (sharedPl.trackStubs.size / 2).coerceAtLeast(1)
+
+    if (hasRichStubs) {
+        val tracks = sharedPl.trackStubs.map { it.toTrack() }
+        val pl = Playlist(
+            name = sharedPl.name,
+            creator = "${s.t("משותף מ-", "Shared by ")}${sharedPl.creator}",
+            coverUrl = tracks.firstOrNull()?.artworkUrl ?: "",
+            tracks = tracks,
+            isCollaborative = true,
+            collaborators = listOf(effectiveJamName(), sharedPl.creator)
+        )
+        savePlaylists(listOf(pl) + _uiState.value.playlists)
+        _uiState.update {
+            it.copy(
+                isBuildingAiPlaylist = false,
+                openedPlaylist = pl,
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("הפלייליסט \"${pl.name}\" נשמר (${tracks.size} שירים)!", "Saved shared playlist (${tracks.size} tracks)!")
+            )
+        }
+        return
+    }
+
+    // Legacy ID-only token fallback: resolve metadata in safe batches of 8
+    if (_uiState.value.settings.offlineMode) {
+        _uiState.update {
+            it.copy(
+                isBuildingAiPlaylist = false,
+                statusMessage = s.t("ייבוא קישור ישן דורש חיבור לאינטרנט", "Importing legacy link requires internet")
+            )
+        }
+        return
+    }
+
+    _uiState.update {
+        it.copy(
+            isBuildingAiPlaylist = true,
+            statusMessage = s.t("מייבא פלייליסט משותף \"${sharedPl.name}\" (${sharedPl.trackIds.size} שירים)...", "Importing \"${sharedPl.name}\" (${sharedPl.trackIds.size} songs)...")
+        )
+    }
+    viewModelScope.launch {
+        val tracks = mutableListOf<Track>()
+        for (batch in sharedPl.trackIds.chunked(8)) {
+            val resolvedBatch = coroutineScope {
+                batch.map { id -> async(Dispatchers.IO) { runCatching { repo.fetchTrackMetadataById(id) }.getOrNull() } }.awaitAll()
+            }.filterNotNull()
+            tracks.addAll(resolvedBatch)
+        }
+        if (tracks.isEmpty()) {
+            _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא הצלחנו לטעון את השירים בפלייליסט המשותף", "Could not load tracks for shared playlist")) }
+            return@launch
+        }
+        val pl = Playlist(
+            name = sharedPl.name,
+            creator = "${s.t("משותף מ-", "Shared by ")}${sharedPl.creator}",
+            coverUrl = tracks.firstOrNull()?.artworkUrl ?: "",
+            tracks = tracks,
+            isCollaborative = true,
+            collaborators = listOf(effectiveJamName(), sharedPl.creator)
+        )
+        savePlaylists(listOf(pl) + _uiState.value.playlists)
+        _uiState.update {
+            it.copy(
+                isBuildingAiPlaylist = false,
+                openedPlaylist = pl,
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("הפלייליסט \"${pl.name}\" נשמר (${tracks.size} שירים)!", "Saved shared playlist (${tracks.size} tracks)!")
+            )
         }
     }
 }
