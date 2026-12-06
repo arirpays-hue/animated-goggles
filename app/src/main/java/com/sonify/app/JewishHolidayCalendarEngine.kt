@@ -80,14 +80,18 @@ object JewishHolidayCalendarEngine {
     private const val HEBREW_EPOCH = -1373428L
     private const val HEBCAL_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
-    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bgScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     private val _prefs = MutableStateFlow(JewishHolidaySplashPrefs())
     val prefs: StateFlow<JewishHolidaySplashPrefs> = _prefs.asStateFlow()
