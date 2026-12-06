@@ -9,8 +9,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas as NativeCanvas
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.graphics.ColorFilter as NativeColorFilter
 import android.graphics.Paint as NativePaint
 import android.graphics.Path as NativePath
@@ -810,6 +813,12 @@ class SonifyInstantSplashDrawable(
     private val logoSizeDp: Float = 152f
 ) : Drawable() {
 
+    var flamePulse: Float = 1f
+        set(value) {
+            field = value
+            invalidateSelf()
+        }
+
     private val density = context.resources.displayMetrics.density
     private val greenColor = 0xFF1DB954.toInt()
     private val darkColor = 0xFF121212.toInt()
@@ -902,7 +911,7 @@ class SonifyInstantSplashDrawable(
         }
         canvas.drawPath(basePath, fillPaint)
 
-        drawNativeFlame(canvas, cx, cy - 0.495f * r, 0.142f * r, 0.200f * r)
+        drawNativeFlame(canvas, cx, cy - 0.495f * r, 0.142f * r * flamePulse, 0.200f * r * flamePulse)
 
         val candleOrderX = floatArrayOf(
             cx + branchRadii[3], cx + branchRadii[2], cx + branchRadii[1], cx + branchRadii[0],
@@ -910,7 +919,7 @@ class SonifyInstantSplashDrawable(
         )
         val count = candlesLit.coerceIn(1, 8)
         for (i in 0 until count) {
-            drawNativeFlame(canvas, candleOrderX[i], cy - 0.390f * r, 0.136f * r, 0.195f * r)
+            drawNativeFlame(canvas, candleOrderX[i], cy - 0.390f * r, 0.136f * r * flamePulse, 0.195f * r * flamePulse)
         }
     }
 
@@ -1108,7 +1117,7 @@ class SonifyInstantSplashDrawable(
         strokePaint.color = darkColor; strokePaint.strokeWidth = 0.095f * r
         canvas.drawLine(cx - 0.44f * r, ly + 0.08f * r, cx + 0.44f * r, ly - 0.08f * r, strokePaint)
         canvas.drawLine(cx - 0.44f * r, ly - 0.08f * r, cx + 0.44f * r, ly + 0.08f * r, strokePaint)
-        val fby = cy + 0.30f * r; val fh = 0.84f * r; val fw = 0.62f * r
+        val fby = cy + 0.30f * r; val fh = 0.84f * r * flamePulse; val fw = 0.62f * r * flamePulse
         fillPaint.color = darkColor
         val outer = NativePath().apply {
             moveTo(cx, fby - fh)
@@ -1195,4 +1204,67 @@ class SonifyInstantSplashDrawable(
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
+}
+
+
+/**
+ * Pure Native Android Splash View (Zero Jetpack Compose / Zero Recomposer / Zero ViewModel Overhead!):
+ * Draws the exact centered 152.dp dynamic holiday or classic logo on Frame 1 in < 1ms so Android 12+
+ * immediately dismisses its StartingWindow instead of holding a black screen while Compose initializes.
+ */
+class SonifyNativeSplashView(
+    context: Context,
+    private val info: ActiveHolidayInfo,
+    logoSizeDp: Float = 152f,
+    private val onFirstFramePainted: () -> Unit
+) : View(context) {
+
+    private val splashDrawable = SonifyInstantSplashDrawable(context, info, logoSizeDp)
+    private var notifiedFirstFrame = false
+    private var flameAnimator: ValueAnimator? = null
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        splashDrawable.setBounds(0, 0, w, h)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (info.holiday == JewishHolidayType.HANUKKAH || info.holiday == JewishHolidayType.LAG_BAOMER) {
+            flameAnimator?.cancel()
+            flameAnimator = ValueAnimator.ofFloat(0.96f, 1.05f).apply {
+                duration = 820L
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+                addUpdateListener { anim ->
+                    splashDrawable.flamePulse = (anim.animatedValue as? Float) ?: 1f
+                    invalidate()
+                }
+                start()
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        flameAnimator?.cancel()
+        flameAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: NativeCanvas) {
+        if (splashDrawable.bounds.width() != width || splashDrawable.bounds.height() != height) {
+            splashDrawable.setBounds(0, 0, width, height)
+        }
+        splashDrawable.draw(canvas)
+        if (!notifiedFirstFrame) {
+            notifiedFirstFrame = true
+            post { onFirstFramePainted() }
+        }
+    }
 }
