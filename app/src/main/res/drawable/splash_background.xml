@@ -8,9 +8,6 @@
     <item
         android:width="152dp"
         android:height="152dp"
-        android:gravity="center">
-        <shape android:shape="oval">
-            <solid android:color="#1DB954" />
-        </shape>
-    </item>
+        android:drawable="@drawable/ic_splash_logo"
+        android:gravity="center" />
 </layer-list>
