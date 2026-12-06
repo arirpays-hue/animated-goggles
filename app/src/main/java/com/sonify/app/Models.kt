@@ -495,7 +495,10 @@ data class ChatMessage(
     val sharedPlaylistCode: String? = null,
     val sharedJamCode: String? = null,
     val trackTimestampSec: Int? = null,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val isFromMe: Boolean = false,
+    val sharedBlendCode: String? = null,
+    val deliveryFailed: Boolean = false
 )
 
 data class ListeningStats(
@@ -540,80 +543,84 @@ data class SharedPlaylistToken(
 )
 
 object BlendTasteCodec {
+    private val BLEND_TOKEN_REGEX = Regex("(?:sonify:blend:|sonify://blend/|/blend/)([A-Za-z0-9_\\-+=]{8,})", RegexOption.IGNORE_CASE)
+    private val PLSHARE_TOKEN_REGEX = Regex("(?:sonify:plshare:|sonify://plshare/|/plshare/)([A-Za-z0-9_\\-+=]{8,})", RegexOption.IGNORE_CASE)
+
     fun encodeTaste(name: String, artists: List<String>, trackIds: List<String>): String {
         val obj = JSONObject().apply {
-            put("n", name.trim().ifBlank { "חבר" }.take(20))
-            put("a", JSONArray().apply { artists.distinct().take(8).forEach { put(it.take(32)) } })
-            put("t", JSONArray().apply { trackIds.distinct().take(6).forEach { put(it) } })
+            put("n", name.trim().ifBlank { "חבר" }.take(24))
+            put("a", JSONArray().apply { artists.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10).forEach { put(it.take(32)) } })
+            put("t", JSONArray().apply { trackIds.filter { it.length == 11 }.distinct().take(8).forEach { put(it) } })
         }
         val b64 = Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         return "sonify:blend:$b64"
     }
 
     fun decodeTaste(raw: String): FriendTasteProfile? {
-        val cleaned = raw.trim()
-        val rawB64 = when {
-            cleaned.contains("sonify:blend:", true) -> cleaned.substringAfter("sonify:blend:").substringBefore(" ").substringBefore("\n")
-            cleaned.contains("sonify://blend/", true) -> cleaned.substringAfter("sonify://blend/").substringBefore("?").substringBefore(" ").substringBefore("\n")
-            cleaned.contains("/blend/", true) -> cleaned.substringAfter("/blend/").substringBefore("?").substringBefore(" ").substringBefore("\n")
-            else -> return null
-        }
-        val b64 = rawB64.trim().trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
+        val b64 = BLEND_TOKEN_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim() ?: return null
         return runCatching {
             val json = JSONObject(String(Base64.decode(b64, Base64.URL_SAFE), Charsets.UTF_8))
-            val name = json.optString("n", "חבר")
+            val name = json.optString("n", "חבר").trim().ifBlank { "חבר" }
             val artistsArr = json.optJSONArray("a") ?: JSONArray()
             val tracksArr = json.optJSONArray("t") ?: JSONArray()
-            val artists = List(artistsArr.length()) { artistsArr.optString(it) }.filter { it.isNotBlank() }
-            val tracks = List(tracksArr.length()) { tracksArr.optString(it) }.filter { it.length == 11 }
+            val artists = List(artistsArr.length()) { artistsArr.optString(it).trim() }.filter { it.isNotBlank() }
+            val tracks = List(tracksArr.length()) { tracksArr.optString(it).trim() }.filter { it.length == 11 }
             FriendTasteProfile(name, artists, tracks)
         }.getOrNull()
     }
 
+    fun shareableTrackIds(pl: Playlist): List<String> =
+        pl.tracks
+            .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+            .map { it.id }
+            .distinct()
+            .take(45)
+
+    fun canSharePlaylist(pl: Playlist): Boolean =
+        (pl.isRemote && SonifyShareLinks.isRealRemotePlaylistId(pl.id)) || shareableTrackIds(pl).isNotEmpty()
+
     fun encodeSharedPlaylist(pl: Playlist): String {
+        val ids = shareableTrackIds(pl)
         val obj = JSONObject().apply {
-            put("n", pl.name.take(32))
-            put("c", pl.creator.take(20))
-            put("t", JSONArray().apply {
-                pl.tracks.filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }.take(25).forEach { put(it.id) }
-            })
+            put("n", pl.name.trim().ifBlank { "פלייליסט משותף" }.take(36))
+            put("c", pl.creator.trim().ifBlank { "חבר" }.take(22))
+            put("t", JSONArray().apply { ids.forEach { put(it) } })
         }
         val b64 = Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         return "sonify:plshare:$b64"
     }
 
     fun decodeSharedPlaylist(raw: String): SharedPlaylistToken? {
-        val cleaned = raw.trim()
-        val rawB64 = when {
-            cleaned.contains("sonify:plshare:", true) -> cleaned.substringAfter("sonify:plshare:").substringBefore(" ").substringBefore("\n")
-            cleaned.contains("sonify://plshare/", true) -> cleaned.substringAfter("sonify://plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n")
-            cleaned.contains("/plshare/", true) -> cleaned.substringAfter("/plshare/").substringBefore("?").substringBefore(" ").substringBefore("\n")
-            else -> return null
-        }
-        val b64 = rawB64.trim().trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
+        val b64 = PLSHARE_TOKEN_REGEX.find(raw)?.groupValues?.getOrNull(1)?.trim() ?: return null
         return runCatching {
             val json = JSONObject(String(Base64.decode(b64, Base64.URL_SAFE), Charsets.UTF_8))
-            val name = json.optString("n", "פלייליסט משותף")
-            val creator = json.optString("c", "חבר")
+            val name = json.optString("n", "פלייליסט משותף").trim().ifBlank { "פלייליסט משותף" }
+            val creator = json.optString("c", "חבר").trim().ifBlank { "חבר" }
             val arr = json.optJSONArray("t") ?: JSONArray()
-            val ids = List(arr.length()) { arr.optString(it) }.filter { it.length == 11 }
+            val ids = List(arr.length()) { arr.optString(it).trim() }.filter { it.length == 11 }.distinct()
             if (ids.isEmpty()) null else SharedPlaylistToken(name, creator, ids)
         }.getOrNull()
     }
 }
 
 /**
- * Direct App Deep Links using the registered `sonify://` custom scheme.
- * Android 12–16 opens `sonify://` links directly in Sonify without opening a dead browser page!
+ * Direct App Deep Links using the registered `sonify://` custom scheme + safe query parsing
+ * for both hierarchical (`sonify://...`, `https://...`) and opaque (`sonify:jam:...`) links.
  */
 object SonifyShareLinks {
     fun trackUrl(track: Track, posMs: Long = 0L): String {
         val sec = (posMs / 1000L).toInt().coerceAtLeast(0)
-        val q = if (sec > 5) "?t=$sec" else ""
+        val q = if (sec > 3) "?t=$sec" else ""
         return "sonify://track/${track.id}$q"
     }
 
-    private fun isRealRemotePlaylistId(id: String): Boolean {
+    fun clickableYoutubeTrackUrl(track: Track, posMs: Long = 0L): String {
+        if (track.source != StreamSource.YOUTUBE || track.id.length != 11) return ""
+        val sec = (posMs / 1000L).toInt().coerceAtLeast(0)
+        return if (sec > 3) "https://youtu.be/${track.id}?t=$sec" else "https://youtu.be/${track.id}"
+    }
+
+    fun isRealRemotePlaylistId(id: String): Boolean {
         val clean = id.trim()
         return clean.startsWith("PL") ||
             clean.startsWith("OLAK") ||
@@ -625,36 +632,69 @@ object SonifyShareLinks {
     }
 
     fun playlistUrl(pl: Playlist): String {
-        return if (pl.isRemote && isRealRemotePlaylistId(pl.id)) {
-            "sonify://playlist/${pl.id}"
-        } else {
-            val token = BlendTasteCodec.encodeSharedPlaylist(pl).removePrefix("sonify:plshare:")
-            "sonify://plshare/$token"
+        return when {
+            pl.isRemote && isRealRemotePlaylistId(pl.id) -> "sonify://playlist/${pl.id.trim()}"
+            BlendTasteCodec.shareableTrackIds(pl).isNotEmpty() -> {
+                val token = BlendTasteCodec.encodeSharedPlaylist(pl).removePrefix("sonify:plshare:")
+                "sonify://plshare/$token"
+            }
+            else -> ""
         }
     }
 
     fun jamUrl(code: String, track: Track? = null, posMs: Long = 0L): String {
+        val cleanCode = code.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         val sec = (posMs / 1000L).toInt().coerceAtLeast(0)
         val params = buildList {
-            if (track != null && track.id.length == 11) add("v=${track.id}")
+            if (track != null && track.source == StreamSource.YOUTUBE && track.id.length == 11) add("v=${track.id}")
             if (sec > 3) add("t=$sec")
         }.joinToString("&")
-        return if (params.isNotBlank()) "sonify://jam/$code?$params" else "sonify://jam/$code"
+        return if (params.isNotBlank()) "sonify://jam/$cleanCode?$params" else "sonify://jam/$cleanCode"
     }
 
     fun blendUrl(tasteCode: String): String {
-        val b64 = tasteCode.removePrefix("sonify:blend:")
+        val b64 = tasteCode.trim()
+            .removePrefix("sonify:blend:")
+            .removePrefix("sonify://blend/")
+            .trim()
         return "sonify://blend/$b64"
     }
 
     fun chatRoomUrl(roomCode: String, hostName: String): String {
+        val cleanCode = roomCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
         val encName = Uri.encode(hostName.trim().ifBlank { "חבר" })
-        return "sonify://chat/$roomCode?name=$encName"
+        return "sonify://chat/$cleanCode?name=$encName"
+    }
+
+    fun extractQueryParam(rawUrl: String, key: String): String? {
+        val query = rawUrl.substringAfter("?", "").substringBefore("#")
+        if (query.isBlank()) return null
+        for (pair in query.split("&")) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val k = pair.substring(0, eq).trim()
+            if (k.equals(key, ignoreCase = true)) {
+                val rawVal = pair.substring(eq + 1).trim()
+                return runCatching { Uri.decode(rawVal) }.getOrDefault(rawVal).takeIf { it.isNotBlank() }
+            }
+        }
+        return null
+    }
+
+    fun parseTimeSeconds(raw: String?): Int {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return 0
+        clean.trimEnd('s', 'S').toIntOrNull()?.let { return it.coerceAtLeast(0) }
+        val h = Regex("(\\d+)h", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val m = Regex("(\\d+)m", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val s = Regex("(\\d+)s", RegexOption.IGNORE_CASE).find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return (h * 3600 + m * 60 + s).coerceAtLeast(0)
     }
 
     fun extractFirstLinkFromSharedText(rawText: String): String {
-        val m = Regex("(sonify://[^\\s]+|https?://[^\\s]+|sonify:[a-zA-Z0-9_:\\-+=/?.&]+)").find(rawText)
-        val raw = m?.value?.trim() ?: rawText.trim()
+        val sonifyMatch = Regex("(sonify://[^\\s]+|sonify:(?:track|jam|blend|chat|plshare|playlist):[^\\s]+)", RegexOption.IGNORE_CASE).find(rawText)
+        val urlMatch = sonifyMatch ?: Regex("(https?://[^\\s]+)", RegexOption.IGNORE_CASE).find(rawText)
+        val raw = urlMatch?.value?.trim() ?: rawText.trim()
         return raw.trimEnd('.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\'', '>')
     }
 }
