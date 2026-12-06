@@ -89,11 +89,13 @@ class MainActivity : ComponentActivity() {
             extractDeepLink(intent)?.let { pendingDeepLinkState.value = it }
         }
 
-        // Pure Native Frame-1 Container: renders the dynamic Holiday/Regular logo in <1ms
-        // BEFORE Jetpack Compose, Recomposer, Material3, or AppViewModel even begin loading!
+        // Regular weekday logo displays at 0ms from themes.xml (@drawable/ic_splash_logo);
+        // on Jewish holidays we smoothly crossfade from the regular logo into the surprise holiday logo!
         val launchHoliday = JewishHolidayCalendarEngine.resolveActiveHolidayNow(this)
+        val isHolidayLaunch = launchHoliday.holiday != JewishHolidayType.REGULAR
         if (showLaunchSplashState.value) {
-            window.setBackgroundDrawable(SonifyInstantSplashDrawable(this, launchHoliday, logoSizeDp = 152f))
+            val baseInfo = if (isHolidayLaunch) ActiveHolidayInfo(holiday = JewishHolidayType.REGULAR) else launchHoliday
+            window.setBackgroundDrawable(SonifyInstantSplashDrawable(this, baseInfo, logoSizeDp = 152f))
         } else {
             window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#121212")))
         }
@@ -150,7 +152,7 @@ class MainActivity : ComponentActivity() {
                         if (showLaunchSplashState.value) {
                             // Wait until Home screen has composed its first frame underneath the native splash
                             withFrameNanos { }
-                            val minSplashMs = if (launchHoliday.holiday != JewishHolidayType.REGULAR) 820L else 280L
+                            val minSplashMs = if (isHolidayLaunch) 1050L else 240L
                             val remainingMs = (minSplashMs - (System.currentTimeMillis() - launchStartMs)).coerceAtLeast(0L)
                             if (remainingMs > 0L) delay(remainingMs)
                             dismissNativeSplashSmoothly()
@@ -186,8 +188,6 @@ class MainActivity : ComponentActivity() {
                 info = launchHoliday,
                 logoSizeDp = 152f,
                 onFirstFramePainted = {
-                    // Wait one VSync after Frame 1 draw commits to RenderThread so the logo is
-                    // guaranteed on-screen BEFORE ComposeView / AppViewModel initializes!
                     rootContainer.postOnAnimation {
                         rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 32L)
                     }
@@ -197,11 +197,19 @@ class MainActivity : ComponentActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                if (isHolidayLaunch) {
+                    alpha = 0f
+                }
             }
             nativeSplashView = sv
             rootContainer.addView(sv)
             setContentView(rootContainer)
-            // Safety fallback only if window draw is delayed unexpectedly
+            if (isHolidayLaunch) {
+                sv.animate()
+                    .alpha(1f)
+                    .setDuration(320L)
+                    .start()
+            }
             rootContainer.postDelayed({ mountComposeAppBehindSplash() }, 280L)
         } else {
             setContentView(rootContainer)
