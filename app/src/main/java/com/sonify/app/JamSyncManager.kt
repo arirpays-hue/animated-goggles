@@ -1,24 +1,12 @@
 package com.sonify.app
 
-import android.os.Handler
-import android.os.Looper
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.util.UUID
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 data class JamRemoteEvent(
@@ -118,23 +106,17 @@ object SonifyLinkCodec {
     }
 }
 
+/**
+ * Multi-Transport Real-Time Jam Engine:
+ * Runs simultaneously over MQTT-over-WebSocket (EMQX / HiveMQ with retained SYNC snapshots),
+ * ntfy WebSocket relay, and Direct Local Wi-Fi UDP P2P — all E2E encrypted with AES-256-GCM!
+ */
 class JamSyncManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    private val streamClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
-
-    private val postClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(11, TimeUnit.SECONDS)
-        .build()
+    private val mqttClient = MqttWsBrokerClient("jam")
+    private val ntfyTransport = NtfyRelayTransport()
+    private val lanRelay = LanUdpPeerRelay(port = 45872)
 
     @Volatile var clientId: String = UUID.randomUUID().toString().take(8)
         private set
@@ -144,26 +126,29 @@ class JamSyncManager {
         if (clean.length >= 6) clientId = clean.take(16)
     }
 
-    private var listenJob: Job? = null
-    @Volatile private var activeCall: okhttp3.Call? = null
     private val connectionGen = AtomicLong(0L)
+    private val seenEventIds = ConcurrentHashMap.newKeySet<String>()
 
-    @Volatile private var currentTopic: String = ""
+    @Volatile private var currentRoomCode: String = ""
     @Volatile private var currentBaseUrl: String = "https://ntfy.sh"
-    @Volatile private var isConnectedFlag: Boolean = false
+    @Volatile private var mqttUp: Boolean = false
+    @Volatile private var ntfyUp: Boolean = false
+    @Volatile private var lastReportedConnected: Boolean = false
+    @Volatile private var statusCallback: ((Boolean) -> Unit)? = null
 
-    private fun sanitizeServerUrl(raw: String): String {
-        val cleaned = raw.trim().trimEnd('/')
-        return if (cleaned.startsWith("https://", true) || cleaned.startsWith("http://", true)) {
-            cleaned
-        } else {
-            "https://ntfy.sh"
+    private fun mqttTopic(code: String) = "sonify/v13/jam/$code"
+    private fun ntfyTopic(code: String) = "sonify_jam_v13_$code"
+
+    private fun notifyAggregatedConnection(myGen: Long) {
+        if (connectionGen.get() != myGen) return
+        val anyUp = mqttUp || ntfyUp || lanRelay.isActiveNow
+        if (anyUp != lastReportedConnected) {
+            lastReportedConnected = anyUp
+            val cb = statusCallback
+            MeshMainThread.post {
+                if (connectionGen.get() == myGen) cb?.invoke(anyUp)
+            }
         }
-    }
-
-    private fun postToMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block()
-        else mainHandler.post(block)
     }
 
     fun connect(
@@ -178,105 +163,72 @@ class JamSyncManager {
         if (cleanCode.length < 4) return
 
         val myGen = connectionGen.incrementAndGet()
-        currentBaseUrl = sanitizeServerUrl(serverBaseUrl)
-        currentTopic = "sonify_jam_v10_$cleanCode"
+        currentRoomCode = cleanCode
+        currentBaseUrl = ntfyTransport.sanitizeBase(serverBaseUrl)
+        statusCallback = onConnectionChanged
+        mqttUp = false
+        ntfyUp = false
+        lastReportedConnected = false
+        seenEventIds.clear()
 
-        listenJob = scope.launch {
-            var retryDelayMs = 1500L
-            var lastSeenMsgId: String? = null
-            val seenIds = LinkedHashSet<String>()
-
-            while (isActive && connectionGen.get() == myGen && currentTopic.isNotBlank()) {
-                val sinceParam = lastSeenMsgId?.takeIf { it.isNotBlank() } ?: "60s"
-                val url = "$currentBaseUrl/$currentTopic/json?since=$sinceParam"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Sonify-Jam/12.3")
-                    .build()
-
-                try {
-                    val call = streamClient.newCall(req)
-                    activeCall = call
-                    call.execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            if (isConnectedFlag && connectionGen.get() == myGen) {
-                                isConnectedFlag = false
-                                postToMain { if (connectionGen.get() == myGen) onConnectionChanged(false) }
-                            }
-                            delay(retryDelayMs)
-                            retryDelayMs = (retryDelayMs * 2).coerceAtMost(10_000L)
-                            return@use
-                        }
-
-                        retryDelayMs = 1500L
-                        val body = resp.body ?: return@use
-                        BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
-                            while (isActive && connectionGen.get() == myGen) {
-                                val line = reader.readLine() ?: break
-                                if (line.isBlank()) continue
-                                val envelope = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                                when (envelope.optString("event")) {
-                                    "open" -> {
-                                        if (!isConnectedFlag && connectionGen.get() == myGen) {
-                                            isConnectedFlag = true
-                                            postToMain { if (connectionGen.get() == myGen) onConnectionChanged(true) }
-                                        }
-                                    }
-                                    "keepalive" -> {
-                                        if (!isConnectedFlag && connectionGen.get() == myGen) {
-                                            isConnectedFlag = true
-                                            postToMain { if (connectionGen.get() == myGen) onConnectionChanged(true) }
-                                        }
-                                    }
-                                    "message" -> {
-                                        if (!isConnectedFlag && connectionGen.get() == myGen) {
-                                            isConnectedFlag = true
-                                            postToMain { if (connectionGen.get() == myGen) onConnectionChanged(true) }
-                                        }
-                                        val msgId = envelope.optString("id").trim()
-                                        if (msgId.isNotBlank()) {
-                                            if (msgId in seenIds) continue
-                                            seenIds.add(msgId)
-                                            if (seenIds.size > 180) {
-                                                seenIds.iterator().let { it.next(); it.remove() }
-                                            }
-                                            lastSeenMsgId = msgId
-                                        }
-                                        val msgStr = envelope.optString("message")
-                                        parsePayload(msgStr)?.let { ev ->
-                                            if (ev.senderId != clientId && connectionGen.get() == myGen) {
-                                                postToMain { if (connectionGen.get() == myGen) onEvent(ev) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    if (connectionGen.get() != myGen) break
-                    if (isConnectedFlag) {
-                        isConnectedFlag = false
-                        postToMain { if (connectionGen.get() == myGen) onConnectionChanged(false) }
-                    }
-                    delay(retryDelayMs)
-                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(10_000L)
-                }
+        fun handleRawEncrypted(raw: String) {
+            if (connectionGen.get() != myGen) return
+            val plain = SonifyRoomCrypto.decrypt(cleanCode, "jam", raw) ?: return
+            val parsed = parsePayload(plain) ?: return
+            val (evId, ev) = parsed
+            if (ev.senderId == clientId) return
+            if (evId.isNotBlank() && !seenEventIds.add(evId)) return
+            if (seenEventIds.size > 300) seenEventIds.clear()
+            MeshMainThread.post {
+                if (connectionGen.get() == myGen) onEvent(ev)
             }
         }
+
+        // 1. Direct LAN Wi-Fi UDP P2P (<5ms on same Wi-Fi/Hotspot)
+        lanRelay.start { rm, ch, rawPayload ->
+            if (ch == "jam" && rm.equals(cleanCode, ignoreCase = true)) {
+                handleRawEncrypted(rawPayload)
+            }
+        }
+
+        // 2. Primary Real-Time MQTT-over-WebSocket (EMQX / HiveMQ)
+        mqttClient.start(
+            topics = setOf(mqttTopic(cleanCode)),
+            onStatus = { up, _ ->
+                mqttUp = up
+                notifyAggregatedConnection(myGen)
+            },
+            onMessage = { _, payload ->
+                handleRawEncrypted(payload)
+            }
+        )
+
+        // 3. Secondary ntfy WebSocket Relay
+        ntfyTransport.connectTopic(
+            topic = ntfyTopic(cleanCode),
+            serverBaseUrl = currentBaseUrl,
+            defaultSince = "90s",
+            onStatus = { up ->
+                ntfyUp = up
+                notifyAggregatedConnection(myGen)
+            },
+            onPayload = { payload ->
+                handleRawEncrypted(payload)
+            }
+        )
     }
 
     fun publish(event: JamRemoteEvent, onResult: ((Boolean) -> Unit)? = null) {
-        val topic = currentTopic
+        val code = currentRoomCode
         val base = currentBaseUrl
-        if (topic.isBlank() || (!base.startsWith("https://", true) && !base.startsWith("http://", true))) {
-            onResult?.let { cb -> postToMain { cb(false) } }
+        if (code.length < 4) {
+            onResult?.let { cb -> MeshMainThread.post { cb(false) } }
             return
         }
 
-        val payload = JSONObject().apply {
+        val eventId = UUID.randomUUID().toString().replace("-", "").take(12)
+        val plain = JSONObject().apply {
+            put("eid", eventId)
             put("type", event.type)
             put("sid", event.senderId)
             put("sname", event.senderName.take(24))
@@ -298,41 +250,34 @@ class JamSyncManager {
             }
         }.toString()
 
+        val encrypted = SonifyRoomCrypto.encrypt(code, "jam", plain)
+        val shouldRetain = event.type == "SYNC" || event.type == "PLAY" || event.type == "PAUSE"
+
         scope.launch {
-            var delivered = false
-            for (attempt in 0..1) {
-                val ok = runCatching {
-                    val req = Request.Builder()
-                        .url("$base/$topic")
-                        .post(payload.toRequestBody("text/plain; charset=utf-8".toMediaType()))
-                        .header("User-Agent", "Sonify-Jam/12.3")
-                        .build()
-                    postClient.newCall(req).execute().use { it.isSuccessful }
-                }.getOrDefault(false)
-                if (ok) {
-                    delivered = true
-                    break
-                }
-                if (attempt == 0) delay(800L)
-            }
-            onResult?.let { cb -> postToMain { cb(delivered) } }
+            val lanOk = lanRelay.broadcast(code, "jam", encrypted)
+            val mqttOk = mqttClient.publish(mqttTopic(code), encrypted, retain = shouldRetain)
+            val ntfyOk = ntfyTransport.postBlocking(ntfyTopic(code), base, encrypted)
+            val anyDelivered = mqttOk || ntfyOk || lanOk
+            onResult?.let { cb -> MeshMainThread.post { cb(anyDelivered) } }
         }
     }
 
     fun disconnect(senderName: String = "", sendLeave: Boolean = true) {
-        if (sendLeave && currentTopic.isNotBlank() && senderName.isNotBlank()) {
+        if (sendLeave && currentRoomCode.length >= 4 && senderName.isNotBlank()) {
             publish(JamRemoteEvent("LEAVE", clientId, senderName, System.currentTimeMillis()))
         }
         connectionGen.incrementAndGet()
-        currentTopic = ""
-        isConnectedFlag = false
-        runCatching { activeCall?.cancel() }
-        activeCall = null
-        listenJob?.cancel()
-        listenJob = null
+        currentRoomCode = ""
+        mqttUp = false
+        ntfyUp = false
+        lastReportedConnected = false
+        statusCallback = null
+        mqttClient.stop()
+        ntfyTransport.disconnect()
+        lanRelay.stop()
     }
 
-    private fun parsePayload(raw: String): JamRemoteEvent? {
+    private fun parsePayload(raw: String): Pair<String, JamRemoteEvent>? {
         if (!raw.trimStart().startsWith("{")) return null
         return runCatching {
             val o = JSONObject(raw)
@@ -354,7 +299,8 @@ class JamSyncManager {
                 )
             }
 
-            JamRemoteEvent(
+            val eid = o.optString("eid", "${sid}_${type}_${o.optLong("ts")}")
+            eid to JamRemoteEvent(
                 type = type,
                 senderId = sid,
                 senderName = o.optString("sname", "Guest"),
