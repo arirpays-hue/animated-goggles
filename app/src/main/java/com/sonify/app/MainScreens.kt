@@ -2384,6 +2384,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var editOrderMode by remember(playlist.id) { mutableStateOf(false) }
     var showProCoverStudio by remember(playlist.id) { mutableStateOf(false) }
     var showSmartToolsSheet by remember(playlist.id) { mutableStateOf(false) }
+    var showEatThisPlaylistGame by remember(playlist.id) { mutableStateOf(false) }
     var expandPlDesc by remember(playlist.id) { mutableStateOf(false) }
 
     val haptic = LocalHapticFeedback.current
@@ -3350,6 +3351,9 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 Text("${playlist.tracks.size} ${str.songs}", color = SpotifySubtle, fontSize = 12.sp)
                 HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 12.dp))
                 OptionSheetRow(Icons.Rounded.PlaylistAdd, str.t("ייצוא לפלייליסט חדש", "Export to New Playlist"), tint = SpotifyGreen) { showLikedOptions = false; showExportLikedDialog = true }
+                if (playlist.tracks.isNotEmpty()) {
+                    OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = SpotifyGreen) { showLikedOptions = false; showEatThisPlaylistGame = true }
+                }
                 OptionSheetRow(Icons.Rounded.AccessTime, str.t("מיין לפי תאריך הוספה (חדש לישן)", "Sort: Recently Added")) { showLikedOptions = false; vm.sortLikedSongs("recent") }
                 OptionSheetRow(Icons.Rounded.History, str.t("מיין לפי ותק (ישן לחדש)", "Sort: Oldest First")) { showLikedOptions = false; vm.sortLikedSongs("oldest") }
                 OptionSheetRow(Icons.Rounded.SortByAlpha, str.t("מיין א'-ב' לפי שם שיר", "Sort: Title A-Z")) { showLikedOptions = false; vm.sortLikedSongs("title") }
@@ -3430,6 +3434,9 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
                     OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; editOrderMode = !editOrderMode }
                     OptionSheetRow(Icons.Rounded.FilterNone, str.t("נקה כפילויות ומיון חכם לפלייליסט", "Remove Duplicates & Smart Sort"), tint = SpotifyGreen) { showPlOptions = false; showSmartToolsSheet = true }
+                    if (playlist.tracks.isNotEmpty()) {
+                        OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = SpotifyGreen) { showPlOptions = false; showEatThisPlaylistGame = true }
+                    }
                     OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("סטודיו עטיפות Pro (22 סגנונות + העלאת תמונה)", "Cover Studio Pro (22 Styles + Photo Upload)"), tint = SpotifyGreen) { showPlOptions = false; showProCoverStudio = true }
                     OptionSheetRow(Icons.Rounded.Palette, str.t("עורך עטיפות AI קלאסי", "Classic AI Cover Studio")) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
                     if (state.folders.isNotEmpty()) {
@@ -3485,6 +3492,16 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 vm.replacePlaylistTracks(playlist.id, newTracks, msg)
             },
             onDismiss = { showSmartToolsSheet = false }
+        )
+    }
+
+    if (showEatThisPlaylistGame && playlist.tracks.isNotEmpty()) {
+        EatThisPlaylistGameDialog(
+            playlistName = playlist.name,
+            tracks = playlist.tracks,
+            vm = vm,
+            isEn = isEn,
+            onDismiss = { showEatThisPlaylistGame = false }
         )
     }
 }
@@ -4061,6 +4078,9 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
     var friendCodeOrName by remember { mutableStateOf("") }
     var friendManualArtists by remember { mutableStateOf("") }
     var jamJoinInput by remember { mutableStateOf("") }
+    var folderNameInput by remember { mutableStateOf("") }
+    var showNicheMixFromCreate by remember { mutableStateOf(false) }
+    var showBottleFromCreate by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = { vm.setShowCreateSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
@@ -4083,7 +4103,10 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.GraphicEq, str.t("AI DJ אישי — בחירת סגנון וקול", "Personal AI DJ — Style & Voice"), tint = SpotifyWhite) { vm.startAiDj() }
                     OptionSheetRow(Icons.Rounded.Groups, str.t("סשן Jam חי (פתיחה / הצטרפות ללא חשבון)", "Live Jam Room (Host or Join — No Cloud)"), tint = SpotifyWhite) { tab = 5 }
                     OptionSheetRow(Icons.Rounded.Diversity2, str.t("Blend עם חבר (קוד טעם ללא ענן)", "Blend with Friend (Cloudless Taste Code)"), tint = SpotifyWhite) { tab = 3 }
-                    OptionSheetRow(Icons.Rounded.FileDownload, str.t("ייבוא פלייליסט (YouTube / Spotify / טקסט)", "Import Playlist (YouTube / Spotify / Text)"), tint = SpotifyWhite) { vm.setShowCreateSheet(false); vm.setShowImportSheet(true) }
+                    OptionSheetRow(Icons.Rounded.CreateNewFolder, str.t("תיקיית פלייליסטים חדשה", "New Playlist Folder"), tint = SpotifyWhite) { tab = 4 }
+                    OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("מיקסי נישה (Niche Mixes)", "Niche Mixes"), tint = SpotifyWhite) { showNicheMixFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.LocalBar, str.t("פלייליסט בבקבוק (Playlist in a Bottle)", "Playlist in a Bottle"), tint = SpotifyWhite) { showBottleFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.FileDownload, str.t("ייבוא פלייליסט (YouTube / קישור / טקסט)", "Import Playlist (YouTube / Link / Text)"), tint = SpotifyWhite) { vm.setShowCreateSheet(false); vm.setShowImportSheet(true) }
                 }
                 1 -> {
                     Text(str.t("פלייליסט חדש", "New Playlist"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -4252,6 +4275,28 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(str.t("צור Blend מותאם עכשיו", "Build Custom Blend"), fontWeight = FontWeight.ExtraBold) }
                 }
+                4 -> {
+                    Text(str.t("תיקיית פלייליסטים חדשה", "New Playlist Folder"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(str.t("ארגן את הפלייליסטים שלך בתיקיות מסודרות בספרייה", "Organize your playlists cleanly into Library folders"), color = SpotifySubtle, fontSize = 12.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = folderNameInput,
+                        onValueChange = { folderNameInput = it },
+                        label = { Text(str.t("שם התיקייה", "Folder Name")) },
+                        placeholder = { Text(str.t("למשל: אימונים, נסיעות, ישראלי...", "e.g. Workout, Drive, Favorites...")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = { vm.createFolder(folderNameInput) },
+                        enabled = folderNameInput.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(str.t("צור תיקייה", "Create Folder"), fontWeight = FontWeight.ExtraBold) }
+                }
                 5 -> {
                     Text(str.t("Jam חי — האזנה משותפת ללא חשבון", "Live Jam — Shared Listening (No Cloud Account)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyGreen)
                     Spacer(Modifier.height(6.dp))
@@ -4277,6 +4322,26 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
             }
             Spacer(Modifier.height(20.dp))
         }
+    }
+    if (showNicheMixFromCreate) {
+        NicheMixesStudioSheet(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showNicheMixFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
+    }
+    if (showBottleFromCreate) {
+        PlaylistInABottleSheet(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showBottleFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
     }
 }
 
@@ -4436,8 +4501,35 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "${track.title} - ${track.artist}\n$link")
                             }, str.t("שתף שיר", "Share Track")))
                         }
+                        if (state.currentTrack?.id == track.id && state.positionMs >= 5_000L) {
+                            val stampSec = state.positionMs / 1000L
+                            val stampFormatted = "%d:%02d".format(stampSec / 60L, stampSec % 60L)
+                            OptionSheetRow(Icons.Rounded.ScheduleSend, str.t("שתף מהשנייה הנוכחית ($stampFormatted)", "Share from Timestamp ($stampFormatted)"), tint = SpotifyGreen) {
+                                val link = SonifyShareLinks.trackUrl(track, state.positionMs)
+                                vm.openTrackOptions(null)
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "${track.title} - ${track.artist} ($stampFormatted)\n$link")
+                                }, str.t("שתף מהרגע הנוכחי", "Share at Timestamp")))
+                            }
+                        }
                         OptionSheetRow(Icons.Rounded.QrCode2, str.t("קוד QR לשיר", "Track QR Code")) { vm.openTrackOptions(null); vm.setShowCodeFor(track.title to SonifyShareLinks.trackUrl(track, 0L)) }
                         OptionSheetRow(Icons.Rounded.Send, str.t("שלח לחבר בצ'אט", "Send to Friend")) { subMode = 2 }
+                    }
+                    if (state.queue.size >= 2) {
+                        OptionSheetRow(Icons.Rounded.PlaylistAddCheck, str.t("שמור את תור ההשמעה כפלייליסט (${state.queue.size})", "Save Current Queue as Playlist (${state.queue.size})")) {
+                            vm.saveCurrentQueueAsPlaylist()
+                            vm.openTrackOptions(null)
+                        }
+                    }
+                    val ultraOpts = SonifyPlusExperiencesStore.ensureLoaded(context)
+                    val isTrackExcl = track.id in ultraOpts.excludedTrackIds
+                    OptionSheetRow(
+                        Icons.Rounded.DoNotDisturbOn,
+                        if (isTrackExcl) str.t("החזר שיר זה לפרופיל הטעם", "Include Song in Taste Profile")
+                        else str.t("החרג שיר זה מפרופיל הטעם", "Exclude Song from Taste Profile")
+                    ) {
+                        vm.toggleExcludeSingleTrackFromTaste(track)
+                        vm.openTrackOptions(null)
                     }
                     if (!isUnknownArtist && !isLocal) {
                         OptionSheetRow(Icons.Rounded.Block, str.t("החרג את ${track.artist} מהמלצות", "Exclude ${track.artist} from taste")) { vm.toggleExcludeArtistFromTaste(track.artist); vm.openTrackOptions(null) }
