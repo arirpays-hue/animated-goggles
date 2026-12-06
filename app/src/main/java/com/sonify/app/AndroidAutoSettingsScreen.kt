@@ -352,8 +352,8 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                 icon = Icons.Rounded.Navigation,
                 title = "Waze (וויז) — Audio Player",
                 subtitle = str.t(
-                    "שליטה מלאה ב-Sonify מתוך סרגל המוזיקה ב-Waze (ב-Waze: הגדרות ← נגן שמע ← Sonify)",
-                    "Control Sonify directly inside Waze Audio Player (In Waze: Settings -> Audio Player -> Sonify)"
+                    "תמיכת MediaBrowserService, הנמכת ווליום בהנחיות ופיצול מסך ב-Android Auto. (הערה: כפתור המוזיקה ב-Waze הרשמי מציג רק שותפים מרשימת השרת של Waze)",
+                    "MediaBrowserService, voice prompt ducking & Android Auto split-screen. (Note: Stock Waze's built-in music list only displays Waze's server-side partners)"
                 ),
                 isInstalled = wazeApp?.isInstalled == true,
                 enabled = prefs.wazeIntegrationEnabled,
