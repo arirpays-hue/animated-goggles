@@ -277,7 +277,8 @@ class AiApiClient {
         prompt: String,
         settings: AppSettings,
         expectJson: Boolean = false,
-        maxTokens: Int = 2048
+        maxTokens: Int = 2048,
+        temperature: Double = 0.25
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         val isEn = settings.language == AppLanguage.ENGLISH
         val key = cleanKey(settings.geminiApiKey)
@@ -285,13 +286,14 @@ class AiApiClient {
             return@withContext null to if (isEn) "No API key set in Settings -> AI" else "לא הוזן מפתח API בהגדרות ← בינה מלאכותית"
         }
         val safePrompt = prompt.take(14_000)
+        val safeTemp = temperature.coerceIn(0.0, 1.2)
 
         when (settings.aiProvider) {
-            AiProvider.GEMINI -> callGeminiWithFallback(safePrompt, key, activeModelFor(settings), expectJson, maxTokens, isEn)
-            AiProvider.ANTHROPIC -> callAnthropic(safePrompt, key, activeModelFor(settings), expectJson, maxTokens, isEn)
+            AiProvider.GEMINI -> callGeminiWithFallback(safePrompt, key, activeModelFor(settings), expectJson, maxTokens, safeTemp, isEn)
+            AiProvider.ANTHROPIC -> callAnthropic(safePrompt, key, activeModelFor(settings), expectJson, maxTokens, safeTemp, isEn)
             AiProvider.OPENAI, AiProvider.GROQ, AiProvider.OPENROUTER, AiProvider.DEEPSEEK, AiProvider.CUSTOM_COMPAT -> {
                 val endpoint = settings.aiCustomEndpoint.trim().ifBlank { settings.aiProvider.defaultEndpoint }
-                callOpenAiCompatible(safePrompt, key, activeModelFor(settings), endpoint, settings.aiProvider, expectJson, maxTokens, isEn)
+                callOpenAiCompatible(safePrompt, key, activeModelFor(settings), endpoint, settings.aiProvider, expectJson, maxTokens, safeTemp, isEn)
             }
         }
     }
@@ -302,6 +304,7 @@ class AiApiClient {
         primaryModel: String,
         expectJson: Boolean,
         maxTokens: Int,
+        temperature: Double,
         isEn: Boolean
     ): Pair<String?, String?> {
         val modelQueue = listOf(
@@ -316,7 +319,7 @@ class AiApiClient {
 
         for (model in modelQueue) {
             val genConfig = JSONObject().apply {
-                put("temperature", 0.25)
+                put("temperature", temperature)
                 put("maxOutputTokens", maxTokens)
                 if (expectJson) put("responseMimeType", "application/json")
             }
@@ -375,11 +378,13 @@ class AiApiClient {
         model: String,
         expectJson: Boolean,
         maxTokens: Int,
+        temperature: Double,
         isEn: Boolean
     ): Pair<String?, String?> {
         val payload = JSONObject().apply {
             put("model", model)
             put("max_tokens", maxTokens)
+            put("temperature", temperature.coerceIn(0.0, 1.0))
             if (expectJson) put("system", "Always reply with valid JSON only, no markdown fences.")
             put("messages", JSONArray().put(JSONObject().apply {
                 put("role", "user")
@@ -448,6 +453,7 @@ class AiApiClient {
         provider: AiProvider,
         expectJson: Boolean,
         maxTokens: Int,
+        temperature: Double,
         isEn: Boolean
     ): Pair<String?, String?> {
         if (!endpoint.startsWith("http://", true) && !endpoint.startsWith("https://", true)) {
@@ -471,7 +477,7 @@ class AiApiClient {
             if (usesCompletionTokens) {
                 put("max_completion_tokens", maxTokens)
             } else {
-                put("temperature", 0.25)
+                put("temperature", temperature)
                 put("max_tokens", maxTokens)
             }
             if (expectJson && provider != AiProvider.OPENROUTER && provider != AiProvider.CUSTOM_COMPAT) {
