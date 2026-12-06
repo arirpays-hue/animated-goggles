@@ -2708,10 +2708,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         }
                     }
                     if (!isLocalPlaylist && BlendTasteCodec.canSharePlaylist(playlist)) {
-                        IconButton(onClick = {
-                            val link = SonifyShareLinks.playlistUrl(playlist)
-                            if (link.isNotBlank()) vm.setShowCodeFor(playlist.name to link)
-                        }) {
+                        IconButton(onClick = { vm.openPlaylistQrCodeUnlimited(playlist) }) {
                             Icon(Icons.Rounded.QrCode2, "QR", tint = SpotifyWhite)
                         }
                     }
@@ -3403,15 +3400,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     OptionSheetRow(likedDlIcon, likedDlLabel, tint = likedDlTint) { showLikedOptions = false; vm.downloadEntirePlaylist(playlist) }
                 }
                 if (playlist.tracks.isNotEmpty()) {
-                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף אוסף כקישור לאפליקציה", "Share Collection Link")) {
-                        val link = SonifyShareLinks.playlistUrl(playlist)
+                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף אוסף כקישור לאפליקציה (ללא הגבלה)", "Share Full Collection Link")) {
                         showLikedOptions = false
-                        if (link.isBlank()) {
-                            vm.notifyStatus(str.t("ניתן לשתף רק שירים מקוונים (קבצים מקומיים לא משותפים)", "Only online tracks can be shared"))
-                        } else {
+                        vm.sharePlaylistExternallyUnlimited(playlist) { link, shareBody ->
                             clipboard.setText(AnnotatedString(link))
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "השירים שאהבתי ב-Sonify:\n$link")
+                                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, shareBody)
                             }, str.t("שתף", "Share")))
                         }
                     }
@@ -3474,32 +3468,21 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     if (state.folders.isNotEmpty()) {
                         OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
                     }
-                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה", "Share Direct App Link"), tint = SpotifyGreen) {
-                        val link = SonifyShareLinks.playlistUrl(playlist)
+                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה (ללא הגבלה)", "Share Direct App Link (Unlimited)"), tint = SpotifyGreen) {
                         showPlOptions = false
-                        if (link.isBlank()) {
-                            vm.notifyStatus(str.t("הפלייליסט ריק או מכיל קבצים מקומיים בלבד שלא ניתן לשתף", "Playlist is empty or local-only and cannot be shared"))
-                        } else {
+                        vm.sharePlaylistExternallyUnlimited(playlist) { link, shareBody ->
                             clipboard.setText(AnnotatedString(link))
                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, "הפלייליסט שלי \"${playlist.name}\" ב-Sonify — לחץ לפתיחה באפליקציה:\n$link")
+                                putExtra(Intent.EXTRA_TEXT, shareBody)
                             }, str.t("שתף פלייליסט", "Share Playlist")))
                         }
                     }
                     if (BlendTasteCodec.canSharePlaylist(playlist)) {
-                        OptionSheetRow(Icons.Rounded.Send, str.t("שלח פלייליסט לצ'אט", "Send Playlist to Chat")) {
-                            val link = SonifyShareLinks.playlistUrl(playlist)
+                        OptionSheetRow(Icons.Rounded.Send, str.t("שלח פלייליסט לצ'אט (ללא הגבלה)", "Send Full Playlist to Chat")) {
                             showPlOptions = false
-                            if (link.isNotBlank()) {
-                                vm.sendMessage(
-                                    text = str.t("שיתפתי איתך את הפלייליסט \"${playlist.name}\"!", "Shared playlist \"${playlist.name}\"!"),
-                                    friendThread = state.activeChatFriend,
-                                    sharedPlaylistName = playlist.name,
-                                    sharedPlaylistCode = link
-                                )
-                                vm.setShowMessagesSheet(true)
-                            }
+                            vm.sharePlaylistToChatUnlimited(playlist, state.activeChatFriend)
+                            vm.setShowMessagesSheet(true)
                         }
                     }
                     OptionSheetRow(Icons.Rounded.PushPin, if (playlist.isPinned) str.t("הסר נעיצה", "Unpin") else str.t("נעץ לראש הספרייה", "Pin to Top")) { showPlOptions = false; vm.togglePinPlaylist(playlist.id) }
