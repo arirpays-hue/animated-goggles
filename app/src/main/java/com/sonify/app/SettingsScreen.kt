@@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
 private enum class LocalExtraSettingsPage {
     NONE,
     FEATURES,
+    ANDROID_AUTO,
     ABOUT
 }
 
@@ -120,6 +121,24 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 icon = Icons.Rounded.Email,
                 extraPage = LocalExtraSettingsPage.ABOUT,
                 isDeveloperSupportEmail = true
+            ),
+            SettingsSearchEntry(
+                titleHe = "Android Auto, תפריט מסך רכב ואינטגרציות (Waze, Maps, Assistant)",
+                titleEn = "Android Auto, Car Screen Menu & Integrations (Waze, Maps, Assistant)",
+                keywords = "android auto אנדרואיד אוטו רכב מסך רכב מכונית נהיגה waze וויז google maps גוגל מפות assistant קולי wear os שעון scrobbler lastfm tasker wavelet bluetooth avrcp אינטגרציות",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.DirectionsCar,
+                targetKey = "aa_top",
+                extraPage = LocalExtraSettingsPage.ANDROID_AUTO
+            ),
+            SettingsSearchEntry(
+                titleHe = "אינטגרציית Waze (וויז) ו-Google Maps — נגן שמע בניווט",
+                titleEn = "Waze & Google Maps Navigation Audio Integration",
+                keywords = "waze וויז ניווט google maps מפות נגן שמע הנחיות הנמכה ducking car",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.Navigation,
+                targetKey = "aa_top",
+                extraPage = LocalExtraSettingsPage.ANDROID_AUTO
             ),
             SettingsSearchEntry("התאמת סאונד חכמה למכשיר המחובר (אוזניות / Bluetooth / DAC)", "Adaptive Device Sound Mastering (Headphones / Bluetooth / DAC)", "אוזניות bluetooth רמקול dac בס בהירות סאונד שטוח מאסטרינג התאמת מכשיר פיצרים", SettingsSection.ROOT, Icons.Rounded.Headphones, "feat_adaptive", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("סורק אקוסטיקת המכשיר והאוזניות (AutoEQ)", "Device Acoustic Scanner & AutoEQ Calibration", "סורק אקוסטיקה אוזניות דגם autoeq כיול מכשיר פיצרים", SettingsSection.ROOT, Icons.Rounded.Radar, "feat_scanner", LocalExtraSettingsPage.FEATURES),
@@ -263,6 +282,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Text(
                 text = when {
                     extraPage == LocalExtraSettingsPage.FEATURES -> str.t("פיצ'רים ותכונות", "Features & Smart Tools")
+                    extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> str.t("Android Auto ואינטגרציות", "Android Auto & Integrations")
                     extraPage == LocalExtraSettingsPage.ABOUT -> str.t("אודות ועדכונים", "About & Updates")
                     else -> when (state.settingsSection) {
                         SettingsSection.ROOT -> str.settings
@@ -389,6 +409,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     )
                 }
 
+                extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> {
+                    SettingsAnchorBox("ANDROID_AUTO:aa_top", anchorYMap, highlightedAnchorKey) {
+                        AndroidAutoAndIntegrationsSettingsContent(
+                            state = state,
+                            vm = vm,
+                            onOpenQuickDriveDeck = { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
+                        )
+                    }
+                }
+
                 extraPage == LocalExtraSettingsPage.ABOUT -> {
                     SettingsAnchorBox("ABOUT:about_top", anchorYMap, highlightedAnchorKey) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -508,6 +538,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             str.t("ניעור, הפיכת מסך, סאונד למכשיר, קליפים, מחוות ויציבות", "Shake, Flip-to-Pause, Adaptive Device Sound, Clips & Gestures"),
                             isEn
                         ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.FEATURES) }
+                        SettingsNavTile(
+                            Icons.Rounded.DirectionsCar,
+                            str.t("Android Auto ואינטגרציות", "Android Auto & Integrations"),
+                            str.t("תפריט מסך רכב, סאונד לרכב, Waze, Google Maps, Assistant ועוד", "Car screen menu, Car EQ, Waze, Google Maps, Assistant & more"),
+                            isEn
+                        ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.ANDROID_AUTO) }
                         SettingsNavTile(Icons.Rounded.AutoAwesome, str.t("בינה מלאכותית, API והתראות", "AI API, Lyrics & Notifications"), "${s.aiProvider.label(isEn)} • ${vm.repo.aiClient.activeModelFor(s)}", isEn) { navigateTo(SettingsSection.AI_NOTIFICATIONS) }
                         SettingsNavTile(Icons.Rounded.HighQuality, str.t("שירותי הזרמה, מקור שמע ואיכות", "Streaming Services & Audio Quality"), "${s.streamSource.label(isEn).substringBefore(" (")} • ${s.wifiQuality.shortLabel(isEn, s.streamSource)}", isEn) { navigateTo(SettingsSection.STREAM_QUALITY) }
                         SettingsNavTile(Icons.Rounded.Storage, str.t("אחסון, דיסק השמעה והורדות", "Storage, Playback Disk & Downloads"), "${str.t("דיסק", "Disk")}: $diskLabel • ${s.downloadMethod.label(isEn)}", isEn) { navigateTo(SettingsSection.STORAGE_OFFLINE) }
