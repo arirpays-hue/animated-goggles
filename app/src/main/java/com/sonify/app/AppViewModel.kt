@@ -1839,7 +1839,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (safe.isNotEmpty()) {
                 playTrack(safe.first(), safe, autoPlay = true)
             } else {
-                notifyStatus(s.t("לא נמצאו תוצאות עבור "$q"", "No results found for "$q""))
+                notifyStatus(s.t("לא נמצאו תוצאות עבור \"$q\"", "No results found for \"$q\""))
             }
         }
     }
