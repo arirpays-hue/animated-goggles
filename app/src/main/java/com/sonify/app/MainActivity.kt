@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
     }
     private val pendingDeepLinkState = mutableStateOf<String?>(null)
     private val pendingNavIntentState = mutableStateOf<Intent?>(null)
+    private val pendingVoiceSearchState = mutableStateOf<String?>(null)
     private val showLaunchSplashState = mutableStateOf(true)
     private var activeVm: AppViewModel? = null
     private var startupPermsRequested = false
@@ -79,7 +80,10 @@ class MainActivity : ComponentActivity() {
             showLaunchSplashState.value = false
             requestStartupPermissionsOnce()
         }
-        if (SonifyAppNavigationRouter.isNavigationIntent(intent)) {
+        if (intent?.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") {
+            pendingVoiceSearchState.value = intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty()
+            showLaunchSplashState.value = false
+        } else if (SonifyAppNavigationRouter.isNavigationIntent(intent)) {
             pendingNavIntentState.value = Intent(intent)
             showLaunchSplashState.value = false
         } else {
@@ -127,6 +131,13 @@ class MainActivity : ComponentActivity() {
                     val state by vm.uiState.collectAsState()
                     val incomingLink by pendingDeepLinkState
                     val incomingNavIntent by pendingNavIntentState
+                    val incomingVoiceQuery by pendingVoiceSearchState
+
+                    LaunchedEffect(incomingVoiceQuery) {
+                        val vq = incomingVoiceQuery ?: return@LaunchedEffect
+                        pendingVoiceSearchState.value = null
+                        vm.handlePlayFromSearchQuery(vq)
+                    }
 
                     LaunchedEffect(Unit) {
                         if (showLaunchSplashState.value) {
@@ -206,7 +217,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (SonifyAppNavigationRouter.isNavigationIntent(intent)) {
+        if (intent.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") {
+            val vq = intent.getStringExtra(android.app.SearchManager.QUERY).orEmpty()
+            val vm = activeVm
+            if (vm != null) vm.handlePlayFromSearchQuery(vq)
+            else pendingVoiceSearchState.value = vq
+        } else if (SonifyAppNavigationRouter.isNavigationIntent(intent)) {
             val vm = activeVm
             if (vm != null) {
                 vm.handleAppNavigationIntent(intent)
