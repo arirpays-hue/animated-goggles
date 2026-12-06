@@ -751,8 +751,33 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 IconButton(onClick = { vm.setShowHistorySheet(true) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.History, str.listeningHistory, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
                 }
-                IconButton(onClick = { vm.setShowMessagesSheet(true) }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.ChatBubbleOutline, str.messagesAndFriends, tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+                Box(contentAlignment = Alignment.TopEnd) {
+                    val totalUnreadChat = state.unreadChatCounts.values.sum()
+                    IconButton(onClick = { vm.setShowMessagesSheet(true) }, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Rounded.ChatBubbleOutline,
+                            str.messagesAndFriends,
+                            tint = if (totalUnreadChat > 0) SpotifyGreen else SpotifyWhite,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (totalUnreadChat > 0) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp, end = 2.dp)
+                                .size(15.dp)
+                                .clip(CircleShape)
+                                .background(SpotifyGreen),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (totalUnreadChat > 9) "9+" else "$totalUnreadChat",
+                                color = Color.Black,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
                 }
                 IconButton(onClick = { vm.setShowSettings(true) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.Settings, str.settings, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
