@@ -2581,7 +2581,8 @@ fun AppViewModel.handleIncomingDeepLink(rawUriOrText: String) {
 
 fun AppViewModel.openSonifyCodeOrLink(raw: String) {
     val s = _uiState.value.strings
-    val trimmed = raw.trim()
+    val trimmed = SonifyShareLinks.extractFirstLinkFromSharedText(raw).trim()
+    if (trimmed.isBlank()) return
 
     if (trimmed.equals("sonify://liked", true)) {
         setShowCodeFor(null)
@@ -2608,10 +2609,12 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
         }
     }
 
-    val chatMatch = Regex("(?:sonify\\.link/chat/|sonify://chat/|sonify:chat:)([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(trimmed)
+    val chatMatch = Regex("(?:sonify\\.link/chat/|sonify://chat/|sonify:chat:)([A-Za-z0-9\\-_]{4,12})", RegexOption.IGNORE_CASE).find(trimmed)
     if (chatMatch != null) {
-        val roomCode = chatMatch.groupValues[1].uppercase()
-        val friendName = runCatching { Uri.parse(trimmed).getQueryParameter("name") }.getOrNull()?.takeIf { it.isNotBlank() } ?: s.t("חדר $roomCode", "Room $roomCode")
+        val roomCode = chatMatch.groupValues[1].uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val friendName = SonifyShareLinks.extractQueryParam(trimmed, "name")
+            ?.takeUnless { it == "אתה" || it == "You" }
+            ?: s.t("חדר $roomCode", "Room $roomCode")
         setShowCodeFor(null)
         joinLiveChatRoom(roomCode, friendName)
         setShowMessagesSheet(true)
@@ -2627,10 +2630,38 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
     val sharedPl = BlendTasteCodec.decodeSharedPlaylist(trimmed)
     if (sharedPl != null) {
         setShowCodeFor(null)
+        if (_uiState.value.settings.offlineMode) {
+            notifyStatus(s.t("ייבוא פלייליסט משותף דורש חיבור לאינטרנט", "Importing a shared playlist requires internet"))
+            return
+        }
+        val existing = _uiState.value.playlists.firstOrNull { pl ->
+            pl.name.equals(sharedPl.name, ignoreCase = true) &&
+                pl.tracks.size == sharedPl.trackIds.size &&
+                pl.tracks.map { it.id }.toSet() == sharedPl.trackIds.toSet()
+        }
+        if (existing != null) {
+            _uiState.update {
+                it.copy(
+                    openedPlaylist = existing,
+                    selectedTab = MainTab.LIBRARY,
+                    statusMessage = s.t("נפתח הפלייליסט \"${existing.name}\"", "Opened \"${existing.name}\"")
+                )
+            }
+            return
+        }
         _uiState.update { it.copy(isBuildingAiPlaylist = true, statusMessage = s.t("מייבא פלייליסט משותף \"${sharedPl.name}\"...", "Importing shared playlist \"${sharedPl.name}\"...")) }
         viewModelScope.launch {
-            val tracks = coroutineScope {
-                sharedPl.trackIds.map { id -> async(Dispatchers.IO) { repo.fetchTrackMetadataById(id) } }.awaitAll()
+            // Chunk metadata lookups (6 at a time) so YouTube never rate-limits shared playlists!
+            val tracks = mutableListOf<Track>()
+            for (batch in sharedPl.trackIds.chunked(6)) {
+                val resolvedBatch = coroutineScope {
+                    batch.map { id -> async(Dispatchers.IO) { runCatching { repo.fetchTrackMetadataById(id) }.getOrNull() } }.awaitAll()
+                }.filterNotNull()
+                tracks.addAll(resolvedBatch)
+            }
+            if (tracks.isEmpty()) {
+                _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא הצלחנו לטעון את השירים בפלייליסט המשותף", "Could not load tracks for shared playlist")) }
+                return@launch
             }
             val pl = Playlist(
                 name = sharedPl.name,
@@ -2645,13 +2676,17 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
         }
         return
     }
+    if (trimmed.contains("sonify://plshare/", true) || trimmed.contains("sonify:plshare:", true)) {
+        setShowCodeFor(null)
+        notifyStatus(s.t("קישור הפלייליסט ריק או פגום", "Shared playlist link is empty or invalid"))
+        return
+    }
 
-    val jamMatch = Regex("(?:sonify\\.link/jam/|sonify://jam/|sonify:jam:)([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(trimmed)
+    val jamMatch = Regex("(?:sonify\\.link/jam/|sonify://jam/|sonify:jam:)([A-Za-z0-9\\-_]{4,12})", RegexOption.IGNORE_CASE).find(trimmed)
     if (jamMatch != null) {
-        val code = jamMatch.groupValues[1].uppercase()
-        val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
-        val vid = uri?.getQueryParameter("v")
-        val sec = uri?.getQueryParameter("t")?.toIntOrNull() ?: 0
+        val code = jamMatch.groupValues[1].uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val vid = SonifyShareLinks.extractQueryParam(trimmed, "v")?.takeIf { it.length == 11 }
+        val sec = SonifyShareLinks.parseTimeSeconds(SonifyShareLinks.extractQueryParam(trimmed, "t"))
         setShowCodeFor(null)
         joinJamByCode(code, initialVideoId = vid, initialStartSec = sec)
         return
@@ -2665,10 +2700,12 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
         return
     }
 
-    val trackMatch = Regex("(?:sonify\\.link/track/|sonify://track/|youtu\\.be/|watch\\?v=)([A-Za-z0-9_-]{11})", RegexOption.IGNORE_CASE).find(trimmed)
+    val trackMatch = Regex("(?:sonify\\.link/track/|sonify://track/|sonify:track:|youtu\\.be/|watch\\?v=|youtube\\.com/shorts/|youtube\\.com/live/)([A-Za-z0-9_-]{11})", RegexOption.IGNORE_CASE).find(trimmed)
     if (trackMatch != null) {
         val vid = trackMatch.groupValues[1]
-        val sec = runCatching { Uri.parse(trimmed).getQueryParameter("t")?.replace("s", "", true)?.toIntOrNull() }.getOrNull() ?: 0
+        val sec = SonifyShareLinks.parseTimeSeconds(
+            SonifyShareLinks.extractQueryParam(trimmed, "t") ?: SonifyShareLinks.extractQueryParam(trimmed, "start")
+        )
         setShowCodeFor(null)
         _uiState.update { it.copy(statusMessage = s.t("טוען שיר משותף...", "Opening shared track...")) }
         viewModelScope.launch {
@@ -2679,13 +2716,17 @@ fun AppViewModel.openSonifyCodeOrLink(raw: String) {
         return
     }
 
-    val plMatch = Regex("(?:sonify\\.link/playlist/|sonify://playlist/)([^?&#\\s]+)", RegexOption.IGNORE_CASE).find(trimmed)
+    val plMatch = Regex("(?:sonify\\.link/playlist/|sonify://playlist/|sonify:playlist:)([^?&#\\s]+)", RegexOption.IGNORE_CASE).find(trimmed)
     if (plMatch != null) {
-        val plId = plMatch.groupValues[1]
+        val plId = plMatch.groupValues[1].trim()
         val localPl = _uiState.value.playlists.firstOrNull { it.id == plId || it.id.startsWith(plId) }
         setShowCodeFor(null)
-        if (localPl != null) openPlaylist(localPl)
-        else openRemotePlaylist(RemotePlaylist(plId, s.t("פלייליסט משותף", "Shared Playlist"), "Sonify", ""))
+        when {
+            plId == "virtual_liked" -> openLikedSongsPlaylist()
+            localPl != null -> openPlaylist(localPl)
+            SonifyShareLinks.isRealRemotePlaylistId(plId) -> openRemotePlaylist(RemotePlaylist(plId, s.t("פלייליסט משותף", "Shared Playlist"), "Sonify", ""))
+            else -> notifyStatus(s.t("הפלייליסט לא נמצא — בקש מהחבר לשתף שוב", "Playlist not found — ask your friend to re-share"))
+        }
         return
     }
 
