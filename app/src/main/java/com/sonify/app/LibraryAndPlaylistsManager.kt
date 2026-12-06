@@ -689,7 +689,7 @@ fun AppViewModel.renderSpotifyPlaylistCover(
                     isGeneratingCover = false,
                     editingCoverPlaylistId = null,
                     coverRefreshKey = it.coverRefreshKey + 1,
-                    statusMessage = s.t("עטיפת ספוטיפיי מעוצבת נשמרה!", "Spotify-style cover saved!")
+                    statusMessage = s.t("עטיפה מעוצבת נשמרה!", "Styled cover saved!")
                 )
             }
         } else {
@@ -883,7 +883,7 @@ fun AppViewModel.recoverDeletedPlaylist(record: DeletedPlaylistRecord) {
 fun AppViewModel.importPlaylist(name: String, rawInput: String) {
     val s = _uiState.value.strings
     val trimmed = rawInput.trim()
-    if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור (YouTube / Spotify / Sonify) או רשימת שירים", "Paste a link or track list")) }; return }
+    if (trimmed.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("הדבק קישור פלייליסט (YouTube / Sonify / חיצוני) או רשימת שירים", "Paste a link or track list")) }; return }
     if (trimmed.contains("sonify:plshare:", true) || trimmed.contains("/plshare/", true) || trimmed.contains("sonify:blend:", true) || trimmed.contains("/blend/", true) || trimmed.contains("sonify://", true)) {
         _uiState.update { it.copy(showImportSheet = false) }
         openSonifyCodeOrLink(trimmed)
@@ -1233,4 +1233,155 @@ fun AppViewModel.createForgottenGemsPlaylist() {
             statusMessage = s.t("נוצר פלייליסט \"שירים שנשכחו\" (${finalTracks.size} שירים)!", "Forgotten Gems created (${finalTracks.size} tracks)!")
         )
     }
+}
+
+
+// ---------- Spotify Premium Ultra: Niche Mixes, Bottle Opener, Save Queue, Smart Offline & Single-Track Taste Exclusion ----------
+fun AppViewModel.createNicheMixPlaylist(
+    title: String,
+    subtitle: String,
+    query: String,
+    accentHex: Long = 0xFF1DB954L
+) {
+    val st = _uiState.value
+    val s = st.strings
+    if (st.settings.offlineMode) {
+        notifyStatus(s.t("מיקסי נישה דורשים חיבור לאינטרנט", "Niche Mixes require internet"))
+        return
+    }
+    _uiState.update { it.copy(isBuildingAiPlaylist = true, statusMessage = s.t("בונה מיקס נישה: $title...", "Building Niche Mix: $title...")) }
+    viewModelScope.launch {
+        val found = runCatching {
+            repo.searchTracks(query, _uiState.value.settings, maxResults = 28)
+        }.getOrDefault(emptyList())
+            .filterNot { it.isPodcastOrAudiobook || isTrackHiddenOrSnoozed(it.id) }
+            .distinctBy { it.id }
+            .let { list -> repo.interleaveTracksByArtist(list, maxPerArtist = 2, topWindowSinglePerArtist = 8) }
+            .take(25)
+
+        if (found.isEmpty()) {
+            _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא נמצאו שירים למיקס זה", "No tracks found for this mix")) }
+            return@launch
+        }
+        val pl = Playlist(
+            name = title,
+            creator = "Sonify Niche Mix",
+            description = subtitle,
+            coverUrl = found.first().artworkUrl,
+            customCoverBgHex = accentHex,
+            tracks = found,
+            aiSeedPrompt = query,
+            aiStyleTag = "NICHE"
+        )
+        savePlaylists(listOf(pl) + _uiState.value.playlists)
+        _uiState.update {
+            it.copy(
+                isBuildingAiPlaylist = false,
+                showSettings = false,
+                openedPlaylist = pl,
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("מיקס הנישה \"$title\" נוצר (${found.size} שירים)!", "Niche Mix \"$title\" created (${found.size} tracks)!")
+            )
+        }
+        playTrack(found.first(), found, sourcePlaylist = pl)
+    }
+}
+
+fun AppViewModel.openSealedBottleAsPlaylist(bottle: SealedPlaylistBottle) {
+    val st = _uiState.value
+    val s = st.strings
+    if (bottle.tracks.isEmpty()) {
+        notifyStatus(s.t("הבקבוק ריק משירים", "This bottle has no tracks"))
+        return
+    }
+    val existing = st.playlists.firstOrNull { it.id == "bottle_${bottle.id}" }
+    val pl = existing ?: Playlist(
+        id = "bottle_${bottle.id}",
+        name = bottle.name,
+        creator = "Playlist in a Bottle",
+        description = s.t("נפתח מתוך קפסולת ${bottle.container.labelHe}", "Unlocked from ${bottle.container.labelEn}"),
+        coverUrl = bottle.tracks.first().artworkUrl,
+        customCoverBgHex = bottle.container.accentHex,
+        tracks = bottle.tracks,
+        aiStyleTag = "BOTTLE"
+    )
+    if (existing == null) {
+        savePlaylists(listOf(pl) + st.playlists)
+    }
+    _uiState.update {
+        it.copy(
+            showSettings = false,
+            openedPlaylist = pl,
+            selectedTab = MainTab.LIBRARY,
+            statusMessage = s.t("נפתח פלייליסט הבקבוק \"${pl.name}\"!", "Opened \"${pl.name}\"!")
+        )
+    }
+}
+
+fun AppViewModel.saveCurrentQueueAsPlaylist() {
+    val st = _uiState.value
+    val s = st.strings
+    val tracks = st.queue.distinctBy { it.id }
+    if (tracks.isEmpty()) {
+        notifyStatus(s.t("תור ההשמעה ריק", "Playback queue is empty"))
+        return
+    }
+    val seedName = st.currentTrack?.title?.take(22) ?: s.t("תור השמעה", "Queue")
+    val name = s.t("תור השמעה • $seedName", "Queue • $seedName")
+    val pl = Playlist(
+        name = name,
+        creator = effectiveJamName(),
+        description = s.t("נשמר מתוך תור ההשמעה (${tracks.size} שירים)", "Saved from playback queue (${tracks.size} tracks)"),
+        coverUrl = tracks.first().artworkUrl,
+        tracks = tracks
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    notifyStatus(s.t("תור ההשמעה נשמר כפלייליסט \"$name\"!", "Queue saved as \"$name\"!"))
+}
+
+fun AppViewModel.toggleExcludeSingleTrackFromTaste(track: Track) {
+    val nowExcluded = SonifyPlusExperiencesStore.toggleExcludedTrack(getApplication(), track.id)
+    val s = _uiState.value.strings
+    notifyStatus(
+        if (nowExcluded) s.t("\"${track.title}\" הוחרג מפרופיל הטעם וההמלצות", "Excluded \"${track.title}\" from taste profile")
+        else s.t("\"${track.title}\" הוחזר לפרופיל הטעם", "Restored \"${track.title}\" to taste profile")
+    )
+}
+
+fun AppViewModel.runSmartOfflineDownloadsNow() {
+    val st = _uiState.value
+    val s = st.strings
+    val app = getApplication<Application>()
+    val ultra = SonifyPlusExperiencesStore.ensureLoaded(app)
+    if (st.settings.offlineMode) {
+        notifyStatus(s.t("כבה מצב אופליין כדי לסנכרן הורדות חכמות", "Disable Offline Mode to run Smart Downloads"))
+        return
+    }
+    if (!st.settings.downloadUsingCellular && !repo.isOnWifi()) {
+        notifyStatus(s.t("הורדות חכמות רצות על Wi-Fi (או הפעל הורדה בסלולר)", "Smart Downloads run on Wi-Fi (or enable cellular downloads)"))
+        return
+    }
+    val usedOfflineMb = repo.getOfflineSizeMb()
+    if (usedOfflineMb >= ultra.smartDownloadsMaxStorageMb.toDouble()) {
+        notifyStatus(s.t("הגעת לתקרת האחסון של הורדות חכמות (${ultra.smartDownloadsMaxStorageMb}MB)", "Smart Downloads storage cap reached (${ultra.smartDownloadsMaxStorageMb}MB)"))
+        return
+    }
+    val topCandidates = (st.recentTracks + st.likedTracks)
+        .filter { it.source != StreamSource.LOCAL && !it.isPodcastOrAudiobook }
+        .distinctBy { it.id }
+        .filterNot { it.id in st.offlineTrackIds || it.id in st.downloadingIds }
+        .take(ultra.smartDownloadsTrackCount)
+
+    if (topCandidates.isEmpty()) {
+        notifyStatus(s.t("כל השירים המובילים שלך כבר זמינים באופליין!", "All your top songs are already downloaded offline!"))
+        return
+    }
+    val smartPl = Playlist(
+        id = "smart_offline_sync",
+        name = s.t("הורדות חכמות (Smart Downloads)", "Smart Offline Downloads"),
+        creator = "Sonify",
+        tracks = topCandidates,
+        isRemote = false
+    )
+    downloadEntirePlaylist(smartPl)
 }
