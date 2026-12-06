@@ -257,9 +257,11 @@ internal fun AppViewModel.filterByTaste(tracks: List<Track>): List<Track> {
     val likedIds = st.likedTracks.map { it.id }.toSet()
     val skippedIds = PersonalTasteAiEngine.getFrequentlySkippedTrackIds(appCtx, likedIds)
     val demotedArtists = PersonalTasteAiEngine.getDemotedArtistsToAvoid(appCtx, st.followedArtists)
+    val excludedSingleTracks = SonifyPlusExperiencesStore.ensureLoaded(appCtx).excludedTrackIds
     return tracks.filterNot { trk ->
         isTrackHiddenOrSnoozed(trk.id) ||
             trk.id in skippedIds ||
+            trk.id in excludedSingleTracks ||
             excl.any { a -> trk.artist.contains(a, true) } ||
             demotedArtists.any { da -> trk.artist.contains(da, true) }
     }
