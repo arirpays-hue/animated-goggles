@@ -1524,7 +1524,7 @@ class AudioEngine(private val context: Context) {
                     SystemClock.elapsedRealtime()
                 )
             val aaPrefs = SonifyAndroidAutoStore.ensureLoaded(context)
-            if (aaPrefs.enableCustomActionsInPlayer) {
+            if (aaPrefs.enableCustomActionsInPlayer && CompanionAppsBridge.isTrueAndroidAutoConnected(context)) {
                 val liveSt = SonifyCarRuntimeBridge.getLiveViewModel()?.uiState?.value
                 val isEn = liveSt?.strings?.isEn ?: false
                 val isCurLiked = liveSt?.let { st -> lastMetaTrack?.id?.let { id -> st.likedTracks.any { it.id == id } } } == true
