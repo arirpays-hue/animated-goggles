@@ -330,6 +330,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         JewishHolidayCalendarEngine.resolveActiveHolidayNow(getApplication())
         JewishHolidayCalendarEngine.syncFromHebcalAsync(getApplication())
         SonifyAndroidAutoStore.ensureLoaded(getApplication())
+        SpotifyPremiumExtrasStore.ensureLoaded(getApplication())
         SonifyCarRuntimeBridge.attach(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
@@ -517,7 +518,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (track != null && track.isPodcastOrAudiobook && prevState.samplesFeed == null && pos > 0L) {
-                if ((now - lastPodProgressSaveMs) >= 4_000L) {
+                if (effectiveDur > 60_000L && pos >= (effectiveDur * 95L) / 100L &&
+                    SpotifyPremiumExtrasStore.ensureLoaded(getApplication()).autoClearFinishedPodcastProgress
+                ) {
+                    clearPodcastProgressForTrack(track.id)
+                } else if ((now - lastPodProgressSaveMs) >= 4_000L) {
                     lastPodProgressSaveMs = now
                     savePodcastProgress(track.id, pos, forceDisk = true)
                 }
@@ -597,6 +602,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { state ->
                 val updatedStats = if (playing && !buffering && state.samplesFeed == null && !state.settings.privateSession && now - lastStatsTickMs >= 5000L) {
                     lastStatsTickMs = now
+                    SpotifyPremiumExtrasStore.recordListeningTick(getApplication(), 5000L, isAudiobook = track?.isAudiobook == true)
                     state.stats.copy(totalListeningMs = state.stats.totalListeningMs + 5000L).also { AppStatePersistence.saveStats(prefs, it) }
                 } else state.stats
 
@@ -852,6 +858,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         applyEffectiveAudioSettings()
+        checkPrivateSessionAutoExpiry()
 
         if (!settings.offlineMode && currentOffIds.isNotEmpty()) {
             backfillMissingOfflineMetadata(currentOffIds)
@@ -928,11 +935,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             baseCalibrated
         }
-        audioEngine.applySettings(calibrated)
+        val spExtras = SpotifyPremiumExtrasStore.ensureLoaded(ctx)
+        val isPodOrBook = curTrack?.isPodcastOrAudiobook == true
+        val speedAdjusted = if (isPodOrBook && spExtras.autoSwitchPodcastSpeed) {
+            calibrated.copy(playbackSpeed = spExtras.podcastCustomSpeed)
+        } else {
+            calibrated
+        }
+        val finalCalibrated = if (SpotifyPremiumExtrasStore.isWindDownNightActiveNow(ctx)) {
+            val nightRollOff = listOf(1, 1, 0, 0, 0, -1, -2, -3, -4, -4)
+            val mergedNight = List(10) { i ->
+                ((if (speedAdjusted.eqEnabled) speedAdjusted.eqBands.getOrElse(i) { 0 } else 0) + nightRollOff[i])
+                    .coerceIn(-12, 12)
+            }
+            speedAdjusted.copy(eqEnabled = true, eqBands = mergedNight)
+        } else {
+            speedAdjusted
+        }
+        audioEngine.applySettings(finalCalibrated)
         val audioLabNow = SonifyAudioLabStore.ensureLoaded(ctx)
         SonifyPitchEngine.applyLivePitch(
             audioEngine = audioEngine,
-            speed = calibrated.playbackSpeed,
+            speed = finalCalibrated.playbackSpeed,
             pitchMultiplier = audioLabNow.pitchMultiplier,
             isWebEngine = st.isUsingWebEngine
         )
@@ -991,6 +1015,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- Lifecycle & Real-Progress Stabilizer ----------
+    internal fun clearPodcastProgressForTrack(trackId: String) {
+        val cur = _uiState.value.podcastProgressMap
+        if (trackId !in cur) return
+        val updated = cur - trackId
+        _uiState.update { it.copy(podcastProgressMap = updated) }
+        prefs.edit().putString("podcast_progress_map", AppStatePersistence.encodePodcastProgress(updated)).apply()
+    }
+
+    internal fun checkPrivateSessionAutoExpiry() {
+        val curSettings = _uiState.value.settings
+        if (SpotifyPremiumExtrasStore.isPrivateSessionExpired(getApplication(), curSettings.privateSession)) {
+            SpotifyPremiumExtrasStore.markPrivateSessionChanged(getApplication(), false)
+            updateSettings(curSettings.copy(privateSession = false))
+            notifyStatus(_uiState.value.strings.t("סשן פרטי כובה אוטומטית אחרי 6 שעות", "Private Session automatically ended after 6h"))
+        }
+    }
+
     internal fun savePodcastProgress(trackId: String, posMs: Long, forceDisk: Boolean = false) {
         if (trackId.isBlank() || posMs <= 0L) return
         val cur = _uiState.value.podcastProgressMap
@@ -1131,6 +1172,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.onAppForegrounded()
         AppAutoUpdaterEngine.onAppForegrounded(getApplication())
         SonifyNotificationsEngine.onAppForegrounded(getApplication(), this)
+        checkPrivateSessionAutoExpiry()
         checkAutoRefreshHomeIfDue()
         val playing = audioEngine.isCurrentlyPlaying()
         _uiState.update { it.copy(isPlaying = playing) }
@@ -1551,6 +1593,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value.currentTrack?.let { trk -> syncTopMediaPill(trk, audioEngine.isCurrentlyPlaying(), force = true) }
         }
 
+        if (newSettings.privateSession != prev.privateSession) {
+            SpotifyPremiumExtrasStore.markPrivateSessionChanged(getApplication(), newSettings.privateSession)
+        }
         AppStatePersistence.saveSettings(prefs, newSettings)
         if (newSettings.language != prev.language || newSettings.offlineMode != prev.offlineMode) {
             SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
