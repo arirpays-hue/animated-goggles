@@ -143,6 +143,12 @@ data class UiState(
     val friends: List<FriendProfile> = emptyList(),
     val activeChatFriend: String = "כללי",
     val activeChatLiveConnected: Boolean = false,
+    val chatTransportSummary: String = "",
+    val chatOnlinePeersByRoom: Map<String, List<String>> = emptyMap(),
+    val chatPeerActivityByRoom: Map<String, Pair<String, String>> = emptyMap(),
+    val chatTypingPeerByRoom: Map<String, String> = emptyMap(),
+    val unreadChatCounts: Map<String, Int> = emptyMap(),
+    val chatDiagnostics: ChatTransportDiagnostics = ChatTransportDiagnostics(),
     val messages: List<ChatMessage> = emptyList(),
     val podcastComments: Map<String, List<PodcastComment>> = emptyMap(),
     val stats: ListeningStats = ListeningStats(),
@@ -794,6 +800,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        connectActiveChatFriendIfRoom()
         restoreLastPlaybackSessionIfEnabled()
         refreshHomeContent()
         scanLocalFilesSilently()
@@ -1185,6 +1192,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (trk != null && st.samplesFeed == null && !st.settings.privateSession && st.queue.isNotEmpty() && st.currentIndex in st.queue.indices) {
             SessionRestoreStore.saveSession(getApplication(), st.queue, st.currentIndex, st.positionMs, st.shuffleEnabled, st.repeatMode)
         }
+        chatSync.disconnect()
+        _uiState.update { it.copy(activeChatLiveConnected = false) }
         AppAutoUpdaterEngine.setAppInForeground(false)
         audioEngine.onAppBackgrounded()
         if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
@@ -1199,6 +1208,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyNotificationsEngine.onAppForegrounded(getApplication(), this)
         checkPrivateSessionAutoExpiry()
         checkAutoRefreshHomeIfDue()
+        connectActiveChatFriendIfRoom()
         val playing = audioEngine.isCurrentlyPlaying()
         _uiState.update { it.copy(isPlaying = playing) }
         val trk = st.currentTrack
@@ -1372,11 +1382,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowStatsSheet(show: Boolean) = _uiState.update { it.copy(showStatsSheet = show) }
 
     fun setShowMessagesSheet(show: Boolean) {
-        _uiState.update { it.copy(showMessagesSheet = show) }
-        if (show) connectActiveChatFriendIfRoom()
-        else {
-            chatSync.disconnect()
-            _uiState.update { it.copy(activeChatLiveConnected = false) }
+        _uiState.update { cur ->
+            val nextUnread = if (show) cur.unreadChatCounts - cur.activeChatFriend else cur.unreadChatCounts
+            cur.copy(showMessagesSheet = show, unreadChatCounts = nextUnread)
+        }
+        if (show) {
+            connectActiveChatFriendIfRoom()
+            announcePresenceInActiveRoom()
         }
     }
 
