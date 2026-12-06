@@ -409,6 +409,11 @@ object AppStatePersistence {
                 put("tSec", m.trackTimestampSec ?: -1); put("plName", m.sharedPlaylistName ?: "")
                 put("plCode", m.sharedPlaylistCode ?: ""); put("jam", m.sharedJamCode ?: "")
                 put("me", m.isFromMe); put("blend", m.sharedBlendCode ?: ""); put("fail", m.deliveryFailed)
+                put("dst", m.deliveryStatus)
+                put("rid", m.replyToId ?: ""); put("rsnd", m.replyToSender ?: ""); put("rprv", m.replyToPreview ?: "")
+                if (m.reactions.isNotEmpty()) {
+                    put("rx", JSONObject().apply { m.reactions.forEach { (k, v) -> if (v > 0) put(k, v) } })
+                }
                 m.sharedTrack?.let { put("track", encodeTracks(listOf(it))) }
             })
         }
@@ -424,6 +429,15 @@ object AppStatePersistence {
                 val sender = o.optString("sender", "אתה")
                 val hasMe = o.has("me")
                 val isFromMe = if (hasMe) o.optBoolean("me", false) else (sender == "אתה" || sender == "You")
+                val failed = o.optBoolean("fail", false)
+                val rawDst = o.optString("dst", "").ifBlank { if (failed) "FAILED" else "SENT" }
+                val rxMap = LinkedHashMap<String, Int>()
+                o.optJSONObject("rx")?.let { rxObj ->
+                    rxObj.keys().forEach { k ->
+                        val cnt = rxObj.optInt(k, 0)
+                        if (cnt > 0) rxMap[k] = cnt
+                    }
+                }
                 add(
                     ChatMessage(
                         id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -438,7 +452,12 @@ object AppStatePersistence {
                         timestampMs = o.optLong("ts"),
                         isFromMe = isFromMe,
                         sharedBlendCode = o.optString("blend").takeIf { it.isNotBlank() },
-                        deliveryFailed = o.optBoolean("fail", false)
+                        deliveryFailed = failed,
+                        deliveryStatus = if (rawDst == "SENDING") "SENT" else rawDst,
+                        replyToId = o.optString("rid").takeIf { it.isNotBlank() },
+                        replyToSender = o.optString("rsnd").takeIf { it.isNotBlank() },
+                        replyToPreview = o.optString("rprv").takeIf { it.isNotBlank() },
+                        reactions = rxMap
                     )
                 )
             }
