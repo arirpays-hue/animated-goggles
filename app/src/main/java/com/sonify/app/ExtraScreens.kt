@@ -5,6 +5,12 @@ package com.sonify.app
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -313,23 +319,30 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
         replyingToMsg = null
     }
 
-    val shareablePlaylists = remember(state.playlists, state.likedTracks) {
+    val shareablePlaylistsWithCounts = remember(state.playlists, state.likedTracks) {
         buildList {
             if (state.likedTracks.any { it.source == StreamSource.YOUTUBE && it.id.length == 11 }) {
-                add(
-                    Playlist(
-                        id = "virtual_liked",
-                        name = str.likedSongs,
-                        creator = vm.effectiveJamName(),
-                        tracks = state.likedTracks
-                    )
+                val likedPl = Playlist(
+                    id = "virtual_liked",
+                    name = str.likedSongs,
+                    creator = vm.effectiveJamName(),
+                    tracks = state.likedTracks
                 )
+                add(likedPl to BlendTasteCodec.shareableTrackStubs(likedPl).size)
             }
-            state.playlists.filter { BlendTasteCodec.canSharePlaylist(it) }.forEach { add(it) }
+            state.playlists.filter { BlendTasteCodec.canSharePlaylist(it) }.forEach { pl ->
+                add(pl to BlendTasteCodec.shareableTrackStubs(pl).size)
+            }
         }
     }
+    val chatSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(onDismissRequest = { vm.setShowMessagesSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(
+        onDismissRequest = { vm.setShowMessagesSheet(false) },
+        sheetState = chatSheetState,
+        containerColor = SpotifyDarkSurface,
+        contentColor = SpotifyWhite
+    ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
             // Row 1: Clean Header Title + Action Icons (Zero Squashing!)
             Row(
@@ -702,9 +715,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
 
             Spacer(Modifier.height(10.dp))
 
-            // Messages Feed (or Friendly Onboarding Invite Card when Empty!)
+            // Fixed-height Messages Feed + Zero-Jump Floating Playlist Picker & Preparing Overlay
+            val feedHeight = if (showAddRoomPanel || showDiagnosticsPanel) 185.dp else 285.dp
+            Box(modifier = Modifier.fillMaxWidth().height(feedHeight)) {
             if (threadMessages.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().height(185.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (isLiveRoomActive) {
                         val inviteLink = SonifyShareLinks.chatRoomUrl(activeRoomCode, vm.effectiveJamName())
                         Column(
@@ -760,7 +775,8 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             } else {
                 LazyColumn(
                     state = chatListState,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = if (showSharePlaylistPicker || state.isPreparingShareLink) 68.dp else 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(threadMessages, key = { it.id }) { m ->
@@ -1094,14 +1110,95 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 }
             }
 
+                // Zero-Jump Floating Playlist Picker Overlay (slides smoothly inside fixed feed Box!)
+                AnimatedVisibility(
+                    visible = showSharePlaylistPicker && !state.isPreparingShareLink && shareablePlaylistsWithCounts.isNotEmpty(),
+                    enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
+                    exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                ) {
+                    Surface(
+                        color = Color(0xF5181C1A),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.45f)),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LazyRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(shareablePlaylistsWithCounts, key = { "shpl_${it.first.id}" }) { (pl, shareCount) ->
+                                    val isRemotePl = pl.isRemote && SonifyShareLinks.isRealRemotePlaylistId(pl.id)
+                                    FilterChip(
+                                        selected = false,
+                                        enabled = !state.isPreparingShareLink,
+                                        onClick = {
+                                            vm.sharePlaylistToChatUnlimited(pl, activeFriendName, replyTo = replyingToMsg)
+                                            replyingToMsg = null
+                                            showSharePlaylistPicker = false
+                                        },
+                                        label = {
+                                            val suffix = when {
+                                                shareCount > 0 -> " ($shareCount)"
+                                                isRemotePl -> " (YT)"
+                                                else -> ""
+                                            }
+                                            Text("${pl.name.take(20)}$suffix", fontSize = 11.5.sp)
+                                        }
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showSharePlaylistPicker = false },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, "Close Picker", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Zero-Jump Floating Preparing Banner Overlay
+                AnimatedVisibility(
+                    visible = state.isPreparingShareLink,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(120)),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xF01A3A2E))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                        Text(
+                            str.t("מכין ושולח פלייליסט ללא הגבלה...", "Preparing & sending unlimited playlist..."),
+                            color = SpotifyGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
 
-            // Quick Share Chips inside Chat
+            // Quick Share Chips inside Chat (Pinned — NEVER jumps vertically!)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.currentTrack?.let { cur ->
                     item {
                         AssistChip(
                             onClick = {
+                                showSharePlaylistPicker = false
                                 vm.sendMessage(
                                     text = str.t("שמע מה אני שומע עכשיו!", "Listen to what's playing!"),
                                     sharedTrack = cur,
@@ -1116,9 +1213,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         )
                     }
                 }
-                if (shareablePlaylists.isNotEmpty()) {
+                if (shareablePlaylistsWithCounts.isNotEmpty()) {
                     item {
-                        AssistChip(
+                        FilterChip(
+                            selected = showSharePlaylistPicker,
                             onClick = { showSharePlaylistPicker = !showSharePlaylistPicker },
                             leadingIcon = { Icon(Icons.Rounded.QueueMusic, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                             label = { Text(str.t("שלח פלייליסט", "Send Playlist"), fontSize = 11.5.sp) }
@@ -1128,6 +1226,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 item {
                     AssistChip(
                         onClick = {
+                            showSharePlaylistPicker = false
                             val blendLink = SonifyShareLinks.blendUrl(vm.buildMyBlendTasteCode())
                             vm.sendMessage(
                                 text = str.t("בוא ניצור Blend מוזיקלי משותף!", "Let's build a Blend together!"),
@@ -1141,7 +1240,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 }
                 item {
                     AssistChip(
-                        onClick = { vm.inviteFriendToJam(activeFriendName) },
+                        onClick = {
+                            showSharePlaylistPicker = false
+                            vm.inviteFriendToJam(activeFriendName)
+                        },
                         leadingIcon = { Icon(Icons.Rounded.Groups, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
                         label = { Text(str.t("הזמן ל-Jam", "Invite to Jam"), fontSize = 11.5.sp) }
                     )
@@ -1151,26 +1253,6 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         AssistChip(
                             onClick = { vm.clearChatThread(activeFriendName) },
                             label = { Text(str.t("נקה שיחה", "Clear"), fontSize = 11.5.sp, color = Color(0xFFFF8A80)) }
-                        )
-                    }
-                }
-            }
-
-            if (showSharePlaylistPicker) {
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(shareablePlaylists, key = { "shpl_${it.id}" }) { pl ->
-                        val shareCount = remember(pl.id, pl.tracks.size) { BlendTasteCodec.shareableTrackStubs(pl).size }
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                vm.sharePlaylistToChatUnlimited(pl, activeFriendName)
-                                showSharePlaylistPicker = false
-                            },
-                            label = {
-                                val suffix = if (shareCount > 0) " ($shareCount)" else ""
-                                Text("${pl.name.take(20)}$suffix", fontSize = 11.5.sp)
-                            }
                         )
                     }
                 }
