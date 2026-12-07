@@ -27,7 +27,9 @@ object SonifySettingsResetter {
         "receipt",
         "listening_stats",
         "cover_studio",
-        "pro_cover"
+        "pro_cover",
+        "pinned_tracks",
+        "daily_listening"
     )
 
     // Known external settings store singletons to refresh in-memory after clearing their XML prefs
@@ -49,7 +51,8 @@ object SonifySettingsResetter {
         "com.sonify.app.SonifyAndroidAutoStore",
         "com.sonify.app.SpotifyPremiumExtrasStore",
         "com.sonify.app.SonifyPlusExperiencesStore",
-        "com.sonify.app.SonifyUsabilityStore"
+        "com.sonify.app.SonifyUsabilityStore",
+        "com.sonify.app.SonifyDailyToolsStore"
     )
 
     fun resetAllSettingsToDefaults(context: Context, vm: AppViewModel) {
