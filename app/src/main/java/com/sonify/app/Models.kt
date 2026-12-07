@@ -473,7 +473,12 @@ data class HomeFeedSection(
 
 data class PlaylistFolder(
     val id: String = UUID.randomUUID().toString(),
-    val name: String
+    val name: String,
+    val parentFolderId: String? = null,
+    val colorHex: Long = 0xFF1DB954L,
+    val iconKey: String = "FOLDER",
+    val isPinned: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 data class DeletedPlaylistRecord(
