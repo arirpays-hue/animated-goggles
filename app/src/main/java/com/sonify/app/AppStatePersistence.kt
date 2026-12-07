@@ -310,8 +310,38 @@ object AppStatePersistence {
     fun encodeStringList(list: List<String>): String = JSONArray().apply { list.forEach { put(it) } }.toString()
     fun decodeStringList(raw: String): List<String> = runCatching { val a = JSONArray(raw); List(a.length()) { a.optString(it) }.filter { it.isNotBlank() } }.getOrDefault(emptyList())
 
-    fun encodeFolders(list: List<PlaylistFolder>): String = JSONArray().apply { list.forEach { put(JSONObject().apply { put("id", it.id); put("name", it.name) }) } }.toString()
-    fun decodeFolders(raw: String): List<PlaylistFolder> = runCatching { val a = JSONArray(raw); List(a.length()) { i -> a.optJSONObject(i) }.mapNotNull { o -> o?.let { PlaylistFolder(it.optString("id"), it.optString("name")) } } }.getOrDefault(emptyList())
+    fun encodeFolders(list: List<PlaylistFolder>): String = JSONArray().apply {
+        list.forEach {
+            put(JSONObject().apply {
+                put("id", it.id)
+                put("name", it.name)
+                put("parent", it.parentFolderId ?: "")
+                put("color", it.colorHex)
+                put("icon", it.iconKey)
+                put("pin", it.isPinned)
+                put("ts", it.createdAt)
+            })
+        }
+    }.toString()
+    fun decodeFolders(raw: String): List<PlaylistFolder> = runCatching {
+        val a = JSONArray(raw)
+        List(a.length()) { i -> a.optJSONObject(i) }.mapNotNull { o ->
+            o?.let {
+                val id = it.optString("id").trim()
+                val name = it.optString("name").trim()
+                if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                PlaylistFolder(
+                    id = id,
+                    name = name,
+                    parentFolderId = it.optString("parent").takeIf { p -> p.isNotBlank() },
+                    colorHex = it.optLong("color", 0xFF1DB954L).let { c -> if (c == 0L) 0xFF1DB954L else c },
+                    iconKey = it.optString("icon", "FOLDER").ifBlank { "FOLDER" },
+                    isPinned = it.optBoolean("pin", false),
+                    createdAt = it.optLong("ts", System.currentTimeMillis())
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
 
     fun encodeTracks(tracks: List<Track>): String = JSONArray().apply {
         tracks.forEach { t ->
