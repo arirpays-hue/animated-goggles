@@ -240,12 +240,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 index = idx,
                 titleHe = entry.titleHe,
                 titleEn = entry.titleEn,
-                keywords = entry.keywords
+                keywords = entry.keywords,
+                targetKey = entry.targetKey
             )
         }
     }
 
-    fun triggerAiSettingsSearch(rawQuery: String) {
+    fun triggerAiSettingsSearch(rawQuery: String, forceCloud: Boolean = true) {
         val clean = rawQuery.trim()
         if (clean.isBlank()) {
             aiSearchResult = null
@@ -253,6 +254,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             return
         }
         focusManager.clearFocus()
+        // Show 0ms instant smart local match immediately so user NEVER waits on an empty spinner!
+        val instant = AiSettingsSearchEngine.rankInstantLocal(clean, aiSearchCatalog, isEn)
+        if (instant.matches.isNotEmpty()) {
+            aiSearchResult = instant
+        }
+        val canCloud = !s.offlineMode && s.geminiApiKey.trim().isNotBlank()
+        if (!canCloud || (!forceCloud && instant.highConfidence)) {
+            isRunningAiSearch = false
+            return
+        }
         isRunningAiSearch = true
         val modelId = runCatching { vm.repo.aiClient.activeModelFor(s) }.getOrDefault(s.aiProvider.defaultModel)
         aiSearchScope.launch {
@@ -261,7 +272,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 catalog = aiSearchCatalog,
                 settings = s,
                 activeModel = modelId,
-                isEn = isEn
+                isEn = isEn,
+                forceCloud = forceCloud
             )
             if (settingsSearch.trim() == clean) {
                 aiSearchResult = res
@@ -277,13 +289,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             isRunningAiSearch = false
             return@LaunchedEffect
         }
-        if (aiSearchResult != null && aiSearchResult?.query != clean) {
-            aiSearchResult = null
-        }
-        // Auto-run natural language AI search smoothly when user finishes typing a descriptive phrase
-        if (AiSettingsSearchEngine.looksLikeNaturalSentence(clean)) {
-            delay(850L)
-            if (settingsSearch.trim() == clean && aiSearchResult?.query != clean && !isRunningAiSearch) {
+        // Step 1: 0ms Instant Precision Local Engine runs immediately on every keystroke!
+        val instant = AiSettingsSearchEngine.rankInstantLocal(clean, aiSearchCatalog, isEn)
+        aiSearchResult = if (instant.matches.isNotEmpty()) instant else null
+        isRunningAiSearch = false
+
+        // Step 2: Only invoke Cloud AI automatically if local match isn't already high-confidence!
+        val canCloud = !s.offlineMode && s.geminiApiKey.trim().isNotBlank()
+        if (canCloud && !instant.highConfidence && AiSettingsSearchEngine.looksLikeNaturalSentence(clean)) {
+            delay(320L)
+            if (settingsSearch.trim() == clean) {
                 isRunningAiSearch = true
                 val modelId = runCatching { vm.repo.aiClient.activeModelFor(s) }.getOrDefault(s.aiProvider.defaultModel)
                 val res = AiSettingsSearchEngine.searchNaturalLanguage(
@@ -291,7 +306,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     catalog = aiSearchCatalog,
                     settings = s,
                     activeModel = modelId,
-                    isEn = isEn
+                    isEn = isEn,
+                    forceCloud = true
                 )
                 if (settingsSearch.trim() == clean) {
                     aiSearchResult = res
@@ -714,16 +730,16 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             )
                         }
 
-                        // Instant "Ask AI" Action Bar for Free-Text Queries
+                        // Instant 0ms Smart Results + Optional Sub-Second Cloud AI Refinement
                         val activeAiRes = aiSearchResult?.takeIf { it.query == q }
-                        if (activeAiRes == null && !isRunningAiSearch) {
+                        if (activeAiRes == null && !isRunningAiSearch && hasCloudAiKey) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFF162B21))
                                     .border(1.dp, SpotifyGreen.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                    .clickable { triggerAiSettingsSearch(q) }
+                                    .clickable { triggerAiSettingsSearch(q, forceCloud = true) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -731,47 +747,39 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                     Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Column {
-                                        Text(
-                                            str.t("חפש בשפה חופשית עם AI", "Search in Free Language with AI"),
-                                            color = SpotifyWhite,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 13.sp
-                                        )
-                                        Text(
-                                            if (hasCloudAiKey) str.t("מוצא אוטומטית את ההגדרות המתאימות לתיאור שלך", "Understands what you described & jumps to the exact setting")
-                                            else str.t("הבנת כוונה מקומית פעילה (אפשר גם לחבר מפתח AI API)", "Smart local intent active (or connect an AI API key)"),
-                                            color = SpotifySubtle,
-                                            fontSize = 11.sp
-                                        )
-                                    }
+                                    Text(
+                                        str.t("חפש בשפה חופשית עם AI בענן", "Ask Cloud AI in Free Language"),
+                                        color = SpotifyWhite,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp
+                                    )
                                 }
                                 Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = SpotifyGreen)
                             }
                         }
 
-                        // Live AI Thinking Indicator
+                        // Compact Non-Blocking Cloud AI Progress Strip (Instant 0ms matches stay visible below!)
                         if (isRunningAiSearch) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(Color(0xFF162B21))
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                                 Text(
-                                    str.t("ה-AI מאתר את ההגדרות הכי רלוונטיות עבורך...", "AI is finding the best settings for your request..."),
+                                    str.t("מדייק תוצאות עם AI בענן...", "Refining with Cloud AI..."),
                                     color = SpotifyGreen,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
 
-                        // Rich AI Free-Text Search Results Card
+                        // Rich Precision Results Card (0ms Instant Local OR Cloud AI)
                         activeAiRes?.let { aiRes ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = Color(0xFF13221A)),
@@ -789,16 +797,31 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(17.dp))
+                                            Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                             Text(
-                                                if (aiRes.poweredByCloudAi) str.t("תוצאות חיפוש AI", "AI Search Results")
-                                                else str.t("התאמה חכמה בשפה חופשית", "Smart Free-Language Match"),
+                                                if (aiRes.poweredByCloudAi) str.t("תוצאות AI בענן", "Cloud AI Results")
+                                                else str.t("התאמה מדויקת (מיידי)", "Instant Precision Match"),
                                                 color = SpotifyGreen,
                                                 fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 13.5.sp
+                                                fontSize = 13.sp
                                             )
                                         }
-                                        if (aiRes.providerLabel.isNotBlank()) {
+                                        if (!aiRes.poweredByCloudAi && hasCloudAiKey && !isRunningAiSearch) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(SpotifyCard)
+                                                    .clickable { triggerAiSettingsSearch(q, forceCloud = true) }
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    str.t("דייק בענן ✨", "Cloud AI ✨"),
+                                                    color = SpotifyGreen,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        } else if (aiRes.providerLabel.isNotBlank()) {
                                             Text(
                                                 aiRes.providerLabel,
                                                 color = SpotifySubtle,
@@ -867,9 +890,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         val aiMatchedIndices = remember(activeAiRes) {
                             activeAiRes?.matches?.map { it.index }?.toSet().orEmpty()
                         }
-                        val remainingKeywordHits = remember(outcome.results, aiMatchedIndices, searchableIndex) {
-                            if (aiMatchedIndices.isEmpty()) outcome.results
+                        val remainingKeywordHits = remember(outcome.results, aiMatchedIndices, activeAiRes, searchableIndex) {
+                            val deduped = if (aiMatchedIndices.isEmpty()) outcome.results
                             else outcome.results.filter { hit -> searchableIndex.indexOf(hit) !in aiMatchedIndices }
+                            if (activeAiRes?.highConfidence == true) deduped.take(2) else deduped.take(5)
                         }
 
                         if (outcome.results.isEmpty() && (activeAiRes == null || activeAiRes.matches.isEmpty()) && !isRunningAiSearch) {
