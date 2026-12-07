@@ -342,10 +342,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyAndroidAutoStore.ensureLoaded(getApplication())
         SpotifyPremiumExtrasStore.ensureLoaded(getApplication())
         SonifyPlusExperiencesStore.ensureLoaded(getApplication())
+        SonifyUsabilityStore.ensureLoaded(getApplication())
         ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
+        val startupTab = SonifyUsabilityStore.resolveStartupTab(getApplication())
+        if (startupTab != MainTab.HOME) {
+            _uiState.update { it.copy(selectedTab = startupTab) }
+        }
         SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
         SonifyAppNavigationRouter.consumePendingIfAny(this)
         AppAutoUpdaterEngine.startPeriodicChecks(getApplication(), this)
@@ -1174,6 +1179,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         networkReconnectMonitor?.stop()
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
+        SonifyFocusPomodoroManager.stop()
         AmbientSoundscapeEngine.release()
         PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = false)
         BackgroundShakeDetector.stop(getApplication())
@@ -1359,17 +1365,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (message.isNotBlank()) _uiState.update { it.copy(statusMessage = message) }
     }
 
-    fun selectTab(tab: MainTab) = _uiState.update {
-        it.copy(
-            selectedTab = tab,
-            showSettings = false,
-            settingsSection = SettingsSection.ROOT,
-            openedPlaylist = null,
-            openedArtist = null,
-            openedArtistProfile = null,
-            openedCategoryHub = null,
-            openedLiveEvent = null
-        )
+    fun selectTab(tab: MainTab) {
+        SonifyUsabilityStore.saveLastTab(getApplication(), tab)
+        _uiState.update {
+            it.copy(
+                selectedTab = tab,
+                showSettings = false,
+                settingsSection = SettingsSection.ROOT,
+                openedPlaylist = null,
+                openedArtist = null,
+                openedArtistProfile = null,
+                openedCategoryHub = null,
+                openedLiveEvent = null
+            )
+        }
     }
 
     fun setShowSettings(show: Boolean) = _uiState.update {
@@ -1424,7 +1433,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             track = targetTrack,
             list = saved.queue,
             startAtMs = saved.positionMs,
-            autoPlay = false
+            autoPlay = SonifyUsabilityStore.ensureLoaded(app).autoStartPlaybackOnAppLaunch
         )
     }
 
