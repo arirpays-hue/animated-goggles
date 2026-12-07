@@ -924,6 +924,7 @@ class AudioEngine(private val context: Context) {
     @Volatile private var desiredPlayState: Boolean = false
     @Volatile private var desiredPlayGraceUntilMs: Long = 0L
     @Volatile private var userPausedAtMs: Long = 0L
+    @Volatile private var currentTrackIsPodcastOrBook: Boolean = false
     @Volatile private var isInternalResetting: Boolean = false
     @Volatile private var lastMediaToggleEventMs: Long = 0L
 
@@ -1456,6 +1457,7 @@ class AudioEngine(private val context: Context) {
     }
 
     fun updateMediaSessionMetadata(track: Track, artworkBitmap: Bitmap? = null) {
+        currentTrackIsPodcastOrBook = track.isPodcastOrAudiobook
         lastMetaTrack = track
         if (artworkBitmap != null) lastMetaBitmap = artworkBitmap
         else if (MediaPillBridge.currentArtworkUrl != track.artworkUrl) lastMetaBitmap = null
@@ -1912,6 +1914,7 @@ class AudioEngine(private val context: Context) {
         }
         lastWasVideoMode = videoMode
         activeExpectedMediaId = track.id
+        currentTrackIsPodcastOrBook = track.isPodcastOrAudiobook
         lastWebPlaying = false
         hasAudioStartedForCurrentItem = false
         lastFrozenPosMs = startPositionMs.coerceAtLeast(0L)
@@ -2067,6 +2070,10 @@ class AudioEngine(private val context: Context) {
     }
 
     fun setPlaying(playing: Boolean, onNeedRetry: () -> Unit = {}) {
+        val pausedDurationMs = if (playing && userPausedAtMs > 0L) (System.currentTimeMillis() - userPausedAtMs) else 0L
+        val smartRewindMs = if (pausedDurationMs >= 10_000L) {
+            SonifyUsabilityStore.computeResumeRewindMs(context, currentTrackIsPodcastOrBook)
+        } else 0L
         desiredPlayState = playing
         userPausedAtMs = if (playing) 0L else System.currentTimeMillis()
         desiredPlayGraceUntilMs = if (playing) System.currentTimeMillis() + 1_800L else 0L
@@ -2080,6 +2087,12 @@ class AudioEngine(private val context: Context) {
             pauseFadeMultiplier = 1f
             applyCompositeVolume()
             if (playing) {
+                if (smartRewindMs > 0L) {
+                    val curWebPos = webEngine.currentPositionMs()
+                    if (curWebPos > 2_000L) {
+                        webEngine.seekTo((curWebPos - smartRewindMs).coerceAtLeast(0L))
+                    }
+                }
                 webEngine.play()
                 acquireLocksIfAllowed()
             } else {
@@ -2111,6 +2124,11 @@ class AudioEngine(private val context: Context) {
                     player.play()
                 }
                 else -> {
+                    if (smartRewindMs > 0L && player.currentPosition > 2_000L) {
+                        val rewound = (player.currentPosition - smartRewindMs).coerceAtLeast(0L)
+                        lastFrozenPosMs = rewound
+                        player.seekTo(rewound)
+                    }
                     player.playWhenReady = true
                     player.play()
                 }
