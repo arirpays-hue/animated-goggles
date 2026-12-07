@@ -88,7 +88,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -620,12 +620,16 @@ fun FloatingMiniPlayer(
         label = "mini_like_pop"
     )
 
+    var miniRootPosInRoot by remember { mutableStateOf(Offset.Zero) }
     Box(
         modifier = modifier.fillMaxWidth()
             .then(
                 if (fillContainerDirectly) Modifier
                 else Modifier.padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
             )
+            .onGloballyPositioned { coords ->
+                miniRootPosInRoot = coords.positionInRoot()
+            }
             .pointerInput(track.id, miniUsability.swipeUpMiniPlayerToExpand) {
                 if (miniUsability.swipeUpMiniPlayerToExpand) {
                     var dragStarted = false
@@ -730,8 +734,7 @@ fun FloatingMiniPlayer(
                             },
                             onHorizontalDrag = { _, d -> dragAccum += d }
                         )
-                    }
-,
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkImage(
@@ -740,8 +743,16 @@ fun FloatingMiniPlayer(
                     Modifier
                         .size(42.dp)
                         .onGloballyPositioned { coords ->
-                            if (!hideThumbnailForMorph) {
-                                onThumbnailBoundsMeasured?.invoke(coords.boundsInRoot())
+                            val sz = coords.size
+                            if (sz.width > 10 && sz.height > 10) {
+                                val pos = coords.positionInRoot()
+                                val relX = pos.x - miniRootPosInRoot.x
+                                val relY = pos.y - miniRootPosInRoot.y
+                                if (relX >= -2f && relY >= -2f) {
+                                    onThumbnailBoundsMeasured?.invoke(
+                                        Rect(relX, relY, relX + sz.width, relY + sz.height)
+                                    )
+                                }
                             }
                         }
                         .alpha(if (hideThumbnailForMorph) 0f else 1f),
@@ -1561,6 +1572,7 @@ fun NowPlayingScreen(
     state: UiState,
     vm: AppViewModel,
     hideCoverForMorph: Boolean = false,
+    transparentBackgroundForMorph: Boolean = false,
     onScrollAtTopChanged: ((Boolean) -> Unit)? = null,
     onCoverBoundsMeasured: ((Rect) -> Unit)? = null,
     onCollapseDragStart: (() -> Unit)? = null,
@@ -1812,10 +1824,16 @@ fun NowPlayingScreen(
     var inlineFrameW by remember { mutableIntStateOf(0) }
     var inlineFrameH by remember { mutableIntStateOf(0) }
 
+    var npRootPosInRoot by remember { mutableStateOf(Offset.Zero) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .onGloballyPositioned { coords -> npRootPosInRoot = coords.positionInRoot() }
+            .then(
+                if (transparentBackgroundForMorph && !isInFullscreenNow) Modifier
+                else Modifier.background(Color.Black)
+            )
             .clipToBounds()
     ) {
         val latestCollapseStart by rememberUpdatedState(onCollapseDragStart)
@@ -1879,9 +1897,12 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .alpha(if (isInFullscreenNow) 0f else 1f)
-                .background(
-                    if (usabilityPrefs.amoledPureBlackNowPlaying) Brush.verticalGradient(listOf(Color.Black, Color.Black))
-                    else Brush.verticalGradient(listOf(if (isPodcast) Color(0xFF1A1412) else accent, Color(0xFF121212), SpotifyBlack))
+                .then(
+                    if (transparentBackgroundForMorph) Modifier
+                    else Modifier.background(
+                        if (usabilityPrefs.amoledPureBlackNowPlaying) Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                        else Brush.verticalGradient(listOf(if (isPodcast) Color(0xFF1A1412) else accent, Color(0xFF121212), SpotifyBlack))
+                    )
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
@@ -2059,8 +2080,15 @@ fun NowPlayingScreen(
                             inlineFramePosInWindow = coords.positionInWindow()
                             inlineFrameW = coords.size.width
                             inlineFrameH = coords.size.height
-                            if (!hideCoverForMorph && scrollState.value == 0) {
-                                onCoverBoundsMeasured?.invoke(coords.boundsInRoot())
+                            if (scrollState.value == 0 && coords.size.width > 120 && coords.size.height > 120) {
+                                val pos = coords.positionInRoot()
+                                val relX = pos.x - npRootPosInRoot.x
+                                val relY = pos.y - npRootPosInRoot.y
+                                if (relY >= 0f && relX >= -4f) {
+                                    onCoverBoundsMeasured?.invoke(
+                                        Rect(relX, relY, relX + coords.size.width, relY + coords.size.height)
+                                    )
+                                }
                             }
                         }
                     }
