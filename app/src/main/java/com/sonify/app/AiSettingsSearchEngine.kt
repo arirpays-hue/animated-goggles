@@ -491,6 +491,14 @@ object AiSettingsSearchEngine {
             reasonEn = "Sonify Plus: Sound Capsule, Bottle, Only You & Safe Hearing",
             summaryHe = "פיצ'רי Sonify Plus, הגנת שמיעה ו-Sound Capsule:",
             summaryEn = "Sonify Plus, Safe Hearing & Sound Capsule features:"
+        ),
+        AtomicIntentRule(
+            targetKeys = listOf("feat_folders_eco"),
+            triggers = listOf("תיקייה", "תיקיות", "תת תיקייה", "לוח העתקה", "קישור בלוח", "סוללה נמוכה", "חוסר פעילות", "0.05", "folder", "folders", "clipboard", "low battery", "eco audio", "inactivity"),
+            reasonHe = "ארגון תיקיות Pro, מגן סוללה נמוכה, קישורים מהלוח ומהירות 0.05x",
+            reasonEn = "Pro Folder organization, Low-Battery Eco Guard, Clipboard links & 0.05x speed",
+            summaryHe = "הגדרות תיקיות ה-Pro, מגן הסוללה הנמוכה וזיהוי קישורים מהלוח:",
+            summaryEn = "Pro Folders, Low-Battery Eco Guard & Clipboard Link settings:"
         )
     )
 
@@ -973,3 +981,4 @@ $compactList
         }.getOrNull()
     }
 }
+
