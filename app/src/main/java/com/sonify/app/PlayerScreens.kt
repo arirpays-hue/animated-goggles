@@ -80,6 +80,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -99,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -558,9 +562,22 @@ private object WebClipAudioHealer {
 }
 
 @Composable
-fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Modifier) {
+fun FloatingMiniPlayer(
+    state: UiState,
+    vm: AppViewModel,
+    modifier: Modifier = Modifier,
+    suppressBackgroundVideo: Boolean = false,
+    onExpandDragStart: (() -> Unit)? = null,
+    onExpandDragDelta: ((Float) -> Unit)? = null,
+    onExpandDragEnd: ((Float) -> Unit)? = null,
+    onExpandDragCancel: (() -> Unit)? = null
+) {
     val track = state.currentTrack ?: return
-    val keepVideoBehindMini = !state.showNowPlaying && state.isVideoMode && !state.settings.offlineMode && state.samplesFeed == null
+    val keepVideoBehindMini = !suppressBackgroundVideo && !state.showNowPlaying && state.isVideoMode && !state.settings.offlineMode && state.samplesFeed == null
+    val latestOnExpandStart by rememberUpdatedState(onExpandDragStart)
+    val latestOnExpandDelta by rememberUpdatedState(onExpandDragDelta)
+    val latestOnExpandEnd by rememberUpdatedState(onExpandDragEnd)
+    val latestOnExpandCancel by rememberUpdatedState(onExpandDragCancel)
     LaunchedEffect(state.isVideoMode, state.settings.offlineMode) {
         if (!state.isVideoMode || state.settings.offlineMode) {
             PersistentClipSurfaceKeeper.releaseIfNotVideoMode(vm.audioEngine.player)
@@ -601,6 +618,55 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
     Box(
         modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(10.dp))
+            .pointerInput(track.id, miniUsability.swipeUpMiniPlayerToExpand) {
+                if (miniUsability.swipeUpMiniPlayerToExpand) {
+                    var dragStarted = false
+                    var vertAccum = 0f
+                    var velY = 0f
+                    var lastNs = 0L
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragStarted = false
+                            vertAccum = 0f
+                            velY = 0f
+                            lastNs = System.nanoTime()
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            vertAccum += dragAmount
+                            if (!dragStarted && dragAmount < 0f) {
+                                dragStarted = true
+                                latestOnExpandStart?.invoke()
+                            }
+                            if (dragStarted) {
+                                change.consume()
+                                val now = System.nanoTime()
+                                val dt = ((now - lastNs) / 1_000_000_000f).coerceAtLeast(0.004f)
+                                lastNs = now
+                                velY = velY * 0.45f + (dragAmount / dt) * 0.55f
+                                latestOnExpandDelta?.invoke(dragAmount)
+                            }
+                        },
+                        onDragEnd = {
+                            if (dragStarted) {
+                                dragStarted = false
+                                val cb = latestOnExpandEnd
+                                if (cb != null) cb(velY)
+                                else if (vertAccum < -42f) vm.setShowNowPlaying(true)
+                            }
+                            vertAccum = 0f
+                            velY = 0f
+                        },
+                        onDragCancel = {
+                            if (dragStarted) {
+                                dragStarted = false
+                                latestOnExpandCancel?.invoke()
+                            }
+                            vertAccum = 0f
+                            velY = 0f
+                        }
+                    )
+                }
+            }
     ) {
         // Full-size opaque-covered video keeper BEHIND the mini-player card (never 1.dp / alpha 0.01f!)
         // Prevents Chromium tiny-viewport throttling while keeping the UI 100% identical on top.
@@ -657,19 +723,7 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
                             onHorizontalDrag = { _, d -> dragAccum += d }
                         )
                     }
-                    .pointerInput(track.id, miniUsability.swipeUpMiniPlayerToExpand) {
-                        if (miniUsability.swipeUpMiniPlayerToExpand) {
-                            var vertAccum = 0f
-                            detectVerticalDragGestures(
-                                onVerticalDrag = { _, dragAmount -> vertAccum += dragAmount },
-                                onDragEnd = {
-                                    if (vertAccum < -42f) vm.setShowNowPlaying(true)
-                                    vertAccum = 0f
-                                },
-                                onDragCancel = { vertAccum = 0f }
-                            )
-                        }
-                    },
+,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkImage(track.artworkUrl, null, Modifier.size(42.dp), trackId = track.id, targetSizePx = 144)
@@ -1482,7 +1536,14 @@ private fun AboutArtistInfoCard(
 }
 
 @Composable
-fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
+fun NowPlayingScreen(
+    state: UiState,
+    vm: AppViewModel,
+    onCollapseDragStart: (() -> Unit)? = null,
+    onCollapseDragDelta: ((Float) -> Unit)? = null,
+    onCollapseDragEnd: ((Float) -> Unit)? = null,
+    onCollapseDragCancel: (() -> Unit)? = null
+) {
     val track = state.currentTrack ?: return
     val str = state.strings
     val context = LocalContext.current
@@ -1731,6 +1792,62 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             .background(Color.Black)
             .clipToBounds()
     ) {
+        val latestCollapseStart by rememberUpdatedState(onCollapseDragStart)
+        val latestCollapseDelta by rememberUpdatedState(onCollapseDragDelta)
+        val latestCollapseEnd by rememberUpdatedState(onCollapseDragEnd)
+        val latestCollapseCancel by rememberUpdatedState(onCollapseDragCancel)
+        val latestIsFullscreen by rememberUpdatedState(isInFullscreenNow)
+
+        var npFingerDown by remember { mutableStateOf(false) }
+        var npSheetDragging by remember { mutableStateOf(false) }
+        var npLastVelY by remember { mutableFloatStateOf(0f) }
+        var npLastDragNs by remember { mutableLongStateOf(0L) }
+
+        val collapseNestedScroll = remember(scrollState) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (npSheetDragging && !latestIsFullscreen) {
+                        val now = System.nanoTime()
+                        val dt = ((now - npLastDragNs) / 1_000_000_000f).coerceAtLeast(0.004f)
+                        npLastDragNs = now
+                        npLastVelY = npLastVelY * 0.45f + (available.y / dt) * 0.55f
+                        latestCollapseDelta?.invoke(available.y)
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (!latestIsFullscreen && npFingerDown && available.y > 0f && scrollState.value == 0) {
+                        if (!npSheetDragging) {
+                            npSheetDragging = true
+                            npLastVelY = 0f
+                            npLastDragNs = System.nanoTime()
+                            latestCollapseStart?.invoke()
+                        }
+                        val now = System.nanoTime()
+                        val dt = ((now - npLastDragNs) / 1_000_000_000f).coerceAtLeast(0.004f)
+                        npLastDragNs = now
+                        npLastVelY = npLastVelY * 0.45f + (available.y / dt) * 0.55f
+                        latestCollapseDelta?.invoke(available.y)
+                        return Offset(0f, available.y)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (npSheetDragging) {
+                        npSheetDragging = false
+                        val finalVel = if (kotlin.math.abs(available.y) > 40f) available.y else npLastVelY
+                        latestCollapseEnd?.invoke(finalVel)
+                        npLastVelY = 0f
+                        return available
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
         // LAYER 1: Portrait NowPlayingScreen (NEVER destroyed when entering/exiting fullscreen!)
         Box(
             modifier = Modifier
@@ -1742,23 +1859,89 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        npFingerDown = true
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (ev.changes.none { it.pressed }) break
+                        }
+                        npFingerDown = false
+                        if (npSheetDragging) {
+                            npSheetDragging = false
+                            latestCollapseEnd?.invoke(npLastVelY)
+                            npLastVelY = 0f
+                        }
+                    }
+                }
+                .nestedScroll(collapseNestedScroll)
         ) {
-            Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 8.dp)) {
-            // Top Bar (Podcast vs Song Header — supports swipe-down to minimize!)
-            Row(
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 6.dp)) {
+            // Subtle Spotify/iOS interactive drag handle + Top Bar (direct pull-down works even when scrolled!)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(Unit) {
+                        var topDragStarted = false
                         var downAccum = 0f
+                        var velY = 0f
+                        var lastNs = 0L
                         detectVerticalDragGestures(
-                            onVerticalDrag = { _, dragAmount -> downAccum += dragAmount },
-                            onDragEnd = {
-                                if (downAccum > 52f) vm.setShowNowPlaying(false)
+                            onDragStart = {
+                                topDragStarted = false
                                 downAccum = 0f
+                                velY = 0f
+                                lastNs = System.nanoTime()
                             },
-                            onDragCancel = { downAccum = 0f }
+                            onVerticalDrag = { change, dragAmount ->
+                                if (latestIsFullscreen) return@detectVerticalDragGestures
+                                downAccum += dragAmount
+                                if (!topDragStarted && dragAmount > 0f) {
+                                    topDragStarted = true
+                                    latestCollapseStart?.invoke()
+                                }
+                                if (topDragStarted) {
+                                    change.consume()
+                                    val now = System.nanoTime()
+                                    val dt = ((now - lastNs) / 1_000_000_000f).coerceAtLeast(0.004f)
+                                    lastNs = now
+                                    velY = velY * 0.45f + (dragAmount / dt) * 0.55f
+                                    latestCollapseDelta?.invoke(dragAmount)
+                                }
+                            },
+                            onDragEnd = {
+                                if (topDragStarted) {
+                                    topDragStarted = false
+                                    val cb = latestCollapseEnd
+                                    if (cb != null) cb(velY)
+                                    else if (downAccum > 52f) vm.setShowNowPlaying(false)
+                                }
+                                downAccum = 0f
+                                velY = 0f
+                            },
+                            onDragCancel = {
+                                if (topDragStarted) {
+                                    topDragStarted = false
+                                    latestCollapseCancel?.invoke()
+                                }
+                                downAccum = 0f
+                                velY = 0f
+                            }
                         )
-                    },
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 2.dp, bottom = 4.dp)
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(SpotifyWhite.copy(alpha = 0.28f))
+                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1838,6 +2021,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                     IconButton(onClick = { vm.openTrackOptions(track) }) { Icon(Icons.Rounded.MoreVert, "More", tint = SpotifyWhite) }
                 }
+            }
             }
 
             Spacer(Modifier.height(10.dp))
