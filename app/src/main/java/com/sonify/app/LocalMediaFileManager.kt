@@ -1,20 +1,32 @@
 @file:kotlin.OptIn(ExperimentalMaterial3Api::class)
+@file:androidx.annotation.OptIn(UnstableApi::class)
 
 package com.sonify.app
 
+import android.app.Activity
+import android.app.RecoverableSecurityException
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import android.content.Intent
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.view.Surface
+import android.view.TextureView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -23,943 +35,1301 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CoroutineScope
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-// =====================================================================
-// 1. USABILITY PREFERENCES & PERSISTENT STORE
-// =====================================================================
+enum class LocalMediaKind { AUDIO, VIDEO }
 
-enum class StartupTabChoice(val labelHe: String, val labelEn: String) {
-    HOME("בית", "Home"),
-    SEARCH("חיפוש", "Search"),
-    LIBRARY("הספרייה שלך", "Library"),
-    REMEMBER_LAST("לשונית אחרונה", "Last Tab");
-
-    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
-}
-
-enum class ResumeRewindScope(val labelHe: String, val labelEn: String) {
-    OFF("כבוי", "Off"),
-    PODCASTS_ONLY("פודקאסטים וספרים", "Podcasts & Books"),
-    ALL_AUDIO("כל השמע", "All Audio");
+enum class LocalMediaSortMode(val labelHe: String, val labelEn: String) {
+    RECENT("חדש ביותר", "Newest"),
+    NAME("א'-ב'", "Name A-Z"),
+    SIZE_DESC("גדול ביותר", "Largest"),
+    DURATION_DESC("ארוך ביותר", "Longest");
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
-enum class QuickProfileMode(val labelHe: String, val labelEn: String, val icon: ImageVector) {
-    FOCUS_STUDY("לימודים ופוקוס", "Focus & Study", Icons.Rounded.Timer),
-    COMMUTE_CELLULAR("נסיעה וסלולר", "Commute & Cellular", Icons.Rounded.DirectionsCar),
-    BEDTIME_NIGHT("שינה ולילה", "Bedtime & Night", Icons.Rounded.Bedtime),
-    AUDIOPHILE_WIFI("איכות Wi-Fi", "Audiophile Wi-Fi", Icons.Rounded.HighQuality);
-
-    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
-}
-
-data class SonifyUsabilityPrefs(
-    val volumeLongPressSkipEnabled: Boolean = true,
-    val doubleBackToExitEnabled: Boolean = true,
-    val startupTabChoice: StartupTabChoice = StartupTabChoice.HOME,
-    val lastVisitedTab: MainTab = MainTab.HOME,
-    val resumeRewindScope: ResumeRewindScope = ResumeRewindScope.PODCASTS_ONLY,
-    val resumeRewindSeconds: Int = 5,
-    val amoledPureBlackNowPlaying: Boolean = false,
-    val keepScreenAwakeNowPlaying: Boolean = false,
-    val swipeUpMiniPlayerToExpand: Boolean = true,
-    val hapticControlsEnabled: Boolean = true,
-    val autoStartPlaybackOnAppLaunch: Boolean = false,
-    val nightLyricsDimAlpha: Float = 0f
-)
-
-object SonifyUsabilityStore {
-    private const val PREF_NAME = "sonify_usability_power_prefs"
-
-    private val _prefs = MutableStateFlow(SonifyUsabilityPrefs())
-    val prefs: StateFlow<SonifyUsabilityPrefs> = _prefs.asStateFlow()
-
-    @Volatile private var loaded = false
-
-    fun ensureLoaded(context: Context): SonifyUsabilityPrefs {
-        if (loaded) return _prefs.value
-        synchronized(this) {
-            if (loaded) return _prefs.value
-            val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val loadedPrefs = SonifyUsabilityPrefs(
-                volumeLongPressSkipEnabled = p.getBoolean("vol_long_skip", true),
-                doubleBackToExitEnabled = p.getBoolean("double_back_exit", true),
-                startupTabChoice = runCatching {
-                    StartupTabChoice.valueOf(p.getString("startup_tab", StartupTabChoice.HOME.name) ?: StartupTabChoice.HOME.name)
-                }.getOrDefault(StartupTabChoice.HOME),
-                lastVisitedTab = runCatching {
-                    MainTab.valueOf(p.getString("last_tab", MainTab.HOME.name) ?: MainTab.HOME.name)
-                }.getOrDefault(MainTab.HOME),
-                resumeRewindScope = runCatching {
-                    ResumeRewindScope.valueOf(p.getString("rewind_scope", ResumeRewindScope.PODCASTS_ONLY.name) ?: ResumeRewindScope.PODCASTS_ONLY.name)
-                }.getOrDefault(ResumeRewindScope.PODCASTS_ONLY),
-                resumeRewindSeconds = p.getInt("rewind_sec", 5).coerceIn(2, 15),
-                amoledPureBlackNowPlaying = p.getBoolean("amoled_black_np", false),
-                keepScreenAwakeNowPlaying = p.getBoolean("keep_awake_np", false),
-                swipeUpMiniPlayerToExpand = p.getBoolean("swipe_up_mini", true),
-                hapticControlsEnabled = p.getBoolean("haptic_controls", true),
-                autoStartPlaybackOnAppLaunch = p.getBoolean("auto_start_launch", false),
-                nightLyricsDimAlpha = p.getFloat("night_dim_alpha", 0f).coerceIn(0f, 0.45f)
-            )
-            _prefs.value = loadedPrefs
-            loaded = true
-            return loadedPrefs
-        }
-    }
-
-    fun update(context: Context, transform: (SonifyUsabilityPrefs) -> SonifyUsabilityPrefs): SonifyUsabilityPrefs {
-        val next = transform(ensureLoaded(context))
-        _prefs.value = next
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("vol_long_skip", next.volumeLongPressSkipEnabled)
-            .putBoolean("double_back_exit", next.doubleBackToExitEnabled)
-            .putString("startup_tab", next.startupTabChoice.name)
-            .putString("last_tab", next.lastVisitedTab.name)
-            .putString("rewind_scope", next.resumeRewindScope.name)
-            .putInt("rewind_sec", next.resumeRewindSeconds.coerceIn(2, 15))
-            .putBoolean("amoled_black_np", next.amoledPureBlackNowPlaying)
-            .putBoolean("keep_awake_np", next.keepScreenAwakeNowPlaying)
-            .putBoolean("swipe_up_mini", next.swipeUpMiniPlayerToExpand)
-            .putBoolean("haptic_controls", next.hapticControlsEnabled)
-            .putBoolean("auto_start_launch", next.autoStartPlaybackOnAppLaunch)
-            .putFloat("night_dim_alpha", next.nightLyricsDimAlpha.coerceIn(0f, 0.45f))
-            .apply()
-        return next
-    }
-
-    fun saveLastTab(context: Context, tab: MainTab) {
-        val cur = ensureLoaded(context)
-        if (cur.lastVisitedTab == tab) return
-        _prefs.value = cur.copy(lastVisitedTab = tab)
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putString("last_tab", tab.name).apply()
-    }
-
-    fun resolveStartupTab(context: Context): MainTab {
-        val cfg = ensureLoaded(context)
-        return when (cfg.startupTabChoice) {
-            StartupTabChoice.HOME -> MainTab.HOME
-            StartupTabChoice.SEARCH -> MainTab.SEARCH
-            StartupTabChoice.LIBRARY -> MainTab.LIBRARY
-            StartupTabChoice.REMEMBER_LAST -> cfg.lastVisitedTab
-        }
-    }
-
-    fun computeResumeRewindMs(context: Context, isPodcastOrBook: Boolean): Long {
-        val cfg = ensureLoaded(context)
-        val applies = when (cfg.resumeRewindScope) {
-            ResumeRewindScope.OFF -> false
-            ResumeRewindScope.PODCASTS_ONLY -> isPodcastOrBook
-            ResumeRewindScope.ALL_AUDIO -> true
-        }
-        return if (applies) cfg.resumeRewindSeconds.coerceIn(2, 15) * 1000L else 0L
-    }
-
-    fun resetToDefaults(context: Context) {
-        val def = SonifyUsabilityPrefs()
-        _prefs.value = def
-        loaded = true
-        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
-    }
-
-    fun reloadFromDisk(context: Context) {
-        loaded = false
-        ensureLoaded(context)
-    }
-}
-
-// =====================================================================
-// 2. OVERLAY LAUNCH BRIDGE (Opens Quick Hub & Focus Timer from Anywhere)
-// =====================================================================
-
-object SonifyQuickOverlaysBridge {
-    private val _showQuickHub = MutableStateFlow(false)
-    val showQuickHub: StateFlow<Boolean> = _showQuickHub.asStateFlow()
-
-    private val _showFocusTimer = MutableStateFlow(false)
-    val showFocusTimer: StateFlow<Boolean> = _showFocusTimer.asStateFlow()
-
-    fun openQuickHub() { _showQuickHub.value = true }
-    fun closeQuickHub() { _showQuickHub.value = false }
-
-    fun openFocusTimer() {
-        _showQuickHub.value = false
-        _showFocusTimer.value = true
-    }
-    fun closeFocusTimer() { _showFocusTimer.value = false }
-}
-
-// =====================================================================
-// 3. BUILT-IN POMODORO FOCUS / STUDY TIMER ENGINE
-// =====================================================================
-
-data class FocusPomodoroState(
-    val active: Boolean = false,
-    val isPaused: Boolean = false,
-    val isBreakPhase: Boolean = false,
-    val remainingSec: Int = 0,
-    val focusMinutes: Int = 25,
-    val breakMinutes: Int = 5,
-    val completedCycles: Int = 0,
-    val pauseMusicOnBreak: Boolean = true,
-    val resumeMusicOnFocus: Boolean = true
+data class LocalMediaFileItem(
+    val mediaId: Long,
+    val uri: Uri,
+    val displayName: String,
+    val title: String,
+    val artistOrFolder: String,
+    val relativePath: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val dateModifiedSec: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val kind: LocalMediaKind
 ) {
-    fun formattedClock(): String {
-        val sec = remainingSec.coerceAtLeast(0)
-        return "%02d:%02d".format(sec / 60, sec % 60)
-    }
+    val sizeLabel: String
+        get() = when {
+            sizeBytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", sizeBytes / (1024.0 * 1024.0 * 1024.0))
+            sizeBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", sizeBytes / (1024.0 * 1024.0))
+            sizeBytes >= 1024L -> "${sizeBytes / 1024L} KB"
+            else -> "$sizeBytes B"
+        }
+
+    val durationLabel: String
+        get() {
+            val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+            val h = totalSec / 3600L
+            val m = (totalSec % 3600L) / 60L
+            val s = totalSec % 60L
+            return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+        }
+
+    val nameWithoutExtension: String
+        get() {
+            val dot = displayName.lastIndexOf('.')
+            return if (dot > 0) displayName.substring(0, dot) else displayName
+        }
+
+    val extensionWithDot: String
+        get() {
+            val dot = displayName.lastIndexOf('.')
+            return if (dot > 0 && dot < displayName.length - 1) displayName.substring(dot) else ""
+        }
+
+    fun toLocalTrack(): Track = Track(
+        id = "local_$mediaId",
+        title = title.ifBlank { nameWithoutExtension },
+        artist = artistOrFolder.ifBlank { "אמן לא ידוע" },
+        artworkUrl = "",
+        durationMs = durationMs,
+        source = StreamSource.LOCAL,
+        localUri = uri.toString()
+    )
 }
 
-object SonifyFocusPomodoroManager {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var tickJob: Job? = null
+object LocalMediaFileOps {
 
-    private val _state = MutableStateFlow(FocusPomodoroState())
-    val state: StateFlow<FocusPomodoroState> = _state.asStateFlow()
-
-    fun start(
-        focusMin: Int,
-        breakMin: Int,
-        pauseMusicOnBreak: Boolean,
-        resumeMusicOnFocus: Boolean,
-        vm: AppViewModel
-    ) {
-        val safeFocus = focusMin.coerceIn(1, 180)
-        val safeBreak = breakMin.coerceIn(1, 60)
-        tickJob?.cancel()
-        _state.value = FocusPomodoroState(
-            active = true,
-            isPaused = false,
-            isBreakPhase = false,
-            remainingSec = safeFocus * 60,
-            focusMinutes = safeFocus,
-            breakMinutes = safeBreak,
-            completedCycles = 0,
-            pauseMusicOnBreak = pauseMusicOnBreak,
-            resumeMusicOnFocus = resumeMusicOnFocus
-        )
-        val str = vm.uiState.value.strings
-        vm.notifyStatus(str.t("טיימר פוקוס הופעל ($safeFocus דק׳ לימוד / $safeBreak דק׳ הפסקה)", "Focus timer started (${safeFocus}m focus / ${safeBreak}m break)"))
-        launchLoop(vm)
-    }
-
-    fun togglePause() {
-        val cur = _state.value
-        if (!cur.active) return
-        _state.update { it.copy(isPaused = !it.isPaused) }
-    }
-
-    fun extendMinutes(extraMin: Int) {
-        val cur = _state.value
-        if (!cur.active) return
-        _state.update { it.copy(remainingSec = (it.remainingSec + extraMin * 60).coerceAtLeast(60)) }
-    }
-
-    fun skipPhase(vm: AppViewModel) {
-        val cur = _state.value
-        if (!cur.active) return
-        transitionPhase(vm)
-    }
-
-    fun stop() {
-        tickJob?.cancel()
-        tickJob = null
-        _state.update { it.copy(active = false, isPaused = false, isBreakPhase = false, remainingSec = 0) }
-    }
-
-    private fun launchLoop(vm: AppViewModel) {
-        tickJob?.cancel()
-        tickJob = scope.launch {
-            while (isActive && _state.value.active) {
-                delay(1_000L)
-                val cur = _state.value
-                if (!cur.active) break
-                if (cur.isPaused) continue
-                if (cur.remainingSec > 1) {
-                    _state.update { it.copy(remainingSec = it.remainingSec - 1) }
-                } else {
-                    transitionPhase(vm)
-                }
-            }
-        }
-    }
-
-    private fun transitionPhase(vm: AppViewModel) {
-        val cur = _state.value
-        val str = vm.uiState.value.strings
-        if (!cur.isBreakPhase) {
-            _state.update {
-                it.copy(
-                    isBreakPhase = true,
-                    remainingSec = it.breakMinutes * 60,
-                    completedCycles = it.completedCycles + 1
-                )
-            }
-            if (cur.pauseMusicOnBreak && vm.uiState.value.isPlaying) {
-                vm.setPlayingExplicit(false)
-            }
-            vm.notifyStatus(str.t("סבב פוקוס הושלם! הפסקה של ${cur.breakMinutes} דק׳", "Focus session done! ${cur.breakMinutes}m break"))
+    fun queryAllLocalMedia(context: Context, kind: LocalMediaKind): List<LocalMediaFileItem> {
+        val collection = if (kind == LocalMediaKind.AUDIO) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         } else {
-            _state.update {
-                it.copy(
-                    isBreakPhase = false,
-                    remainingSec = it.focusMinutes * 60
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val projection = buildList {
+            add(MediaStore.MediaColumns._ID)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.TITLE)
+            add(MediaStore.MediaColumns.MIME_TYPE)
+            add(MediaStore.MediaColumns.SIZE)
+            add(MediaStore.MediaColumns.DURATION)
+            add(MediaStore.MediaColumns.DATE_MODIFIED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+            }
+            if (kind == LocalMediaKind.AUDIO) {
+                add(MediaStore.Audio.Media.ARTIST)
+            } else {
+                add(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                add(MediaStore.Video.Media.WIDTH)
+                add(MediaStore.Video.Media.HEIGHT)
+            }
+        }.toTypedArray()
+
+        val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        return runCatching {
+            val out = mutableListOf<LocalMediaFileItem>()
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { c ->
+                val idCol = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val titleCol = c.getColumnIndex(MediaStore.MediaColumns.TITLE)
+                val mimeCol = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val durCol = c.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                val modCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) else -1
+                val artOrBucketCol = if (kind == LocalMediaKind.AUDIO) c.getColumnIndex(MediaStore.Audio.Media.ARTIST) else c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                val wCol = if (kind == LocalMediaKind.VIDEO) c.getColumnIndex(MediaStore.Video.Media.WIDTH) else -1
+                val hCol = if (kind == LocalMediaKind.VIDEO) c.getColumnIndex(MediaStore.Video.Media.HEIGHT) else -1
+
+                while (c.moveToNext()) {
+                    val id = if (idCol >= 0) c.getLong(idCol) else continue
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    val disp = if (nameCol >= 0) c.getString(nameCol).orEmpty() else ""
+                    val title = if (titleCol >= 0) c.getString(titleCol).orEmpty() else disp
+                    val mime = if (mimeCol >= 0) c.getString(mimeCol).orEmpty() else if (kind == LocalMediaKind.AUDIO) "audio/*" else "video/*"
+                    val sz = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val dur = if (durCol >= 0) c.getLong(durCol).coerceAtLeast(0L) else 0L
+                    val mod = if (modCol >= 0) c.getLong(modCol).coerceAtLeast(0L) else 0L
+                    val rel = if (relCol >= 0) c.getString(relCol).orEmpty() else ""
+                    val rawSub = if (artOrBucketCol >= 0) c.getString(artOrBucketCol).orEmpty() else ""
+                    val cleanSub = if (rawSub == "<unknown>") "" else rawSub
+                    val w = if (wCol >= 0) c.getInt(wCol).coerceAtLeast(0) else 0
+                    val h = if (hCol >= 0) c.getInt(hCol).coerceAtLeast(0) else 0
+
+                    out.add(
+                        LocalMediaFileItem(
+                            mediaId = id,
+                            uri = uri,
+                            displayName = disp.ifBlank { title.ifBlank { "media_$id" } },
+                            title = title.ifBlank { disp.substringBeforeLast('.') },
+                            artistOrFolder = cleanSub.ifBlank { rel.trimEnd('/') },
+                            relativePath = rel,
+                            mimeType = mime,
+                            sizeBytes = sz,
+                            durationMs = dur,
+                            dateModifiedSec = mod,
+                            width = w,
+                            height = h,
+                            kind = kind
+                        )
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun resolveAudioContentUriForTrack(context: Context, track: Track): Uri? {
+        val raw = track.localUri?.trim().orEmpty()
+        if (raw.startsWith("content://", ignoreCase = true)) {
+            return runCatching { Uri.parse(raw) }.getOrNull()
+        }
+        val numId = Regex("(\\d+)$").find(track.id)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        if (numId != null && numId > 0L) {
+            val candidate = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, numId)
+            val exists = runCatching {
+                context.contentResolver.query(candidate, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() }
+            }.getOrDefault(false)
+            if (exists) return candidate
+        }
+        // Fallback: lookup by title in MediaStore.Audio
+        val found = queryAllLocalMedia(context, LocalMediaKind.AUDIO).firstOrNull {
+            it.title.equals(track.title, ignoreCase = true) ||
+                it.nameWithoutExtension.equals(track.title, ignoreCase = true)
+        }
+        if (found != null) return found.uri
+        if (raw.startsWith("file://", ignoreCase = true) || raw.startsWith("/")) {
+            return runCatching { Uri.parse(if (raw.startsWith("/")) "file://$raw" else raw) }.getOrNull()
+        }
+        return null
+    }
+
+    fun inspectFileByUri(context: Context, uri: Uri, kind: LocalMediaKind): LocalMediaFileItem? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val f = File(uri.path ?: return null)
+            if (!f.exists()) return null
+            return LocalMediaFileItem(
+                mediaId = 0L,
+                uri = uri,
+                displayName = f.name,
+                title = f.nameWithoutExtension,
+                artistOrFolder = f.parentFile?.name.orEmpty(),
+                relativePath = f.parent.orEmpty(),
+                mimeType = if (kind == LocalMediaKind.AUDIO) "audio/*" else "video/*",
+                sizeBytes = f.length(),
+                durationMs = 0L,
+                dateModifiedSec = f.lastModified() / 1000L,
+                kind = kind
+            )
+        }
+        val projection = buildList {
+            add(MediaStore.MediaColumns._ID)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.TITLE)
+            add(MediaStore.MediaColumns.MIME_TYPE)
+            add(MediaStore.MediaColumns.SIZE)
+            add(MediaStore.MediaColumns.DURATION)
+            add(MediaStore.MediaColumns.DATE_MODIFIED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(MediaStore.MediaColumns.RELATIVE_PATH)
+            if (kind == LocalMediaKind.AUDIO) add(MediaStore.Audio.Media.ARTIST)
+            else {
+                add(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                add(MediaStore.Video.Media.WIDTH)
+                add(MediaStore.Video.Media.HEIGHT)
+            }
+        }.toTypedArray()
+
+        return runCatching {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@use null
+                val id = c.getColumnIndex(MediaStore.MediaColumns._ID).let { if (it >= 0) c.getLong(it) else 0L }
+                val disp = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME).let { if (it >= 0) c.getString(it).orEmpty() else "" }
+                val title = c.getColumnIndex(MediaStore.MediaColumns.TITLE).let { if (it >= 0) c.getString(it).orEmpty() else disp }
+                val mime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE).let { if (it >= 0) c.getString(it).orEmpty() else "" }
+                val sz = c.getColumnIndex(MediaStore.MediaColumns.SIZE).let { if (it >= 0) c.getLong(it) else 0L }
+                val dur = c.getColumnIndex(MediaStore.MediaColumns.DURATION).let { if (it >= 0) c.getLong(it) else 0L }
+                val mod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED).let { if (it >= 0) c.getLong(it) else 0L }
+                val rel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH).let { if (it >= 0) c.getString(it).orEmpty() else "" } else ""
+                val sub = if (kind == LocalMediaKind.AUDIO) {
+                    c.getColumnIndex(MediaStore.Audio.Media.ARTIST).let { if (it >= 0) c.getString(it).orEmpty() else "" }
+                } else {
+                    c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME).let { if (it >= 0) c.getString(it).orEmpty() else "" }
+                }
+                val w = if (kind == LocalMediaKind.VIDEO) c.getColumnIndex(MediaStore.Video.Media.WIDTH).let { if (it >= 0) c.getInt(it) else 0 } else 0
+                val h = if (kind == LocalMediaKind.VIDEO) c.getColumnIndex(MediaStore.Video.Media.HEIGHT).let { if (it >= 0) c.getInt(it) else 0 } else 0
+                LocalMediaFileItem(
+                    mediaId = id,
+                    uri = uri,
+                    displayName = disp.ifBlank { title },
+                    title = title.ifBlank { disp.substringBeforeLast('.') },
+                    artistOrFolder = if (sub == "<unknown>") "" else sub,
+                    relativePath = rel,
+                    mimeType = mime.ifBlank { if (kind == LocalMediaKind.AUDIO) "audio/*" else "video/*" },
+                    sizeBytes = sz,
+                    durationMs = dur,
+                    dateModifiedSec = mod,
+                    width = w,
+                    height = h,
+                    kind = kind
                 )
             }
-            if (cur.resumeMusicOnFocus && vm.uiState.value.currentTrack != null && !vm.uiState.value.isPlaying) {
-                vm.setPlayingExplicit(true)
+        }.getOrNull()
+    }
+
+    sealed class FileActionResult {
+        object Success : FileActionResult()
+        data class NeedsUserConsent(val request: IntentSenderRequest) : FileActionResult()
+        data class Failed(val reason: String) : FileActionResult()
+    }
+
+    /**
+     * Deletes one or more local Audio/Video files using full Android 10-15 Scoped Storage support:
+     * - API 30+: uses MediaStore.createDeleteRequest (works on ALL files, even from other apps!)
+     * - API 29: uses ContentResolver.delete + RecoverableSecurityException fallback
+     * - Direct file:// URIs: deletes via File.delete()
+     */
+    fun deleteMediaUris(context: Context, uris: List<Uri>): FileActionResult {
+        if (uris.isEmpty()) return FileActionResult.Failed("No files selected")
+        val contentUris = uris.filter { it.scheme.equals("content", ignoreCase = true) }
+        val fileUris = uris.filter { it.scheme.equals("file", ignoreCase = true) }
+
+        var fileDeleted = 0
+        fileUris.forEach { fu ->
+            val f = fu.path?.let { File(it) }
+            if (f != null && f.exists() && runCatching { f.delete() }.getOrDefault(false)) {
+                fileDeleted++
             }
-            vm.notifyStatus(str.t("ההפסקה הסתיימה — מתחילים סבב פוקוס (${cur.focusMinutes} דק׳)", "Break over — starting ${cur.focusMinutes}m focus"))
         }
+        if (contentUris.isEmpty()) {
+            return if (fileDeleted > 0) FileActionResult.Success else FileActionResult.Failed("Could not delete file")
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return runCatching {
+                val pi = MediaStore.createDeleteRequest(context.contentResolver, contentUris)
+                FileActionResult.NeedsUserConsent(IntentSenderRequest.Builder(pi.intentSender).build())
+            }.getOrElse { err ->
+                FileActionResult.Failed(err.message ?: "Delete request failed")
+            }
+        }
+
+        return try {
+            var count = 0
+            for (u in contentUris) {
+                count += context.contentResolver.delete(u, null, null)
+            }
+            if (count > 0 || fileDeleted > 0) FileActionResult.Success
+            else FileActionResult.Failed("File could not be deleted")
+        } catch (sec: SecurityException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                val req = IntentSenderRequest.Builder(sec.userAction.actionIntent.intentSender).build()
+                FileActionResult.NeedsUserConsent(req)
+            } else {
+                FileActionResult.Failed("Missing storage delete permission")
+            }
+        } catch (t: Throwable) {
+            FileActionResult.Failed(t.message ?: "Delete failed")
+        }
+    }
+
+    /**
+     * Renames a local Audio or Video file cleanly while preserving its original file extension.
+     * On Android 11+ if the file belongs to another app, requests write permission via MediaStore.createWriteRequest!
+     */
+    fun renameMediaUri(
+        context: Context,
+        uri: Uri,
+        kind: LocalMediaKind,
+        newNameInput: String,
+        newArtistInput: String? = null
+    ): Pair<FileActionResult, Uri?> {
+        val cleanBase = newNameInput.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
+        if (cleanBase.isBlank()) return FileActionResult.Failed("Empty name") to null
+
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val oldFile = uri.path?.let { File(it) } ?: return FileActionResult.Failed("Invalid file") to null
+            if (!oldFile.exists()) return FileActionResult.Failed("File not found") to null
+            val ext = oldFile.extension.takeIf { it.isNotBlank() }?.let { ".$it" }.orEmpty()
+            val finalName = if (ext.isNotBlank() && !cleanBase.endsWith(ext, ignoreCase = true)) "$cleanBase$ext" else cleanBase
+            val target = File(oldFile.parentFile, finalName)
+            return if (oldFile.renameTo(target)) {
+                FileActionResult.Success to Uri.fromFile(target)
+            } else {
+                FileActionResult.Failed("Rename failed") to null
+            }
+        }
+
+        val info = inspectFileByUri(context, uri, kind)
+        val ext = info?.extensionWithDot.orEmpty()
+        val finalDisplayName = if (ext.isNotBlank() && !cleanBase.endsWith(ext, ignoreCase = true)) "$cleanBase$ext" else cleanBase
+        val titleNoExt = finalDisplayName.substringBeforeLast('.')
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, finalDisplayName)
+            put(MediaStore.MediaColumns.TITLE, titleNoExt)
+            if (kind == LocalMediaKind.AUDIO && !newArtistInput.isNullOrBlank()) {
+                put(MediaStore.Audio.Media.ARTIST, newArtistInput.trim())
+            }
+        }
+
+        return try {
+            val rows = context.contentResolver.update(uri, values, null, null)
+            if (rows > 0) FileActionResult.Success to uri
+            else FileActionResult.Failed("Rename returned 0 rows") to null
+        } catch (sec: SecurityException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val pi = MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
+                    FileActionResult.NeedsUserConsent(IntentSenderRequest.Builder(pi.intentSender).build()) to null
+                }.getOrElse { FileActionResult.Failed(it.message ?: "Write consent failed") to null }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                val req = IntentSenderRequest.Builder(sec.userAction.actionIntent.intentSender).build()
+                FileActionResult.NeedsUserConsent(req) to null
+            } else {
+                FileActionResult.Failed("Missing write permission") to null
+            }
+        } catch (t: Throwable) {
+            FileActionResult.Failed(t.message ?: "Rename failed") to null
+        }
+    }
+
+    fun shareMediaFile(context: Context, uri: Uri, mimeType: String, title: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType.ifBlank { "*/*" }
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, title))
+        }
+    }
+
+    fun formatDate(sec: Long): String {
+        if (sec <= 0L) return ""
+        return runCatching { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(sec * 1000L)) }.getOrDefault("")
     }
 }
 
 // =====================================================================
-// 4. 1-TAP SMART USAGE PROFILES APPLIER
+// SINGLE-TRACK LOCAL AUDIO FILE EDITOR DIALOGS (Rename / Delete / Details)
 // =====================================================================
 
-fun applyQuickUsageProfile(context: Context, mode: QuickProfileMode, vm: AppViewModel) {
-    val curSettings = vm.uiState.value.settings
-    val str = vm.uiState.value.strings
-    when (mode) {
-        QuickProfileMode.FOCUS_STUDY -> {
-            SonifyUsabilityStore.update(context) {
-                it.copy(keepScreenAwakeNowPlaying = true, doubleBackToExitEnabled = true)
-            }
-            SonifyFocusPomodoroManager.start(
-                focusMin = 25,
-                breakMin = 5,
-                pauseMusicOnBreak = true,
-                resumeMusicOnFocus = true,
-                vm = vm
-            )
-            vm.notifyStatus(str.t("פרופיל לימודים הופעל • טיימר 25/5 + מסך דולק", "Study Profile ON • 25/5 Pomodoro + Keep Awake"))
-        }
-
-        QuickProfileMode.COMMUTE_CELLULAR -> {
-            SonifyUsabilityStore.update(context) {
-                it.copy(volumeLongPressSkipEnabled = true, resumeRewindScope = ResumeRewindScope.ALL_AUDIO)
-            }
-            vm.updateSettings(
-                curSettings.copy(
-                    dataSaver = true,
-                    audioBufferProfile = AudioBufferProfile.HIGH_STABILITY,
-                    keepWakeLockAudio = true,
-                    autoVideoOnWifi = false
-                )
-            )
-            vm.notifyStatus(str.t("פרופיל נסיעה הופעל • חיסכון בנתונים + Buffer 60s + דילוג בווליום", "Commute Profile ON • Data Saver + 60s Buffer + Vol Skip"))
-        }
-
-        QuickProfileMode.BEDTIME_NIGHT -> {
-            SonifyUsabilityStore.update(context) {
-                it.copy(amoledPureBlackNowPlaying = true, nightLyricsDimAlpha = 0.25f)
-            }
-            vm.setSleepTimer(30)
-            vm.notifyStatus(str.t("פרופיל שינה הופעל • AMOLED שחור + עמעום לילה + טיימר 30 דק׳", "Bedtime Profile ON • AMOLED Black + Dimmer + 30m Sleep"))
-        }
-
-        QuickProfileMode.AUDIOPHILE_WIFI -> {
-            SonifyUsabilityStore.update(context) {
-                it.copy(amoledPureBlackNowPlaying = false, nightLyricsDimAlpha = 0f)
-            }
-            vm.updateSettings(
-                curSettings.copy(
-                    dataSaver = false,
-                    wifiQuality = curSettings.streamSource.clampQuality(AudioQuality.VERY_HIGH),
-                    adaptiveAudioEnabled = true,
-                    gaplessPlayback = true,
-                    normalizeVolume = true
-                )
-            )
-            vm.notifyStatus(str.t("פרופיל איכות Wi-Fi הופעל • איכות מקסימלית + התאמת סאונד", "Audiophile Wi-Fi Profile ON • Max Quality + Adaptive Sound"))
-        }
-    }
-}
-
-// =====================================================================
-// 5. FLOATING FOCUS TIMER PILL (Top of App When Active)
-// =====================================================================
+enum class LocalAudioEditAction { RENAME, DELETE, DETAILS }
 
 @Composable
-fun FocusPomodoroFloatingPill(
+fun LocalAudioTrackFileEditHost(
+    track: Track,
+    action: LocalAudioEditAction,
     vm: AppViewModel,
-    isEn: Boolean,
-    modifier: Modifier = Modifier
+    str: AppStrings,
+    onDismiss: () -> Unit
 ) {
-    val focus by SonifyFocusPomodoroManager.state.collectAsState()
-    AnimatedVisibility(
-        visible = focus.active,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (focus.isBreakPhase) Color(0xEE1E3264) else Color(0xEE153022))
-                .clickable { SonifyQuickOverlaysBridge.openFocusTimer() }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Icon(
-                imageVector = if (focus.isBreakPhase) Icons.Rounded.Spa else Icons.Rounded.Timer,
-                contentDescription = null,
-                tint = SpotifyGreen,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = buildString {
-                    append(if (focus.isBreakPhase) (if (isEn) "Break" else "הפסקה") else (if (isEn) "Focus" else "פוקוס"))
-                    append(" • ")
-                    append(focus.formattedClock())
+    val context = LocalContext.current
+    val resolvedUri = remember(track.id, track.localUri) {
+        LocalMediaFileOps.resolveAudioContentUriForTrack(context, track)
+    }
+    val fileInfo = remember(resolvedUri) {
+        resolvedUri?.let { LocalMediaFileOps.inspectFileByUri(context, it, LocalMediaKind.AUDIO) }
+    }
+    var renameText by remember(track.id, fileInfo) {
+        mutableStateOf(fileInfo?.nameWithoutExtension?.ifBlank { track.title } ?: track.title)
+    }
+    var artistText by remember(track.id, fileInfo) {
+        val rawArt = fileInfo?.artistOrFolder?.ifBlank { track.artist }.orEmpty()
+        mutableStateOf(if (rawArt == "אמן לא ידוע" || rawArt.contains("unknown", true)) "" else rawArt)
+    }
+    var pendingRetryRename by remember { mutableStateOf(false) }
+
+    val consentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            if (action == LocalAudioEditAction.DELETE) {
+                // On Android 11+ createDeleteRequest already deleted the file; on Android 10 retry delete once.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && resolvedUri != null) {
+                    runCatching { context.contentResolver.delete(resolvedUri, null, null) }
+                }
+                vm.onLocalAudioFileDeleted(track.id, resolvedUri?.toString() ?: track.localUri)
+                onDismiss()
+            } else if (pendingRetryRename && resolvedUri != null) {
+                pendingRetryRename = false
+                val (retryRes, newUri) = LocalMediaFileOps.renameMediaUri(context, resolvedUri, LocalMediaKind.AUDIO, renameText, artistText.takeIf { it.isNotBlank() })
+                if (retryRes is LocalMediaFileOps.FileActionResult.Success) {
+                    vm.onLocalAudioFileRenamed(track.id, resolvedUri.toString(), newUri?.toString(), renameText.trim(), artistText.trim().takeIf { it.isNotBlank() })
+                    onDismiss()
+                } else {
+                    vm.notifyStatus(str.t("לא ניתן היה לשנות את שם הקובץ", "Could not rename file"))
+                    onDismiss()
+                }
+            }
+        } else {
+            pendingRetryRename = false
+            vm.notifyStatus(str.t("הפעולה בוטלה", "Action canceled"))
+        }
+    }
+
+    when (action) {
+        LocalAudioEditAction.RENAME -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = SpotifyDarkSurface,
+                title = { Text(str.t("שינוי שם קובץ אודיו", "Rename Audio File"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = renameText,
+                            onValueChange = { renameText = it },
+                            label = { Text(str.t("שם הקובץ החדש", "New file name")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = artistText,
+                            onValueChange = { artistText = it },
+                            label = { Text(str.t("שם אמן (אופציונלי)", "Artist tag (optional)")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        fileInfo?.extensionWithDot?.takeIf { it.isNotBlank() }?.let { ext ->
+                            Text(str.t("סיומת הקובץ ($ext) תישמר אוטומטית.", "File extension ($ext) is preserved automatically."), color = SpotifySubtle, fontSize = 11.5.sp)
+                        }
+                    }
                 },
-                color = SpotifyWhite,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.ExtraBold
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val uri = resolvedUri
+                            if (uri == null) {
+                                vm.notifyStatus(str.t("לא נמצא נתיב הקובץ במכשיר", "Could not locate file on device"))
+                                onDismiss()
+                                return@Button
+                            }
+                            val (res, newUri) = LocalMediaFileOps.renameMediaUri(context, uri, LocalMediaKind.AUDIO, renameText, artistText.takeIf { it.isNotBlank() })
+                            when (res) {
+                                is LocalMediaFileOps.FileActionResult.Success -> {
+                                    vm.onLocalAudioFileRenamed(track.id, uri.toString(), newUri?.toString(), renameText.trim(), artistText.trim().takeIf { it.isNotBlank() })
+                                    onDismiss()
+                                }
+                                is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                                    pendingRetryRename = true
+                                    consentLauncher.launch(res.request)
+                                }
+                                is LocalMediaFileOps.FileActionResult.Failed -> {
+                                    vm.notifyStatus(str.t("שינוי השם נכשל: ${res.reason}", "Rename failed: ${res.reason}"))
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                    ) { Text(str.save, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = { TextButton(onClick = onDismiss) { Text(str.cancel, color = SpotifySubtle) } }
             )
-            Icon(
-                imageVector = if (focus.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                contentDescription = "Pause/Resume",
-                tint = SpotifyGreen,
-                modifier = Modifier.size(16.dp).clickable { SonifyFocusPomodoroManager.togglePause() }
+        }
+
+        LocalAudioEditAction.DELETE -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = SpotifyDarkSurface,
+                title = { Text(str.t("מחיקת קובץ מהמכשיר", "Delete File from Device?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            str.t("האם למחוק את קובץ השמע \"${fileInfo?.displayName ?: track.title}\" מאחסון המכשיר?", "Permanently delete \"${fileInfo?.displayName ?: track.title}\" from device storage?"),
+                            color = SpotifyWhite,
+                            fontSize = 14.sp
+                        )
+                        fileInfo?.let {
+                            Text("${it.sizeLabel} • ${it.relativePath.ifBlank { str.t("אחסון מקומי", "Local storage") }}", color = SpotifySubtle, fontSize = 12.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val uri = resolvedUri
+                            if (uri == null) {
+                                vm.notifyStatus(str.t("הקובץ לא נמצא במכשיר", "File not found on device"))
+                                onDismiss()
+                                return@Button
+                            }
+                            when (val res = LocalMediaFileOps.deleteMediaUris(context, listOf(uri))) {
+                                is LocalMediaFileOps.FileActionResult.Success -> {
+                                    vm.onLocalAudioFileDeleted(track.id, uri.toString())
+                                    onDismiss()
+                                }
+                                is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                                    consentLauncher.launch(res.request)
+                                }
+                                is LocalMediaFileOps.FileActionResult.Failed -> {
+                                    vm.notifyStatus(str.t("מחיקה נכשלה: ${res.reason}", "Delete failed: ${res.reason}"))
+                                    onDismiss()
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White)
+                    ) { Text(str.t("מחק קובץ", "Delete File"), fontWeight = FontWeight.ExtraBold) }
+                },
+                dismissButton = { TextButton(onClick = onDismiss) { Text(str.cancel, color = SpotifySubtle) } }
             )
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Stop",
-                tint = SpotifySubtle,
-                modifier = Modifier.size(15.dp).clickable {
-                    SonifyFocusPomodoroManager.stop()
-                    vm.notifyStatus(if (isEn) "Focus timer stopped" else "טיימר הפוקוס נעצר")
+        }
+
+        LocalAudioEditAction.DETAILS -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = SpotifyDarkSurface,
+                title = { Text(str.t("פרטי קובץ שמע", "Audio File Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DetailInfoLine(str.t("שם קובץ", "File name"), fileInfo?.displayName ?: track.title)
+                        DetailInfoLine(str.t("תיקייה / נתיב", "Folder"), fileInfo?.relativePath?.ifBlank { str.t("אחסון פנימי", "Internal Storage") } ?: str.t("אחסון פנימי", "Internal Storage"))
+                        DetailInfoLine(str.t("גודל", "Size"), fileInfo?.sizeLabel ?: "—")
+                        DetailInfoLine(str.t("אורך", "Duration"), fileInfo?.durationLabel ?: "—")
+                        DetailInfoLine(str.t("פורמט", "Format"), fileInfo?.mimeType ?: "audio/*")
+                        val dateStr = fileInfo?.let { LocalMediaFileOps.formatDate(it.dateModifiedSec) }.orEmpty()
+                        if (dateStr.isNotBlank()) DetailInfoLine(str.t("עודכן", "Modified"), dateStr)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onDismiss) { Text(str.t("סגור", "Close"), color = SpotifyGreen, fontWeight = FontWeight.Bold) }
                 }
             )
         }
     }
 }
 
+@Composable
+private fun DetailInfoLine(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(label, color = SpotifySubtle, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(value, color = SpotifyWhite, fontSize = 13.5.sp)
+    }
+}
+
 // =====================================================================
-// 6. QUICK COMMAND HUB SHEET (Long-Press MiniPlayer or Settings)
+// FULL INTERNAL LOCAL AUDIO & VIDEO FILE MANAGER SHEET
+// (Browse, Play, Search, Sort, Rename, Share, Info & Multi-Select Delete!)
 // =====================================================================
 
 @Composable
-fun QuickCommandHubSheet(
+fun LocalMediaFileManagerSheet(
+    initialKind: LocalMediaKind,
     state: UiState,
     vm: AppViewModel,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val str = state.strings
     val isEn = str.isEn
-    val context = LocalContext.current
-    val usability by SonifyUsabilityStore.prefs.collectAsState()
-    val focus by SonifyFocusPomodoroManager.state.collectAsState()
-    LaunchedEffect(Unit) { SonifyUsabilityStore.ensureLoaded(context) }
+    val scope = rememberCoroutineScope()
+
+    var activeKind by remember { mutableStateOf(initialKind) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(LocalMediaSortMode.RECENT) }
+    var isLoading by remember { mutableStateOf(true) }
+    var files by remember { mutableStateOf<List<LocalMediaFileItem>>(emptyList()) }
+    var selectedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+
+    var renameTarget by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var artistInput by remember { mutableStateOf("") }
+    var detailsTarget by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var confirmDeleteTargets by remember { mutableStateOf<List<LocalMediaFileItem>>(emptyList()) }
+    var previewVideoItem by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+
+    // Track pending consent action
+    var pendingDeleteTargets by remember { mutableStateOf<List<LocalMediaFileItem>>(emptyList()) }
+    var pendingRenameTarget by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var inlineBannerMsg by remember { mutableStateOf<String?>(null) }
+
+    fun reloadCurrentKind() {
+        isLoading = true
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { LocalMediaFileOps.queryAllLocalMedia(context, activeKind) }
+            files = loaded
+            isLoading = false
+            if (activeKind == LocalMediaKind.AUDIO) {
+                vm.scanLocalFilesSilently()
+            } else {
+                runCatching {
+                    if (DeviceVideoRepository.hasVideoPermission(context)) {
+                        DeviceVideoRepository.scanDeviceVideos(context)
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeKind) {
+        selectedUris = emptySet()
+        multiSelectMode = false
+        reloadCurrentKind()
+    }
+
+    LaunchedEffect(inlineBannerMsg) {
+        if (inlineBannerMsg != null) {
+            delay(3_200L)
+            inlineBannerMsg = null
+        }
+    }
+
+    val consentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val delList = pendingDeleteTargets
+            val renItem = pendingRenameTarget
+            if (delList.isNotEmpty()) {
+                pendingDeleteTargets = emptyList()
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    delList.forEach { runCatching { context.contentResolver.delete(it.uri, null, null) } }
+                }
+                delList.forEach { item ->
+                    if (item.kind == LocalMediaKind.AUDIO) {
+                        vm.onLocalAudioFileDeleted("local_${item.mediaId}", item.uri.toString())
+                    }
+                }
+                val cnt = delList.size
+                inlineBannerMsg = str.t("נמחקו $cnt קבצים מהמכשיר!", "Deleted $cnt file(s) from device!")
+                selectedUris = emptySet()
+                multiSelectMode = false
+                if (previewVideoItem != null && delList.any { it.uri == previewVideoItem?.uri }) {
+                    previewVideoItem = null
+                }
+                reloadCurrentKind()
+            } else if (renItem != null) {
+                pendingRenameTarget = null
+                val (retryRes, newUri) = LocalMediaFileOps.renameMediaUri(
+                    context = context,
+                    uri = renItem.uri,
+                    kind = renItem.kind,
+                    newNameInput = renameInput,
+                    newArtistInput = artistInput.takeIf { renItem.kind == LocalMediaKind.AUDIO && it.isNotBlank() }
+                )
+                if (retryRes is LocalMediaFileOps.FileActionResult.Success) {
+                    if (renItem.kind == LocalMediaKind.AUDIO) {
+                        vm.onLocalAudioFileRenamed("local_${renItem.mediaId}", renItem.uri.toString(), newUri?.toString(), renameInput.trim(), artistInput.trim().takeIf { it.isNotBlank() })
+                    }
+                    inlineBannerMsg = str.t("שם הקובץ עודכן בהצלחה!", "File renamed successfully!")
+                    renameTarget = null
+                    reloadCurrentKind()
+                } else {
+                    inlineBannerMsg = str.t("לא הצלחנו לשנות את שם הקובץ", "Could not rename file")
+                }
+            }
+        } else {
+            pendingDeleteTargets = emptyList()
+            pendingRenameTarget = null
+            inlineBannerMsg = str.t("הפעולה בוטלה", "Canceled")
+        }
+    }
+
+    fun executeDelete(targets: List<LocalMediaFileItem>) {
+        if (targets.isEmpty()) return
+        val uris = targets.map { it.uri }
+        when (val res = LocalMediaFileOps.deleteMediaUris(context, uris)) {
+            is LocalMediaFileOps.FileActionResult.Success -> {
+                targets.forEach { item ->
+                    if (item.kind == LocalMediaKind.AUDIO) {
+                        vm.onLocalAudioFileDeleted("local_${item.mediaId}", item.uri.toString())
+                    }
+                }
+                inlineBannerMsg = str.t("נמחקו ${targets.size} קבצים!", "Deleted ${targets.size} file(s)!")
+                selectedUris = emptySet()
+                multiSelectMode = false
+                if (previewVideoItem != null && targets.any { it.uri == previewVideoItem?.uri }) {
+                    previewVideoItem = null
+                }
+                reloadCurrentKind()
+            }
+            is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                pendingDeleteTargets = targets
+                consentLauncher.launch(res.request)
+            }
+            is LocalMediaFileOps.FileActionResult.Failed -> {
+                inlineBannerMsg = str.t("שגיאת מחיקה: ${res.reason}", "Delete error: ${res.reason}")
+            }
+        }
+    }
+
+    fun executeRename(item: LocalMediaFileItem) {
+        val (res, newUri) = LocalMediaFileOps.renameMediaUri(
+            context = context,
+            uri = item.uri,
+            kind = item.kind,
+            newNameInput = renameInput,
+            newArtistInput = artistInput.takeIf { item.kind == LocalMediaKind.AUDIO && it.isNotBlank() }
+        )
+        when (res) {
+            is LocalMediaFileOps.FileActionResult.Success -> {
+                if (item.kind == LocalMediaKind.AUDIO) {
+                    vm.onLocalAudioFileRenamed("local_${item.mediaId}", item.uri.toString(), newUri?.toString(), renameInput.trim(), artistInput.trim().takeIf { it.isNotBlank() })
+                }
+                inlineBannerMsg = str.t("שם הקובץ עודכן!", "File renamed!")
+                renameTarget = null
+                reloadCurrentKind()
+            }
+            is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                pendingRenameTarget = item
+                consentLauncher.launch(res.request)
+            }
+            is LocalMediaFileOps.FileActionResult.Failed -> {
+                inlineBannerMsg = str.t("שגיאה בשינוי שם: ${res.reason}", "Rename failed: ${res.reason}")
+            }
+        }
+    }
+
+    val displayedFiles = remember(files, searchQuery, sortMode) {
+        val q = searchQuery.trim()
+        val filtered = if (q.isBlank()) files else files.filter {
+            it.displayName.contains(q, ignoreCase = true) ||
+                it.title.contains(q, ignoreCase = true) ||
+                it.artistOrFolder.contains(q, ignoreCase = true)
+        }
+        when (sortMode) {
+            LocalMediaSortMode.RECENT -> filtered.sortedByDescending { it.dateModifiedSec }
+            LocalMediaSortMode.NAME -> filtered.sortedBy { it.displayName.lowercase() }
+            LocalMediaSortMode.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            LocalMediaSortMode.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = SpotifyDarkSurface,
         contentColor = SpotifyWhite
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
+            // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
-                    Text(str.t("מרכז פקודות מהיר", "Quick Command Hub"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                    Icon(
+                        if (activeKind == LocalMediaKind.AUDIO) Icons.Rounded.LibraryMusic else Icons.Rounded.VideoLibrary,
+                        null,
+                        tint = SpotifyGreen,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(str.t("עריכת קבצי המכשיר", "Device Media File Editor"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            str.t("מחיקה, שינוי שם, פרטים ושיתוף לאודיו ווידאו", "Delete, rename, details & share for local audio & video"),
+                            color = SpotifySubtle,
+                            fontSize = 11.5.sp
+                        )
+                    }
                 }
-                Text(
-                    str.t("לחיצה ארוכה על הנגן", "Long-press mini-player"),
-                    color = SpotifySubtle,
-                    fontSize = 11.sp
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        multiSelectMode = !multiSelectMode
+                        if (!multiSelectMode) selectedUris = emptySet()
+                    }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            if (multiSelectMode) Icons.Rounded.CheckBox else Icons.Rounded.Checklist,
+                            "Multi-select",
+                            tint = if (multiSelectMode) SpotifyGreen else SpotifyWhite
+                        )
+                    }
+                    IconButton(onClick = { reloadCurrentKind() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifySubtle)
+                    }
+                }
+            }
+
+            // Inline Feedback Banner (always visible inside ModalBottomSheet!)
+            inlineBannerMsg?.let { msg ->
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1A3A2E)).padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(msg, color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Switch between Local Audio Files and Local Video Files
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = activeKind == LocalMediaKind.AUDIO,
+                    onClick = { activeKind = LocalMediaKind.AUDIO },
+                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(str.t("קבצי אודיו", "Audio Files"), fontSize = 12.5.sp, fontWeight = FontWeight.Bold) },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = activeKind == LocalMediaKind.VIDEO,
+                    onClick = { activeKind = LocalMediaKind.VIDEO },
+                    leadingIcon = { Icon(Icons.Rounded.Movie, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text(str.t("קבצי וידאו", "Video Files"), fontSize = 12.5.sp, fontWeight = FontWeight.Bold) },
+                    modifier = Modifier.weight(1f)
                 )
             }
 
-            // 1. 1-Tap Sleep Timer Row
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = state.sleepMinutesLeft?.let { str.t("טיימר שינה פעיל: נותרו $it דק׳", "Sleep Timer Active: ${it}m left") }
-                        ?: if (state.sleepEndOfTrack) str.t("טיימר שינה: בסיום השיר", "Sleep Timer: End of track")
-                        else str.t("טיימר שינה מהיר:", "Quick Sleep Timer:"),
-                    color = SpotifyGreen,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(listOf(15, 30, 45, 60)) { min ->
-                        FilterChip(
-                            selected = state.sleepMinutesLeft == min,
-                            onClick = { vm.setSleepTimer(min); onDismiss() },
-                            label = { Text("${min}m", fontSize = 12.sp) }
-                        )
+            Spacer(Modifier.height(8.dp))
+
+            // Search + Sort Chips
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(str.t("חפש קובץ לפי שם או תיקייה...", "Search file by name or folder..."), fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                        }
                     }
-                    item {
-                        FilterChip(
-                            selected = state.sleepEndOfTrack,
-                            onClick = { vm.setSleepEndOfTrack(); onDismiss() },
-                            label = { Text(str.t("סיום שיר", "End of Song"), fontSize = 12.sp) }
-                        )
-                    }
-                    if (state.sleepMinutesLeft != null || state.sleepEndOfTrack) {
-                        item {
-                            FilterChip(
-                                selected = false,
-                                onClick = { vm.setSleepTimer(0) },
-                                label = { Text(str.t("בטל", "Off"), color = Color(0xFFFF8A80), fontSize = 12.sp) }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(LocalMediaSortMode.entries) { m ->
+                    FilterChip(
+                        selected = sortMode == m,
+                        onClick = { sortMode = m },
+                        label = { Text(m.label(isEn), fontSize = 11.5.sp) }
+                    )
+                }
+            }
+
+            // Multi-Select Batch Delete Action Bar
+            if (multiSelectMode) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF3A1A1A))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        str.t("נבחרו ${selectedUris.size} מתוך ${displayedFiles.size}", "${selectedUris.size} / ${displayedFiles.size} selected"),
+                        color = SpotifyWhite,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            selectedUris = if (selectedUris.size == displayedFiles.size) emptySet()
+                            else displayedFiles.map { it.uri }.toSet()
+                        }) {
+                            Text(
+                                if (selectedUris.size == displayedFiles.size) str.t("נקה בחירה", "None") else str.t("בחר הכל", "All"),
+                                color = SpotifyWhite,
+                                fontSize = 12.sp
                             )
                         }
+                        Button(
+                            onClick = {
+                                val targets = displayedFiles.filter { it.uri in selectedUris }
+                                if (targets.isNotEmpty()) confirmDeleteTargets = targets
+                            },
+                            enabled = selectedUris.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White),
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("מחק נבחרים", "Delete"), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
                 }
             }
 
-            // 2. Quick Toggles Grid
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    QuickHubTile(
-                        icon = Icons.Rounded.CloudOff,
-                        label = str.t("מצב אופליין", "Offline Mode"),
-                        active = state.settings.offlineMode,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        vm.updateSettings(state.settings.copy(offlineMode = !state.settings.offlineMode))
-                    }
-                    QuickHubTile(
-                        icon = Icons.Rounded.Timer,
-                        label = if (focus.active) focus.formattedClock() else str.t("טיימר פוקוס", "Focus Timer"),
-                        active = focus.active,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        SonifyQuickOverlaysBridge.openFocusTimer()
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    QuickHubTile(
-                        icon = Icons.Rounded.DarkMode,
-                        label = str.t("AMOLED שחור", "AMOLED Black"),
-                        active = usability.amoledPureBlackNowPlaying,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = !it.amoledPureBlackNowPlaying) }
-                    }
-                    QuickHubTile(
-                        icon = Icons.Rounded.LightMode,
-                        label = str.t("מסך דולק בנגן", "Keep Awake"),
-                        active = usability.keepScreenAwakeNowPlaying,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        SonifyUsabilityStore.update(context) { it.copy(keepScreenAwakeNowPlaying = !it.keepScreenAwakeNowPlaying) }
-                    }
-                }
-            }
+            Spacer(Modifier.height(8.dp))
 
-            // 3. 1-Tap Profiles
-            Text(str.t("פרופילי שימוש בלחיצה אחת:", "1-Tap Smart Profiles:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(QuickProfileMode.entries) { mode ->
-                    AssistChip(
-                        onClick = { applyQuickUsageProfile(context, mode, vm); onDismiss() },
-                        leadingIcon = { Icon(mode.icon, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
-                        label = { Text(mode.label(isEn), fontSize = 12.sp) }
+            if (isLoading) {
+                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SpotifyGreen)
+                }
+            } else if (displayedFiles.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (activeKind == LocalMediaKind.AUDIO) str.t("לא נמצאו קבצי אודיו במכשיר.", "No local audio files found.")
+                        else str.t("לא נמצאו קבצי וידאו במכשיר (בדוק הרשאת וידאו).", "No local video files found."),
+                        color = SpotifySubtle,
+                        fontSize = 13.5.sp
                     )
-                }
-            }
-
-            // 4. Instant Jump Shortcuts
-            Text(str.t("קפיצה מהירה:", "Quick Jump:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                QuickHubTile(Icons.Rounded.Favorite, str.t("אהובים", "Liked"), false, Modifier.weight(1f)) {
-                    onDismiss(); vm.openLikedSongsPlaylist()
-                }
-                QuickHubTile(Icons.Rounded.DownloadDone, str.t("אופליין", "Offline"), false, Modifier.weight(1f)) {
-                    onDismiss(); vm.openOfflineDownloadsPlaylist()
-                }
-                QuickHubTile(Icons.Rounded.ChatBubbleOutline, str.t("צ'אט חי", "Chat"), false, Modifier.weight(1f)) {
-                    onDismiss(); vm.setShowMessagesSheet(true)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                QuickHubTile(Icons.Rounded.Equalizer, str.t("אקולייזר", "EQ"), state.settings.eqEnabled, Modifier.weight(1f)) {
-                    onDismiss(); vm.setShowSettings(true); vm.setSettingsSection(SettingsSection.EQUALIZER)
-                }
-                QuickHubTile(Icons.Rounded.Devices, str.t("מכשירים / Jam", "Devices"), state.jamState.active, Modifier.weight(1f)) {
-                    onDismiss(); vm.setShowDevicesSheet(true)
-                }
-                QuickHubTile(Icons.Rounded.Speed, str.t("איפוס 1.0x", "Reset 1.0x"), kotlin.math.abs(state.settings.playbackSpeed - 1f) > 0.01f, Modifier.weight(1f)) {
-                    vm.updateSettings(state.settings.copy(playbackSpeed = 1.0f))
-                    vm.notifyStatus(str.t("מהירות הניגון אופסה ל-1.0x", "Playback speed reset to 1.0x"))
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-    }
-}
-
-@Composable
-private fun QuickHubTile(
-    icon: ImageVector,
-    label: String,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) Color(0xFF1A3A2E) else SpotifyCard)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(icon, null, tint = if (active) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(17.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            color = if (active) SpotifyGreen else SpotifyWhite,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-// =====================================================================
-// 7. POMODORO FOCUS TIMER SHEET
-// =====================================================================
-
-@Composable
-fun FocusPomodoroSheet(
-    state: UiState,
-    vm: AppViewModel,
-    onDismiss: () -> Unit
-) {
-    val str = state.strings
-    val focus by SonifyFocusPomodoroManager.state.collectAsState()
-    var focusMin by remember { mutableIntStateOf(focus.focusMinutes) }
-    var breakMin by remember { mutableIntStateOf(focus.breakMinutes) }
-    var pauseOnBreak by remember { mutableStateOf(focus.pauseMusicOnBreak) }
-    var resumeOnFocus by remember { mutableStateOf(focus.resumeMusicOnFocus) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
-        contentColor = SpotifyWhite
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(str.t("טיימר פוקוס ולימודים (Pomodoro)", "Pomodoro Focus & Study Timer"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-
-            if (focus.active) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = if (focus.isBreakPhase) Color(0xFF1E3264) else Color(0xFF1A3A2E)),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            if (focus.isBreakPhase) str.t("זמן הפסקה", "Break Time") else str.t("זמן פוקוס", "Focus Session"),
-                            color = SpotifyGreen,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(focus.formattedClock(), color = SpotifyWhite, fontSize = 44.sp, fontWeight = FontWeight.Black)
-                        Text(
-                            str.t("סבבים שהושלמו: ${focus.completedCycles}", "Completed cycles: ${focus.completedCycles}"),
-                            color = SpotifySubtle,
-                            fontSize = 12.sp
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = { SonifyFocusPomodoroManager.togglePause() },
-                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (focus.isPaused) str.t("המשך", "Resume") else str.t("השהה", "Pause"), fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { SonifyFocusPomodoroManager.extendMinutes(5) },
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.weight(0.8f)
-                            ) { Text("+5m", color = SpotifyWhite, fontWeight = FontWeight.Bold) }
-                            OutlinedButton(
-                                onClick = { SonifyFocusPomodoroManager.skipPhase(vm) },
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.weight(0.9f)
-                            ) { Text(str.t("דלג שלב", "Skip"), color = SpotifyWhite, fontSize = 12.sp) }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = { SonifyFocusPomodoroManager.stop() }) {
-                            Text(str.t("עצור טיימר", "Stop Timer"), color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold)
-                        }
-                    }
                 }
             } else {
-                Text(
-                    str.t("בחר תבנית עבודה/לימוד — המוזיקה תיעצר ותתחדש אוטומטית בין פוקוס להפסקה.", "Pick a focus preset — music auto-pauses for breaks and resumes on focus."),
-                    color = SpotifySubtle,
-                    fontSize = 12.sp
-                )
-                val presets = listOf(15 to 3, 25 to 5, 45 to 10, 60 to 10)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    presets.forEach { (f, b) ->
-                        val sel = focusMin == f && breakMin == b
-                        Box(
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    items(displayedFiles, key = { "${it.kind.name}_${it.mediaId}_${it.uri}" }) { item ->
+                        val isSel = item.uri in selectedUris
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
-                                .clickable { focusMin = f; breakMin = b }
-                                .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
+                                .background(if (isSel) Color(0xFF1A3A2E) else SpotifyCard)
+                                .clickable {
+                                    if (multiSelectMode) {
+                                        selectedUris = if (isSel) selectedUris - item.uri else selectedUris + item.uri
+                                    } else if (item.kind == LocalMediaKind.AUDIO) {
+                                        val allTracks = displayedFiles.map { it.toLocalTrack() }
+                                        val clickedTrack = item.toLocalTrack()
+                                        onDismiss()
+                                        vm.playTrack(clickedTrack, allTracks)
+                                    } else {
+                                        previewVideoItem = item
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("$f/$b", color = if (sel) Color.Black else SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                            if (multiSelectMode) {
+                                Checkbox(
+                                    checked = isSel,
+                                    onCheckedChange = { checked ->
+                                        selectedUris = if (checked) selectedUris + item.uri else selectedUris - item.uri
+                                    },
+                                    colors = CheckboxDefaults.colors(checkedColor = SpotifyGreen)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+                                        .background(if (item.kind == LocalMediaKind.AUDIO) Color(0xFF1E3264) else Color(0xFF3E2753)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (item.kind == LocalMediaKind.AUDIO) Icons.Rounded.MusicNote else Icons.Rounded.Movie,
+                                        null,
+                                        tint = SpotifyWhite,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.displayName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val meta = buildList {
+                                    if (item.durationMs > 0L) add(item.durationLabel)
+                                    add(item.sizeLabel)
+                                    if (item.kind == LocalMediaKind.VIDEO && item.width > 0 && item.height > 0) add("${item.width}x${item.height}")
+                                    if (item.artistOrFolder.isNotBlank()) add(item.artistOrFolder.take(18))
+                                }.joinToString(" • ")
+                                Text(meta, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (!multiSelectMode) {
+                                IconButton(
+                                    onClick = {
+                                        renameInput = item.nameWithoutExtension
+                                        artistInput = if (item.kind == LocalMediaKind.AUDIO) item.artistOrFolder else ""
+                                        renameTarget = item
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) { Icon(Icons.Rounded.Edit, "Rename", tint = SpotifyWhite, modifier = Modifier.size(18.dp)) }
+
+                                IconButton(
+                                    onClick = { LocalMediaFileOps.shareMediaFile(context, item.uri, item.mimeType, item.displayName) },
+                                    modifier = Modifier.size(32.dp)
+                                ) { Icon(Icons.Rounded.Share, "Share", tint = SpotifySubtle, modifier = Modifier.size(17.dp)) }
+
+                                IconButton(
+                                    onClick = { detailsTarget = item },
+                                    modifier = Modifier.size(32.dp)
+                                ) { Icon(Icons.Rounded.Info, "Info", tint = SpotifySubtle, modifier = Modifier.size(17.dp)) }
+
+                                IconButton(
+                                    onClick = { confirmDeleteTargets = listOf(item) },
+                                    modifier = Modifier.size(32.dp)
+                                ) { Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF8A80), modifier = Modifier.size(19.dp)) }
+                            }
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(str.t("השהה מוזיקה אוטומטית בהפסקה", "Auto-pause music on break"), color = SpotifyWhite, fontSize = 13.5.sp)
-                    Switch(checked = pauseOnBreak, onCheckedChange = { pauseOnBreak = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+            }
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+
+    // Rename Dialog
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("שינוי שם קובץ", "Rename File"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        label = { Text(str.t("שם קובץ חדש", "New file name")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (target.kind == LocalMediaKind.AUDIO) {
+                        OutlinedTextField(
+                            value = artistInput,
+                            onValueChange = { artistInput = it },
+                            label = { Text(str.t("שם אמן (אופציונלי)", "Artist (optional)")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (target.extensionWithDot.isNotBlank()) {
+                        Text(str.t("הסיומת ${target.extensionWithDot} תישמר אוטומטית", "Extension ${target.extensionWithDot} preserved"), color = SpotifySubtle, fontSize = 11.5.sp)
+                    }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(str.t("המשך מוזיקה אוטומטית בסבב פוקוס", "Auto-resume music on focus"), color = SpotifyWhite, fontSize = 13.5.sp)
-                    Switch(checked = resumeOnFocus, onCheckedChange = { resumeOnFocus = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
-                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { executeRename(target) },
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                ) { Text(str.save, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    // Delete Confirmation Dialog
+    if (confirmDeleteTargets.isNotEmpty()) {
+        val count = confirmDeleteTargets.size
+        val firstName = confirmDeleteTargets.first().displayName
+        AlertDialog(
+            onDismissRequest = { confirmDeleteTargets = emptyList() },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("מחיקה מאחסון המכשיר", "Delete from Device Storage?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    if (count == 1) str.t("למחוק לצמיתות את הקובץ \"$firstName\"?", "Permanently delete \"$firstName\"?")
+                    else str.t("למחוק לצמיתות $count קבצים נבחרים מהמכשיר?", "Permanently delete $count selected files from your device?"),
+                    color = SpotifyWhite,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
                 Button(
                     onClick = {
-                        SonifyFocusPomodoroManager.start(focusMin, breakMin, pauseOnBreak, resumeOnFocus, vm)
-                        onDismiss()
+                        val list = confirmDeleteTargets
+                        confirmDeleteTargets = emptyList()
+                        executeDelete(list)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(str.t("התחל פוקוס ($focusMin דק׳)", "Start Focus (${focusMin}m)"), fontWeight = FontWeight.ExtraBold)
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White)
+                ) { Text(str.t("מחק", "Delete"), fontWeight = FontWeight.ExtraBold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteTargets = emptyList() }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    // Details Dialog
+    detailsTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { detailsTarget = null },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("פרטי קובץ", "File Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DetailInfoLine(str.t("שם קובץ", "File Name"), item.displayName)
+                    DetailInfoLine(str.t("נתיב", "Path"), item.relativePath.ifBlank { item.artistOrFolder.ifBlank { str.t("אחסון מקומי", "Local Storage") } })
+                    DetailInfoLine(str.t("גודל", "Size"), item.sizeLabel)
+                    if (item.durationMs > 0L) DetailInfoLine(str.t("אורך", "Duration"), item.durationLabel)
+                    if (item.kind == LocalMediaKind.VIDEO && item.width > 0 && item.height > 0) {
+                        DetailInfoLine(str.t("רזולוציה", "Resolution"), "${item.width} × ${item.height}")
+                    }
+                    DetailInfoLine(str.t("סוג MIME", "MIME Type"), item.mimeType)
+                    val dt = LocalMediaFileOps.formatDate(item.dateModifiedSec)
+                    if (dt.isNotBlank()) DetailInfoLine(str.t("תאריך שינוי", "Modified"), dt)
                 }
-            }
-            Spacer(Modifier.height(14.dp))
-        }
+            },
+            confirmButton = { TextButton(onClick = { detailsTarget = null }) { Text(str.t("סגור", "Close"), color = SpotifyGreen, fontWeight = FontWeight.Bold) } }
+        )
+    }
+
+    // Internal Video Player with Built-In Rename / Share / Info / Delete Controls!
+    previewVideoItem?.let { vid ->
+        LocalVideoQuickPlayerWithEditDialog(
+            item = vid,
+            str = str,
+            onRename = {
+                renameInput = vid.nameWithoutExtension
+                artistInput = ""
+                renameTarget = vid
+            },
+            onShare = { LocalMediaFileOps.shareMediaFile(context, vid.uri, vid.mimeType, vid.displayName) },
+            onDetails = { detailsTarget = vid },
+            onDelete = { confirmDeleteTargets = listOf(vid) },
+            onDismiss = { previewVideoItem = null }
+        )
     }
 }
 
-// =====================================================================
-// 8. DEDICATED SETTINGS CARD (Wired into Features & UI Sections)
-// =====================================================================
-
 @Composable
-fun UsabilityAndQuickToolsSettingsCard(
-    state: UiState,
-    vm: AppViewModel
+private fun LocalVideoQuickPlayerWithEditDialog(
+    item: LocalMediaFileItem,
+    str: AppStrings,
+    onRename: () -> Unit,
+    onShare: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    val str = state.strings
-    val isEn = str.isEn
     val context = LocalContext.current
-    val prefs by SonifyUsabilityStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SonifyUsabilityStore.ensureLoaded(context) }
+    val exo = remember(item.uri) {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
+            setMediaItem(MediaItem.fromUri(item.uri))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    var isPlaying by remember { mutableStateOf(true) }
+    var posMs by remember { mutableLongStateOf(0L) }
+    var durMs by remember { mutableLongStateOf(item.durationMs.coerceAtLeast(1L)) }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+    DisposableEffect(exo) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+        }
+        exo.addListener(listener)
+        onDispose {
+            exo.removeListener(listener)
+            runCatching { exo.release() }
+        }
+    }
+
+    LaunchedEffect(exo) {
+        while (isActive) {
+            posMs = exo.currentPosition.coerceAtLeast(0L)
+            val d = exo.duration
+            if (d > 0L) durMs = d
+            delay(250L)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()
+        ) {
+            // Top Bar with Built-in File Editing Actions!
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
-                    Text(
-                        str.t("נוחות שימוש, קיצורים וטיימר פוקוס", "Usability, Controls & Focus Tools"),
-                        color = SpotifyGreen,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.5.sp
-                    )
+                IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Close", tint = SpotifyWhite) }
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Text(item.displayName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${item.sizeLabel} • ${item.durationLabel}", color = SpotifySubtle, fontSize = 11.5.sp)
                 }
+                IconButton(onClick = onRename) { Icon(Icons.Rounded.Edit, "Rename", tint = SpotifyGreen) }
+                IconButton(onClick = onShare) { Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite) }
+                IconButton(onClick = onDetails) { Icon(Icons.Rounded.Info, "Details", tint = SpotifySubtle) }
+                IconButton(onClick = onDelete) { Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF6B6B)) }
             }
 
-            // 1-Tap Smart Profiles Strip
-            Text(str.t("פרופילי שימוש בלחיצה אחת:", "1-Tap Usage Profiles:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(QuickProfileMode.entries) { mode ->
-                    AssistChip(
-                        onClick = { applyQuickUsageProfile(context, mode, vm) },
-                        leadingIcon = { Icon(mode.icon, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
-                        label = { Text(mode.label(isEn), fontSize = 12.sp) }
-                    )
-                }
+            // Video Surface
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                var surf: Surface? = null
+                                override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                    surf = Surface(st)
+                                    exo.setVideoSurface(surf)
+                                }
+                                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    exo.clearVideoSurface(surf)
+                                    surf?.release()
+                                    surf = null
+                                    return true
+                                }
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-            HorizontalDivider(color = SpotifyCard)
-
-            // Startup Tab Choice
-            Text(str.t("מסך פתיחה בהפעלת האפליקציה:", "Startup Screen on App Launch:"), color = SpotifyWhite, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(StartupTabChoice.entries) { choice ->
-                    FilterChip(
-                        selected = prefs.startupTabChoice == choice,
-                        onClick = { SonifyUsabilityStore.update(context) { it.copy(startupTabChoice = choice) } },
-                        label = { Text(choice.label(isEn), fontSize = 11.5.sp) }
-                    )
+            // Bottom Transport Controls
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Slider(
+                    value = (posMs.toFloat() / durMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { frac -> exo.seekTo((frac * durMs).toLong()) },
+                    colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L)) }) {
+                        Icon(Icons.Rounded.Replay10, "-10s", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                    }
+                    Box(
+                        modifier = Modifier.size(54.dp).clip(CircleShape).background(SpotifyGreen)
+                            .clickable { if (exo.isPlaying) exo.pause() else exo.play() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = Color.Black, modifier = Modifier.size(32.dp))
+                    }
+                    IconButton(onClick = { exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(durMs)) }) {
+                        Icon(Icons.Rounded.Forward10, "+10s", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
+                    }
                 }
-            }
-
-            // Smart Resume Rewind
-            Text(str.t("החזרה אוטומטית אחורה אחרי השהיה (>10 שניות):", "Auto-Rewind After Pause (>10s):"), color = SpotifyWhite, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(ResumeRewindScope.entries) { scopeOpt ->
-                    FilterChip(
-                        selected = prefs.resumeRewindScope == scopeOpt,
-                        onClick = { SonifyUsabilityStore.update(context) { it.copy(resumeRewindScope = scopeOpt) } },
-                        label = { Text(scopeOpt.label(isEn), fontSize = 11.5.sp) }
-                    )
-                }
-            }
-            if (prefs.resumeRewindScope != ResumeRewindScope.OFF) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(3, 5, 10).forEach { sec ->
-                        FilterChip(
-                            selected = prefs.resumeRewindSeconds == sec,
-                            onClick = { SonifyUsabilityStore.update(context) { it.copy(resumeRewindSeconds = sec) } },
-                            label = { Text("-${sec}s", fontSize = 11.5.sp) }
-                        )
+                Spacer(Modifier.height(4.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onRename,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("שנה שם", "Rename"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("מחק וידאו", "Delete Video"), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }
-
-            HorizontalDivider(color = SpotifyCard)
-
-            // Core Usability Toggles
-            UsabilitySwitchRow(
-                title = str.t("דילוג שירים בלחיצה ארוכה על כפתורי הווליום", "Long-Press Volume Keys to Skip Tracks"),
-                subtitle = str.t("לחיצה קצרה משנה ווליום • לחיצה ארוכה מדלגת הבא/הקודם", "Short press changes volume • Long press skips next/prev"),
-                checked = prefs.volumeLongPressSkipEnabled
-            ) { on -> SonifyUsabilityStore.update(context) { it.copy(volumeLongPressSkipEnabled = on) } }
-
-            UsabilitySwitchRow(
-                title = str.t("לחיצה כפולה על 'חזור' ליציאה מהאפליקציה", "Double-Back to Exit Protection"),
-                subtitle = str.t("מונע סגירה בטעות של Sonify ממסך הבית", "Prevents accidentally closing Sonify from Home"),
-                checked = prefs.doubleBackToExitEnabled
-            ) { on -> SonifyUsabilityStore.update(context) { it.copy(doubleBackToExitEnabled = on) } }
-
-            UsabilitySwitchRow(
-                title = str.t("מסך נגן שחור מוחלט (AMOLED Pure Black)", "Pure Black AMOLED Now Playing"),
-                subtitle = str.t("חוסך סוללה במסכי OLED ונעים יותר לעיניים בלילה", "Saves OLED battery & gentler at night"),
-                checked = prefs.amoledPureBlackNowPlaying
-            ) { on -> SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = on) } }
-
-            UsabilitySwitchRow(
-                title = str.t("השאר מסך דולק במסך השיר והמילים", "Keep Screen Awake on Now Playing"),
-                subtitle = str.t("שימושי לקריאת מילים, קריוקי או כשהטלפון על מעמד", "Great for lyrics, karaoke or desk stands"),
-                checked = prefs.keepScreenAwakeNowPlaying
-            ) { on -> SonifyUsabilityStore.update(context) { it.copy(keepScreenAwakeNowPlaying = on) } }
-
-            UsabilitySwitchRow(
-                title = str.t("המשך ניגון אוטומטי בפתיחת האפליקציה", "Auto-Play Last Track on App Launch"),
-                subtitle = str.t("מתחיל לנגן מיד כששחזור הסשן טוען את השיר האחרון", "Automatically plays when session restore loads"),
-                checked = prefs.autoStartPlaybackOnAppLaunch
-            ) { on -> SonifyUsabilityStore.update(context) { it.copy(autoStartPlaybackOnAppLaunch = on) } }
-
-            // Night Eye-Comfort Dimmer Slider
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(str.t("עמעום לילה למסך הנגן", "Night Screen Dimmer (Now Playing)"), color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("${(prefs.nightLyricsDimAlpha * 100).toInt()}%", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            Slider(
-                value = prefs.nightLyricsDimAlpha,
-                onValueChange = { v -> SonifyUsabilityStore.update(context) { it.copy(nightLyricsDimAlpha = v) } },
-                valueRange = 0f..0.45f,
-                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
-            )
-
-            // Action Buttons for Quick Hub & Pomodoro Timer
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { SonifyQuickOverlaysBridge.openQuickHub() },
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(str.t("פקודות מהירות", "Quick Hub"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = { SonifyQuickOverlaysBridge.openFocusTimer() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Timer, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(str.t("טיימר פוקוס", "Focus Timer"), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
         }
-    }
-}
-
-@Composable
-private fun UsabilitySwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = SpotifyWhite, fontSize = 13.8.sp, fontWeight = FontWeight.SemiBold)
-            if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 11.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
-        )
     }
 }
