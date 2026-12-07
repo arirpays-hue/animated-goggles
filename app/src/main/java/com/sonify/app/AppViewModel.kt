@@ -232,6 +232,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var lastStatsTickMs = 0L
     internal var lastPodProgressSaveMs = 0L
     internal var lastSessionSaveMs = 0L
+    internal var continuousPlayStartMs = 0L
     internal var lastCompletedDlVersion = -1
     internal var wasBufferingPrevTick = false
 
@@ -346,6 +347,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyDailyToolsStore.ensureLoaded(getApplication())
         SonifyDailyGoalTracker.ensureLoaded(getApplication())
         PinnedQuickTracksStore.ensureLoaded(getApplication())
+        SonifySmartExtrasStore.ensureLoaded(getApplication())
         SonifyUnlimitedPlaylistRelay.attachAppContext(getApplication())
         ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
@@ -522,6 +524,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 buffering = buffering,
                 nowWallMs = now
             )
+
+            // Inactivity Continuous-Playback Auto-Pause Guard (optional battery & data saver)
+            val inactivityMin = SonifySmartExtrasStore.ensureLoaded(getApplication()).inactivityAutoPauseMinutes
+            if (playing && !buffering && inactivityMin > 0 && prevState.samplesFeed == null) {
+                if (continuousPlayStartMs == 0L) continuousPlayStartMs = now
+                if ((now - continuousPlayStartMs) >= inactivityMin * 60_000L) {
+                    continuousPlayStartMs = 0L
+                    viewModelScope.launch { setPlayingExplicit(false) }
+                    notifyStatus(prevState.strings.t("ההשמעה הושהתה אוטומטית אחרי $inactivityMin דק' לשמירת סוללה", "Auto-paused after ${inactivityMin}m to save battery"))
+                }
+            } else if (!playing) {
+                continuousPlayStartMs = 0L
+            }
 
             // Real active-listening taste tracking: credits play count & recentTracks ONLY after genuine listening (never on quick skips!)
             if (track != null && !track.isPodcastOrAudiobook && prevState.samplesFeed == null) {
