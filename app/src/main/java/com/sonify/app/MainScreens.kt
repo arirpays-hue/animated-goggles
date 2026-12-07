@@ -3686,6 +3686,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     val str = state.strings
     val isEn = str.isEn
     val context = LocalContext.current
+    val libScope = rememberCoroutineScope()
     var showLibSearch by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeviceVideosHub by remember { mutableStateOf(false) }
@@ -3908,8 +3909,10 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                     onClick = {
                                         showVideoCardMenu = false
                                         if (DeviceVideoRepository.hasVideoPermission(context)) {
-                                            DeviceVideoRepository.scanDeviceVideos(context)
                                             vm.notifyStatus(str.t("סורק קובצי וידאו במכשיר...", "Scanning device videos..."))
+                                            libScope.launch {
+                                                DeviceVideoRepository.scanDeviceVideos(context)
+                                            }
                                         }
                                     }
                                 )
