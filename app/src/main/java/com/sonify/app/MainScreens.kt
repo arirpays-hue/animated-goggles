@@ -3576,7 +3576,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(8.dp))
                     OptionSheetRow(Icons.Rounded.FolderOff, str.t("ללא תיקייה (ראשי)", "No Folder (Root)"), tint = if (playlist.folderId == null) SpotifyGreen else SpotifyWhite) { vm.assignPlaylistToFolder(playlist.id, null); showPlOptions = false }
                     state.folders.forEach { f ->
-                        OptionSheetRow(Icons.Rounded.Folder, f.name, tint = if (playlist.folderId == f.id) SpotifyGreen else SpotifyWhite) { vm.assignPlaylistToFolder(playlist.id, f.id); showPlOptions = false }
+                        OptionSheetRow(folderIconFor(f.iconKey), f.name, tint = if (playlist.folderId == f.id) SpotifyGreen else Color(f.colorHex)) { vm.assignPlaylistToFolder(playlist.id, f.id); showPlOptions = false }
+                    }
+                    if (state.folders.isEmpty()) {
+                        Text(str.t("עדיין אין תיקיות בספרייה", "No folders in Library yet"), color = SpotifyMuted, fontSize = 12.5.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                    OptionSheetRow(Icons.Rounded.CreateNewFolder, str.t("+ צור תיקייה חדשה", "+ Create New Folder"), tint = SpotifyGreen) {
+                        showPlOptions = false
+                        vm.setShowCreateSheet(true)
                     }
                 } else {
                     OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
@@ -3587,9 +3594,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     }
                     OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("סטודיו עטיפות Pro (22 סגנונות + העלאת תמונה)", "Cover Studio Pro (22 Styles + Photo Upload)"), tint = SpotifyGreen) { showPlOptions = false; showProCoverStudio = true }
                     OptionSheetRow(Icons.Rounded.Palette, str.t("עורך עטיפות AI קלאסי", "Classic AI Cover Studio")) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
-                    if (state.folders.isNotEmpty()) {
-                        OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
-                    }
+                    OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
                     OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה (ללא הגבלה)", "Share Direct App Link (Unlimited)"), tint = SpotifyGreen) {
                         showPlOptions = false
                         vm.sharePlaylistExternallyUnlimited(playlist) { link, shareBody ->
@@ -3692,6 +3697,14 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     var showDeviceVideosHub by remember { mutableStateOf(false) }
     var showVideoFileEditorScreen by remember { mutableStateOf(false) }
     var showVideoCardMenu by remember { mutableStateOf(false) }
+    var optionsFolder by remember { mutableStateOf<PlaylistFolder?>(null) }
+    var editingFolderSheet by remember { mutableStateOf<PlaylistFolder?>(null) }
+    var showCreateSubFolderForId by remember { mutableStateOf<String?>(null) }
+    var showCreateRootFolderSheet by remember { mutableStateOf(false) }
+    var managePlaylistsFolder by remember { mutableStateOf<PlaylistFolder?>(null) }
+    var deleteConfirmFolder by remember { mutableStateOf<PlaylistFolder?>(null) }
+    val smartExtrasPrefs by SonifySmartExtrasStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifySmartExtrasStore.ensureLoaded(context) }
     val deviceVideos by DeviceVideoRepository.videos.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -3702,8 +3715,29 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
 
     val activeFolder = state.folders.firstOrNull { it.id == state.selectedFolderId }
 
-    val folderScopedPlaylists = remember(state.playlists, state.selectedFolderId) {
-        state.playlists.filter { state.selectedFolderId == null || it.folderId == state.selectedFolderId }
+    val folderScopedPlaylists = remember(
+        state.playlists,
+        state.selectedFolderId,
+        state.librarySearchQuery,
+        smartExtrasPrefs.hideFolderedPlaylistsFromRoot,
+        state.folders
+    ) {
+        val validFolderIds = state.folders.map { it.id }.toSet()
+        when {
+            state.librarySearchQuery.isNotBlank() && state.selectedFolderId == null -> state.playlists
+            state.selectedFolderId != null -> state.playlists.filter { it.folderId == state.selectedFolderId }
+            smartExtrasPrefs.hideFolderedPlaylistsFromRoot -> state.playlists.filter { it.folderId == null || it.folderId !in validFolderIds }
+            else -> state.playlists
+        }
+    }
+    val visibleSubFolders = remember(state.folders, state.selectedFolderId, state.librarySort) {
+        val list = state.folders.filter { it.parentFolderId == state.selectedFolderId }
+        val sorted = when (state.librarySort) {
+            LibrarySort.ALPHA -> list.sortedBy { it.name.lowercase() }
+            LibrarySort.DATE_ADDED -> list.sortedByDescending { it.createdAt }
+            else -> list
+        }
+        sorted.sortedByDescending { it.isPinned }
     }
     val libSearchOutcome = remember(folderScopedPlaylists, state.librarySearchQuery, isEn) {
         if (state.librarySearchQuery.isBlank()) SmartOfflineSearchOutcome(folderScopedPlaylists, emptyList())
@@ -3747,11 +3781,11 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (activeFolder != null) {
-                        IconButton(onClick = { vm.selectFolder(null) }, modifier = Modifier.size(34.dp)) {
+                        IconButton(onClick = { vm.navigateFolderUp() }, modifier = Modifier.size(34.dp)) {
                             Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text(activeFolder.name, color = SpotifyWhite, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(activeFolder.name, color = SpotifyWhite, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else {
                         Box(Modifier.size(32.dp).clip(CircleShape).background(SpotifyGreen).clickable { vm.setShowStatsSheet(true) }, contentAlignment = Alignment.Center) {
                             Text(state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "S", color = Color.Black, fontWeight = FontWeight.Black)
@@ -3765,6 +3799,30 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     IconButton(onClick = { vm.toggleLibraryGrid() }) { Icon(if (state.libraryGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Layout", tint = SpotifyWhite) }
                     IconButton(onClick = { vm.setShowCreateSheet(true) }) { Icon(Icons.Rounded.Add, str.create, tint = SpotifyWhite) }
                 }
+            }
+        }
+
+        if (activeFolder != null) {
+            item(key = "lib_folder_breadcrumbs") {
+                FolderBreadcrumbsRow(
+                    activeFolder = activeFolder,
+                    allFolders = state.folders,
+                    str = str,
+                    onSelectFolder = { vm.selectFolder(it) }
+                )
+            }
+            item(key = "lib_folder_hero") {
+                FolderHeroHeaderCard(
+                    folder = activeFolder,
+                    allFolders = state.folders,
+                    allPlaylists = state.playlists,
+                    showCollage = smartExtrasPrefs.showFolderArtCollage,
+                    str = str,
+                    onPlayAll = { vm.playAllInFolder(activeFolder.id, shuffle = false) },
+                    onShuffleAll = { vm.playAllInFolder(activeFolder.id, shuffle = true) },
+                    onAddPlaylists = { managePlaylistsFolder = activeFolder },
+                    onOpenOptions = { optionsFolder = activeFolder }
+                )
             }
         }
 
@@ -3924,26 +3982,61 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             }
         }
 
-        if (activeFolder == null && state.folders.isNotEmpty() && (state.libraryFilter == LibraryFilter.FOLDERS || state.libraryFilter == LibraryFilter.ALL)) {
+        if (visibleSubFolders.isNotEmpty() && (activeFolder != null || state.libraryFilter == LibraryFilter.FOLDERS || state.libraryFilter == LibraryFilter.ALL)) {
             item(key = "lib_folders_hdr") {
-                Text(str.t("תיקיות פלייליסטים", "Playlist Folders"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            }
-            items(state.folders, key = { "fld_${it.id}" }) { folder ->
-                val count = state.playlists.count { it.folderId == folder.id }
                 Row(
-                    modifier = Modifier.fillMaxWidth().spotifyPressClickable { vm.selectFolder(folder.id) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(SpotifyCard), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Folder, null, tint = SpotifyGreen, modifier = Modifier.size(28.dp))
+                    Text(
+                        if (activeFolder != null) str.t("תתי-תיקיות (${visibleSubFolders.size})", "Sub-Folders (${visibleSubFolders.size})")
+                        else str.t("תיקיות פלייליסטים (${visibleSubFolders.size})", "Playlist Folders (${visibleSubFolders.size})"),
+                        color = SpotifySubtle,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        str.t("+ תיקייה חדשה", "+ New Folder"),
+                        color = SpotifyGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.clickable {
+                            if (activeFolder != null) showCreateSubFolderForId = activeFolder.id
+                            else showCreateRootFolderSheet = true
+                        }.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            if (state.libraryGridView) {
+                items(visibleSubFolders.chunked(2), key = { "fgrid_${it.first().id}" }) { row ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { folder ->
+                            FolderGridCard(
+                                folder = folder,
+                                allFolders = state.folders,
+                                allPlaylists = state.playlists,
+                                showCollage = smartExtrasPrefs.showFolderArtCollage,
+                                str = str,
+                                modifier = Modifier.weight(1f),
+                                onOpen = { vm.selectFolder(folder.id) },
+                                onMoreClick = { optionsFolder = folder }
+                            )
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(folder.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text("$count ${str.t("פלייליסטים", "playlists")}", color = SpotifySubtle, fontSize = 12.sp)
-                    }
-                    IconButton(onClick = { vm.deleteFolder(folder.id) }) { Icon(Icons.Rounded.Delete, "Delete Folder", tint = SpotifyMuted, modifier = Modifier.size(18.dp)) }
+                }
+            } else {
+                items(visibleSubFolders, key = { "fld_${it.id}" }) { folder ->
+                    FolderListRow(
+                        folder = folder,
+                        allFolders = state.folders,
+                        allPlaylists = state.playlists,
+                        showCollage = smartExtrasPrefs.showFolderArtCollage,
+                        str = str,
+                        onOpen = { vm.selectFolder(folder.id) },
+                        onMoreClick = { optionsFolder = folder }
+                    )
                 }
             }
         }
@@ -4019,6 +4112,39 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+            }
+        }
+
+        if (activeFolder != null && sortedPlaylists.isEmpty() && visibleSubFolders.isEmpty() && state.librarySearchQuery.isBlank()) {
+            item(key = "lib_empty_folder") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(folderIconFor(activeFolder.iconKey), null, tint = Color(activeFolder.colorHex).copy(alpha = 0.7f), modifier = Modifier.size(52.dp))
+                    Text(str.t("התיקייה \"${activeFolder.name}\" ריקה", "Folder \"${activeFolder.name}\" is empty"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    Text(str.t("הוסף פלייליסטים קיימים מהספרייה או צור תת-תיקייה מסודרת.", "Add existing playlists from your Library or create a sub-folder."), color = SpotifySubtle, fontSize = 12.5.sp, textAlign = TextAlign.Center)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { managePlaylistsFolder = activeFolder },
+                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Icon(Icons.Rounded.PlaylistAdd, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("הוסף פלייליסטים", "Add Playlists"), fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { showCreateSubFolderForId = activeFolder.id },
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(str.t("תת-תיקייה", "Sub-Folder"), color = SpotifyWhite, fontSize = 12.5.sp)
+                        }
+                    }
+                }
             }
         }
 
@@ -4107,6 +4233,56 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             vm = vm,
             onOpenCinemaView = { showDeviceVideosHub = true },
             onDismiss = { showVideoFileEditorScreen = false }
+        )
+    }
+
+    optionsFolder?.let { f ->
+        FolderOptionsBottomSheet(
+            folder = f,
+            state = state,
+            vm = vm,
+            onEditFolder = { editingFolderSheet = f },
+            onManagePlaylists = { managePlaylistsFolder = f },
+            onCreateSubFolder = { showCreateSubFolderForId = f.id },
+            onDeleteRequest = { deleteConfirmFolder = f },
+            onDismiss = { optionsFolder = null }
+        )
+    }
+
+    if (editingFolderSheet != null || showCreateSubFolderForId != null || showCreateRootFolderSheet) {
+        FolderCreateOrEditSheet(
+            editingFolder = editingFolderSheet,
+            initialParentFolderId = showCreateSubFolderForId,
+            state = state,
+            vm = vm,
+            onDismiss = {
+                editingFolderSheet = null
+                showCreateSubFolderForId = null
+                showCreateRootFolderSheet = false
+            }
+        )
+    }
+
+    managePlaylistsFolder?.let { f ->
+        FolderManagePlaylistsSheet(
+            folder = f,
+            state = state,
+            vm = vm,
+            onDismiss = { managePlaylistsFolder = null }
+        )
+    }
+
+    deleteConfirmFolder?.let { f ->
+        val contained = state.playlists.count { it.folderId == f.id }
+        FolderDeleteConfirmDialog(
+            folder = f,
+            containedPlaylistsCount = contained,
+            str = str,
+            onConfirm = { delPls ->
+                vm.deleteFolder(f.id, deleteContainedPlaylists = delPls)
+                deleteConfirmFolder = null
+            },
+            onDismiss = { deleteConfirmFolder = null }
         )
     }
 }
@@ -4293,6 +4469,10 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
     var friendManualArtists by remember { mutableStateOf("") }
     var jamJoinInput by remember { mutableStateOf("") }
     var folderNameInput by remember { mutableStateOf("") }
+    var folderColorHex by remember { mutableLongStateOf(0xFF1DB954L) }
+    var folderIconKey by remember { mutableStateOf("FOLDER") }
+    var folderInitialPls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var plTargetFolderId by remember { mutableStateOf(state.selectedFolderId) }
     var showNicheMixFromCreate by remember { mutableStateOf(false) }
     var showBottleFromCreate by remember { mutableStateOf(false) }
 
@@ -4386,10 +4566,33 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     }
 
                     Spacer(Modifier.height(14.dp))
+                    if (state.folders.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(str.t("שמור בתיקייה (אופציונלי):", "Save inside Folder (optional):"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = plTargetFolderId == null,
+                                    onClick = { plTargetFolderId = null },
+                                    label = { Text(str.t("ספרייה ראשית", "Root"), fontSize = 11.5.sp) }
+                                )
+                            }
+                            items(state.folders, key = { "cp_f_${it.id}" }) { f ->
+                                FilterChip(
+                                    selected = plTargetFolderId == f.id,
+                                    onClick = { plTargetFolderId = f.id },
+                                    leadingIcon = { Icon(folderIconFor(f.iconKey), null, tint = Color(f.colorHex), modifier = Modifier.size(15.dp)) },
+                                    label = { Text(f.name.take(16), fontSize = 11.5.sp) }
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             val chosenTracks = state.likedTracks.filter { it.id in plSeedLikedIds }
-                            vm.createPlaylist(plName, initialTracks = chosenTracks, isCollaborative = plCollab, description = plDesc, isPublic = plPublic, coverBgHex = plBgHex, coverMode = plCoverMode)
+                            vm.createPlaylist(plName, initialTracks = chosenTracks, isCollaborative = plCollab, description = plDesc, isPublic = plPublic, coverBgHex = plBgHex, coverMode = plCoverMode, folderId = plTargetFolderId)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                         shape = RoundedCornerShape(50),
@@ -4492,8 +4695,8 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                 4 -> {
                     Text(str.t("תיקיית פלייליסטים חדשה", "New Playlist Folder"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                     Spacer(Modifier.height(6.dp))
-                    Text(str.t("ארגן את הפלייליסטים שלך בתיקיות מסודרות בספרייה", "Organize your playlists cleanly into Library folders"), color = SpotifySubtle, fontSize = 12.sp)
-                    Spacer(Modifier.height(12.dp))
+                    Text(str.t("בחר שם, צבע, אייקון ופלייליסטים לתיקייה", "Pick name, color, icon & playlists for your folder"), color = SpotifySubtle, fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = folderNameInput,
                         onValueChange = { folderNameInput = it },
@@ -4502,9 +4705,57 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Text(str.t("צבע התיקייה:", "Folder Color:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(FOLDER_ACCENT_SWATCHES) { hex ->
+                            Box(
+                                modifier = Modifier.size(30.dp).clip(CircleShape).background(Color(hex))
+                                    .then(if (folderColorHex == hex) Modifier.border(2.5.dp, SpotifyWhite, CircleShape) else Modifier)
+                                    .clickable { folderColorHex = hex }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(str.t("אייקון:", "Icon:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(FolderIconOption.entries) { opt ->
+                            FilterChip(
+                                selected = folderIconKey == opt.key,
+                                onClick = { folderIconKey = opt.key },
+                                leadingIcon = { Icon(opt.icon, null, modifier = Modifier.size(15.dp)) },
+                                label = { Text(if (isEn) opt.labelEn else opt.labelHe, fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                    if (state.playlists.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(str.t("הוסף פלייליסטים לתיקייה (${folderInitialPls.size}):", "Add playlists (${folderInitialPls.size}):"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            items(state.playlists.take(20), key = { "chfpl_${it.id}" }) { pl ->
+                                val picked = pl.id in folderInitialPls
+                                FilterChip(
+                                    selected = picked,
+                                    onClick = { folderInitialPls = if (picked) folderInitialPls - pl.id else folderInitialPls + pl.id },
+                                    label = { Text(pl.name.take(18), fontSize = 11.5.sp, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(14.dp))
                     Button(
-                        onClick = { vm.createFolder(folderNameInput) },
+                        onClick = {
+                            vm.createFolder(
+                                name = folderNameInput,
+                                colorHex = folderColorHex,
+                                iconKey = folderIconKey,
+                                parentFolderId = state.selectedFolderId,
+                                initialPlaylistIds = folderInitialPls
+                            )
+                        },
                         enabled = folderNameInput.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
                         shape = RoundedCornerShape(50),
