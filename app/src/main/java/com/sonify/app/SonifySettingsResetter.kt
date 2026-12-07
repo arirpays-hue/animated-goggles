@@ -48,7 +48,8 @@ object SonifySettingsResetter {
         "com.sonify.app.SmartChargingBatteryGate",
         "com.sonify.app.SonifyAndroidAutoStore",
         "com.sonify.app.SpotifyPremiumExtrasStore",
-        "com.sonify.app.SonifyPlusExperiencesStore"
+        "com.sonify.app.SonifyPlusExperiencesStore",
+        "com.sonify.app.SonifyUsabilityStore"
     )
 
     fun resetAllSettingsToDefaults(context: Context, vm: AppViewModel) {
@@ -101,6 +102,9 @@ object SonifySettingsResetter {
         }
         runCatching {
             HomeFeedCacheManager.resetPrefsToDefaults(appCtx)
+        }
+        runCatching {
+            SonifyUsabilityStore.resetToDefaults(appCtx)
         }
         runCatching {
             DeviceAcousticScannerStore.updatePrefs(appCtx) { DeviceAcousticScannerPrefs() }
