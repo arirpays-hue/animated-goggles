@@ -578,8 +578,9 @@ fun QuickCommandHubSheet(
                 }
             }
 
-            // 2.5 Pinned Quick-Launch Tracks (if any)
+            // 2.5 Pinned Quick-Launch Tracks & Quick Folders
             PinnedQuickTracksStrip(state = state, vm = vm, onTrackPlayed = onDismiss)
+            QuickHubFoldersStrip(state = state, vm = vm, onFolderOpened = onDismiss)
 
             // 2.6 Handy Daily Tools (AMOLED Desk Clock, Daily Goal & Streak, Tap Tempo BPM)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -626,9 +627,8 @@ fun QuickCommandHubSheet(
                 QuickHubTile(Icons.Rounded.Devices, str.t("מכשירים / Jam", "Devices"), state.jamState.active, Modifier.weight(1f)) {
                     onDismiss(); vm.setShowDevicesSheet(true)
                 }
-                QuickHubTile(Icons.Rounded.Speed, str.t("איפוס 1.0x", "Reset 1.0x"), kotlin.math.abs(state.settings.playbackSpeed - 1f) > 0.01f, Modifier.weight(1f)) {
-                    vm.updateSettings(state.settings.copy(playbackSpeed = 1.0f))
-                    vm.notifyStatus(str.t("מהירות הניגון אופסה ל-1.0x", "Playback speed reset to 1.0x"))
+                QuickHubTile(Icons.Rounded.Speed, "${String.format(java.util.Locale.US, "%.2fx", state.settings.playbackSpeed)}", kotlin.math.abs(state.settings.playbackSpeed - 1f) > 0.01f, Modifier.weight(1f)) {
+                    SonifyExtraOverlaysBridge.openFineSpeedTuner()
                 }
             }
             Spacer(Modifier.height(14.dp))
