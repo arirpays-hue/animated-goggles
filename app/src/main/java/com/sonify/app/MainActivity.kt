@@ -548,6 +548,18 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                 if (showFocusTimer) {
                     FocusPomodoroSheet(state = state, vm = vm, onDismiss = { SonifyQuickOverlaysBridge.closeFocusTimer() })
                 }
+                val showStandbyClock by SonifyDailyOverlaysBridge.showStandbyClock.collectAsState()
+                val showDailyGoal by SonifyDailyOverlaysBridge.showDailyGoal.collectAsState()
+                val showTapTempo by SonifyDailyOverlaysBridge.showTapTempo.collectAsState()
+                if (showStandbyClock) {
+                    StandbyDeskClockDialog(state = state, vm = vm, onDismiss = { SonifyDailyOverlaysBridge.closeStandbyClock() })
+                }
+                if (showDailyGoal) {
+                    DailyGoalAndStreakSheet(state = state, vm = vm, onDismiss = { SonifyDailyOverlaysBridge.closeDailyGoal() })
+                }
+                if (showTapTempo) {
+                    TapTempoBpmSheet(state = state, vm = vm, onDismiss = { SonifyDailyOverlaysBridge.closeTapTempo() })
+                }
 
                 SnackbarHost(
                     hostState = snackbarHostState,
