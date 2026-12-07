@@ -1069,6 +1069,7 @@ class AudioEngine(private val context: Context) {
                 if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                     lastAttachedAudioSessionId = audioSessionId
                     adaptiveAudio.attachToSession(audioSessionId, currentSettings)
+                    SonifyHardwareDspExtraEngine.attachToSession(context, audioSessionId)
                 }
             }
 
@@ -1729,6 +1730,7 @@ class AudioEngine(private val context: Context) {
         progressJob?.cancel()
         releaseLocks()
         adaptiveAudio.release()
+        SonifyHardwareDspExtraEngine.release()
         webEngine.release()
         runCatching { player.release() }
         runCatching { tts?.stop(); tts?.shutdown(); tts = null; ttsReady = false; ttsInitializing = false }
@@ -2278,6 +2280,7 @@ class AudioEngine(private val context: Context) {
             MediaPillBridge.stop(context)
         }
         adaptiveAudio.updateSettings(settings)
+        SonifyHardwareDspExtraEngine.applyCurrentPrefs(context)
         val curSessionId = player.audioSessionId.let { if (it == C.AUDIO_SESSION_ID_UNSET) 0 else it }
         if (curSessionId != lastAttachedAudioSessionId) {
             attachAudioEffects()
@@ -2291,6 +2294,7 @@ class AudioEngine(private val context: Context) {
         if (sessionId == lastAttachedAudioSessionId && sessionId > 0) return
         lastAttachedAudioSessionId = sessionId
         adaptiveAudio.attachToSession(sessionId, currentSettings)
+        SonifyHardwareDspExtraEngine.attachToSession(context, sessionId)
     }
 
     fun speakDjAnnouncement(text: String, isEn: Boolean, forceAllow: Boolean = false) {
