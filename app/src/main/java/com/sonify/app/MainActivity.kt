@@ -5,8 +5,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -222,6 +224,64 @@ class MainActivity : ComponentActivity() {
         activeVm?.onAppReturnedToForeground()
     }
 
+    private var volumeLongPressHandled = false
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val vm = activeVm
+        val usability = SonifyUsabilityStore.ensureLoaded(this)
+        if (usability.volumeLongPressSkipEnabled &&
+            vm != null &&
+            vm.uiState.value.currentTrack != null &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if (event.repeatCount == 0) {
+                volumeLongPressHandled = false
+                event.startTracking()
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean {
+        val vm = activeVm
+        val usability = SonifyUsabilityStore.ensureLoaded(this)
+        if (usability.volumeLongPressSkipEnabled && vm != null && vm.uiState.value.currentTrack != null) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    volumeLongPressHandled = true
+                    vm.skipNext()
+                    vm.notifyStatus(vm.uiState.value.strings.t("שיר הבא (כפתור ווליום)", "Next track (Volume Up)"))
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    volumeLongPressHandled = true
+                    vm.skipPrevious()
+                    vm.notifyStatus(vm.uiState.value.strings.t("שיר קודם (כפתור ווליום)", "Previous track (Volume Down)"))
+                    return true
+                }
+            }
+        }
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val vm = activeVm
+            val usability = SonifyUsabilityStore.ensureLoaded(this)
+            if (usability.volumeLongPressSkipEnabled && vm != null && vm.uiState.value.currentTrack != null) {
+                if (!volumeLongPressHandled) {
+                    val am = getSystemService(AudioManager::class.java)
+                    val dir = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                    am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+                }
+                volumeLongPressHandled = false
+                return true
+            }
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     override fun onStop() {
         if (!isChangingConfigurations) {
             activeVm?.onAppMovedToBackground()
@@ -320,6 +380,31 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
             state.openedCategoryHub != null -> vm.closeCategoryHub()
             state.selectedFolderId != null -> vm.selectFolder(null)
             state.selectedTab != MainTab.HOME -> vm.selectTab(MainTab.HOME)
+        }
+    }
+
+    val rootContext = LocalContext.current
+    val usabilityPrefs by SonifyUsabilityStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { SonifyUsabilityStore.ensureLoaded(rootContext) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+    val atRootHome = state.samplesFeed == null &&
+        !state.showDjStudioSheet &&
+        !state.showNowPlaying &&
+        !state.showSettings &&
+        state.openedLiveEvent == null &&
+        state.openedArtist == null &&
+        state.openedPlaylist == null &&
+        state.openedCategoryHub == null &&
+        state.selectedFolderId == null &&
+        state.selectedTab == MainTab.HOME
+
+    BackHandler(enabled = atRootHome && usabilityPrefs.doubleBackToExitEnabled) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressMs <= 2_000L) {
+            (rootContext as? android.app.Activity)?.finish()
+        } else {
+            lastBackPressMs = now
+            vm.notifyStatus(str.t("לחץ שוב על 'חזור' כדי לצאת מ-Sonify", "Press Back again to exit Sonify"))
         }
     }
 
@@ -444,6 +529,24 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                             )
                         }
                     }
+                }
+
+                FocusPomodoroFloatingPill(
+                    vm = vm,
+                    isEn = isEn,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 6.dp)
+                )
+
+                val showQuickHub by SonifyQuickOverlaysBridge.showQuickHub.collectAsState()
+                val showFocusTimer by SonifyQuickOverlaysBridge.showFocusTimer.collectAsState()
+                if (showQuickHub) {
+                    QuickCommandHubSheet(state = state, vm = vm, onDismiss = { SonifyQuickOverlaysBridge.closeQuickHub() })
+                }
+                if (showFocusTimer) {
+                    FocusPomodoroSheet(state = state, vm = vm, onDismiss = { SonifyQuickOverlaysBridge.closeFocusTimer() })
                 }
 
                 SnackbarHost(
