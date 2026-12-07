@@ -37,13 +37,17 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +56,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -413,17 +418,27 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 
     val sheetScope = rememberCoroutineScope()
+    val rootDensity = LocalDensity.current
     val hasTrack = state.currentTrack != null
     val playerSheetProgress = remember { Animatable(if (state.showNowPlaying && hasTrack) 1f else 0f) }
     var isDraggingPlayerSheet by remember { mutableStateOf(false) }
     var dragTargetProgress by remember { mutableFloatStateOf(0f) }
+    var rootWidthPx by remember { mutableFloatStateOf(1f) }
     var rootHeightPx by remember { mutableFloatStateOf(1f) }
+    var bottomNavHeightPx by remember { mutableFloatStateOf(0f) }
+    var miniPlayerHeightPx by remember { mutableFloatStateOf(0f) }
+    var miniThumbRectInRoot by remember { mutableStateOf<Rect?>(null) }
+    var fullCoverRectInRoot by remember { mutableStateOf<Rect?>(null) }
+    var isNowPlayingAtTop by remember { mutableStateOf(true) }
 
     val showNowPlayingOverlay by remember(hasTrack, state.showNowPlaying) {
         derivedStateOf { hasTrack && (state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f) }
     }
     val showBottomChrome by remember(state.showSettings, state.samplesFeed == null, state.showNowPlaying) {
         derivedStateOf { !state.showSettings && state.samplesFeed == null && (!state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value < 0.998f) }
+    }
+    val showMorphingPlayerHost by remember(hasTrack, state.showSettings, state.samplesFeed == null, state.showNowPlaying) {
+        derivedStateOf { hasTrack && state.samplesFeed == null && (!state.showSettings || state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f) }
     }
     val suppressMiniVideo by remember(state.showNowPlaying) {
         derivedStateOf { state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.005f }
@@ -437,7 +452,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     targetValue = target,
                     animationSpec = spring(
                         dampingRatio = if (target == 1f) 0.88f else 0.92f,
-                        stiffness = 380f
+                        stiffness = 340f
                     )
                 )
             }
@@ -451,7 +466,11 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 
     fun onPlayerDragDelta(deltaY: Float) {
-        val travel = rootHeightPx.coerceAtLeast(600f)
+        val navFallback = with(rootDensity) { 74.dp.toPx() }
+        val miniFallback = with(rootDensity) { 61.dp.toPx() }
+        val navH = if (bottomNavHeightPx > 1f) bottomNavHeightPx else navFallback
+        val miniH = if (miniPlayerHeightPx > 1f) miniPlayerHeightPx else miniFallback
+        val travel = (rootHeightPx - navH - miniH).coerceAtLeast(360f)
         dragTargetProgress = (dragTargetProgress - (deltaY / travel)).coerceIn(0f, 1f)
         val snapVal = dragTargetProgress
         sheetScope.launch { playerSheetProgress.snapTo(snapVal) }
@@ -474,7 +493,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                 targetValue = target,
                 animationSpec = spring(
                     dampingRatio = if (shouldExpand) 0.86f else 0.92f,
-                    stiffness = 380f
+                    stiffness = 340f
                 )
             )
         }
@@ -486,18 +505,24 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
         sheetScope.launch {
             playerSheetProgress.animateTo(
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f)
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f)
             )
         }
     }
 
-    CompositionLocalProvider(LocalLayoutDirection provides if (isEn) LayoutDirection.Ltr else LayoutDirection.Rtl) {
+    val appLayoutDir = if (isEn) LayoutDirection.Ltr else LayoutDirection.Rtl
+    val statusBarTopPx = WindowInsets.statusBars.getTop(rootDensity).toFloat()
+
+    CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
         SonifyTheme {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(SpotifyBlack)
-                    .onSizeChanged { rootHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .onSizeChanged {
+                        rootWidthPx = it.width.toFloat().coerceAtLeast(1f)
+                        rootHeightPx = it.height.toFloat().coerceAtLeast(1f)
+                    }
             ) {
 
                 // Mount hidden WebView host ONLY when WebEngine is actually active AND no visible surface
@@ -519,7 +544,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                         .graphicsLayer {
                             val p = playerSheetProgress.value.coerceIn(0f, 1f)
                             if (p > 0.001f) {
-                                val sc = 1f - (0.035f * p)
+                                val sc = 1f - (0.045f * p)
                                 scaleX = sc
                                 scaleY = sc
                             }
@@ -539,88 +564,220 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     }
                 }
 
+                // Bottom Navigation Bar (slides smoothly down as the Mini Player expands out of it)
                 if (showBottomChrome) {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
+                            .onSizeChanged { bottomNavHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                            .graphicsLayer {
+                                val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                                translationY = size.height * (p * 1.35f).coerceIn(0f, 1f)
+                                alpha = (1f - p * 2.1f).coerceIn(0f, 1f)
+                            }
                             .background(
                                 Brush.verticalGradient(
                                     0f to Color.Transparent,
-                                    0.35f to SpotifyBlack.copy(alpha = 0.92f),
+                                    0.28f to SpotifyBlack.copy(alpha = 0.94f),
                                     1f to SpotifyBlack
                                 )
                             )
                             .navigationBarsPadding()
                     ) {
-                        if (state.currentTrack != null) {
-                            FloatingMiniPlayer(
-                                state = state,
-                                vm = vm,
-                                modifier = Modifier.graphicsLayer {
-                                    val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                                    translationY = -(p * 86.dp.toPx())
-                                    val sc = 1f + (0.03f * p)
-                                    scaleX = sc
-                                    scaleY = sc
-                                    alpha = (1f - (p / 0.26f)).coerceIn(0f, 1f)
-                                },
-                                suppressBackgroundVideo = suppressMiniVideo,
-                                onExpandDragStart = { onPlayerDragStart() },
-                                onExpandDragDelta = { dy -> onPlayerDragDelta(dy) },
-                                onExpandDragEnd = { vy -> onPlayerDragEnd(vy, startedExpanded = false) },
-                                onExpandDragCancel = { onPlayerDragCancel(startedExpanded = false) }
-                            )
-                        }
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                                translationY = 82.dp.toPx() * (p * 1.45f).coerceIn(0f, 1f)
-                                alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
-                            }
-                        ) {
-                            SpotifyBottomNavBar(state = state, vm = vm)
-                        }
+                        SpotifyBottomNavBar(state = state, vm = vm)
                     }
                 }
 
+                // Background Dim Scrim during morph
                 if (showNowPlayingOverlay) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                alpha = (playerSheetProgress.value * 0.65f).coerceIn(0f, 0.65f)
+                                alpha = (playerSheetProgress.value * 0.72f).coerceIn(0f, 0.72f)
                             }
                             .background(Color.Black)
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                                val h = rootHeightPx.coerceAtLeast(1f)
-                                translationY = (1f - p) * h
-                                val sc = 0.93f + (0.07f * p)
-                                scaleX = sc
-                                scaleY = sc
-                                alpha = (p / 0.14f).coerceIn(0f, 1f)
-                                val cornerPx = (28.dp.toPx() * (1f - p)).coerceAtLeast(0f)
-                                if (cornerPx > 0.5f) {
-                                    shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx, bottomEnd = 0f, bottomStart = 0f)
-                                    clip = true
-                                } else {
-                                    clip = false
+                }
+
+                // UNIFIED MORPHING PLAYER CONTAINER:
+                // Morphs directly FROM the exact FloatingMiniPlayer card (position, width, height, corners,
+                // color & flying hero artwork) INTO the full-screen NowPlayingScreen and back 1:1!
+                if (showMorphingPlayerHost) {
+                    val curTrack = state.currentTrack
+                    val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                    val isMorphingNow = p > 0.008f && p < 0.992f
+                    val useHeroArtworkMorph = isMorphingNow &&
+                        curTrack != null &&
+                        !state.isVideoMode &&
+                        isNowPlayingAtTop
+
+                    val miniMarginXPx = with(rootDensity) { 8.dp.toPx() }
+                    val miniMarginBottomPx = with(rootDensity) { 4.dp.toPx() }
+                    val navH = if (bottomNavHeightPx > 1f) bottomNavHeightPx else with(rootDensity) { 74.dp.toPx() }
+                    val miniH = if (miniPlayerHeightPx > 1f) miniPlayerHeightPx else with(rootDensity) { 60.5.dp.toPx() }
+                    val miniW = (rootWidthPx - miniMarginXPx * 2f).coerceAtLeast(1f)
+                    val miniY = (rootHeightPx - navH - miniH - miniMarginBottomPx).coerceAtLeast(0f)
+
+                    val curX = miniMarginXPx * (1f - p)
+                    val curY = miniY * (1f - p)
+                    val curW = (miniW + (rootWidthPx - miniW) * p).coerceAtLeast(1f)
+                    val curH = (miniH + (rootHeightPx - miniH) * p).coerceAtLeast(1f)
+                    val curCornerDp = if (p >= 0.996f) 0.dp
+                    else (10f * (1f - p) + 12f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
+
+                    val rootWDp = with(rootDensity) { rootWidthPx.toDp() }
+                    val rootHDp = with(rootDensity) { rootHeightPx.toDp() }
+                    val curWDp = with(rootDensity) { curW.toDp() }
+                    val curHDp = with(rootDensity) { curH.toDp() }
+
+                    val miniBgColor = Color(state.dynamicAccentColor)
+                    val morphBgEnd = if (usabilityPrefs.amoledPureBlackNowPlaying) Color.Black else SpotifyBlack
+                    val morphBgMid = if (usabilityPrefs.amoledPureBlackNowPlaying) Color.Black else Color(0xFF121212)
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Morphing Card Container (exact Mini Player -> Full Screen)
+                            Box(
+                                modifier = Modifier
+                                    .absoluteOffset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
+                                    .size(width = curWDp, height = curHDp)
+                                    .then(if (curCornerDp > 0.2.dp) Modifier.clip(RoundedCornerShape(curCornerDp)) else Modifier)
+                                    .background(
+                                        if (p <= 0.01f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
+                                        else Brush.verticalGradient(
+                                            listOf(
+                                                if (usabilityPrefs.amoledPureBlackNowPlaying) androidx.compose.ui.graphics.lerp(miniBgColor, Color.Black, p) else miniBgColor,
+                                                androidx.compose.ui.graphics.lerp(miniBgColor, morphBgMid, p),
+                                                androidx.compose.ui.graphics.lerp(miniBgColor, morphBgEnd, p)
+                                            )
+                                        )
+                                    )
+                            ) {
+                                // LAYER A: Full NowPlayingScreen (fixed full-screen size so ZERO reflow during morph!)
+                                if (showNowPlayingOverlay) {
+                                    CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
+                                        Box(
+                                            modifier = Modifier
+                                                .requiredSize(width = rootWDp, height = rootHDp)
+                                                .graphicsLayer {
+                                                    alpha = ((p - 0.10f) / 0.34f).coerceIn(0f, 1f)
+                                                    val contentSc = 0.94f + (0.06f * p)
+                                                    scaleX = contentSc
+                                                    scaleY = contentSc
+                                                    translationY = (1f - p) * 22.dp.toPx()
+                                                }
+                                        ) {
+                                            NowPlayingScreen(
+                                                state = state,
+                                                vm = vm,
+                                                hideCoverForMorph = useHeroArtworkMorph,
+                                                onScrollAtTopChanged = { atTop -> isNowPlayingAtTop = atTop },
+                                                onCoverBoundsMeasured = { rect ->
+                                                    if (rect.width > 120f && rect.height > 120f) {
+                                                        fullCoverRectInRoot = rect
+                                                    }
+                                                },
+                                                onCollapseDragStart = { onPlayerDragStart() },
+                                                onCollapseDragDelta = { dy -> onPlayerDragDelta(dy) },
+                                                onCollapseDragEnd = { vy -> onPlayerDragEnd(vy, startedExpanded = true) },
+                                                onCollapseDragCancel = { onPlayerDragCancel(startedExpanded = true) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // LAYER B: FloatingMiniPlayer (stays mounted during drag-up so gesture stream never cancels!)
+                                if (!state.showNowPlaying || isDraggingPlayerSheet || p < 0.38f) {
+                                    CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .fillMaxWidth()
+                                                .onSizeChanged {
+                                                    if (p <= 0.01f && it.height > 20) {
+                                                        miniPlayerHeightPx = it.height.toFloat()
+                                                    }
+                                                }
+                                                .graphicsLayer {
+                                                    alpha = (1f - (p / 0.26f)).coerceIn(0f, 1f)
+                                                    val miniSc = 1f + (0.03f * p)
+                                                    scaleX = miniSc
+                                                    scaleY = miniSc
+                                                }
+                                        ) {
+                                            FloatingMiniPlayer(
+                                                state = state,
+                                                vm = vm,
+                                                suppressBackgroundVideo = suppressMiniVideo,
+                                                fillContainerDirectly = true,
+                                                hideThumbnailForMorph = useHeroArtworkMorph,
+                                                onThumbnailBoundsMeasured = { rect ->
+                                                    if (p <= 0.01f && rect.width > 20f) {
+                                                        miniThumbRectInRoot = rect
+                                                    }
+                                                },
+                                                onExpandDragStart = { onPlayerDragStart() },
+                                                onExpandDragDelta = { dy -> onPlayerDragDelta(dy) },
+                                                onExpandDragEnd = { vy -> onPlayerDragEnd(vy, startedExpanded = false) },
+                                                onExpandDragCancel = { onPlayerDragCancel(startedExpanded = false) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                    ) {
-                        NowPlayingScreen(
-                            state = state,
-                            vm = vm,
-                            onCollapseDragStart = { onPlayerDragStart() },
-                            onCollapseDragDelta = { dy -> onPlayerDragDelta(dy) },
-                            onCollapseDragEnd = { vy -> onPlayerDragEnd(vy, startedExpanded = true) },
-                            onCollapseDragCancel = { onPlayerDragCancel(startedExpanded = true) }
-                        )
+
+                            // LAYER C: Shared Hero Album Artwork flying 1:1 between Mini Thumbnail & Full Cover!
+                            if (useHeroArtworkMorph && curTrack != null) {
+                                val thumbSizePx = with(rootDensity) { 42.dp.toPx() }
+                                val thumbPadXPx = with(rootDensity) { 10.dp.toPx() }
+                                val thumbPadYPx = with(rootDensity) { 8.dp.toPx() }
+                                val fallbackStartX = if (isEn) miniMarginXPx + thumbPadXPx else rootWidthPx - miniMarginXPx - thumbPadXPx - thumbSizePx
+                                val fallbackStartY = miniY + thumbPadYPx
+                                val startRect = miniThumbRectInRoot ?: Rect(
+                                    left = fallbackStartX,
+                                    top = fallbackStartY,
+                                    right = fallbackStartX + thumbSizePx,
+                                    bottom = fallbackStartY + thumbSizePx
+                                )
+
+                                val pad20Px = with(rootDensity) { 20.dp.toPx() }
+                                val fallbackEndW = (rootWidthPx - pad20Px * 2f).coerceAtLeast(120f)
+                                val fallbackEndH = if (curTrack.isPodcastOrAudiobook) fallbackEndW * 9f / 16f else fallbackEndW
+                                val fallbackEndTop = statusBarTopPx + with(rootDensity) { 64.dp.toPx() }
+                                val endRect = fullCoverRectInRoot ?: Rect(
+                                    left = pad20Px,
+                                    top = fallbackEndTop,
+                                    right = pad20Px + fallbackEndW,
+                                    bottom = fallbackEndTop + fallbackEndH
+                                )
+
+                                val artX = startRect.left + (endRect.left - startRect.left) * p
+                                val artY = startRect.top + (endRect.top - startRect.top) * p
+                                val artW = (startRect.width + (endRect.width - startRect.width) * p).coerceAtLeast(1f)
+                                val artH = (startRect.height + (endRect.height - startRect.height) * p).coerceAtLeast(1f)
+                                val artCornerDp = (8f + 4f * p).dp
+
+                                Box(
+                                    modifier = Modifier
+                                        .absoluteOffset { IntOffset(artX.roundToInt(), artY.roundToInt()) }
+                                        .size(
+                                            width = with(rootDensity) { artW.toDp() },
+                                            height = with(rootDensity) { artH.toDp() }
+                                        )
+                                        .clip(RoundedCornerShape(artCornerDp))
+                                ) {
+                                    ArtworkImage(
+                                        url = curTrack.artworkUrl,
+                                        contentDescription = curTrack.title,
+                                        modifier = Modifier.fillMaxSize(),
+                                        trackId = curTrack.id,
+                                        targetSizePx = 540
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
