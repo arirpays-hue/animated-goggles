@@ -188,6 +188,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("שיפור מוזיקה ב-AI (AI Sound Master)", "AI Music Enhancement (AI Sound Master)", "שיפור מוזיקה ai מאסטרינג צרידות headroom bass clarity enhance סאונד אולפני", SettingsSection.EQUALIZER, Icons.Rounded.AutoAwesome, "eq_ai_enhance"),
             SettingsSearchEntry("מעבדת שיפור סאונד AI (De-Harshing, Mud Cut, אווירה, נסיעה, אמנים)", "Advanced AI Sound Lab (De-Harshing, Mud Cut, Mood, Drive, Artists)", "ai sound lab מעבדת סאונד de-harshing mud cut vocal instrumental mood vision loudness artist נהיגה ריכוך בוץ שירה כלים למידה אמן זרם נקי", SettingsSection.EQUALIZER, Icons.Rounded.Tune, "eq_ai_lab"),
             SettingsSearchEntry("אקולייזר 10 ערוצים (EQ ידני)", "10-Band Equalizer (Manual EQ)", "אקולייזר באס bass vocal pop rock eq flat תדרים 10 ערוצים", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer, "eq_10band"),
+            SettingsSearchEntry("מאיץ עוצמה חומרתי ואקוסטיקת חלל (Loudness Boost & Reverb)", "Hardware Loudness Boost & Studio Reverb", "מאיץ עוצמה הגברה ווליום חזק reverb אולם אקוסטיקה boost loudness", SettingsSection.EQUALIZER, Icons.Rounded.VolumeUp, "eq_boost_reverb"),
+            SettingsSearchEntry("שעון שולחן AMOLED, יעד האזנה יומי, רצף, שירים מוצמדים ו-BPM", "AMOLED Desk Clock, Daily Goal, Streak, Pinned Tracks & BPM", "שעון שולחן לילה standby amoled יעד יומי רצף streak רווחה דיגיטלית bpm קצב מוצמדים pinned", SettingsSection.ROOT, Icons.Rounded.AccessTime, "feat_daily_power", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("מצב צמצום קריאות API (מונע שגיאות 429)", "API Quota Saver Mode (Prevents 429)", "צמצום קריאות api 429 מכסה quota saver חיסכון חריגה", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Shield, "ai_quota"),
             SettingsSearchEntry("שמירת מסך הבית ורענון אוטומטי (חיסכון בקרדיטי AI)", "Home Screen Cache & Auto-Refresh Interval (Save AI Credits)", "מסך ראשי מסך הבית שמירה מטמון רענון אוטומטי פרק זמן שעות קרדיטים קרדיטי ai חיסכון ידני home screen cache refresh interval credits", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.Cached, "ai_home_cache"),
             SettingsSearchEntry("ספק AI, מפתח API ומודלים", "AI Provider, API Key & Models", "api gemini openai groq claude deepseek openrouter מודל מפתח בינה מלאכותית", SettingsSection.AI_NOTIFICATIONS, Icons.Rounded.AutoAwesome, "ai_provider"),
@@ -366,6 +368,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     SettingsAnchorBox("FEATURES:feat_usability_power", anchorYMap, highlightedAnchorKey) {
                         UsabilityAndQuickToolsSettingsCard(state = state, vm = vm)
                     }
+
+                    SettingsAnchorBox("FEATURES:feat_daily_power", anchorYMap, highlightedAnchorKey) {
+                        DailyPowerToolsSettingsCard(state = state, vm = vm)
+                    }
+
+                    HardwareBoostAndReverbSettingsCard(state = state, vm = vm)
 
                     AiMusicEnhanceSettingsCard(state = state, vm = vm)
 
@@ -1335,6 +1343,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         AiSoundLabAdvancedSettingsCard(state = state, vm = vm)
                     }
 
+                    SettingsAnchorBox("EQUALIZER:eq_boost_reverb", anchorYMap, highlightedAnchorKey) {
+                        HardwareBoostAndReverbSettingsCard(state = state, vm = vm)
+                    }
+
                     SettingsSectionCard(str.t("פרופיל מכשיר פעיל", "Active Device Mastering")) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1394,6 +1406,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     SettingsAnchorBox("UI_LANGUAGE:ui_usability", anchorYMap, highlightedAnchorKey) {
                         UsabilityAndQuickToolsSettingsCard(state = state, vm = vm)
                     }
+
+                    DailyPowerToolsSettingsCard(state = state, vm = vm)
 
                     SettingsAnchorBox("UI_LANGUAGE:ui_turbo", anchorYMap, highlightedAnchorKey) {
                         LowEndDeviceTurboSettingsCard(state = state, vm = vm)
