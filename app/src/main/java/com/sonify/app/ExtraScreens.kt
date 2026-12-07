@@ -1110,84 +1110,26 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 }
             }
 
-                // Zero-Jump Floating Playlist Picker Overlay (slides smoothly inside fixed feed Box!)
-                AnimatedVisibility(
+                // Zero-Jump Floating Playlist Picker Overlay (top-level helper avoids ColumnScope receiver conflict!)
+                ChatPlaylistPickerOverlay(
                     visible = showSharePlaylistPicker && !state.isPreparingShareLink && shareablePlaylistsWithCounts.isNotEmpty(),
-                    enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
-                    exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+                    playlistsWithCounts = shareablePlaylistsWithCounts,
+                    isPreparing = state.isPreparingShareLink,
+                    onSelectPlaylist = { pl ->
+                        vm.sharePlaylistToChatUnlimited(pl, activeFriendName)
+                        replyingToMsg = null
+                        showSharePlaylistPicker = false
+                    },
+                    onClose = { showSharePlaylistPicker = false },
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                ) {
-                    Surface(
-                        color = Color(0xF5181C1A),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.45f)),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LazyRow(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(shareablePlaylistsWithCounts, key = { "shpl_${it.first.id}" }) { (pl, shareCount) ->
-                                    val isRemotePl = pl.isRemote && SonifyShareLinks.isRealRemotePlaylistId(pl.id)
-                                    FilterChip(
-                                        selected = false,
-                                        enabled = !state.isPreparingShareLink,
-                                        onClick = {
-                                            vm.sharePlaylistToChatUnlimited(pl, activeFriendName, replyTo = replyingToMsg)
-                                            replyingToMsg = null
-                                            showSharePlaylistPicker = false
-                                        },
-                                        label = {
-                                            val suffix = when {
-                                                shareCount > 0 -> " ($shareCount)"
-                                                isRemotePl -> " (YT)"
-                                                else -> ""
-                                            }
-                                            Text("${pl.name.take(20)}$suffix", fontSize = 11.5.sp)
-                                        }
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = { showSharePlaylistPicker = false },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.Close, "Close Picker", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
+                )
 
                 // Zero-Jump Floating Preparing Banner Overlay
-                AnimatedVisibility(
+                ChatPreparingShareOverlay(
                     visible = state.isPreparingShareLink,
-                    enter = fadeIn(tween(120)),
-                    exit = fadeOut(tween(120)),
+                    label = str.t("מכין ושולח פלייליסט ללא הגבלה...", "Preparing & sending unlimited playlist..."),
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xF01A3A2E))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                        Text(
-                            str.t("מכין ושולח פלייליסט ללא הגבלה...", "Preparing & sending unlimited playlist..."),
-                            color = SpotifyGreen,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                )
             }
 
             Spacer(Modifier.height(8.dp))
@@ -1366,6 +1308,96 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             },
             dismissButton = { TextButton(onClick = { showRemoveFriendConfirm = false }) { Text(str.cancel, color = SpotifySubtle) } }
         )
+    }
+}
+
+@Composable
+private fun ChatPlaylistPickerOverlay(
+    visible: Boolean,
+    playlistsWithCounts: List<Pair<Playlist, Int>>,
+    isPreparing: Boolean,
+    onSelectPlaylist: (Playlist) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+        modifier = modifier
+    ) {
+        Surface(
+            color = Color(0xF5181C1A),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.45f)),
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(playlistsWithCounts, key = { "shpl_${it.first.id}" }) { (pl, shareCount) ->
+                        val isRemotePl = pl.isRemote && SonifyShareLinks.isRealRemotePlaylistId(pl.id)
+                        FilterChip(
+                            selected = false,
+                            enabled = !isPreparing,
+                            onClick = { onSelectPlaylist(pl) },
+                            label = {
+                                val suffix = when {
+                                    shareCount > 0 -> " ($shareCount)"
+                                    isRemotePl -> " (YT)"
+                                    else -> ""
+                                }
+                                Text("${pl.name.take(20)}$suffix", fontSize = 11.5.sp)
+                            }
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(Icons.Rounded.Close, "Close Picker", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatPreparingShareOverlay(
+    visible: Boolean,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(120)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xF01A3A2E))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+            Text(
+                label,
+                color = SpotifyGreen,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
