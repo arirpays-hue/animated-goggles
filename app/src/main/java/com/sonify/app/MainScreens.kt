@@ -1652,6 +1652,26 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             Text(str.t("קליפים והופעות", "Clips & Live"), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                    item(key = "qf_lyrics") {
+                        val sel = searchQuickFilter == "LYRICS"
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .spotifyPressClickable {
+                                    searchQuickFilter = if (sel) "ALL" else "LYRICS"
+                                    val baseQ = state.searchQuery.trim()
+                                    if (baseQ.isNotBlank() && searchQuickFilter == "LYRICS") {
+                                        val lyrQ = if (baseQ.contains("lyrics", true) || baseQ.contains("מילים")) baseQ else "$baseQ lyrics"
+                                        vm.performSearch(lyrQ, modeOverride = SearchMode.SONGS)
+                                    } else if (searchQuickFilter == "LYRICS") {
+                                        vm.notifyStatus(str.t("הקלד שורה משיר שאתה זוכר ולחץ חפש", "Type a lyric line you remember and tap Go"))
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(str.t("לפי מילים", "By Lyrics"), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
                 item(key = "qf_local") {
                     val sel = searchQuickFilter == "LOCAL"
@@ -1888,7 +1908,20 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
         } else {
             if (state.searchHistory.isNotEmpty()) {
                 item(key = "recent_searches") {
-                    Text(str.t("חיפושים אחרונים", "Recent Searches"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(str.t("חיפושים אחרונים", "Recent Searches"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(
+                            str.t("נקה הכל", "Clear All"),
+                            color = SpotifySubtle,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { vm.clearSearchHistory() }.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(state.searchHistory, key = { "hist_$it" }) { h ->
                             Row(
@@ -2784,6 +2817,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         }
                     }
                     if (playlist.isRemote && !playlist.id.startsWith("virtual_")) {
+                        if (playlist.tracks.isNotEmpty()) {
+                            IconButton(onClick = { vm.enqueuePlaylist(playlist, playNext = false) }) {
+                                Icon(Icons.Rounded.QueueMusic, str.t("הוסף הכל לתור", "Add All to Queue"), tint = SpotifyWhite)
+                            }
+                            IconButton(onClick = { vm.saveAllTracksToLiked(playlist.tracks, playlist.name) }) {
+                                Icon(Icons.Rounded.FavoriteBorder, str.t("אהוב הכל", "Like All"), tint = SpotifyWhite)
+                            }
+                        }
                         IconButton(onClick = { vm.saveRemotePlaylistToLibrary(playlist) }) {
                             Icon(Icons.Rounded.BookmarkAdd, "Save", tint = SpotifyGreen)
                         }
@@ -3737,6 +3778,22 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         OptionSheetRow(Icons.Rounded.QueueMusic, str.t("הוסף את כל הפלייליסט לתור", "Add Entire Playlist to Queue")) { showPlOptions = false; vm.enqueuePlaylist(playlist, playNext = false) }
                         if (!state.settings.offlineMode) {
                             OptionSheetRow(Icons.Rounded.Radio, str.t("התחל רדיו לפלייליסט", "Start Playlist Radio")) { showPlOptions = false; vm.startPlaylistRadio(playlist) }
+                        }
+                    }
+                    if (playlist.tracks.isNotEmpty()) {
+                        OptionSheetRow(Icons.Rounded.Favorite, str.t("שמור את כל השירים באהובים", "Save All Songs to Liked")) {
+                            showPlOptions = false
+                            vm.saveAllTracksToLiked(playlist.tracks, playlist.name)
+                        }
+                        OptionSheetRow(Icons.Rounded.Description, str.t("ייצא רשימת שירים (טקסט / M3U)", "Export Tracklist (Text / M3U)")) {
+                            showPlOptions = false
+                            val exportBody = vm.buildPlaylistExportText(playlist)
+                            clipboard.setText(AnnotatedString(exportBody))
+                            vm.notifyStatus(str.t("רשימת השירים הועתקה ללוח (M3U/טקסט)", "Tracklist copied to clipboard (Text/M3U)"))
+                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, exportBody)
+                            }, str.t("ייצא רשימת שירים", "Export Tracklist")))
                         }
                     }
                     OptionSheetRow(Icons.Rounded.ContentCopy, str.t("שכפל פלייליסט", "Duplicate Playlist")) { showPlOptions = false; vm.duplicatePlaylist(playlist) }
