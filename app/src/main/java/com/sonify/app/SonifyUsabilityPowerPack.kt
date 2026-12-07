@@ -578,6 +578,22 @@ fun QuickCommandHubSheet(
                 }
             }
 
+            // 2.5 Pinned Quick-Launch Tracks (if any)
+            PinnedQuickTracksStrip(state = state, vm = vm, onTrackPlayed = onDismiss)
+
+            // 2.6 Handy Daily Tools (AMOLED Desk Clock, Daily Goal & Streak, Tap Tempo BPM)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                QuickHubTile(Icons.Rounded.AccessTime, str.t("שעון שולחן", "Desk Clock"), false, Modifier.weight(1f)) {
+                    SonifyDailyOverlaysBridge.openStandbyClock()
+                }
+                QuickHubTile(Icons.Rounded.TrendingUp, str.t("יעד ורצף", "Daily Goal"), false, Modifier.weight(1f)) {
+                    SonifyDailyOverlaysBridge.openDailyGoal()
+                }
+                QuickHubTile(Icons.Rounded.GraphicEq, "BPM", false, Modifier.weight(0.75f)) {
+                    SonifyDailyOverlaysBridge.openTapTempo()
+                }
+            }
+
             // 3. 1-Tap Profiles
             Text(str.t("פרופילי שימוש בלחיצה אחת:", "1-Tap Smart Profiles:"), color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
