@@ -343,6 +343,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SpotifyPremiumExtrasStore.ensureLoaded(getApplication())
         SonifyPlusExperiencesStore.ensureLoaded(getApplication())
         SonifyUsabilityStore.ensureLoaded(getApplication())
+        SonifyDailyToolsStore.ensureLoaded(getApplication())
+        SonifyDailyGoalTracker.ensureLoaded(getApplication())
+        PinnedQuickTracksStore.ensureLoaded(getApplication())
+        SonifyUnlimitedPlaylistRelay.attachAppContext(getApplication())
         ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
         OfflineDownloadCoordinator.bindRepository(repo)
@@ -620,6 +624,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val updatedStats = if (playing && !buffering && state.samplesFeed == null && !state.settings.privateSession && now - lastStatsTickMs >= 5000L) {
                     lastStatsTickMs = now
                     SpotifyPremiumExtrasStore.recordListeningTick(getApplication(), 5000L, isAudiobook = track?.isAudiobook == true)
+                    when (SonifyDailyGoalTracker.recordListeningTick(getApplication(), 5000L)) {
+                        DailyWellbeingMilestone.GOAL_REACHED -> {
+                            val dPrefs = SonifyDailyToolsStore.ensureLoaded(getApplication())
+                            notifyStatus(state.strings.t("כל הכבוד! השגת את יעד ההאזנה היומי (${dPrefs.dailyGoalMinutes} דק')!", "Goal reached! Daily listening goal (${dPrefs.dailyGoalMinutes}m) completed!"))
+                        }
+                        DailyWellbeingMilestone.LIMIT_REACHED -> {
+                            val dPrefs = SonifyDailyToolsStore.ensureLoaded(getApplication())
+                            if (dPrefs.wellbeingAutoPauseOnLimit) {
+                                viewModelScope.launch { setPlayingExplicit(false) }
+                            }
+                            notifyStatus(state.strings.t("הגעת למגבלת ההאזנה היומית (${dPrefs.wellbeingLimitMinutes} דק')", "Daily listening limit (${dPrefs.wellbeingLimitMinutes}m) reached"))
+                        }
+                        null -> Unit
+                    }
                     state.stats.copy(totalListeningMs = state.stats.totalListeningMs + 5000L).also { AppStatePersistence.saveStats(prefs, it) }
                 } else state.stats
 
@@ -1895,6 +1913,93 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val found = repo.searchLocalAudio("")
             _uiState.update { it.copy(localAudioTracks = found) }
         }
+    }
+
+    fun onLocalAudioFileDeleted(trackId: String, localUri: String?) {
+        val st = _uiState.value
+        val s = st.strings
+        fun matchesTarget(t: Track): Boolean =
+            t.id == trackId || (!localUri.isNullOrBlank() && t.localUri == localUri)
+
+        val wasCurrent = st.currentTrack?.let { matchesTarget(it) } == true
+        val newLocal = st.localAudioTracks.filterNot { matchesTarget(it) }
+        val newRecent = st.recentTracks.filterNot { matchesTarget(it) }
+        val newLiked = st.likedTracks.filterNot { matchesTarget(it) }
+        val newQueue = st.queue.filterNot { matchesTarget(it) }
+
+        if (wasCurrent) {
+            audioEngine.stopImmediately()
+        }
+
+        prefs.edit()
+            .putString("recent_tracks", AppStatePersistence.encodeTracks(newRecent))
+            .putString("liked_tracks", AppStatePersistence.encodeTracks(newLiked))
+            .apply()
+
+        _uiState.update { cur ->
+            val refreshedOpen = when (cur.openedPlaylist?.id) {
+                "virtual_local" -> cur.openedPlaylist.copy(
+                    tracks = newLocal,
+                    description = "${newLocal.size} ${cur.strings.songs}"
+                )
+                "virtual_liked" -> cur.openedPlaylist.copy(tracks = newLiked)
+                else -> cur.openedPlaylist?.copy(tracks = cur.openedPlaylist.tracks.filterNot { matchesTarget(it) })
+            }
+            cur.copy(
+                localAudioTracks = newLocal,
+                recentTracks = newRecent,
+                likedTracks = newLiked,
+                queue = newQueue,
+                currentTrack = if (wasCurrent) null else cur.currentTrack,
+                currentIndex = if (wasCurrent) -1 else newQueue.indexOfFirst { it.id == cur.currentTrack?.id }.coerceAtLeast(-1),
+                isPlaying = if (wasCurrent) false else cur.isPlaying,
+                showNowPlaying = if (wasCurrent) false else cur.showNowPlaying,
+                openedPlaylist = refreshedOpen,
+                statusMessage = s.t("הקובץ נמחק מהמכשיר", "Audio file deleted from device")
+            )
+        }
+        scanLocalFilesSilently()
+    }
+
+    fun onLocalAudioFileRenamed(
+        trackId: String,
+        oldUri: String?,
+        newUri: String?,
+        newTitle: String,
+        newArtist: String?
+    ) {
+        val s = _uiState.value.strings
+        fun transformTrack(t: Track): Track {
+            val match = t.id == trackId || (!oldUri.isNullOrBlank() && t.localUri == oldUri)
+            if (!match) return t
+            return t.copy(
+                title = newTitle.ifBlank { t.title },
+                artist = newArtist?.takeIf { it.isNotBlank() } ?: t.artist,
+                localUri = newUri?.takeIf { it.isNotBlank() } ?: t.localUri
+            )
+        }
+
+        _uiState.update { cur ->
+            val updLocal = cur.localAudioTracks.map(::transformTrack)
+            val updRecent = cur.recentTracks.map(::transformTrack)
+            val updLiked = cur.likedTracks.map(::transformTrack)
+            val updQueue = cur.queue.map(::transformTrack)
+            val updCurrent = cur.currentTrack?.let(::transformTrack)
+            val updOpen = cur.openedPlaylist?.let { open ->
+                if (open.id == "virtual_local") open.copy(tracks = updLocal)
+                else open.copy(tracks = open.tracks.map(::transformTrack))
+            }
+            cur.copy(
+                localAudioTracks = updLocal,
+                recentTracks = updRecent,
+                likedTracks = updLiked,
+                queue = updQueue,
+                currentTrack = updCurrent,
+                openedPlaylist = updOpen,
+                statusMessage = s.t("שם הקובץ עודכן ל-\"$newTitle\"", "Renamed file to \"$newTitle\"")
+            )
+        }
+        scanLocalFilesSilently()
     }
 
     fun scanLocalFiles() {
