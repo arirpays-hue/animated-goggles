@@ -2411,6 +2411,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showSmartToolsSheet by remember(playlist.id) { mutableStateOf(false) }
     var showEatThisPlaylistGame by remember(playlist.id) { mutableStateOf(false) }
     var showLocalFileManager by remember(playlist.id) { mutableStateOf(false) }
+    var localAudioEditMode by remember(playlist.id) { mutableStateOf(false) }
+    var selectedLocalTrackIds by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var inlineLocalActionTarget by remember(playlist.id) { mutableStateOf<Pair<Track, LocalAudioEditAction>?>(null) }
+    var bulkDeleteLocalTargets by remember(playlist.id) { mutableStateOf<List<Track>>(emptyList()) }
+    var showLocalTopMenu by remember(playlist.id) { mutableStateOf(false) }
     var expandPlDesc by remember(playlist.id) { mutableStateOf(false) }
 
     val haptic = LocalHapticFeedback.current
@@ -2725,6 +2730,52 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         IconButton(onClick = { showLikedOptions = true }) {
                             Icon(Icons.Rounded.MoreVert, "Liked Options", tint = SpotifyWhite)
                         }
+                    } else if (isLocalPlaylist) {
+                        if (localAudioEditMode) {
+                            TextButton(onClick = { localAudioEditMode = false; selectedLocalTrackIds = emptySet() }) {
+                                Text(str.t("סיום", "Done"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold)
+                            }
+                        } else if (playlist.tracks.isNotEmpty()) {
+                            IconButton(onClick = { localAudioEditMode = true; selectedLocalTrackIds = emptySet() }) {
+                                Icon(Icons.Rounded.Checklist, str.t("עריכת קבצים", "Edit Files"), tint = SpotifyGreen)
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { showLocalTopMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, "Local Options", tint = SpotifyWhite)
+                            }
+                            DropdownMenu(
+                                expanded = showLocalTopMenu,
+                                onDismissRequest = { showLocalTopMenu = false },
+                                containerColor = SpotifyDarkSurface
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (localAudioEditMode) str.t("סיום עריכת קבצים", "Exit File Edit Mode")
+                                            else str.t("עריכה ובחירה מרובה", "Edit & Multi-Select Files"),
+                                            color = SpotifyWhite
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showLocalTopMenu = false
+                                        localAudioEditMode = !localAudioEditMode
+                                        if (!localAudioEditMode) selectedLocalTrackIds = emptySet()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(str.t("סרוק קבצי שמע מחדש", "Rescan Audio Files"), color = SpotifyWhite) },
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = SpotifyWhite, modifier = Modifier.size(18.dp)) },
+                                    onClick = { showLocalTopMenu = false; vm.openLocalFilesPlaylist() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(str.t("ניהול קבצי אודיו ווידאו מלא", "Full Audio & Video Manager"), color = SpotifySubtle) },
+                                    leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, tint = SpotifySubtle, modifier = Modifier.size(18.dp)) },
+                                    onClick = { showLocalTopMenu = false; showLocalFileManager = true }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2976,23 +3027,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             Box(
                                 modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
                                     .spotifyPressClickable { vm.openLocalFilesPlaylist() }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .padding(horizontal = 13.dp, vertical = 8.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text(str.t("סרוק מחדש", "Rescan"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            Box(
-                                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF1A3A2E))
-                                    .spotifyPressClickable { showLocalFileManager = true }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(str.t("עריכת קבצים", "Edit Files"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(str.t("סרוק מכשיר מחדש", "Rescan Device"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         } else {
@@ -3274,7 +3314,19 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 .fillMaxWidth()
                                 .graphicsLayer { translationX = displayRowSwipePx }
                         ) {
-                        TrackRowItem(
+                        if (isLocalPlaylist && localAudioEditMode) {
+                            val isLocalSel = track.id in selectedLocalTrackIds
+                            LocalAudioInlineEditableRow(
+                                track = track,
+                                selected = isLocalSel,
+                                isPlayingCurrent = state.currentTrack?.id == track.id,
+                                onToggleSelect = {
+                                    selectedLocalTrackIds = if (isLocalSel) selectedLocalTrackIds - track.id else selectedLocalTrackIds + track.id
+                                },
+                                onRenameClick = { inlineLocalActionTarget = track to LocalAudioEditAction.RENAME },
+                                onDeleteClick = { bulkDeleteLocalTargets = listOf(track) }
+                            )
+                        } else TrackRowItem(
                             track = track,
                             isOffline = track.id in state.offlineTrackIds,
                             isDownloading = track.id in state.downloadingIds,
@@ -3378,6 +3430,64 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             )
         }
     }
+
+    if (isLocalPlaylist) {
+        val selectedLocalList = remember(localPlTracks, selectedLocalTrackIds) {
+            localPlTracks.filter { it.id in selectedLocalTrackIds }
+        }
+        LocalAudioInlineSelectionBar(
+            visible = localAudioEditMode && localPlTracks.isNotEmpty(),
+            selectedCount = selectedLocalList.size,
+            totalCount = localPlTracks.size,
+            str = str,
+            onToggleSelectAll = {
+                selectedLocalTrackIds = if (selectedLocalList.size == localPlTracks.size) emptySet()
+                else localPlTracks.map { it.id }.toSet()
+            },
+            onRenameSingle = {
+                selectedLocalList.firstOrNull()?.let { inlineLocalActionTarget = it to LocalAudioEditAction.RENAME }
+            },
+            onDetailsSingle = {
+                selectedLocalList.firstOrNull()?.let { inlineLocalActionTarget = it to LocalAudioEditAction.DETAILS }
+            },
+            onShareSingle = {
+                selectedLocalList.firstOrNull()?.let { trk ->
+                    val uri = LocalMediaFileOps.resolveAudioContentUriForTrack(context, trk)
+                    if (uri != null) LocalMediaFileOps.shareMediaFile(context, uri, "audio/*", trk.title)
+                }
+            },
+            onDeleteSelected = {
+                if (selectedLocalList.isNotEmpty()) bulkDeleteLocalTargets = selectedLocalList
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (state.currentTrack != null) 128.dp else 72.dp)
+        )
+    }
+    }
+
+    inlineLocalActionTarget?.let { (targetTrk, act) ->
+        LocalAudioTrackFileEditHost(
+            track = targetTrk,
+            action = act,
+            vm = vm,
+            str = str,
+            onDismiss = { inlineLocalActionTarget = null }
+        )
+    }
+
+    if (bulkDeleteLocalTargets.isNotEmpty()) {
+        LocalAudioBulkDeleteHost(
+            tracksToDelete = bulkDeleteLocalTargets,
+            vm = vm,
+            str = str,
+            onCompleted = {
+                bulkDeleteLocalTargets = emptyList()
+                selectedLocalTrackIds = emptySet()
+            },
+            onDismiss = { bulkDeleteLocalTargets = emptyList() }
+        )
     }
 
     // Complete Liked Songs Options Sheet
@@ -3579,7 +3689,8 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     var showLibSearch by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeviceVideosHub by remember { mutableStateOf(false) }
-    var localFileEditorKind by remember { mutableStateOf<LocalMediaKind?>(null) }
+    var showVideoFileEditorScreen by remember { mutableStateOf(false) }
+    var showVideoCardMenu by remember { mutableStateOf(false) }
     val deviceVideos by DeviceVideoRepository.videos.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -3769,16 +3880,39 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                             Text(str.t("קובצי וידאו במכשיר", "Device Video Files"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             Text(videoSub, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(SpotifyCard)
-                                .clickable { localFileEditorKind = LocalMediaKind.VIDEO }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
-                                Text(str.t("ערוך קבצים", "Edit"), color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Box {
+                            IconButton(
+                                onClick = { showVideoCardMenu = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, str.t("אפשרויות וידאו", "Video Options"), tint = SpotifySubtle, modifier = Modifier.size(19.dp))
+                            }
+                            DropdownMenu(
+                                expanded = showVideoCardMenu,
+                                onDismissRequest = { showVideoCardMenu = false },
+                                containerColor = SpotifyDarkSurface
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(str.t("מסך סרטים ווידאו (קולנוע)", "Movies & Video Cinema"), color = SpotifyWhite) },
+                                    leadingIcon = { Icon(Icons.Rounded.Movie, null, tint = SpotifyWhite, modifier = Modifier.size(18.dp)) },
+                                    onClick = { showVideoCardMenu = false; showDeviceVideosHub = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(str.t("עריכה וניהול קבצי וידאו", "Manage & Edit Video Files"), color = SpotifyGreen, fontWeight = FontWeight.Bold) },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                                    onClick = { showVideoCardMenu = false; showVideoFileEditorScreen = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(str.t("סרוק וידאו מחדש", "Rescan Videos"), color = SpotifySubtle) },
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = SpotifySubtle, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showVideoCardMenu = false
+                                        if (DeviceVideoRepository.hasVideoPermission(context)) {
+                                            DeviceVideoRepository.scanDeviceVideos(context)
+                                            vm.notifyStatus(str.t("סורק קובצי וידאו במכשיר...", "Scanning device videos..."))
+                                        }
+                                    }
+                                )
                             }
                         }
                     }
@@ -3964,12 +4098,12 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
         )
     }
 
-    localFileEditorKind?.let { kind ->
-        LocalMediaFileManagerSheet(
-            initialKind = kind,
+    if (showVideoFileEditorScreen) {
+        LocalVideoManagerFullScreenDialog(
             state = state,
             vm = vm,
-            onDismiss = { localFileEditorKind = null }
+            onOpenCinemaView = { showDeviceVideosHub = true },
+            onDismiss = { showVideoFileEditorScreen = false }
         )
     }
 }
