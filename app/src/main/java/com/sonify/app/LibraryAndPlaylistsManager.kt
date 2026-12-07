@@ -199,6 +199,78 @@ fun AppViewModel.clearAllLikedSongs() {
     }
 }
 
+fun AppViewModel.saveAllTracksToLiked(tracks: List<Track>, sourceName: String = "") {
+    val st = _uiState.value
+    val s = st.strings
+    val existingIds = st.likedTracks.map { it.id }.toSet()
+    val now = System.currentTimeMillis()
+    val toAdd = tracks
+        .filter { it.id !in existingIds }
+        .distinctBy { it.id }
+        .mapIndexed { idx, t -> t.copy(addedAt = now - idx) }
+    if (toAdd.isEmpty()) {
+        notifyStatus(s.t("כל השירים כבר שמורים בשירים שאהבת", "All songs are already in Liked Songs"))
+        return
+    }
+    val updated = toAdd + st.likedTracks
+    prefs.edit().putString("liked_tracks", AppStatePersistence.encodeTracks(updated)).apply()
+    _uiState.update { cur ->
+        val refreshedOpen = if (cur.openedPlaylist?.id == "virtual_liked") cur.openedPlaylist.copy(tracks = updated) else cur.openedPlaylist
+        cur.copy(
+            likedTracks = updated,
+            openedPlaylist = refreshedOpen,
+            statusMessage = if (sourceName.isNotBlank()) s.t("נוספו ${toAdd.size} שירים מ-\"$sourceName\" לשירים שאהבת!", "Saved ${toAdd.size} songs from \"$sourceName\" to Liked!")
+            else s.t("נוספו ${toAdd.size} שירים לשירים שאהבת!", "Saved ${toAdd.size} songs to Liked Songs!")
+        )
+    }
+}
+
+fun AppViewModel.buildPlaylistExportText(playlist: Playlist): String {
+    val isEn = _uiState.value.strings.isEn
+    return buildString {
+        append("#EXTM3U\n")
+        append("#PLAYLIST:").append(playlist.name).append('\n')
+        append(playlist.name).append(" — ").append(playlist.tracks.size)
+            .append(if (isEn) " tracks\n\n" else " שירים\n\n")
+        playlist.tracks.forEachIndexed { idx, t ->
+            val sec = (t.durationMs / 1000L).coerceAtLeast(0L)
+            append("#EXTINF:").append(sec).append(',').append(t.artist).append(" - ").append(t.title).append('\n')
+            append(idx + 1).append(". ").append(t.title).append(" — ").append(t.artist)
+            if (t.source == StreamSource.YOUTUBE && t.id.length == 11) {
+                append(" (https://youtu.be/").append(t.id).append(')')
+            }
+            append('\n')
+        }
+    }.trim()
+}
+
+fun AppViewModel.saveRecentHistoryAsPlaylist(tracks: List<Track>) {
+    val st = _uiState.value
+    val s = st.strings
+    val cleanTracks = tracks.distinctBy { it.id }
+    if (cleanTracks.isEmpty()) {
+        notifyStatus(s.t("אין שירים בהיסטוריה לשמירה", "No history tracks to save"))
+        return
+    }
+    val name = s.t("האזנות אחרונות • היסטוריה", "Recent Listening History")
+    val pl = Playlist(
+        name = name,
+        creator = effectiveJamName(),
+        description = s.t("נוצר מתוך היסטוריית ההשמעות (${cleanTracks.size} שירים)", "Saved from Listening History (${cleanTracks.size} tracks)"),
+        coverUrl = cleanTracks.first().artworkUrl,
+        tracks = cleanTracks
+    )
+    savePlaylists(listOf(pl) + st.playlists)
+    _uiState.update {
+        it.copy(
+            showHistorySheet = false,
+            openedPlaylist = pl,
+            selectedTab = MainTab.LIBRARY,
+            statusMessage = s.t("ההיסטוריה נשמרה כפלייליסט \"$name\"!", "Saved history as \"$name\"!")
+        )
+    }
+}
+
 fun AppViewModel.openOfflineDownloadsPlaylist() {
     val st = _uiState.value; val s = st.strings
     val offTracks = collectAllOfflineTracks(st)
