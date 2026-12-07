@@ -802,7 +802,7 @@ fun AppViewModel.duplicatePlaylist(source: Playlist) {
     _uiState.update {
         it.copy(
             openedPlaylist = cloned,
-            statusMessage = s.t("הפלייליסט שוכפל ל-"$copyName"", "Duplicated as "$copyName"")
+            statusMessage = s.t("הפלייליסט שוכפל ל-\"$copyName\"", "Duplicated as \"$copyName\"")
         )
     }
 }
@@ -814,7 +814,7 @@ fun AppViewModel.mergePlaylistsInto(targetPlaylistId: String, sourceTracks: List
     val existingIds = target.tracks.map { it.id }.toSet()
     val toAdd = sourceTracks.filterNot { it.id in existingIds }.distinctBy { it.id }
     if (toAdd.isEmpty()) {
-        notifyStatus(s.t("כל השירים מתוך "$sourceName" כבר נמצאים בפלייליסט", "All songs from "$sourceName" are already in this playlist"))
+        notifyStatus(s.t("כל השירים מתוך \"$sourceName\" כבר נמצאים בפלייליסט", "All songs from \"$sourceName\" are already in this playlist"))
         return
     }
     val updated = target.copy(
@@ -822,7 +822,7 @@ fun AppViewModel.mergePlaylistsInto(targetPlaylistId: String, sourceTracks: List
         coverUrl = target.coverUrl.ifBlank { toAdd.first().artworkUrl }
     )
     updateOpenedAndSavedPlaylist(updated)
-    notifyStatus(s.t("מוזגו ${toAdd.size} שירים חדשים מתוך "$sourceName"!", "Merged ${toAdd.size} new songs from "$sourceName"!"))
+    notifyStatus(s.t("מוזגו ${toAdd.size} שירים חדשים מתוך \"$sourceName\"!", "Merged ${toAdd.size} new songs from \"$sourceName\"!"))
 }
 
 fun AppViewModel.batchRemoveTracksFromPlaylist(playlistId: String, trackIds: Set<String>) {
@@ -840,11 +840,11 @@ fun AppViewModel.batchAddTracksToPlaylist(targetPlaylistId: String, tracks: List
     val existing = target.tracks.map { it.id }.toSet()
     val fresh = tracks.filterNot { it.id in existing }.distinctBy { it.id }
     if (fresh.isEmpty()) {
-        notifyStatus(s.t("השירים שנבחרו כבר קיימים ב-"${target.name}"", "Selected songs are already in "${target.name}""))
+        notifyStatus(s.t("השירים שנבחרו כבר קיימים ב-\"${target.name}\"", "Selected songs are already in \"${target.name}\""))
         return
     }
     updateOpenedAndSavedPlaylist(target.copy(tracks = target.tracks + fresh, coverUrl = target.coverUrl.ifBlank { fresh.first().artworkUrl }))
-    notifyStatus(s.t("נוספו ${fresh.size} שירים ל-"${target.name}"", "Added ${fresh.size} songs to "${target.name}""))
+    notifyStatus(s.t("נוספו ${fresh.size} שירים ל-\"${target.name}\"", "Added ${fresh.size} songs to \"${target.name}\""))
 }
 
 fun AppViewModel.enqueuePlaylist(playlist: Playlist, playNext: Boolean = false) {
@@ -865,8 +865,8 @@ fun AppViewModel.enqueuePlaylist(playlist: Playlist, playNext: Boolean = false) 
     curQueue.addAll(insertPos, playable)
     _uiState.update { it.copy(queue = curQueue) }
     notifyStatus(
-        if (playNext) s.t("${playable.size} שירים מ-"${playlist.name}" הוגדרו להשמעה הבאה", "${playable.size} songs from "${playlist.name}" will play next")
-        else s.t("${playable.size} שירים מ-"${playlist.name}" נוספו לסוף התור", "Added ${playable.size} songs from "${playlist.name}" to queue")
+        if (playNext) s.t("${playable.size} שירים מ-\"${playlist.name}\" הוגדרו להשמעה הבאה", "${playable.size} songs from \"${playlist.name}\" will play next")
+        else s.t("${playable.size} שירים מ-\"${playlist.name}\" נוספו לסוף התור", "Added ${playable.size} songs from \"${playlist.name}\" to queue")
     )
 }
 
@@ -881,7 +881,7 @@ fun AppViewModel.startPlaylistRadio(playlist: Playlist) {
         notifyStatus(s.t("הפלייליסט ריק — הוסף שירים קודם", "Playlist is empty — add songs first"))
         return
     }
-    notifyStatus(s.t("בונה תחנת רדיו לפי "${playlist.name}"...", "Starting radio based on "${playlist.name}"..."))
+    notifyStatus(s.t("בונה תחנת רדיו לפי \"${playlist.name}\"...", "Starting radio based on \"${playlist.name}\"..."))
     viewModelScope.launch {
         val hiddenAll = st.hiddenTrackIds + st.snoozedTracks.keys
         val recs = runCatching {
@@ -899,7 +899,7 @@ fun AppViewModel.startPlaylistRadio(playlist: Playlist) {
             return@launch
         }
         playTrack(finalRadio.first(), finalRadio)
-        _uiState.update { it.copy(showNowPlaying = true, statusMessage = s.t("רדיו "${playlist.name}" פועל (${finalRadio.size} שירים)", ""${playlist.name}" Radio (${finalRadio.size} tracks)")) }
+        _uiState.update { it.copy(showNowPlaying = true, statusMessage = s.t("רדיו \"${playlist.name}\" פועל (${finalRadio.size} שירים)", "\"${playlist.name}\" Radio (${finalRadio.size} tracks)")) }
     }
 }
 
