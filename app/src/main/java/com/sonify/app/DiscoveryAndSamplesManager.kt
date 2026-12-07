@@ -1292,6 +1292,16 @@ fun AppViewModel.removeSearchHistoryItem(q: String) {
     _uiState.update { it.copy(searchHistory = updated) }
 }
 
+fun AppViewModel.clearSearchHistory() {
+    prefs.edit().putString("search_history", "[]").apply()
+    _uiState.update {
+        it.copy(
+            searchHistory = emptyList(),
+            statusMessage = it.strings.t("היסטוריית החיפוש נוקתה", "Search history cleared")
+        )
+    }
+}
+
 fun AppViewModel.performSearch(query: String = _uiState.value.searchQuery, modeOverride: SearchMode? = null) {
     val clean = query.trim()
     if (clean.isBlank()) return
