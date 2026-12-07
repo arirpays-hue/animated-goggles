@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -655,6 +656,19 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
                             },
                             onHorizontalDrag = { _, d -> dragAccum += d }
                         )
+                    }
+                    .pointerInput(track.id, miniUsability.swipeUpMiniPlayerToExpand) {
+                        if (miniUsability.swipeUpMiniPlayerToExpand) {
+                            var vertAccum = 0f
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { _, dragAmount -> vertAccum += dragAmount },
+                                onDragEnd = {
+                                    if (vertAccum < -42f) vm.setShowNowPlaying(true)
+                                    vertAccum = 0f
+                                },
+                                onDragCancel = { vertAccum = 0f }
+                            )
+                        }
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1540,6 +1554,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var showSongNotesSheet by remember { mutableStateOf(false) }
     var showAutomixSheet by remember { mutableStateOf(false) }
     var showWorkoutCommuteDeck by remember { mutableStateOf(false) }
+    var npLocalEditAction by remember(track.id) { mutableStateOf<LocalAudioEditAction?>(null) }
 
     val npVis by NowPlayingVisibilityStore.prefs.collectAsState()
     val powerPrefs by SonifyPowerPrefsStore.prefs.collectAsState()
@@ -1729,8 +1744,24 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 .navigationBarsPadding()
         ) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 8.dp)) {
-            // Top Bar (Podcast vs Song Header)
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            // Top Bar (Podcast vs Song Header — supports swipe-down to minimize!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var downAccum = 0f
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount -> downAccum += dragAmount },
+                            onDragEnd = {
+                                if (downAccum > 52f) vm.setShowNowPlaying(false)
+                                downAccum = 0f
+                            },
+                            onDragCancel = { downAccum = 0f }
+                        )
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 IconButton(onClick = { vm.setShowNowPlaying(false) }) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize", tint = SpotifyWhite, modifier = Modifier.size(30.dp)) }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
                     Text(
@@ -1840,6 +1871,12 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             ) {
                 if (!isActiveVideoClip) {
                     var coverSeekToast by remember(track.id) { mutableStateOf<String?>(null) }
+                    var coverSwipeX by remember(track.id) { mutableFloatStateOf(0f) }
+                    val animatedCoverSwipeX by animateFloatAsState(
+                        targetValue = coverSwipeX,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                        label = "np_cover_swipe_x"
+                    )
                     LaunchedEffect(coverSeekToast) {
                         if (coverSeekToast != null) {
                             delay(650L)
@@ -1850,7 +1887,24 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         track.artworkUrl, track.title,
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer { if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse } }
+                            .graphicsLayer {
+                                translationX = animatedCoverSwipeX * 0.45f
+                                if (useCanvasMotion) { scaleX = canvasPulse; scaleY = canvasPulse }
+                            }
+                            .pointerInput(track.id) {
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        coverSwipeX = (coverSwipeX + dragAmount).coerceIn(-220f, 220f)
+                                    },
+                                    onDragEnd = {
+                                        val dx = coverSwipeX
+                                        coverSwipeX = 0f
+                                        if (dx < -95f) vm.skipNext()
+                                        else if (dx > 95f) vm.skipPrevious()
+                                    },
+                                    onDragCancel = { coverSwipeX = 0f }
+                                )
+                            }
                             .pointerInput(track.id, audioLabPrefs.doubleTapCoverSeekEnabled, audioLabPrefs.customSeekJumpSec) {
                                 if (audioLabPrefs.doubleTapCoverSeekEnabled) {
                                     detectTapGestures(
@@ -1968,6 +2022,24 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (!isPodcast && track.album.isNotBlank() && !track.album.equals(track.title, ignoreCase = true)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clickable { vm.openAlbumForTrack(track) }
+                        ) {
+                            Icon(Icons.Rounded.Album, null, tint = SpotifyWhite.copy(alpha = 0.55f), modifier = Modifier.size(12.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = track.album,
+                                color = SpotifyWhite.copy(alpha = 0.58f),
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 if (!isLocalTrack && npVis.showDownloadButton) {
                     SpotifyDownloadRingButton(
@@ -2005,9 +2077,17 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                         vm.seekTo(targetMs)
                     }
                 )
+                var showRemainingTime by remember { mutableStateOf(false) }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(formatTime(shownPos), color = SpotifyWhite.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Text(formatTime(duration), color = SpotifyWhite.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    val rightTimeText = if (showRemainingTime && duration > 0L) "-${formatTime((duration - shownPos).coerceAtLeast(0L))}" else formatTime(duration)
+                    Text(
+                        text = rightTimeText,
+                        color = SpotifyWhite.copy(alpha = 0.72f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clickable { showRemainingTime = !showRemainingTime }
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -2115,6 +2195,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     if (isPodcast) {
                         IconButton(onClick = { vm.cycleShuffleMode() }, modifier = Modifier.size(40.dp)) {
                             Icon(Icons.Rounded.Shuffle, str.shuffle, tint = if (state.shuffleEnabled) SpotifyGreen else SpotifyWhite.copy(alpha = 0.75f), modifier = Modifier.size(21.dp))
+                        }
+                    }
+                    if (isLocalTrack) {
+                        IconButton(onClick = { npLocalEditAction = LocalAudioEditAction.RENAME }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Rounded.Edit, str.t("שנה שם קובץ", "Rename File"), tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { npLocalEditAction = LocalAudioEditAction.DELETE }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, str.t("מחק קובץ", "Delete File"), tint = Color(0xFFFF8A80), modifier = Modifier.size(21.dp))
                         }
                     }
                     if (!isLocalTrack && npVis.showQrButton) {
@@ -3706,12 +3794,34 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             containerColor = SpotifyDarkSurface,
             contentColor = SpotifyWhite
         ) {
+            var queueTab by remember { mutableIntStateOf(0) } // 0=Up Next, 1=Previously Played
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${str.queue} (${localQueue.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(str.t("גרור ≡ לסידור • החלק למחיקה", "Drag ≡ to reorder • Swipe to remove"), color = SpotifySubtle, fontSize = 11.sp)
+                    Text(
+                        if (queueTab == 0) "${str.queue} (${localQueue.size})" else str.t("נוגנו קודם", "Previously Played"),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = queueTab == 0,
+                            onClick = { queueTab = 0 },
+                            label = { Text(str.t("הבאים בתור", "Up Next"), fontSize = 11.sp) }
+                        )
+                        FilterChip(
+                            selected = queueTab == 1,
+                            onClick = { queueTab = 1 },
+                            label = { Text(str.t("נוגנו קודם", "History"), fontSize = 11.sp) }
+                        )
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
+                if (queueTab == 1) {
+                    QueuePreviouslyPlayedList(state = state, vm = vm, onTrackPlayed = { showQueueSheet = false })
+                    Spacer(Modifier.height(16.dp))
+                } else {
+                Text(str.t("גרור ≡ לסידור • החלק למחיקה", "Drag ≡ to reorder • Swipe to remove"), color = SpotifySubtle, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
                 LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         OutlinedButton(
@@ -4118,13 +4228,15 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
                 Spacer(Modifier.height(20.dp))
+                }
             }
         }
     }
 
     if (showSleepSheet) {
+        var customSleepMin by remember { mutableIntStateOf((state.sleepMinutesLeft ?: 20).coerceIn(1, 180)) }
         ModalBottomSheet(onDismissRequest = { showSleepSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
-            Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("${str.sleepTimer} (Fade-out)", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     if (state.sleepMinutesLeft != null) {
@@ -4160,6 +4272,43 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
                 listOf(5, 10, 15, 30, 45, 60).forEach { min ->
                     Text("$min ${str.t("דקות", "minutes")}", color = SpotifyWhite, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepTimer(min); showSleepSheet = false }.padding(vertical = 9.dp))
                 }
+                HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    str.t("זמן מותאם אישית: $customSleepMin דקות", "Custom timer: $customSleepMin minutes"),
+                    color = SpotifyWhite,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { customSleepMin = (customSleepMin - 5).coerceAtLeast(1) },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(34.dp)
+                    ) { Text("-5", color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    Slider(
+                        value = customSleepMin.toFloat(),
+                        onValueChange = { customSleepMin = it.toInt().coerceIn(1, 180) },
+                        valueRange = 1f..180f,
+                        colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { customSleepMin = (customSleepMin + 5).coerceAtMost(180) },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(34.dp)
+                    ) { Text("+5", color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+                Button(
+                    onClick = { vm.setSleepTimer(customSleepMin); showSleepSheet = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth().height(40.dp)
+                ) {
+                    Text(str.t("הפעל טיימר ל-$customSleepMin דקות", "Start ${customSleepMin}m Sleep Timer"), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(str.t("בסיום הפרק/השיר הנוכחי", "End of current item"), color = SpotifyGreen, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepEndOfTrack(); showSleepSheet = false }.padding(vertical = 9.dp))
                 if (state.sleepMinutesLeft != null || state.sleepEndOfTrack || sleepTracksLeft != null) {
                     Text(str.t("בטל טיימר שינה", "Turn off timer"), color = Color(0xFFFF6B6B), fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { vm.setSleepTimer(0); showSleepSheet = false }.padding(vertical = 9.dp))
@@ -4452,6 +4601,16 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showWorkoutCommuteDeck = false }
+        )
+    }
+
+    npLocalEditAction?.let { act ->
+        LocalAudioTrackFileEditHost(
+            track = track,
+            action = act,
+            vm = vm,
+            str = str,
+            onDismiss = { npLocalEditAction = null }
         )
     }
 }
