@@ -652,6 +652,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var showAudioAuraSheet by remember { mutableStateOf(false) }
+    var showWhatsNewBellSheet by remember { mutableStateOf(false) }
 
     val smartAutoMixes = remember(state.recentTracks, state.likedTracks, state.stats.trackPlayCounts, isEn) {
         listOfNotNull(
@@ -747,6 +748,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 }
                 IconButton(onClick = { showAudioAuraSheet = true }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.AutoAwesome, "Audio Aura", tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = { showWhatsNewBellSheet = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.NotificationsNone, str.t("מה חדש", "What's New"), tint = SpotifyWhite, modifier = Modifier.size(21.dp))
                 }
                 IconButton(onClick = { vm.setShowHistorySheet(true) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.History, str.listeningHistory, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
@@ -1405,6 +1409,14 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showAudioAuraSheet = false }
+        )
+    }
+
+    if (showWhatsNewBellSheet) {
+        WhatsNewBellSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showWhatsNewBellSheet = false }
         )
     }
 
@@ -2084,6 +2096,8 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     val isFollowed = state.followedArtists.contains(displayName) || state.followedArtists.contains(artist.artistName)
     var showAllPopular by remember(displayName) { mutableStateOf(false) }
     var expandArtistBio by remember(displayName) { mutableStateOf(false) }
+    var showArtistSearch by remember(displayName) { mutableStateOf(false) }
+    var artistFilterQuery by remember(displayName) { mutableStateOf("") }
 
     // Auto pre-stream top artist tracks via InnerTube Turbo for instant 0ms start!
     LaunchedEffect(displayName, tracks, state.settings.offlineMode, state.settings.dataSaver) {
@@ -2162,6 +2176,19 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName concerts tickets")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Event, str.concerts, tint = SpotifySubtle)
                     }
+                    IconButton(onClick = { showArtistSearch = !showArtistSearch; if (!showArtistSearch) artistFilterQuery = "" }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Search, str.t("חפש אצל האמן", "Search Artist"), tint = if (showArtistSearch) SpotifyGreen else SpotifySubtle)
+                    }
+                    IconButton(
+                        onClick = {
+                            if (tracks.isNotEmpty()) {
+                                vm.enqueuePlaylist(Playlist(id = "art_q_$displayName", name = displayName, tracks = tracks), playNext = false)
+                            }
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.QueueMusic, str.t("הוסף הכל לתור", "Add Top Songs to Queue"), tint = SpotifySubtle)
+                    }
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName official merch")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.ShoppingBag, str.merch, tint = SpotifySubtle)
                     }
@@ -2217,13 +2244,37 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
             }
         }
 
-        if (tracks.isNotEmpty()) {
+        if (showArtistSearch) {
+            item(key = "artist_inline_search") {
+                OutlinedTextField(
+                    value = artistFilterQuery,
+                    onValueChange = { artistFilterQuery = it },
+                    placeholder = { Text(str.t("חפש שירים של $displayName...", "Filter songs by $displayName..."), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (artistFilterQuery.isNotEmpty()) {
+                            IconButton(onClick = { artistFilterQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        val filteredArtistTracks = if (artistFilterQuery.isBlank()) tracks
+        else tracks.filter { it.title.contains(artistFilterQuery.trim(), true) || it.album.contains(artistFilterQuery.trim(), true) }
+
+        if (filteredArtistTracks.isNotEmpty()) {
             item(key = "artist_pop_hdr") {
                 Spacer(Modifier.height(20.dp))
                 Text(str.t("פופולרי", "Popular"), color = SpotifyWhite, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 18.dp))
                 Spacer(Modifier.height(6.dp))
             }
-            val shownTracks = if (showAllPopular) tracks else tracks.take(5)
+            val shownTracks = if (showAllPopular || artistFilterQuery.isNotBlank()) filteredArtistTracks else filteredArtistTracks.take(5)
             itemsIndexed(shownTracks, key = { _, t -> "ap_${t.id}" }) { idx, track ->
                 Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                     TrackRowItem(
@@ -2398,8 +2449,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showInPlaylistSortMenu by remember(playlist.id) { mutableStateOf(false) }
     val spExtrasPl by SpotifyPremiumExtrasStore.prefs.collectAsState()
     LaunchedEffect(Unit) { SpotifyPremiumExtrasStore.ensureLoaded(context) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var renameInput by remember(playlist.name) { mutableStateOf(playlist.name) }
+    var showEditDetailsDialog by remember { mutableStateOf(false) }
+    var showAddSongsSheet by remember(playlist.id) { mutableStateOf(false) }
+    var showMergePlaylistSheet by remember(playlist.id) { mutableStateOf(false) }
+    var multiSelectMode by remember(playlist.id) { mutableStateOf(false) }
+    var selectedTrackIds by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchCopySheet by remember(playlist.id) { mutableStateOf(false) }
     var showPlOptions by remember { mutableStateOf(false) }
     var showLikedOptions by remember { mutableStateOf(false) }
     var showExportLikedDialog by remember { mutableStateOf(false) }
@@ -2713,6 +2768,16 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             Text(str.t("סיום עריכה", "Done"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
                         }
                     }
+                    if (multiSelectMode) {
+                        TextButton(onClick = { multiSelectMode = false; selectedTrackIds = emptySet() }) {
+                            Text(str.t("סיום בחירה", "Done"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (isUserOwned && !editOrderMode && !multiSelectMode) {
+                        IconButton(onClick = { showAddSongsSheet = true }) {
+                            Icon(Icons.Rounded.Add, str.t("הוסף שירים", "Add Songs"), tint = SpotifyGreen)
+                        }
+                    }
                     if (!isLocalPlaylist && BlendTasteCodec.canSharePlaylist(playlist)) {
                         IconButton(onClick = { vm.openPlaylistQrCodeUnlimited(playlist) }) {
                             Icon(Icons.Rounded.QrCode2, "QR", tint = SpotifyWhite)
@@ -2807,7 +2872,9 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(14.dp))
                 Text(playlist.name, color = SpotifyWhite, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                Text("${playlist.creator} • ${playlist.countLabel(str)}", color = SpotifySubtle, fontSize = 13.sp)
+                val totalDurText = remember(playlist.tracks, isEn) { formatFolderTotalDuration(playlist.tracks, isEn) }
+                val subLine = if (totalDurText.isNotBlank()) "${playlist.creator} • ${playlist.countLabel(str)} • $totalDurText" else "${playlist.creator} • ${playlist.countLabel(str)}"
+                Text(subLine, color = SpotifySubtle, fontSize = 13.sp)
                 val activePlWarm = prewarmStatus?.takeIf { it.playlistId == playlist.id && it.totalCount > 0 && !state.settings.offlineMode && !isLocalPlaylist }
                 if (activePlWarm != null) {
                     Spacer(Modifier.height(6.dp))
@@ -3168,7 +3235,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         Text(str.t("חפש שירים להוסיף או תן ל-AI למלא אותו בשבילך.", "Search songs to add or let AI fill it for you."), color = SpotifySubtle, fontSize = 13.sp)
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { vm.openPlaylist(null); vm.selectTab(MainTab.SEARCH) }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50)) {
+                            Button(onClick = { if (isUserOwned) showAddSongsSheet = true else { vm.openPlaylist(null); vm.selectTab(MainTab.SEARCH) } }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50)) {
                                 Text(str.t("הוסף שירים", "Add Songs"), fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(onClick = { vm.loadMoreTracksForPlaylist(playlist) }, shape = RoundedCornerShape(50)) {
@@ -3314,7 +3381,32 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 .fillMaxWidth()
                                 .graphicsLayer { translationX = displayRowSwipePx }
                         ) {
-                        if (isLocalPlaylist && localAudioEditMode) {
+                        if (multiSelectMode && !isLocalPlaylist) {
+                            val isSel = track.id in selectedTrackIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSel) Color(0xFF183024) else Color.Transparent)
+                                    .clickable {
+                                        selectedTrackIds = if (isSel) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isSel,
+                                    onCheckedChange = { on -> selectedTrackIds = if (on) selectedTrackIds + track.id else selectedTrackIds - track.id },
+                                    colors = CheckboxDefaults.colors(checkedColor = SpotifyGreen)
+                                )
+                                ArtworkImage(track.artworkUrl, track.title, Modifier.size(46.dp), trackId = track.id, targetSizePx = 140)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(track.title, color = if (isSel) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else if (isLocalPlaylist && localAudioEditMode) {
                             val isLocalSel = track.id in selectedLocalTrackIds
                             LocalAudioInlineEditableRow(
                                 track = track,
@@ -3465,6 +3557,52 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 .padding(bottom = if (state.currentTrack != null) 128.dp else 72.dp)
         )
     }
+
+    if (!isLocalPlaylist) {
+        val selectedBatchTracks = remember(localPlTracks, selectedTrackIds) {
+            localPlTracks.filter { it.id in selectedTrackIds }
+        }
+        PlaylistMultiSelectBar(
+            visible = multiSelectMode && localPlTracks.isNotEmpty(),
+            selectedCount = selectedBatchTracks.size,
+            totalCount = localPlTracks.size,
+            isUserOwned = isUserOwned,
+            isOfflineMode = state.settings.offlineMode,
+            str = str,
+            onToggleSelectAll = {
+                selectedTrackIds = if (selectedBatchTracks.size >= localPlTracks.size) emptySet()
+                else localPlTracks.map { it.id }.toSet()
+            },
+            onQueueSelected = {
+                if (selectedBatchTracks.isNotEmpty()) {
+                    vm.enqueuePlaylist(Playlist(id = "sel_q", name = "${selectedBatchTracks.size} ${str.songs}", tracks = selectedBatchTracks), playNext = false)
+                    multiSelectMode = false
+                    selectedTrackIds = emptySet()
+                }
+            },
+            onCopyToPlaylist = {
+                if (selectedBatchTracks.isNotEmpty()) showBatchCopySheet = true
+            },
+            onDownloadSelected = {
+                if (selectedBatchTracks.isNotEmpty()) {
+                    vm.downloadEntirePlaylist(Playlist(id = "sel_dl_${playlist.id}", name = playlist.name, tracks = selectedBatchTracks))
+                    multiSelectMode = false
+                    selectedTrackIds = emptySet()
+                }
+            },
+            onRemoveSelected = {
+                if (selectedBatchTracks.isNotEmpty() && isUserOwned) {
+                    vm.batchRemoveTracksFromPlaylist(playlist.id, selectedTrackIds)
+                    multiSelectMode = false
+                    selectedTrackIds = emptySet()
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (state.currentTrack != null) 128.dp else 72.dp)
+        )
+    }
     }
 
     inlineLocalActionTarget?.let { (targetTrk, act) ->
@@ -3586,8 +3724,24 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         vm.setShowCreateSheet(true)
                     }
                 } else {
-                    OptionSheetRow(Icons.Rounded.Edit, str.t("שנה שם פלייליסט", "Rename Playlist")) { showPlOptions = false; showRenameDialog = true }
-                    OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; editOrderMode = !editOrderMode }
+                    OptionSheetRow(Icons.Rounded.Add, str.t("הוסף שירים לפלייליסט", "Add Songs to Playlist"), tint = SpotifyGreen) { showPlOptions = false; showAddSongsSheet = true }
+                    OptionSheetRow(Icons.Rounded.Edit, str.t("ערוך שם ותיאור פלייליסט", "Edit Name & Description")) { showPlOptions = false; showEditDetailsDialog = true }
+                    if (playlist.tracks.isNotEmpty()) {
+                        OptionSheetRow(Icons.Rounded.Checklist, str.t("בחירה מרובה של שירים", "Multi-Select Tracks")) {
+                            showPlOptions = false
+                            editOrderMode = false
+                            multiSelectMode = !multiSelectMode
+                            selectedTrackIds = emptySet()
+                        }
+                        OptionSheetRow(Icons.Rounded.PlaylistPlay, str.t("השמע פלייליסט הבא (Play Next)", "Play Playlist Next")) { showPlOptions = false; vm.enqueuePlaylist(playlist, playNext = true) }
+                        OptionSheetRow(Icons.Rounded.QueueMusic, str.t("הוסף את כל הפלייליסט לתור", "Add Entire Playlist to Queue")) { showPlOptions = false; vm.enqueuePlaylist(playlist, playNext = false) }
+                        if (!state.settings.offlineMode) {
+                            OptionSheetRow(Icons.Rounded.Radio, str.t("התחל רדיו לפלייליסט", "Start Playlist Radio")) { showPlOptions = false; vm.startPlaylistRadio(playlist) }
+                        }
+                    }
+                    OptionSheetRow(Icons.Rounded.ContentCopy, str.t("שכפל פלייליסט", "Duplicate Playlist")) { showPlOptions = false; vm.duplicatePlaylist(playlist) }
+                    OptionSheetRow(Icons.Rounded.CallMerge, str.t("מזג שירים מפלייליסט אחר", "Merge From Another Playlist")) { showPlOptions = false; showMergePlaylistSheet = true }
+                    OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; multiSelectMode = false; editOrderMode = !editOrderMode }
                     OptionSheetRow(Icons.Rounded.FilterNone, str.t("נקה כפילויות ומיון חכם לפלייליסט", "Remove Duplicates & Smart Sort"), tint = SpotifyGreen) { showPlOptions = false; showSmartToolsSheet = true }
                     if (playlist.tracks.isNotEmpty()) {
                         OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = SpotifyGreen) { showPlOptions = false; showEatThisPlaylistGame = true }
@@ -3625,14 +3779,50 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         }
     }
 
-    if (showRenameDialog) {
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            containerColor = SpotifyDarkSurface,
-            title = { Text(str.t("שינוי שם פלייליסט", "Rename Playlist"), color = SpotifyWhite) },
-            text = { OutlinedTextField(value = renameInput, onValueChange = { renameInput = it }, singleLine = true) },
-            confirmButton = { TextButton(onClick = { vm.renamePlaylist(playlist.id, renameInput); showRenameDialog = false }) { Text(str.save, color = SpotifyGreen) } },
-            dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text(str.cancel, color = SpotifySubtle) } }
+    if (showEditDetailsDialog) {
+        EditPlaylistDetailsDialog(
+            playlist = playlist,
+            str = str,
+            onSave = { n, d ->
+                vm.updatePlaylistDetails(playlist.id, n, d)
+                showEditDetailsDialog = false
+            },
+            onDismiss = { showEditDetailsDialog = false }
+        )
+    }
+
+    if (showAddSongsSheet && isUserOwned) {
+        InPlaylistAddSongsSheet(
+            playlist = playlist,
+            state = state,
+            vm = vm,
+            onDismiss = { showAddSongsSheet = false }
+        )
+    }
+
+    if (showMergePlaylistSheet && isUserOwned) {
+        MergePlaylistPickerSheet(
+            targetPlaylist = playlist,
+            state = state,
+            vm = vm,
+            onDismiss = { showMergePlaylistSheet = false }
+        )
+    }
+
+    if (showBatchCopySheet && selectedTrackIds.isNotEmpty()) {
+        val batchCopyList = remember(localPlTracks, selectedTrackIds) {
+            localPlTracks.filter { it.id in selectedTrackIds }
+        }
+        BatchCopyTracksToPlaylistSheet(
+            tracksToCopy = batchCopyList,
+            excludePlaylistId = playlist.id,
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showBatchCopySheet = false
+                multiSelectMode = false
+                selectedTrackIds = emptySet()
+            }
         )
     }
 
@@ -4923,6 +5113,10 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     }
                     if (!isUnknownArtist) {
                         OptionSheetRow(Icons.Rounded.Person, str.t("עבור לדף האמן", "Go to Artist")) { vm.openTrackOptions(null); vm.openArtistPage(track.artist, track.artworkUrl) }
+                    }
+                    if (!track.isPodcastOrAudiobook) {
+                        val albLabel = if (track.album.isNotBlank()) str.t("עבור לאלבום (${track.album.take(22)})", "Go to Album (${track.album.take(22)})") else str.t("עבור לאלבום", "Go to Album")
+                        OptionSheetRow(Icons.Rounded.Album, albLabel) { vm.openAlbumForTrack(track) }
                     }
                     OptionSheetRow(Icons.Rounded.Info, str.t("צפה בקרדיטים לשיר (Credits)", "View Song Credits")) { showCreditsSheet = true }
                     if (!state.settings.offlineMode && !isLocal) {
