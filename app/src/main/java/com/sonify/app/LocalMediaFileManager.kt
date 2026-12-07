@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1423,4 +1424,1000 @@ fun AppViewModel.handleLocalAudioFileRenamed(
         )
     }
     scanLocalFilesSilently()
+}
+// =====================================================================
+// VIDEO THUMBNAIL CACHE (60fps Smooth Scrolling for Device Videos)
+// =====================================================================
+
+private object LocalVideoThumbCache {
+    private val cache = object : android.util.LruCache<String, android.graphics.Bitmap>(60) {}
+
+    fun get(key: String): android.graphics.Bitmap? = cache.get(key)
+
+    fun loadBlocking(context: Context, item: LocalMediaFileItem): android.graphics.Bitmap? {
+        val key = "${item.mediaId}_${item.dateModifiedSec}"
+        cache.get(key)?.let { return it }
+        val bmp = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.contentResolver.loadThumbnail(item.uri, android.util.Size(260, 160), null)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    context.contentResolver,
+                    item.mediaId,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null
+                )
+            }
+        }.getOrNull()
+        if (bmp != null) {
+            cache.put(key, bmp)
+        }
+        return bmp
+    }
+}
+
+@Composable
+private fun LocalVideoThumbnailBox(
+    item: LocalMediaFileItem,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val cacheKey = "${item.mediaId}_${item.dateModifiedSec}"
+    var bitmap by remember(cacheKey) { mutableStateOf(LocalVideoThumbCache.get(cacheKey)) }
+
+    LaunchedEffect(cacheKey) {
+        if (bitmap == null) {
+            bitmap = withContext(Dispatchers.IO) { LocalVideoThumbCache.loadBlocking(context, item) }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1F1929)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = bitmap
+        if (bmp != null && !bmp.isRecycled) {
+            androidx.compose.foundation.Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = item.displayName,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(Icons.Rounded.Movie, null, tint = SpotifySubtle.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
+        }
+
+        // Subtle duration pill on bottom-end
+        if (item.durationMs > 0L) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+            ) {
+                Text(item.durationLabel, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Resolution badge (4K / 1080p) on top-start when HD+
+        val resTag = when {
+            item.height >= 2000 || item.width >= 3500 -> "4K"
+            item.height >= 1000 || item.width >= 1800 -> "HD"
+            else -> ""
+        }
+        if (resTag.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(resTag, color = SpotifyGreen, fontSize = 8.5.sp, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+// =====================================================================
+// NATIVE IN-PLACE AUDIO EDITING COMPONENTS (Inside "קבצי שמע במכשיר")
+// =====================================================================
+
+@Composable
+fun LocalAudioInlineEditableRow(
+    track: Track,
+    selected: Boolean,
+    isPlayingCurrent: Boolean,
+    onToggleSelect: () -> Unit,
+    onRenameClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Color(0xFF193528) else SpotifyDarkSurface)
+            .clickable(onClick = onToggleSelect)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = "Select",
+            tint = if (selected) SpotifyGreen else SpotifySubtle,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selected) Color(0xFF1E3264) else SpotifyCard),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.MusicNote,
+                null,
+                tint = if (isPlayingCurrent) SpotifyGreen else SpotifyWhite,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                color = if (isPlayingCurrent) SpotifyGreen else SpotifyWhite,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val durTxt = if (track.durationMs > 0L) {
+                val sec = track.durationMs / 1000L
+                " • %d:%02d".format(sec / 60L, sec % 60L)
+            } else ""
+            Text(
+                text = "${track.artist}$durTxt",
+                color = SpotifySubtle,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onRenameClick, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Rounded.Edit, "Rename", tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onDeleteClick, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF8A80), modifier = Modifier.size(19.dp))
+        }
+    }
+}
+
+@Composable
+fun LocalAudioInlineSelectionBar(
+    visible: Boolean,
+    selectedCount: Int,
+    totalCount: Int,
+    str: AppStrings,
+    onToggleSelectAll: () -> Unit,
+    onRenameSingle: () -> Unit,
+    onDetailsSingle: () -> Unit,
+    onShareSingle: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 },
+        modifier = modifier
+    ) {
+        Surface(
+            color = Color(0xF51A1F1D),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.35f)),
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (selectedCount > 0) {
+                            str.t("נבחרו $selectedCount מתוך $totalCount", "$selectedCount / $totalCount selected")
+                        } else {
+                            str.t("בחר קבצים לעריכה או מחיקה", "Tap files to edit or delete")
+                        },
+                        color = SpotifyWhite,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (selectedCount == totalCount && totalCount > 0) str.t("נקה בחירה", "Clear") else str.t("בחר הכל", "Select All"),
+                        color = SpotifyGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.clickable(onClick = onToggleSelectAll).padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (selectedCount == 1) {
+                        OutlinedButton(
+                            onClick = onRenameSingle,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).height(36.dp)
+                        ) {
+                            Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("שנה שם", "Rename"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = onShareSingle, modifier = Modifier.size(36.dp).clip(CircleShape).background(SpotifyCard)) {
+                            Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite, modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(onClick = onDetailsSingle, modifier = Modifier.size(36.dp).clip(CircleShape).background(SpotifyCard)) {
+                            Icon(Icons.Rounded.Info, "Details", tint = SpotifySubtle, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                    Button(
+                        onClick = onDeleteSelected,
+                        enabled = selectedCount > 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(if (selectedCount == 1) 1f else 1f).height(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (selectedCount > 0) str.t("מחק ($selectedCount)", "Delete ($selectedCount)")
+                            else str.t("מחק נבחרים", "Delete"),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LocalAudioBulkDeleteHost(
+    tracksToDelete: List<Track>,
+    vm: AppViewModel,
+    str: AppStrings,
+    onCompleted: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (tracksToDelete.isEmpty()) return
+    val context = LocalContext.current
+    val resolvedPairs = remember(tracksToDelete) {
+        tracksToDelete.mapNotNull { t ->
+            LocalMediaFileOps.resolveAudioContentUriForTrack(context, t)?.let { uri -> t to uri }
+        }
+    }
+
+    val consentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                resolvedPairs.forEach { (_, uri) -> runCatching { context.contentResolver.delete(uri, null, null) } }
+            }
+            resolvedPairs.forEach { (trk, uri) ->
+                vm.handleLocalAudioFileDeleted(trk.id, uri.toString())
+            }
+            vm.notifyStatus(str.t("נמחקו ${resolvedPairs.size} קבצי שמע מהמכשיר", "Deleted ${resolvedPairs.size} audio file(s)"))
+            onCompleted()
+        } else {
+            vm.notifyStatus(str.t("המחיקה בוטלה", "Delete canceled"))
+            onDismiss()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SpotifyDarkSurface,
+        title = { Text(str.t("מחיקה מאחסון המכשיר", "Delete from Device Storage?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Text(
+                if (tracksToDelete.size == 1) {
+                    str.t("למחוק לצמיתות את הקובץ \"${tracksToDelete.first().title}\"?", "Permanently delete \"${tracksToDelete.first().title}\"?")
+                } else {
+                    str.t("למחוק לצמיתות ${tracksToDelete.size} קבצי שמע נבחרים מאחסון המכשיר?", "Permanently delete ${tracksToDelete.size} selected audio files from device storage?")
+                },
+                color = SpotifyWhite,
+                fontSize = 14.sp
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val uris = resolvedPairs.map { it.second }
+                    if (uris.isEmpty()) {
+                        vm.notifyStatus(str.t("הקבצים לא נמצאו באחסון המכשיר", "Files could not be located on device"))
+                        onDismiss()
+                        return@Button
+                    }
+                    when (val res = LocalMediaFileOps.deleteMediaUris(context, uris)) {
+                        is LocalMediaFileOps.FileActionResult.Success -> {
+                            resolvedPairs.forEach { (trk, uri) -> vm.handleLocalAudioFileDeleted(trk.id, uri.toString()) }
+                            vm.notifyStatus(str.t("נמחקו ${resolvedPairs.size} קבצים מהמכשיר", "Deleted ${resolvedPairs.size} file(s)"))
+                            onCompleted()
+                        }
+                        is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                            consentLauncher.launch(res.request)
+                        }
+                        is LocalMediaFileOps.FileActionResult.Failed -> {
+                            vm.notifyStatus(str.t("מחיקה נכשלה: ${res.reason}", "Delete failed: ${res.reason}"))
+                            onDismiss()
+                        }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White)
+            ) { Text(str.t("מחק", "Delete"), fontWeight = FontWeight.ExtraBold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(str.cancel, color = SpotifySubtle) } }
+    )
+}
+
+// =====================================================================
+// SLEEK FULL-SCREEN VIDEO FILES & EDITOR STUDIO
+// (Real Video Thumbnails, Folder Filters, Clean ⋮ Menus, Multi-Select Delete & Integrated Player)
+// =====================================================================
+
+@Composable
+fun LocalVideoManagerFullScreenDialog(
+    state: UiState,
+    vm: AppViewModel,
+    onOpenCinemaView: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val str = state.strings
+    val isEn = str.isEn
+    val scope = rememberCoroutineScope()
+
+    var videos by remember { mutableStateOf<List<LocalMediaFileItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showSearchField by remember { mutableStateOf(false) }
+    var selectedFolder by remember { mutableStateOf("ALL") }
+    var sortMode by remember { mutableStateOf(LocalMediaSortMode.RECENT) }
+
+    var editMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    var optionsItem by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var renameTarget by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var detailsTarget by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var confirmDeleteTargets by remember { mutableStateOf<List<LocalMediaFileItem>>(emptyList()) }
+    var playingVideo by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+
+    var pendingDeleteTargets by remember { mutableStateOf<List<LocalMediaFileItem>>(emptyList()) }
+    var pendingRenameTarget by remember { mutableStateOf<LocalMediaFileItem?>(null) }
+    var toastMsg by remember { mutableStateOf<String?>(null) }
+
+    fun reloadVideos() {
+        isLoading = true
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { LocalMediaFileOps.queryAllLocalMedia(context, LocalMediaKind.VIDEO) }
+            videos = loaded
+            isLoading = false
+            runCatching {
+                if (DeviceVideoRepository.hasVideoPermission(context)) {
+                    DeviceVideoRepository.scanDeviceVideos(context)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { reloadVideos() }
+
+    LaunchedEffect(toastMsg) {
+        if (toastMsg != null) {
+            delay(3_000L)
+            toastMsg = null
+        }
+    }
+
+    val consentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val delList = pendingDeleteTargets
+            val renItem = pendingRenameTarget
+            if (delList.isNotEmpty()) {
+                pendingDeleteTargets = emptyList()
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    delList.forEach { runCatching { context.contentResolver.delete(it.uri, null, null) } }
+                }
+                toastMsg = str.t("נמחקו ${delList.size} קובצי וידאו!", "Deleted ${delList.size} video(s)!")
+                selectedUris = emptySet()
+                editMode = false
+                if (playingVideo != null && delList.any { it.uri == playingVideo?.uri }) playingVideo = null
+                reloadVideos()
+            } else if (renItem != null) {
+                pendingRenameTarget = null
+                val (retryRes, _) = LocalMediaFileOps.renameMediaUri(context, renItem.uri, LocalMediaKind.VIDEO, renameInput)
+                if (retryRes is LocalMediaFileOps.FileActionResult.Success) {
+                    toastMsg = str.t("שם הסרטון עודכן!", "Video renamed!")
+                    renameTarget = null
+                    reloadVideos()
+                } else {
+                    toastMsg = str.t("לא ניתן היה לשנות את שם הסרטון", "Could not rename video")
+                }
+            }
+        } else {
+            pendingDeleteTargets = emptyList()
+            pendingRenameTarget = null
+            toastMsg = str.t("הפעולה בוטלה", "Action canceled")
+        }
+    }
+
+    fun executeDelete(targets: List<LocalMediaFileItem>) {
+        if (targets.isEmpty()) return
+        when (val res = LocalMediaFileOps.deleteMediaUris(context, targets.map { it.uri })) {
+            is LocalMediaFileOps.FileActionResult.Success -> {
+                toastMsg = str.t("נמחקו ${targets.size} קובצי וידאו!", "Deleted ${targets.size} video(s)!")
+                selectedUris = emptySet()
+                editMode = false
+                if (playingVideo != null && targets.any { it.uri == playingVideo?.uri }) playingVideo = null
+                reloadVideos()
+            }
+            is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                pendingDeleteTargets = targets
+                consentLauncher.launch(res.request)
+            }
+            is LocalMediaFileOps.FileActionResult.Failed -> {
+                toastMsg = str.t("שגיאה במחיקה: ${res.reason}", "Delete error: ${res.reason}")
+            }
+        }
+    }
+
+    fun executeRename(item: LocalMediaFileItem) {
+        val (res, _) = LocalMediaFileOps.renameMediaUri(context, item.uri, LocalMediaKind.VIDEO, renameInput)
+        when (res) {
+            is LocalMediaFileOps.FileActionResult.Success -> {
+                toastMsg = str.t("שם הסרטון עודכן!", "Video renamed!")
+                renameTarget = null
+                reloadVideos()
+            }
+            is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
+                pendingRenameTarget = item
+                consentLauncher.launch(res.request)
+            }
+            is LocalMediaFileOps.FileActionResult.Failed -> {
+                toastMsg = str.t("שגיאה בשינוי שם: ${res.reason}", "Rename failed: ${res.reason}")
+            }
+        }
+    }
+
+    val folders = remember(videos) {
+        videos.map { it.artistOrFolder.trim() }.filter { it.isNotBlank() }.distinct().take(12)
+    }
+    val totalSizeLabel = remember(videos) {
+        val total = videos.sumOf { it.sizeBytes }
+        when {
+            total >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", total / (1024.0 * 1024.0 * 1024.0))
+            total >= 1024L * 1024L -> String.format(Locale.US, "%.0f MB", total / (1024.0 * 1024.0))
+            else -> "${total / 1024L} KB"
+        }
+    }
+    val displayedVideos = remember(videos, searchQuery, selectedFolder, sortMode) {
+        val q = searchQuery.trim()
+        val byFolder = when (selectedFolder) {
+            "ALL" -> videos
+            "LONG" -> videos.filter { it.durationMs >= 10L * 60_000L }
+            else -> videos.filter { it.artistOrFolder.equals(selectedFolder, ignoreCase = true) }
+        }
+        val filtered = if (q.isBlank()) byFolder else byFolder.filter {
+            it.displayName.contains(q, true) || it.title.contains(q, true) || it.artistOrFolder.contains(q, true)
+        }
+        when (sortMode) {
+            LocalMediaSortMode.RECENT -> filtered.sortedByDescending { it.dateModifiedSec }
+            LocalMediaSortMode.NAME -> filtered.sortedBy { it.displayName.lowercase() }
+            LocalMediaSortMode.SIZE_DESC -> filtered.sortedByDescending { it.sizeBytes }
+            LocalMediaSortMode.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
+        }
+    }
+    val selectedBytesLabel = remember(displayedVideos, selectedUris) {
+        val bytes = displayedVideos.filter { it.uri in selectedUris }.sumOf { it.sizeBytes }
+        when {
+            bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+            bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+            bytes > 0L -> "${bytes / 1024L} KB"
+            else -> ""
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SpotifyBlack)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Clean Spotify-Style Top Header Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = {
+                        if (editMode) {
+                            editMode = false
+                            selectedUris = emptySet()
+                        } else {
+                            onDismiss()
+                        }
+                    }) {
+                        Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        Text(
+                            if (editMode) str.t("עריכת קובצי וידאו", "Edit Video Files")
+                            else str.t("קובצי וידאו במכשיר", "Device Video Files"),
+                            color = SpotifyWhite,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${videos.size} ${str.t("סרטונים", "videos")} • $totalSizeLabel",
+                            color = SpotifySubtle,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    IconButton(onClick = { showSearchField = !showSearchField; if (!showSearchField) searchQuery = "" }) {
+                        Icon(Icons.Rounded.Search, "Search", tint = if (showSearchField) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(21.dp))
+                    }
+                    if (editMode) {
+                        TextButton(onClick = { editMode = false; selectedUris = emptySet() }) {
+                            Text(str.t("סיום", "Done"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                        }
+                    } else {
+                        IconButton(onClick = { editMode = true }) {
+                            Icon(Icons.Rounded.Checklist, str.t("עריכה ובחירה מרובה", "Edit & Select"), tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                        }
+                        if (onOpenCinemaView != null) {
+                            IconButton(onClick = { onDismiss(); onOpenCinemaView() }) {
+                                Icon(Icons.Rounded.Movie, str.t("מסך קולנוע", "Cinema View"), tint = SpotifyWhite, modifier = Modifier.size(21.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Inline Toast Banner
+                toastMsg?.let { msg ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A3A2E))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(msg, color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Expandable Search Field
+                if (showSearchField) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text(str.t("חפש סרטון לפי שם או תיקייה...", "Search video by name or folder..."), fontSize = 13.sp) },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
+                // Folder & Sort Filter Chips
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedFolder == "ALL",
+                            onClick = { selectedFolder = "ALL" },
+                            label = { Text(str.t("הכל (${videos.size})", "All (${videos.size})"), fontSize = 11.5.sp) }
+                        )
+                    }
+                    if (videos.any { it.durationMs >= 10L * 60_000L }) {
+                        item {
+                            FilterChip(
+                                selected = selectedFolder == "LONG",
+                                onClick = { selectedFolder = "LONG" },
+                                label = { Text(str.t("סרטים / ארוכים", "Movies / Long"), fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                    items(folders, key = { "vf_$it" }) { fName ->
+                        FilterChip(
+                            selected = selectedFolder == fName,
+                            onClick = { selectedFolder = fName },
+                            label = { Text(fName.take(16), fontSize = 11.5.sp) }
+                        )
+                    }
+                }
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(LocalMediaSortMode.entries) { m ->
+                        val sel = sortMode == m
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (sel) SpotifyGreen.copy(alpha = 0.2f) else SpotifyCard)
+                                .clickable { sortMode = m }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                m.label(isEn),
+                                color = if (sel) SpotifyGreen else SpotifySubtle,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                // Main Video List
+                if (isLoading) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = SpotifyGreen)
+                    }
+                } else if (displayedVideos.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(str.t("לא נמצאו קובצי וידאו תואמים", "No matching video files found"), color = SpotifySubtle, fontSize = 14.sp)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (editMode) 128.dp else 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(displayedVideos, key = { "vitem_${it.mediaId}_${it.uri}" }) { item ->
+                            val isSel = item.uri in selectedUris
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (editMode && isSel) Color(0xFF193528) else SpotifyDarkSurface)
+                                    .clickable {
+                                        if (editMode) {
+                                            selectedUris = if (isSel) selectedUris - item.uri else selectedUris + item.uri
+                                        } else {
+                                            playingVideo = item
+                                        }
+                                    }
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (editMode) {
+                                    Icon(
+                                        imageVector = if (isSel) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = "Select",
+                                        tint = if (isSel) SpotifyGreen else SpotifySubtle,
+                                        modifier = Modifier.padding(end = 8.dp).size(22.dp)
+                                    )
+                                }
+
+                                LocalVideoThumbnailBox(
+                                    item = item,
+                                    modifier = Modifier.width(96.dp).height(58.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        item.nameWithoutExtension.ifBlank { item.displayName },
+                                        color = SpotifyWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        maxLines = 2,
+                                        lineHeight = 17.sp,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    val meta = buildList {
+                                        add(item.sizeLabel)
+                                        if (item.artistOrFolder.isNotBlank()) add(item.artistOrFolder.take(18))
+                                    }.joinToString(" • ")
+                                    Text(meta, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+
+                                if (editMode) {
+                                    IconButton(
+                                        onClick = { renameInput = item.nameWithoutExtension; renameTarget = item },
+                                        modifier = Modifier.size(34.dp)
+                                    ) { Icon(Icons.Rounded.Edit, "Rename", tint = SpotifyWhite, modifier = Modifier.size(18.dp)) }
+                                    IconButton(
+                                        onClick = { confirmDeleteTargets = listOf(item) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) { Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF8A80), modifier = Modifier.size(19.dp)) }
+                                } else {
+                                    IconButton(
+                                        onClick = { optionsItem = item },
+                                        modifier = Modifier.size(34.dp)
+                                    ) { Icon(Icons.Rounded.MoreVert, "Options", tint = SpotifySubtle, modifier = Modifier.size(20.dp)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sleek Floating Multi-Select Action Bar at Bottom when in Edit Mode
+            if (editMode) {
+                Surface(
+                    color = Color(0xF51A1F1D),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.35f)),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (selectedUris.isNotEmpty()) {
+                                    val freed = if (selectedBytesLabel.isNotBlank()) " • $selectedBytesLabel" else ""
+                                    str.t("נבחרו ${selectedUris.size} סרטונים$freed", "${selectedUris.size} selected$freed")
+                                } else {
+                                    str.t("בחר סרטונים לעריכה או מחיקה", "Tap videos to edit or delete")
+                                },
+                                color = SpotifyWhite,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (selectedUris.size == displayedVideos.size && displayedVideos.isNotEmpty()) str.t("נקה", "None") else str.t("בחר הכל", "Select All"),
+                                color = SpotifyGreen,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.clickable {
+                                    selectedUris = if (selectedUris.size == displayedVideos.size) emptySet()
+                                    else displayedVideos.map { it.uri }.toSet()
+                                }.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (selectedUris.size == 1) {
+                                val onlyItem = displayedVideos.firstOrNull { it.uri in selectedUris }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (onlyItem != null) {
+                                            renameInput = onlyItem.nameWithoutExtension
+                                            renameTarget = onlyItem
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.6f)),
+                                    modifier = Modifier.weight(1f).height(38.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(str.t("שנה שם", "Rename"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val targets = displayedVideos.filter { it.uri in selectedUris }
+                                    if (targets.isNotEmpty()) confirmDeleteTargets = targets
+                                },
+                                enabled = selectedUris.isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f).height(38.dp)
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (selectedUris.isNotEmpty()) str.t("מחק (${selectedUris.size})", "Delete (${selectedUris.size})")
+                                    else str.t("מחק נבחרים", "Delete"),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Clean Spotify-Style 3-Dot Bottom Sheet for Single Video
+    optionsItem?.let { item ->
+        ModalBottomSheet(
+            onDismissRequest = { optionsItem = null },
+            containerColor = SpotifyDarkSurface,
+            contentColor = SpotifyWhite
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LocalVideoThumbnailBox(item = item, modifier = Modifier.width(68.dp).height(44.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.displayName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${item.sizeLabel} • ${item.durationLabel}", color = SpotifySubtle, fontSize = 12.sp)
+                    }
+                }
+                HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 12.dp))
+                VideoActionRow(Icons.Rounded.PlayArrow, str.t("נגן סרטון", "Play Video"), SpotifyGreen) {
+                    optionsItem = null; playingVideo = item
+                }
+                VideoActionRow(Icons.Rounded.Edit, str.t("שינוי שם קובץ וידאו", "Rename Video File"), SpotifyWhite) {
+                    optionsItem = null; renameInput = item.nameWithoutExtension; renameTarget = item
+                }
+                VideoActionRow(Icons.Rounded.Share, str.t("שתף סרטון", "Share Video"), SpotifyWhite) {
+                    optionsItem = null; LocalMediaFileOps.shareMediaFile(context, item.uri, item.mimeType, item.displayName)
+                }
+                VideoActionRow(Icons.Rounded.Info, str.t("פרטי קובץ (גודל, רזולוציה, נתיב)", "File Details (Size, Resolution, Path)"), SpotifyWhite) {
+                    optionsItem = null; detailsTarget = item
+                }
+                VideoActionRow(Icons.Rounded.DeleteForever, str.t("מחק סרטון מהמכשיר", "Delete Video from Device"), Color(0xFFFF6B6B)) {
+                    optionsItem = null; confirmDeleteTargets = listOf(item)
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+
+    // Rename Dialog
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("שינוי שם סרטון", "Rename Video"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        label = { Text(str.t("שם הקובץ החדש", "New file name")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (target.extensionWithDot.isNotBlank()) {
+                        Text(str.t("הסיומת ${target.extensionWithDot} תישמר אוטומטית.", "Extension ${target.extensionWithDot} is preserved."), color = SpotifySubtle, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { executeRename(target) },
+                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                ) { Text(str.save, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    // Delete Confirmation Dialog
+    if (confirmDeleteTargets.isNotEmpty()) {
+        val count = confirmDeleteTargets.size
+        val firstName = confirmDeleteTargets.first().displayName
+        AlertDialog(
+            onDismissRequest = { confirmDeleteTargets = emptyList() },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("מחיקה מאחסון המכשיר", "Delete from Device Storage?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    if (count == 1) str.t("למחוק לצמיתות את הסרטון \"$firstName\"?", "Permanently delete \"$firstName\"?")
+                    else str.t("למחוק לצמיתות $count סרטונים נבחרים מאחסון המכשיר?", "Permanently delete $count selected videos from device storage?"),
+                    color = SpotifyWhite,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val list = confirmDeleteTargets
+                        confirmDeleteTargets = emptyList()
+                        executeDelete(list)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF5252), contentColor = Color.White)
+                ) { Text(str.t("מחק", "Delete"), fontWeight = FontWeight.ExtraBold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteTargets = emptyList() }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+
+    // Details Dialog
+    detailsTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { detailsTarget = null },
+            containerColor = SpotifyDarkSurface,
+            title = { Text(str.t("פרטי קובץ וידאו", "Video File Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DetailInfoLine(str.t("שם קובץ", "File Name"), item.displayName)
+                    DetailInfoLine(str.t("תיקייה / נתיב", "Path"), item.relativePath.ifBlank { item.artistOrFolder.ifBlank { str.t("אחסון מקומי", "Local Storage") } })
+                    DetailInfoLine(str.t("גודל", "Size"), item.sizeLabel)
+                    if (item.durationMs > 0L) DetailInfoLine(str.t("אורך", "Duration"), item.durationLabel)
+                    if (item.width > 0 && item.height > 0) DetailInfoLine(str.t("רזולוציה", "Resolution"), "${item.width} × ${item.height}")
+                    DetailInfoLine(str.t("פורמט", "Format"), item.mimeType)
+                    val dt = LocalMediaFileOps.formatDate(item.dateModifiedSec)
+                    if (dt.isNotBlank()) DetailInfoLine(str.t("תאריך שינוי", "Modified"), dt)
+                }
+            },
+            confirmButton = { TextButton(onClick = { detailsTarget = null }) { Text(str.t("סגור", "Close"), color = SpotifyGreen, fontWeight = FontWeight.Bold) } }
+        )
+    }
+
+    // Built-In Video Player with Clean Edit Controls
+    playingVideo?.let { vid ->
+        LocalVideoQuickPlayerWithEditDialog(
+            item = vid,
+            str = str,
+            onRename = { renameInput = vid.nameWithoutExtension; renameTarget = vid },
+            onShare = { LocalMediaFileOps.shareMediaFile(context, vid.uri, vid.mimeType, vid.displayName) },
+            onDetails = { detailsTarget = vid },
+            onDelete = { confirmDeleteTargets = listOf(vid) },
+            onDismiss = { playingVideo = null }
+        )
+    }
+}
+
+@Composable
+private fun VideoActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
 }
