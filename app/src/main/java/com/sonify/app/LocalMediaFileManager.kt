@@ -49,6 +49,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -214,7 +215,7 @@ object LocalMediaFileOps {
         if (numId != null && numId > 0L) {
             val candidate = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, numId)
             val exists = runCatching {
-                context.contentResolver.query(candidate, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() }
+                context.contentResolver.query(candidate, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true
             }.getOrDefault(false)
             if (exists) return candidate
         }
@@ -474,13 +475,13 @@ fun LocalAudioTrackFileEditHost(
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && resolvedUri != null) {
                     runCatching { context.contentResolver.delete(resolvedUri, null, null) }
                 }
-                vm.onLocalAudioFileDeleted(track.id, resolvedUri?.toString() ?: track.localUri)
+                vm.handleLocalAudioFileDeleted(track.id, resolvedUri?.toString() ?: track.localUri)
                 onDismiss()
             } else if (pendingRetryRename && resolvedUri != null) {
                 pendingRetryRename = false
                 val (retryRes, newUri) = LocalMediaFileOps.renameMediaUri(context, resolvedUri, LocalMediaKind.AUDIO, renameText, artistText.takeIf { it.isNotBlank() })
                 if (retryRes is LocalMediaFileOps.FileActionResult.Success) {
-                    vm.onLocalAudioFileRenamed(track.id, resolvedUri.toString(), newUri?.toString(), renameText.trim(), artistText.trim().takeIf { it.isNotBlank() })
+                    vm.handleLocalAudioFileRenamed(track.id, resolvedUri.toString(), newUri?.toString(), renameText.trim(), artistText.trim().takeIf { it.isNotBlank() })
                     onDismiss()
                 } else {
                     vm.notifyStatus(str.t("לא ניתן היה לשנות את שם הקובץ", "Could not rename file"))
@@ -532,7 +533,7 @@ fun LocalAudioTrackFileEditHost(
                             val (res, newUri) = LocalMediaFileOps.renameMediaUri(context, uri, LocalMediaKind.AUDIO, renameText, artistText.takeIf { it.isNotBlank() })
                             when (res) {
                                 is LocalMediaFileOps.FileActionResult.Success -> {
-                                    vm.onLocalAudioFileRenamed(track.id, uri.toString(), newUri?.toString(), renameText.trim(), artistText.trim().takeIf { it.isNotBlank() })
+                                    vm.handleLocalAudioFileRenamed(track.id, uri.toString(), newUri?.toString(), renameText.trim(), artistText.trim().takeIf { it.isNotBlank() })
                                     onDismiss()
                                 }
                                 is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
@@ -579,7 +580,7 @@ fun LocalAudioTrackFileEditHost(
                             }
                             when (val res = LocalMediaFileOps.deleteMediaUris(context, listOf(uri))) {
                                 is LocalMediaFileOps.FileActionResult.Success -> {
-                                    vm.onLocalAudioFileDeleted(track.id, uri.toString())
+                                    vm.handleLocalAudioFileDeleted(track.id, uri.toString())
                                     onDismiss()
                                 }
                                 is LocalMediaFileOps.FileActionResult.NeedsUserConsent -> {
@@ -709,7 +710,7 @@ fun LocalMediaFileManagerSheet(
                 }
                 delList.forEach { item ->
                     if (item.kind == LocalMediaKind.AUDIO) {
-                        vm.onLocalAudioFileDeleted("local_${item.mediaId}", item.uri.toString())
+                        vm.handleLocalAudioFileDeleted("local_${item.mediaId}", item.uri.toString())
                     }
                 }
                 val cnt = delList.size
@@ -731,7 +732,7 @@ fun LocalMediaFileManagerSheet(
                 )
                 if (retryRes is LocalMediaFileOps.FileActionResult.Success) {
                     if (renItem.kind == LocalMediaKind.AUDIO) {
-                        vm.onLocalAudioFileRenamed("local_${renItem.mediaId}", renItem.uri.toString(), newUri?.toString(), renameInput.trim(), artistInput.trim().takeIf { it.isNotBlank() })
+                        vm.handleLocalAudioFileRenamed("local_${renItem.mediaId}", renItem.uri.toString(), newUri?.toString(), renameInput.trim(), artistInput.trim().takeIf { it.isNotBlank() })
                     }
                     inlineBannerMsg = str.t("שם הקובץ עודכן בהצלחה!", "File renamed successfully!")
                     renameTarget = null
@@ -754,7 +755,7 @@ fun LocalMediaFileManagerSheet(
             is LocalMediaFileOps.FileActionResult.Success -> {
                 targets.forEach { item ->
                     if (item.kind == LocalMediaKind.AUDIO) {
-                        vm.onLocalAudioFileDeleted("local_${item.mediaId}", item.uri.toString())
+                        vm.handleLocalAudioFileDeleted("local_${item.mediaId}", item.uri.toString())
                     }
                 }
                 inlineBannerMsg = str.t("נמחקו ${targets.size} קבצים!", "Deleted ${targets.size} file(s)!")
@@ -786,7 +787,7 @@ fun LocalMediaFileManagerSheet(
         when (res) {
             is LocalMediaFileOps.FileActionResult.Success -> {
                 if (item.kind == LocalMediaKind.AUDIO) {
-                    vm.onLocalAudioFileRenamed("local_${item.mediaId}", item.uri.toString(), newUri?.toString(), renameInput.trim(), artistInput.trim().takeIf { it.isNotBlank() })
+                    vm.handleLocalAudioFileRenamed("local_${item.mediaId}", item.uri.toString(), newUri?.toString(), renameInput.trim(), artistInput.trim().takeIf { it.isNotBlank() })
                 }
                 inlineBannerMsg = str.t("שם הקובץ עודכן!", "File renamed!")
                 renameTarget = null
@@ -1332,4 +1333,94 @@ private fun LocalVideoQuickPlayerWithEditDialog(
             }
         }
     }
+}
+// =====================================================================
+// SELF-CONTAINED AppViewModel EXTENSIONS FOR LOCAL AUDIO DELETE & RENAME
+// =====================================================================
+
+fun AppViewModel.handleLocalAudioFileDeleted(trackId: String, localUri: String?) {
+    val st = _uiState.value
+    val s = st.strings
+    fun matchesTarget(t: Track): Boolean =
+        t.id == trackId || (!localUri.isNullOrBlank() && t.localUri == localUri)
+
+    val wasCurrent = st.currentTrack?.let { matchesTarget(it) } == true
+    val newLocal = st.localAudioTracks.filterNot { matchesTarget(it) }
+    val newRecent = st.recentTracks.filterNot { matchesTarget(it) }
+    val newLiked = st.likedTracks.filterNot { matchesTarget(it) }
+    val newQueue = st.queue.filterNot { matchesTarget(it) }
+
+    if (wasCurrent) {
+        audioEngine.stopImmediately()
+    }
+
+    prefs.edit()
+        .putString("recent_tracks", AppStatePersistence.encodeTracks(newRecent))
+        .putString("liked_tracks", AppStatePersistence.encodeTracks(newLiked))
+        .apply()
+
+    _uiState.update { cur ->
+        val refreshedOpen = when (cur.openedPlaylist?.id) {
+            "virtual_local" -> cur.openedPlaylist.copy(
+                tracks = newLocal,
+                description = "${newLocal.size} ${cur.strings.songs}"
+            )
+            "virtual_liked" -> cur.openedPlaylist.copy(tracks = newLiked)
+            else -> cur.openedPlaylist?.copy(tracks = cur.openedPlaylist.tracks.filterNot { matchesTarget(it) })
+        }
+        cur.copy(
+            localAudioTracks = newLocal,
+            recentTracks = newRecent,
+            likedTracks = newLiked,
+            queue = newQueue,
+            currentTrack = if (wasCurrent) null else cur.currentTrack,
+            currentIndex = if (wasCurrent) -1 else newQueue.indexOfFirst { it.id == cur.currentTrack?.id }.coerceAtLeast(-1),
+            isPlaying = if (wasCurrent) false else cur.isPlaying,
+            showNowPlaying = if (wasCurrent) false else cur.showNowPlaying,
+            openedPlaylist = refreshedOpen,
+            statusMessage = s.t("הקובץ נמחק מהמכשיר", "Audio file deleted from device")
+        )
+    }
+    scanLocalFilesSilently()
+}
+
+fun AppViewModel.handleLocalAudioFileRenamed(
+    trackId: String,
+    oldUri: String?,
+    newUri: String?,
+    newTitle: String,
+    newArtist: String?
+) {
+    val s = _uiState.value.strings
+    fun transformTrack(t: Track): Track {
+        val match = t.id == trackId || (!oldUri.isNullOrBlank() && t.localUri == oldUri)
+        if (!match) return t
+        return t.copy(
+            title = newTitle.ifBlank { t.title },
+            artist = newArtist?.takeIf { it.isNotBlank() } ?: t.artist,
+            localUri = newUri?.takeIf { it.isNotBlank() } ?: t.localUri
+        )
+    }
+
+    _uiState.update { cur ->
+        val updLocal = cur.localAudioTracks.map(::transformTrack)
+        val updRecent = cur.recentTracks.map(::transformTrack)
+        val updLiked = cur.likedTracks.map(::transformTrack)
+        val updQueue = cur.queue.map(::transformTrack)
+        val updCurrent = cur.currentTrack?.let(::transformTrack)
+        val updOpen = cur.openedPlaylist?.let { open ->
+            if (open.id == "virtual_local") open.copy(tracks = updLocal)
+            else open.copy(tracks = open.tracks.map(::transformTrack))
+        }
+        cur.copy(
+            localAudioTracks = updLocal,
+            recentTracks = updRecent,
+            likedTracks = updLiked,
+            queue = updQueue,
+            currentTrack = updCurrent,
+            openedPlaylist = updOpen,
+            statusMessage = s.t("שם הקובץ עודכן ל-\"$newTitle\"", "Renamed file to \"$newTitle\"")
+        )
+    }
+    scanLocalFilesSilently()
 }
