@@ -52,7 +52,8 @@ object SonifySettingsResetter {
         "com.sonify.app.SpotifyPremiumExtrasStore",
         "com.sonify.app.SonifyPlusExperiencesStore",
         "com.sonify.app.SonifyUsabilityStore",
-        "com.sonify.app.SonifyDailyToolsStore"
+        "com.sonify.app.SonifyDailyToolsStore",
+        "com.sonify.app.SonifySmartExtrasStore"
     )
 
     fun resetAllSettingsToDefaults(context: Context, vm: AppViewModel) {
