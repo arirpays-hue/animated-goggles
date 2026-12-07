@@ -776,6 +776,191 @@ fun AppViewModel.renamePlaylist(playlistId: String, newName: String) {
     _uiState.update { it.copy(statusMessage = it.strings.t("שם הפלייליסט עודכן", "Playlist renamed")) }
 }
 
+fun AppViewModel.updatePlaylistDetails(playlistId: String, newName: String, newDescription: String) {
+    val cleanName = newName.trim()
+    if (cleanName.isBlank()) return
+    val cleanDesc = newDescription.trim()
+    savePlaylists(_uiState.value.playlists.map {
+        if (it.id == playlistId) it.copy(name = cleanName, description = cleanDesc) else it
+    })
+    _uiState.update { it.copy(statusMessage = it.strings.t("פרטי הפלייליסט עודכנו", "Playlist details updated")) }
+}
+
+fun AppViewModel.duplicatePlaylist(source: Playlist) {
+    val s = _uiState.value.strings
+    val copyName = "${source.name} (${s.t("עותק", "Copy")})"
+    val cloned = source.copy(
+        id = UUID.randomUUID().toString(),
+        name = copyName,
+        creator = effectiveJamName(),
+        isRemote = false,
+        isPinned = false,
+        renderedCoverPath = "",
+        createdAt = System.currentTimeMillis()
+    )
+    savePlaylists(listOf(cloned) + _uiState.value.playlists)
+    _uiState.update {
+        it.copy(
+            openedPlaylist = cloned,
+            statusMessage = s.t("הפלייליסט שוכפל ל-"$copyName"", "Duplicated as "$copyName"")
+        )
+    }
+}
+
+fun AppViewModel.mergePlaylistsInto(targetPlaylistId: String, sourceTracks: List<Track>, sourceName: String) {
+    val st = _uiState.value
+    val s = st.strings
+    val target = st.playlists.firstOrNull { it.id == targetPlaylistId } ?: return
+    val existingIds = target.tracks.map { it.id }.toSet()
+    val toAdd = sourceTracks.filterNot { it.id in existingIds }.distinctBy { it.id }
+    if (toAdd.isEmpty()) {
+        notifyStatus(s.t("כל השירים מתוך "$sourceName" כבר נמצאים בפלייליסט", "All songs from "$sourceName" are already in this playlist"))
+        return
+    }
+    val updated = target.copy(
+        tracks = target.tracks + toAdd,
+        coverUrl = target.coverUrl.ifBlank { toAdd.first().artworkUrl }
+    )
+    updateOpenedAndSavedPlaylist(updated)
+    notifyStatus(s.t("מוזגו ${toAdd.size} שירים חדשים מתוך "$sourceName"!", "Merged ${toAdd.size} new songs from "$sourceName"!"))
+}
+
+fun AppViewModel.batchRemoveTracksFromPlaylist(playlistId: String, trackIds: Set<String>) {
+    if (trackIds.isEmpty()) return
+    val s = _uiState.value.strings
+    savePlaylists(_uiState.value.playlists.map { pl ->
+        if (pl.id == playlistId) pl.copy(tracks = pl.tracks.filterNot { it.id in trackIds }) else pl
+    })
+    notifyStatus(s.t("הוסרו ${trackIds.size} שירים מהפלייליסט", "Removed ${trackIds.size} songs from playlist"))
+}
+
+fun AppViewModel.batchAddTracksToPlaylist(targetPlaylistId: String, tracks: List<Track>) {
+    val target = _uiState.value.playlists.firstOrNull { it.id == targetPlaylistId } ?: return
+    val s = _uiState.value.strings
+    val existing = target.tracks.map { it.id }.toSet()
+    val fresh = tracks.filterNot { it.id in existing }.distinctBy { it.id }
+    if (fresh.isEmpty()) {
+        notifyStatus(s.t("השירים שנבחרו כבר קיימים ב-"${target.name}"", "Selected songs are already in "${target.name}""))
+        return
+    }
+    updateOpenedAndSavedPlaylist(target.copy(tracks = target.tracks + fresh, coverUrl = target.coverUrl.ifBlank { fresh.first().artworkUrl }))
+    notifyStatus(s.t("נוספו ${fresh.size} שירים ל-"${target.name}"", "Added ${fresh.size} songs to "${target.name}""))
+}
+
+fun AppViewModel.enqueuePlaylist(playlist: Playlist, playNext: Boolean = false) {
+    val st = _uiState.value
+    val s = st.strings
+    val playable = playlist.tracks.filter { st.settings.allowExplicit || !it.isExplicit }
+        .filter { !st.settings.offlineMode || it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
+    if (playable.isEmpty()) {
+        notifyStatus(s.t("אין שירים זמינים להוספה לתור", "No playable tracks to enqueue"))
+        return
+    }
+    if (st.currentTrack == null || st.queue.isEmpty()) {
+        playTrack(playable.first(), playable, sourcePlaylist = playlist)
+        return
+    }
+    val curQueue = st.queue.toMutableList()
+    val insertPos = if (playNext) (st.currentIndex + 1).coerceIn(0, curQueue.size) else curQueue.size
+    curQueue.addAll(insertPos, playable)
+    _uiState.update { it.copy(queue = curQueue) }
+    notifyStatus(
+        if (playNext) s.t("${playable.size} שירים מ-"${playlist.name}" הוגדרו להשמעה הבאה", "${playable.size} songs from "${playlist.name}" will play next")
+        else s.t("${playable.size} שירים מ-"${playlist.name}" נוספו לסוף התור", "Added ${playable.size} songs from "${playlist.name}" to queue")
+    )
+}
+
+fun AppViewModel.startPlaylistRadio(playlist: Playlist) {
+    val st = _uiState.value
+    val s = st.strings
+    if (st.settings.offlineMode) {
+        notifyStatus(s.t("רדיו לפלייליסט דורש חיבור לאינטרנט", "Playlist Radio requires internet"))
+        return
+    }
+    if (playlist.tracks.isEmpty()) {
+        notifyStatus(s.t("הפלייליסט ריק — הוסף שירים קודם", "Playlist is empty — add songs first"))
+        return
+    }
+    notifyStatus(s.t("בונה תחנת רדיו לפי "${playlist.name}"...", "Starting radio based on "${playlist.name}"..."))
+    viewModelScope.launch {
+        val hiddenAll = st.hiddenTrackIds + st.snoozedTracks.keys
+        val recs = runCatching {
+            repo.fetchPlaylistSmartRecommendations(
+                playlist = playlist,
+                settings = _uiState.value.settings,
+                excludedArtists = st.excludedArtistsFromTaste,
+                hiddenTrackIds = hiddenAll,
+                maxResults = 25
+            )
+        }.getOrDefault(emptyList())
+        val finalRadio = (recs + playlist.tracks.shuffled().take(5)).distinctBy { it.id }
+        if (finalRadio.isEmpty()) {
+            notifyStatus(s.t("לא נמצאו שירים לתחנת הרדיו", "No radio tracks found"))
+            return@launch
+        }
+        playTrack(finalRadio.first(), finalRadio)
+        _uiState.update { it.copy(showNowPlaying = true, statusMessage = s.t("רדיו "${playlist.name}" פועל (${finalRadio.size} שירים)", ""${playlist.name}" Radio (${finalRadio.size} tracks)")) }
+    }
+}
+
+fun AppViewModel.openAlbumForTrack(track: Track) {
+    val st = _uiState.value
+    val s = st.strings
+    val albumTitle = track.album.trim().ifBlank { track.title.substringBefore(" (").substringBefore(" -").trim() }
+    val artistName = track.artist.trim()
+    val albumPlId = "MPRE_trk_${track.id}"
+
+    // Local / Offline fast path: gather any saved/local tracks sharing the same album
+    val localMatches = (st.localAudioTracks + st.likedTracks + st.recentTracks)
+        .distinctBy { it.id }
+        .filter { track.album.isNotBlank() && it.album.equals(track.album, ignoreCase = true) }
+
+    val initialTracks = if (localMatches.size >= 2 || st.settings.offlineMode || track.source == StreamSource.LOCAL) {
+        localMatches.ifEmpty { listOf(track) }
+    } else emptyList()
+
+    val placeholder = Playlist(
+        id = albumPlId,
+        name = albumTitle,
+        creator = artistName.ifBlank { "Album" },
+        description = s.t("אלבום • $artistName", "Album • $artistName"),
+        coverUrl = track.artworkUrl,
+        tracks = initialTracks,
+        isRemote = true
+    )
+    _uiState.update {
+        it.copy(
+            showNowPlaying = false,
+            trackForOptions = null,
+            isLoadingPlaylist = initialTracks.isEmpty() && !st.settings.offlineMode,
+            openedArtist = null,
+            openedArtistProfile = null,
+            openedCategoryHub = null,
+            openedLiveEvent = null,
+            openedPlaylist = placeholder
+        )
+    }
+    if (st.settings.offlineMode || track.source == StreamSource.LOCAL) return
+
+    viewModelScope.launch {
+        val fetched = runCatching {
+            repo.fetchAlbumTracksByTitleAndArtist(
+                albumTitle = albumTitle,
+                artistName = artistName,
+                settings = _uiState.value.settings,
+                fallbackCoverUrl = track.artworkUrl
+            )
+        }.getOrDefault(emptyList())
+        val finalTracks = if (fetched.isNotEmpty()) fetched else (localMatches + listOf(track)).distinctBy { it.id }
+        _uiState.update { cur ->
+            val open = cur.openedPlaylist
+            if (open != null && open.id == albumPlId) {
+                cur.copy(isLoadingPlaylist = false, openedPlaylist = open.copy(tracks = finalTracks))
+            } else cur.copy(isLoadingPlaylist = false)
+        }
+    }
+}
+
 fun AppViewModel.movePlaylistTrack(playlistId: String, from: Int, to: Int) {
     val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
     val list = pl.tracks.toMutableList()
