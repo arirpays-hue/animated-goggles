@@ -378,7 +378,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
             state.openedArtist != null -> vm.closeArtistPage()
             state.openedPlaylist != null -> vm.openPlaylist(null)
             state.openedCategoryHub != null -> vm.closeCategoryHub()
-            state.selectedFolderId != null -> vm.selectFolder(null)
+            state.selectedFolderId != null -> vm.navigateFolderUp()
             state.selectedTab != MainTab.HOME -> vm.selectTab(MainTab.HOME)
         }
     }
@@ -560,6 +560,16 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                 if (showTapTempo) {
                     TapTempoBpmSheet(state = state, vm = vm, onDismiss = { SonifyDailyOverlaysBridge.closeTapTempo() })
                 }
+                val showFineSpeed by SonifyExtraOverlaysBridge.showFineSpeedTuner.collectAsState()
+                if (showFineSpeed) {
+                    FineSpeedTunerSheet(state = state, vm = vm, onDismiss = { SonifyExtraOverlaysBridge.closeFineSpeedTuner() })
+                }
+                ClipboardMusicLinkBanner(
+                    state = state,
+                    vm = vm,
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp)
+                )
+                LowBatteryEcoGuardEffect(state = state, vm = vm)
 
                 SnackbarHost(
                     hostState = snackbarHostState,
