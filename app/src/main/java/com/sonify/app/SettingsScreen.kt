@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -42,12 +44,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class LocalExtraSettingsPage {
     NONE,
@@ -80,6 +84,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         DeviceAudioTuningStore.buildUiSpec(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn)
     }
     var settingsSearch by remember { mutableStateOf("") }
+    var aiSearchResult by remember { mutableStateOf<AiSettingsSearchOutcome?>(null) }
+    var isRunningAiSearch by remember { mutableStateOf(false) }
+    var showAiPromptExamples by remember { mutableStateOf(false) }
+    val aiSearchScope = rememberCoroutineScope()
     var showResetConfirm by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
@@ -224,6 +232,73 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("Jam חי, שם תצוגה, צ'אט ושרת Relay", "Live Jam, Display Name, Chat & Relay Server", "jam צ'אט חברים ntfy סנכרון שם תצוגה relay", SettingsSection.JAM_SOCIAL, Icons.Rounded.Groups, "jam_profile"),
             SettingsSearchEntry("פתיחת קישורי שיתוף אוטומטית באפליקציה", "Open Shared Links Directly in Sonify", "שיתוף קישורים פתיחה אוטומטית deep links ברירת מחדל", SettingsSection.JAM_SOCIAL, Icons.Rounded.Link, "jam_links")
         )
+    }
+
+    val aiSearchCatalog = remember(searchableIndex) {
+        searchableIndex.mapIndexed { idx, entry ->
+            AiSettingCatalogItem(
+                index = idx,
+                titleHe = entry.titleHe,
+                titleEn = entry.titleEn,
+                keywords = entry.keywords
+            )
+        }
+    }
+
+    fun triggerAiSettingsSearch(rawQuery: String) {
+        val clean = rawQuery.trim()
+        if (clean.isBlank()) {
+            aiSearchResult = null
+            isRunningAiSearch = false
+            return
+        }
+        focusManager.clearFocus()
+        isRunningAiSearch = true
+        val modelId = runCatching { vm.repo.aiClient.activeModelFor(s) }.getOrDefault(s.aiProvider.defaultModel)
+        aiSearchScope.launch {
+            val res = AiSettingsSearchEngine.searchNaturalLanguage(
+                query = clean,
+                catalog = aiSearchCatalog,
+                settings = s,
+                activeModel = modelId,
+                isEn = isEn
+            )
+            if (settingsSearch.trim() == clean) {
+                aiSearchResult = res
+                isRunningAiSearch = false
+            }
+        }
+    }
+
+    LaunchedEffect(settingsSearch) {
+        val clean = settingsSearch.trim()
+        if (clean.isBlank()) {
+            aiSearchResult = null
+            isRunningAiSearch = false
+            return@LaunchedEffect
+        }
+        if (aiSearchResult != null && aiSearchResult?.query != clean) {
+            aiSearchResult = null
+        }
+        // Auto-run natural language AI search smoothly when user finishes typing a descriptive phrase
+        if (AiSettingsSearchEngine.looksLikeNaturalSentence(clean)) {
+            delay(850L)
+            if (settingsSearch.trim() == clean && aiSearchResult?.query != clean && !isRunningAiSearch) {
+                isRunningAiSearch = true
+                val modelId = runCatching { vm.repo.aiClient.activeModelFor(s) }.getOrDefault(s.aiProvider.defaultModel)
+                val res = AiSettingsSearchEngine.searchNaturalLanguage(
+                    query = clean,
+                    catalog = aiSearchCatalog,
+                    settings = s,
+                    activeModel = modelId,
+                    isEn = isEn
+                )
+                if (settingsSearch.trim() == clean) {
+                    aiSearchResult = res
+                    isRunningAiSearch = false
+                }
+            }
+        }
     }
 
     fun navigateTo(
@@ -501,22 +576,131 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                 else -> when (state.settingsSection) {
                 SettingsSection.ROOT -> {
+                    val hasCloudAiKey = s.geminiApiKey.trim().isNotBlank() && !s.offlineMode
                     OutlinedTextField(
                         value = settingsSearch,
                         onValueChange = { settingsSearch = it },
-                        placeholder = { Text(str.t("חפש בהגדרות (פיצ'רים, ניעור, אודות, עדכון, אקולייזר, API...)", "Search settings (features, shake, about, update, EQ, API...)"), fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle) },
+                        placeholder = {
+                            Text(
+                                str.t(
+                                    "חפש הגדרה או תאר בשפה חופשית (למשל: הסאונד נתקע, מסך שחור ללילה...)",
+                                    "Search or ask in free language (e.g. audio stutters, dark mode at night...)"
+                                ),
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (settingsSearch.isNotBlank() || showAiPromptExamples) Icons.Rounded.AutoAwesome else Icons.Rounded.Search,
+                                null,
+                                tint = if (settingsSearch.isNotBlank() || showAiPromptExamples) SpotifyGreen else SpotifySubtle
+                            )
+                        },
                         trailingIcon = {
-                            if (settingsSearch.isNotBlank()) {
-                                IconButton(onClick = { settingsSearch = "" }) {
-                                    Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (settingsSearch.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { triggerAiSettingsSearch(settingsSearch) },
+                                        enabled = !isRunningAiSearch
+                                    ) {
+                                        if (isRunningAiSearch) {
+                                            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Icon(Icons.Rounded.AutoAwesome, "AI Search", tint = SpotifyGreen, modifier = Modifier.size(19.dp))
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        settingsSearch = ""
+                                        aiSearchResult = null
+                                        isRunningAiSearch = false
+                                    }) {
+                                        Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (showAiPromptExamples) SpotifyGreen else Color(0xFF1A3A2E))
+                                            .clickable { showAiPromptExamples = !showAiPromptExamples }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Icon(
+                                                Icons.Rounded.AutoAwesome,
+                                                null,
+                                                tint = if (showAiPromptExamples) Color.Black else SpotifyGreen,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                "AI",
+                                                color = if (showAiPromptExamples) Color.Black else SpotifyGreen,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { triggerAiSettingsSearch(settingsSearch) }),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    // Collapsible 1-Tap Natural Language AI Example Prompts Strip
+                    AnimatedVisibility(
+                        visible = settingsSearch.isBlank() && showAiPromptExamples,
+                        enter = fadeIn(tween(140)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF15221B))
+                                .border(1.dp, SpotifyGreen.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    str.t("תאר ל-AI בשפה חופשית מה אתה רוצה לשנות:", "Ask AI in plain language what you want to change:"),
+                                    color = SpotifyGreen,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    if (hasCloudAiKey) s.aiProvider.label(isEn) else str.t("חכם מקומי", "Local AI"),
+                                    color = SpotifySubtle,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            val examples = remember(isEn) { AiSettingsSearchEngine.quickExamplePrompts(isEn) }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(examples) { exPrompt ->
+                                    AssistChip(
+                                        onClick = {
+                                            settingsSearch = exPrompt
+                                            showAiPromptExamples = false
+                                            triggerAiSettingsSearch(exPrompt)
+                                        },
+                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp)) },
+                                        label = { Text(exPrompt, fontSize = 11.5.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     val q = settingsSearch.trim()
                     if (q.isNotBlank()) {
@@ -529,31 +713,204 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 searchableText = { "${it.titleHe} ${it.titleEn} ${it.keywords}" }
                             )
                         }
-                        if (outcome.results.isEmpty()) {
+
+                        // Instant "Ask AI" Action Bar for Free-Text Queries
+                        val activeAiRes = aiSearchResult?.takeIf { it.query == q }
+                        if (activeAiRes == null && !isRunningAiSearch) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF162B21))
+                                    .border(1.dp, SpotifyGreen.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .clickable { triggerAiSettingsSearch(q) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            str.t("חפש בשפה חופשית עם AI", "Search in Free Language with AI"),
+                                            color = SpotifyWhite,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            if (hasCloudAiKey) str.t("מוצא אוטומטית את ההגדרות המתאימות לתיאור שלך", "Understands what you described & jumps to the exact setting")
+                                            else str.t("הבנת כוונה מקומית פעילה (אפשר גם לחבר מפתח AI API)", "Smart local intent active (or connect an AI API key)"),
+                                            color = SpotifySubtle,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = SpotifyGreen)
+                            }
+                        }
+
+                        // Live AI Thinking Indicator
+                        if (isRunningAiSearch) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF162B21))
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Text(
+                                    str.t("ה-AI מאתר את ההגדרות הכי רלוונטיות עבורך...", "AI is finding the best settings for your request..."),
+                                    color = SpotifyGreen,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Rich AI Free-Text Search Results Card
+                        activeAiRes?.let { aiRes ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF13221A)),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(17.dp))
+                                            Text(
+                                                if (aiRes.poweredByCloudAi) str.t("תוצאות חיפוש AI", "AI Search Results")
+                                                else str.t("התאמה חכמה בשפה חופשית", "Smart Free-Language Match"),
+                                                color = SpotifyGreen,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                        if (aiRes.providerLabel.isNotBlank()) {
+                                            Text(
+                                                aiRes.providerLabel,
+                                                color = SpotifySubtle,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 135.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (aiRes.summary.isNotBlank()) {
+                                        Text(aiRes.summary, color = SpotifyWhite, fontSize = 13.sp, lineHeight = 18.sp)
+                                    }
+
+                                    aiRes.errorNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                        Text(note, color = Color(0xFFFFCC80), fontSize = 11.sp)
+                                    }
+
+                                    aiRes.matches.forEach { m ->
+                                        val hit = searchableIndex.getOrNull(m.index)
+                                        if (hit != null) {
+                                            SettingsNavTile(
+                                                icon = hit.icon,
+                                                title = if (isEn) hit.titleEn else hit.titleHe,
+                                                subtitle = m.reason.ifBlank { if (hit.isDeveloperSupportEmail) "graphicsar21@gmail.com" else "" },
+                                                isEn = isEn
+                                            ) {
+                                                focusManager.clearFocus()
+                                                settingsSearch = ""
+                                                aiSearchResult = null
+                                                if (hit.isDeveloperSupportEmail) {
+                                                    openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
+                                                } else {
+                                                    navigateTo(hit.section, hit.extraPage, hit.targetKey)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (!aiRes.poweredByCloudAi && !s.offlineMode && s.geminiApiKey.isBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                settingsSearch = ""
+                                                aiSearchResult = null
+                                                navigateTo(SettingsSection.AI_NOTIFICATIONS, LocalExtraSettingsPage.NONE, "ai_provider")
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Key, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                str.t("חבר מפתח AI API לחיפוש חופשי מתקדם בענן", "Connect AI API Key for deeper cloud search"),
+                                                color = SpotifyGreen,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Deduplicated Keyword Matches below AI Results (never hides normal search!)
+                        val aiMatchedIndices = remember(activeAiRes) {
+                            activeAiRes?.matches?.map { it.index }?.toSet().orEmpty()
+                        }
+                        val remainingKeywordHits = remember(outcome.results, aiMatchedIndices, searchableIndex) {
+                            if (aiMatchedIndices.isEmpty()) outcome.results
+                            else outcome.results.filter { hit -> searchableIndex.indexOf(hit) !in aiMatchedIndices }
+                        }
+
+                        if (outcome.results.isEmpty() && (activeAiRes == null || activeAiRes.matches.isEmpty()) && !isRunningAiSearch) {
                             DidYouMeanOfflineScreen(
                                 query = q,
                                 suggestions = outcome.didYouMean,
                                 keyboardFixedQuery = outcome.keyboardFixedQuery,
                                 quickFallbackTopics = if (isEn) {
-                                    listOf("Features", "About", "Equalizer", "Lyrics Sync", "Downloads", "AI API")
+                                    listOf("Audio stutters", "Headphones too quiet", "Dark screen at night", "Lyrics out of sync", "Downloads", "AI API")
                                 } else {
-                                    listOf("פיצ'רים", "אודות", "אקולייזר", "סנכרון מילים", "הורדות", "ניעור")
+                                    listOf("הסאונד נתקע", "ווליום חלש באוזניות", "מסך שחור בלילה", "מילים לא מסונכרנות", "הורדות", "ניעור")
                                 },
                                 isEn = isEn,
                                 emptyHeadlineHe = "לא נמצאה הגדרה תואמת",
                                 emptyHeadlineEn = "No matching setting found",
-                                onSelectSuggestion = { sug -> settingsSearch = sug },
-                                onClearQuery = { settingsSearch = "" }
+                                onSelectSuggestion = { sug ->
+                                    settingsSearch = sug
+                                    triggerAiSettingsSearch(sug)
+                                },
+                                onClearQuery = {
+                                    settingsSearch = ""
+                                    aiSearchResult = null
+                                }
                             )
-                        } else {
-                            if (outcome.usedFuzzyOrSynonymFallback || !outcome.keyboardFixedQuery.isNullOrBlank()) {
+                        } else if (remainingKeywordHits.isNotEmpty()) {
+                            if (activeAiRes != null && activeAiRes.matches.isNotEmpty()) {
+                                Text(
+                                    str.t("התאמות נוספות לפי מילות מפתח:", "More keyword matches:"),
+                                    color = SpotifySubtle,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            } else if (outcome.usedFuzzyOrSynonymFallback || !outcome.keyboardFixedQuery.isNullOrBlank()) {
                                 DidYouMeanInlineStrip(
                                     suggestions = outcome.didYouMean,
                                     isEn = isEn,
                                     onSelectSuggestion = { sug -> settingsSearch = sug }
                                 )
                             }
-                            outcome.results.forEach { hit ->
+                            remainingKeywordHits.forEach { hit ->
                                 SettingsNavTile(
                                     hit.icon,
                                     if (isEn) hit.titleEn else hit.titleHe,
@@ -562,6 +919,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 ) {
                                     focusManager.clearFocus()
                                     settingsSearch = ""
+                                    aiSearchResult = null
                                     if (hit.isDeveloperSupportEmail) {
                                         openDeveloperSupportEmail(context, isEn) { msg -> vm.notifyStatus(msg) }
                                     } else {
