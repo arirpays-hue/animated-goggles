@@ -546,15 +546,94 @@ fun AppViewModel.openPlaylistQrCodeUnlimited(playlist: Playlist) {
     )
 }
 
-fun AppViewModel.sharePlaylistToChatUnlimited(playlist: Playlist, friendThread: String = _uiState.value.activeChatFriend) {
-    val s = _uiState.value.strings
-    prepareUnlimitedPlaylistShareLink(playlist) { link, count ->
-        val countSuffix = if (count > 0) " ($count ${s.songs})" else ""
+fun AppViewModel.sharePlaylistToChatUnlimited(
+    playlist: Playlist,
+    friendThread: String = _uiState.value.activeChatFriend,
+    replyTo: ChatMessage? = null
+) {
+    val st = _uiState.value
+    val s = st.strings
+    SonifyUnlimitedPlaylistRelay.attachAppContext(getApplication())
+
+    val friendObj = st.friends.firstOrNull { it.name == friendThread }
+    val isLiveRoom = friendObj != null && friendObj.roomCode.length >= 4
+
+    // 1. Remote YouTube playlist -> instant 0ms send!
+    if (playlist.isRemote && SonifyShareLinks.isRealRemotePlaylistId(playlist.id)) {
+        val link = "sonify://playlist/${playlist.id.trim()}"
+        val countSuffix = if (playlist.tracks.isNotEmpty()) " (${playlist.tracks.size} ${s.songs})" else ""
         sendMessage(
             text = s.t("שיתפתי איתך את הפלייליסט \"${playlist.name}\"$countSuffix!", "Shared playlist \"${playlist.name}\"$countSuffix!"),
             friendThread = friendThread,
             sharedPlaylistName = "${playlist.name}$countSuffix",
-            sharedPlaylistCode = link
+            sharedPlaylistCode = link,
+            replyTo = replyTo
+        )
+        return
+    }
+
+    val stubs = BlendTasteCodec.shareableTrackStubs(playlist)
+    if (stubs.isEmpty()) {
+        notifyStatus(s.t("הפלייליסט \"${playlist.name}\" ריק או מכיל קבצים מקומיים בלבד", "Playlist \"${playlist.name}\" is empty or local-only"))
+        return
+    }
+
+    val countSuffix = " (${stubs.size} ${s.songs})"
+
+    // 2. Small playlist (<= 25 songs) -> compact DEFLATE inline link, instant 0ms send!
+    if (stubs.size <= SonifyShareLinks.INLINE_PLAYLIST_SOFT_LIMIT) {
+        val inlineLink = SonifyShareLinks.playlistUrl(playlist)
+        if (inlineLink.isNotBlank()) {
+            sendMessage(
+                text = s.t("שיתפתי איתך את הפלייליסט \"${playlist.name}\"$countSuffix!", "Shared playlist \"${playlist.name}\"$countSuffix!"),
+                friendThread = friendThread,
+                sharedPlaylistName = "${playlist.name}$countSuffix",
+                sharedPlaylistCode = inlineLink,
+                replyTo = replyTo
+            )
+            return
+        }
+    }
+
+    // 3. Large playlist (> 25 songs, unlimited!) in Personal Notes (!isLiveRoom) or Offline Mode:
+    //    Persist bundle locally & insert into chat INSTANTLY (0ms!), and upload to Mesh Relay in background!
+    if (!isLiveRoom || st.settings.offlineMode) {
+        val instant = SonifyUnlimitedPlaylistRelay.prepareInstantBundlePointer(playlist, effectiveJamName())
+        val finalLink = instant?.first ?: SonifyShareLinks.playlistUrl(playlist)
+        if (finalLink.isBlank()) {
+            notifyStatus(s.t("לא ניתן ליצור קישור לפלייליסט זה", "Could not generate playlist link"))
+            return
+        }
+        sendMessage(
+            text = s.t("שיתפתי את הפלייליסט \"${playlist.name}\"$countSuffix!", "Shared playlist \"${playlist.name}\"$countSuffix!"),
+            friendThread = friendThread,
+            sharedPlaylistName = "${playlist.name}$countSuffix",
+            sharedPlaylistCode = finalLink,
+            replyTo = replyTo
+        )
+        // Quietly publish chunks to cloud relay in background so tapping Share on this bubble works for friends too!
+        if (!st.settings.offlineMode && finalLink.contains("plbundle", ignoreCase = true)) {
+            SonifyUnlimitedPlaylistRelay.publishUnlimitedPlaylist(
+                scope = viewModelScope,
+                playlist = playlist,
+                creatorName = effectiveJamName(),
+                serverBaseUrl = st.settings.jamSyncServerUrl,
+                onComplete = { _, _, _ -> }
+            )
+        }
+        return
+    }
+
+    // 4. Large playlist (> 25 songs, unlimited!) in a Live Chat Room:
+    //    Upload encrypted chunks in parallel (fast 4.5s cap) with visible inline status, then send guaranteed message!
+    prepareUnlimitedPlaylistShareLink(playlist) { link, count ->
+        val cSuffix = if (count > 0) " ($count ${s.songs})" else ""
+        sendMessage(
+            text = s.t("שיתפתי איתך את הפלייליסט \"${playlist.name}\"$cSuffix!", "Shared playlist \"${playlist.name}\"$cSuffix!"),
+            friendThread = friendThread,
+            sharedPlaylistName = "${playlist.name}$cSuffix",
+            sharedPlaylistCode = link,
+            replyTo = replyTo
         )
     }
 }
@@ -718,7 +797,8 @@ fun AppViewModel.createPlaylist(
     description: String = "",
     isPublic: Boolean = true,
     coverBgHex: Long? = null,
-    coverMode: String = "AUTO"
+    coverMode: String = "AUTO",
+    folderId: String? = null
 ) {
     val clean = name.trim()
     val s = _uiState.value.strings
@@ -733,7 +813,8 @@ fun AppViewModel.createPlaylist(
         tracks = initialTracks,
         isPublic = isPublic,
         isCollaborative = isCollaborative,
-        collaborators = if (isCollaborative) listOf(effectiveJamName()) else emptyList()
+        collaborators = if (isCollaborative) listOf(effectiveJamName()) else emptyList(),
+        folderId = folderId
     )
     savePlaylists(listOf(pl) + _uiState.value.playlists)
     _uiState.update { it.copy(showCreateSheet = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("הפלייליסט \"$clean\" נוצר", "Created \"$clean\"")) }
@@ -946,24 +1027,210 @@ fun AppViewModel.fetchArtistCoverForPlaylist(playlistId: String, artistName: Str
     }
 }
 
-fun AppViewModel.createFolder(name: String) {
-    val clean = name.trim()
-    if (clean.isBlank()) return
-    val updated = listOf(PlaylistFolder(name = clean)) + _uiState.value.folders
+private fun AppViewModel.saveFolders(updated: List<PlaylistFolder>) {
     prefs.edit().putString("folders", AppStatePersistence.encodeFolders(updated)).apply()
-    _uiState.update { it.copy(folders = updated, showCreateSheet = false, statusMessage = it.strings.t("התיקייה \"$clean\" נוצרה", "Folder \"$clean\" created")) }
+    _uiState.update { it.copy(folders = updated) }
 }
 
-fun AppViewModel.deleteFolder(folderId: String) {
-    val updatedFolders = _uiState.value.folders.filterNot { it.id == folderId }
+fun AppViewModel.createFolder(
+    name: String,
+    colorHex: Long = 0xFF1DB954L,
+    iconKey: String = "FOLDER",
+    parentFolderId: String? = null,
+    initialPlaylistIds: Set<String> = emptySet()
+) {
+    val clean = name.trim()
+    if (clean.isBlank()) return
+    val validParent = parentFolderId?.takeIf { pid -> _uiState.value.folders.any { it.id == pid } }
+    val newFolder = PlaylistFolder(
+        name = clean,
+        parentFolderId = validParent,
+        colorHex = colorHex,
+        iconKey = iconKey.ifBlank { "FOLDER" },
+        isPinned = false,
+        createdAt = System.currentTimeMillis()
+    )
+    val updated = listOf(newFolder) + _uiState.value.folders
+    prefs.edit().putString("folders", AppStatePersistence.encodeFolders(updated)).apply()
+    if (initialPlaylistIds.isNotEmpty()) {
+        savePlaylists(_uiState.value.playlists.map { pl ->
+            if (pl.id in initialPlaylistIds) pl.copy(folderId = newFolder.id) else pl
+        })
+    }
+    _uiState.update {
+        it.copy(
+            folders = updated,
+            showCreateSheet = false,
+            statusMessage = it.strings.t("התיקייה \"$clean\" נוצרה", "Folder \"$clean\" created")
+        )
+    }
+}
+
+fun AppViewModel.updateFolder(
+    folderId: String,
+    newName: String,
+    colorHex: Long,
+    iconKey: String
+) {
+    val clean = newName.trim()
+    if (clean.isBlank()) return
+    val updated = _uiState.value.folders.map { f ->
+        if (f.id == folderId) f.copy(name = clean, colorHex = colorHex, iconKey = iconKey.ifBlank { "FOLDER" }) else f
+    }
+    saveFolders(updated)
+    _uiState.update { it.copy(statusMessage = it.strings.t("התיקייה עודכנה", "Folder updated")) }
+}
+
+fun AppViewModel.togglePinFolder(folderId: String) {
+    val target = _uiState.value.folders.firstOrNull { it.id == folderId } ?: return
+    val updated = _uiState.value.folders.map { f ->
+        if (f.id == folderId) f.copy(isPinned = !f.isPinned) else f
+    }
+    saveFolders(updated)
+    val s = _uiState.value.strings
+    _uiState.update {
+        it.copy(statusMessage = if (!target.isPinned) s.t("התיקייה ננעצה לראש הספרייה", "Folder pinned to top") else s.t("נעיצת התיקייה הוסרה", "Folder unpinned"))
+    }
+}
+
+fun AppViewModel.collectFolderDescendantIds(folderId: String, folders: List<PlaylistFolder> = _uiState.value.folders): Set<String> {
+    val result = LinkedHashSet<String>()
+    val queue = ArrayDeque<String>()
+    queue.add(folderId)
+    while (queue.isNotEmpty()) {
+        val cur = queue.removeFirst()
+        if (result.add(cur)) {
+            folders.filter { it.parentFolderId == cur }.forEach { child -> queue.add(child.id) }
+        }
+    }
+    return result
+}
+
+fun AppViewModel.moveFolderToParent(folderId: String, newParentId: String?) {
+    val folders = _uiState.value.folders
+    val target = folders.firstOrNull { it.id == folderId } ?: return
+    val descendants = collectFolderDescendantIds(folderId, folders)
+    if (newParentId != null && newParentId in descendants) {
+        val s = _uiState.value.strings
+        _uiState.update { it.copy(statusMessage = s.t("לא ניתן להעביר תיקייה לתוך עצמה", "Cannot move a folder inside itself")) }
+        return
+    }
+    if (target.parentFolderId == newParentId) return
+    val updated = folders.map { f -> if (f.id == folderId) f.copy(parentFolderId = newParentId) else f }
+    saveFolders(updated)
+    val s = _uiState.value.strings
+    _uiState.update { it.copy(statusMessage = s.t("מיקום התיקייה עודכן", "Folder moved")) }
+}
+
+fun AppViewModel.navigateFolderUp() {
+    val curId = _uiState.value.selectedFolderId ?: return
+    val parentId = _uiState.value.folders.firstOrNull { it.id == curId }?.parentFolderId
+    _uiState.update { it.copy(selectedFolderId = parentId) }
+}
+
+fun AppViewModel.deleteFolder(folderId: String, deleteContainedPlaylists: Boolean = false) {
+    val curFolders = _uiState.value.folders
+    val target = curFolders.firstOrNull { it.id == folderId }
+    val parentId = target?.parentFolderId
+    val updatedFolders = curFolders
+        .filterNot { it.id == folderId }
+        .map { f -> if (f.parentFolderId == folderId) f.copy(parentFolderId = parentId) else f }
     prefs.edit().putString("folders", AppStatePersistence.encodeFolders(updatedFolders)).apply()
-    savePlaylists(_uiState.value.playlists.map { if (it.folderId == folderId) it.copy(folderId = null) else it })
-    _uiState.update { it.copy(folders = updatedFolders, selectedFolderId = if (it.selectedFolderId == folderId) null else it.selectedFolderId, statusMessage = it.strings.t("התיקייה נמחקה", "Folder deleted")) }
+
+    val curPlaylists = _uiState.value.playlists
+    if (deleteContainedPlaylists) {
+        val toRemove = curPlaylists.filter { it.folderId == folderId }
+        val kept = curPlaylists.filterNot { it.folderId == folderId }
+        val deletedRecs = (toRemove.map { DeletedPlaylistRecord(it.copy(folderId = null)) } + _uiState.value.deletedPlaylists).take(30)
+        prefs.edit().putString("deleted_playlists", AppStatePersistence.encodeDeletedPlaylists(deletedRecs)).apply()
+        savePlaylists(kept)
+        _uiState.update {
+            it.copy(
+                folders = updatedFolders,
+                deletedPlaylists = deletedRecs,
+                selectedFolderId = if (it.selectedFolderId == folderId) parentId else it.selectedFolderId,
+                statusMessage = it.strings.t("התיקייה והפלייליסטים שבה הועברו לסל השחזור", "Folder & playlists moved to Recover")
+            )
+        }
+    } else {
+        savePlaylists(curPlaylists.map { if (it.folderId == folderId) it.copy(folderId = parentId) else it })
+        _uiState.update {
+            it.copy(
+                folders = updatedFolders,
+                selectedFolderId = if (it.selectedFolderId == folderId) parentId else it.selectedFolderId,
+                statusMessage = it.strings.t("התיקייה נמחקה (הפלייליסטים נשמרו בספרייה)", "Folder deleted (playlists kept in Library)")
+            )
+        }
+    }
 }
 
 fun AppViewModel.assignPlaylistToFolder(playlistId: String, folderId: String?) {
     savePlaylists(_uiState.value.playlists.map { if (it.id == playlistId) it.copy(folderId = folderId) else it })
     _uiState.update { it.copy(statusMessage = it.strings.t("התיקייה עודכנה", "Folder updated")) }
+}
+
+fun AppViewModel.batchAssignPlaylistsToFolder(selectedPlaylistIds: Set<String>, folderId: String) {
+    val updated = _uiState.value.playlists.map { pl ->
+        when {
+            pl.id in selectedPlaylistIds -> pl.copy(folderId = folderId)
+            pl.folderId == folderId -> pl.copy(folderId = null)
+            else -> pl
+        }
+    }
+    savePlaylists(updated)
+    val s = _uiState.value.strings
+    _uiState.update { it.copy(statusMessage = s.t("תוכן התיקייה עודכן (${selectedPlaylistIds.size} פלייליסטים)", "Folder updated (${selectedPlaylistIds.size} playlists)")) }
+}
+
+fun AppViewModel.collectAllTracksInFolder(folderId: String): List<Track> {
+    val st = _uiState.value
+    val ids = collectFolderDescendantIds(folderId, st.folders)
+    return st.playlists
+        .filter { it.folderId in ids }
+        .flatMap { it.tracks }
+        .distinctBy { it.id }
+        .filter { st.settings.allowExplicit || !it.isExplicit }
+        .filter { !st.settings.offlineMode || it.id in st.offlineTrackIds || it.source == StreamSource.LOCAL }
+}
+
+fun AppViewModel.playAllInFolder(folderId: String, shuffle: Boolean = false) {
+    val st = _uiState.value
+    val s = st.strings
+    val folderName = st.folders.firstOrNull { it.id == folderId }?.name.orEmpty()
+    val tracks = collectAllTracksInFolder(folderId)
+    if (tracks.isEmpty()) {
+        notifyStatus(s.t("אין שירים זמינים להשמעה בתיקייה זו", "No playable songs in this folder"))
+        return
+    }
+    val ordered = if (shuffle) tracks.shuffled() else tracks
+    playTrack(ordered.first(), ordered)
+    notifyStatus(
+        if (shuffle) s.t("מערבב ${ordered.size} שירים מתוך \"$folderName\"", "Shuffling ${ordered.size} songs from \"$folderName\"")
+        else s.t("מנגן ${ordered.size} שירים מתוך \"$folderName\"", "Playing ${ordered.size} songs from \"$folderName\"")
+    )
+}
+
+fun AppViewModel.downloadAllInFolder(folderId: String) {
+    val st = _uiState.value
+    val s = st.strings
+    val folderName = st.folders.firstOrNull { it.id == folderId }?.name ?: "Folder"
+    val ids = collectFolderDescendantIds(folderId, st.folders)
+    val tracks = st.playlists
+        .filter { it.folderId in ids }
+        .flatMap { it.tracks }
+        .distinctBy { it.id }
+        .filter { it.source != StreamSource.LOCAL }
+    if (tracks.isEmpty()) {
+        notifyStatus(s.t("אין שירים להורדה בתיקייה זו", "No songs to download in this folder"))
+        return
+    }
+    val virtualPl = Playlist(
+        id = "folder_dl_$folderId",
+        name = folderName,
+        creator = "Sonify",
+        tracks = tracks
+    )
+    downloadEntirePlaylist(virtualPl)
 }
 
 fun AppViewModel.togglePinPlaylist(playlistId: String) {
