@@ -164,6 +164,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 targetKey = "aa_top",
                 extraPage = LocalExtraSettingsPage.ANDROID_AUTO
             ),
+            SettingsSearchEntry(
+                titleHe = "נוחות שימוש: כפתורי ווליום, לחיצה כפולה ליציאה, מסך פתיחה, AMOLED וטיימר פוקוס",
+                titleEn = "Usability: Volume Skip, Double-Back Exit, Startup Tab, AMOLED & Focus Timer",
+                keywords = "ווליום דילוג יציאה מסך פתיחה לשונית אחרונה החזרה אחורה השהיה amoled שחור פוקוס פומודורו קיצורים עמעום volume skip back exit startup rewind focus pomodoro",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.Bolt,
+                targetKey = "feat_usability_power",
+                extraPage = LocalExtraSettingsPage.FEATURES
+            ),
             SettingsSearchEntry("התאמת סאונד חכמה למכשיר המחובר (אוזניות / Bluetooth / DAC)", "Adaptive Device Sound Mastering (Headphones / Bluetooth / DAC)", "אוזניות bluetooth רמקול dac בס בהירות סאונד שטוח מאסטרינג התאמת מכשיר פיצרים", SettingsSection.ROOT, Icons.Rounded.Headphones, "feat_adaptive", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("סורק אקוסטיקת המכשיר והאוזניות (AutoEQ)", "Device Acoustic Scanner & AutoEQ Calibration", "סורק אקוסטיקה אוזניות דגם autoeq כיול מכשיר פיצרים", SettingsSection.ROOT, Icons.Rounded.Radar, "feat_scanner", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("מעבדת ניגון: ניעור לדילוג, הפיכת מסך, Pitch/Nightcore, Bluetooth ו-SponsorBlock", "Audio Lab: Shake-to-Skip, Flip-to-Pause, Pitch/Nightcore, Bluetooth & SponsorBlock", "pitch nightcore slowed skip silence דילוג שקט סולם גובה צליל ניעור shake הפיכת מסך הפוך פנים למטה עצירה flip pause bluetooth auto resume disconnect speaker ניתוק אוזניות רמקול השהיה sponsorblock פתיח פודקאסט double tap עמעום micro fade פיצרים תכונות", SettingsSection.ROOT, Icons.Rounded.GraphicEq, "feat_audio_lab", LocalExtraSettingsPage.FEATURES),
@@ -354,6 +363,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         ) {
             when {
                 extraPage == LocalExtraSettingsPage.FEATURES -> {
+                    SettingsAnchorBox("FEATURES:feat_usability_power", anchorYMap, highlightedAnchorKey) {
+                        UsabilityAndQuickToolsSettingsCard(state = state, vm = vm)
+                    }
+
                     AiMusicEnhanceSettingsCard(state = state, vm = vm)
 
                     AdaptiveDeviceMasteringCard(
@@ -569,6 +582,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             QuickSettingsChip(Icons.Rounded.AutoAwesome, str.t("קפסולת צלילים", "Sound Capsule"), Modifier.weight(1f)) { showSoundCapsuleSheet = true }
                             QuickSettingsChip(Icons.Rounded.HistoryToggleOff, str.t("קפסולת זמן", "Time Capsule"), Modifier.weight(1f)) { vm.createTimeCapsulePlaylist() }
                             QuickSettingsChip(Icons.Rounded.Diamond, str.t("נשכחו", "Forgotten"), Modifier.weight(1f)) { vm.createForgottenGemsPlaylist() }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            QuickSettingsChip(Icons.Rounded.Bolt, str.t("פקודות מהירות", "Quick Hub"), Modifier.weight(1f)) { SonifyQuickOverlaysBridge.openQuickHub() }
+                            QuickSettingsChip(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer"), Modifier.weight(1f)) { SonifyQuickOverlaysBridge.openFocusTimer() }
+                            QuickSettingsChip(Icons.Rounded.DarkMode, str.t("AMOLED שחור", "AMOLED"), Modifier.weight(1f)) {
+                                val next = !SonifyUsabilityStore.ensureLoaded(context).amoledPureBlackNowPlaying
+                                SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = next) }
+                                vm.notifyStatus(if (next) str.t("AMOLED שחור הופעל", "AMOLED Black ON") else str.t("AMOLED שחור כובה", "AMOLED Black OFF"))
+                            }
                         }
 
                         val diskLabel = if (s.playbackDiskLimitMb >= 1024) "${String.format("%.1f", s.playbackDiskLimitMb / 1024f)}GB" else "${s.playbackDiskLimitMb}MB"
@@ -1369,6 +1391,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
 
                 SettingsSection.UI_LANGUAGE -> {
+                    SettingsAnchorBox("UI_LANGUAGE:ui_usability", anchorYMap, highlightedAnchorKey) {
+                        UsabilityAndQuickToolsSettingsCard(state = state, vm = vm)
+                    }
+
                     SettingsAnchorBox("UI_LANGUAGE:ui_turbo", anchorYMap, highlightedAnchorKey) {
                         LowEndDeviceTurboSettingsCard(state = state, vm = vm)
                     }
