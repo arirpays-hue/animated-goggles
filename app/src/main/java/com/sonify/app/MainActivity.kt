@@ -431,6 +431,10 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     var fullCoverRectInRoot by remember { mutableStateOf<Rect?>(null) }
     var isNowPlayingAtTop by remember { mutableStateOf(true) }
 
+    LaunchedEffect(state.currentTrack?.isPodcastOrAudiobook, rootWidthPx, rootHeightPx) {
+        fullCoverRectInRoot = null
+    }
+
     val showNowPlayingOverlay by remember(hasTrack, state.showNowPlaying) {
         derivedStateOf { hasTrack && (state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f) }
     }
@@ -451,12 +455,20 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                 playerSheetProgress.animateTo(
                     targetValue = target,
                     animationSpec = spring(
-                        dampingRatio = if (target == 1f) 0.88f else 0.92f,
+                        dampingRatio = if (target == 1f) 0.90f else 0.94f,
                         stiffness = 340f
                     )
                 )
             }
         }
+    }
+
+    fun currentTravelPx(): Float {
+        val navFallback = with(rootDensity) { 74.dp.toPx() }
+        val miniFallback = with(rootDensity) { 61.dp.toPx() }
+        val navH = if (bottomNavHeightPx > 1f) bottomNavHeightPx else navFallback
+        val miniH = if (miniPlayerHeightPx > 1f) miniPlayerHeightPx else miniFallback
+        return (rootHeightPx - navH - miniH).coerceAtLeast(360f)
     }
 
     fun onPlayerDragStart() {
@@ -466,11 +478,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 
     fun onPlayerDragDelta(deltaY: Float) {
-        val navFallback = with(rootDensity) { 74.dp.toPx() }
-        val miniFallback = with(rootDensity) { 61.dp.toPx() }
-        val navH = if (bottomNavHeightPx > 1f) bottomNavHeightPx else navFallback
-        val miniH = if (miniPlayerHeightPx > 1f) miniPlayerHeightPx else miniFallback
-        val travel = (rootHeightPx - navH - miniH).coerceAtLeast(360f)
+        val travel = currentTravelPx()
         dragTargetProgress = (dragTargetProgress - (deltaY / travel)).coerceIn(0f, 1f)
         val snapVal = dragTargetProgress
         sheetScope.launch { playerSheetProgress.snapTo(snapVal) }
@@ -479,11 +487,12 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     fun onPlayerDragEnd(velocityY: Float, startedExpanded: Boolean) {
         val cur = dragTargetProgress
         val shouldExpand = if (startedExpanded) {
-            !(velocityY > 520f || cur < 0.78f)
+            !(velocityY > 440f || cur < 0.78f)
         } else {
-            velocityY < -480f || cur > 0.16f
+            velocityY < -440f || cur > 0.16f
         }
         val target = if (shouldExpand) 1f else 0f
+        val initProgressVel = (-velocityY / currentTravelPx()).coerceIn(-4.5f, 4.5f)
         isDraggingPlayerSheet = false
         if (shouldExpand != state.showNowPlaying) {
             vm.setShowNowPlaying(shouldExpand)
@@ -491,8 +500,9 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
         sheetScope.launch {
             playerSheetProgress.animateTo(
                 targetValue = target,
+                initialVelocity = initProgressVel,
                 animationSpec = spring(
-                    dampingRatio = if (shouldExpand) 0.86f else 0.92f,
+                    dampingRatio = if (shouldExpand) 0.90f else 0.94f,
                     stiffness = 340f
                 )
             )
@@ -505,7 +515,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
         sheetScope.launch {
             playerSheetProgress.animateTo(
                 targetValue = target,
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 360f)
+                animationSpec = spring(dampingRatio = 0.92f, stiffness = 360f)
             )
         }
     }
@@ -564,7 +574,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     }
                 }
 
-                // Bottom Navigation Bar (slides smoothly down as the Mini Player expands out of it)
+                // Bottom Navigation Bar (solid readable backdrop; slides down smoothly as Mini Player expands)
                 if (showBottomChrome) {
                     Box(
                         modifier = Modifier
@@ -573,13 +583,13 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                             .onSizeChanged { bottomNavHeightPx = it.height.toFloat().coerceAtLeast(1f) }
                             .graphicsLayer {
                                 val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                                translationY = size.height * (p * 1.35f).coerceIn(0f, 1f)
-                                alpha = (1f - p * 2.1f).coerceIn(0f, 1f)
+                                translationY = size.height * (p * 1.45f).coerceIn(0f, 1f)
+                                alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
                             }
                             .background(
                                 Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.28f to SpotifyBlack.copy(alpha = 0.94f),
+                                    0f to SpotifyBlack.copy(alpha = 0.88f),
+                                    0.22f to SpotifyBlack.copy(alpha = 0.97f),
                                     1f to SpotifyBlack
                                 )
                             )
@@ -603,11 +613,11 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
 
                 // UNIFIED MORPHING PLAYER CONTAINER:
                 // Morphs directly FROM the exact FloatingMiniPlayer card (position, width, height, corners,
-                // color & flying hero artwork) INTO the full-screen NowPlayingScreen and back 1:1!
+                // color & shared hero artwork) INTO the full-screen NowPlayingScreen and back 1:1!
                 if (showMorphingPlayerHost) {
                     val curTrack = state.currentTrack
                     val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                    val isMorphingNow = p > 0.008f && p < 0.992f
+                    val isMorphingNow = p > 0.004f && p < 0.996f
                     val useHeroArtworkMorph = isMorphingNow &&
                         curTrack != null &&
                         !state.isVideoMode &&
@@ -617,15 +627,24 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     val miniMarginBottomPx = with(rootDensity) { 4.dp.toPx() }
                     val navH = if (bottomNavHeightPx > 1f) bottomNavHeightPx else with(rootDensity) { 74.dp.toPx() }
                     val miniH = if (miniPlayerHeightPx > 1f) miniPlayerHeightPx else with(rootDensity) { 60.5.dp.toPx() }
-                    val miniW = (rootWidthPx - miniMarginXPx * 2f).coerceAtLeast(1f)
                     val miniY = (rootHeightPx - navH - miniH - miniMarginBottomPx).coerceAtLeast(0f)
+                    val miniBottom = (miniY + miniH).coerceAtMost(rootHeightPx)
 
-                    val curX = miniMarginXPx * (1f - p)
+                    // Smooth eased horizontal expansion & fast bottom-sealing (ZERO peeking gap under the card!)
+                    val horizEase = 1f - (1f - p) * (1f - p)
+                    val bottomLinear = (p / 0.34f).coerceIn(0f, 1f)
+                    val bottomEase = 1f - (1f - bottomLinear) * (1f - bottomLinear)
+
+                    val curX = miniMarginXPx * (1f - horizEase)
                     val curY = miniY * (1f - p)
-                    val curW = (miniW + (rootWidthPx - miniW) * p).coerceAtLeast(1f)
-                    val curH = (miniH + (rootHeightPx - miniH) * p).coerceAtLeast(1f)
-                    val curCornerDp = if (p >= 0.996f) 0.dp
-                    else (10f * (1f - p) + 12f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
+                    val curW = (rootWidthPx - curX * 2f).coerceAtLeast(1f)
+                    val curBottom = miniBottom + (rootHeightPx - miniBottom) * bottomEase
+                    val curH = (curBottom - curY).coerceAtLeast(miniH)
+
+                    val topCornerDp = if (p >= 0.996f) 0.dp
+                    else (10f * (1f - p) + 14f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
+                    val bottomCornerDp = if (bottomEase >= 0.996f) 0.dp
+                    else (10f * (1f - bottomEase)).coerceAtLeast(0f).dp
 
                     val rootWDp = with(rootDensity) { rootWidthPx.toDp() }
                     val rootHDp = with(rootDensity) { rootHeightPx.toDp() }
@@ -639,13 +658,19 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             // Morphing Card Container (exact Mini Player -> Full Screen)
+                            val cardShape = RoundedCornerShape(
+                                topStart = topCornerDp,
+                                topEnd = topCornerDp,
+                                bottomStart = bottomCornerDp,
+                                bottomEnd = bottomCornerDp
+                            )
                             Box(
                                 modifier = Modifier
                                     .absoluteOffset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
                                     .size(width = curWDp, height = curHDp)
-                                    .then(if (curCornerDp > 0.2.dp) Modifier.clip(RoundedCornerShape(curCornerDp)) else Modifier)
+                                    .then(if (topCornerDp > 0.2.dp || bottomCornerDp > 0.2.dp) Modifier.clip(cardShape) else Modifier)
                                     .background(
-                                        if (p <= 0.01f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
+                                        if (p <= 0.005f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
                                         else Brush.verticalGradient(
                                             listOf(
                                                 if (usabilityPrefs.amoledPureBlackNowPlaying) androidx.compose.ui.graphics.lerp(miniBgColor, Color.Black, p) else miniBgColor,
@@ -655,18 +680,15 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                                         )
                                     )
                             ) {
-                                // LAYER A: Full NowPlayingScreen (fixed full-screen size so ZERO reflow during morph!)
+                                // LAYER A: Full NowPlayingScreen pinned cleanly at TopStart (NO vertical centering bug!)
                                 if (showNowPlayingOverlay) {
                                     CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
                                         Box(
                                             modifier = Modifier
-                                                .requiredSize(width = rootWDp, height = rootHDp)
+                                                .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                                                .size(width = rootWDp, height = rootHDp)
                                                 .graphicsLayer {
-                                                    alpha = ((p - 0.10f) / 0.34f).coerceIn(0f, 1f)
-                                                    val contentSc = 0.94f + (0.06f * p)
-                                                    scaleX = contentSc
-                                                    scaleY = contentSc
-                                                    translationY = (1f - p) * 22.dp.toPx()
+                                                    alpha = ((p - 0.14f) / 0.34f).coerceIn(0f, 1f)
                                                 }
                                         ) {
                                             NowPlayingScreen(
@@ -674,9 +696,17 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                                                 vm = vm,
                                                 hideCoverForMorph = useHeroArtworkMorph,
                                                 onScrollAtTopChanged = { atTop -> isNowPlayingAtTop = atTop },
-                                                onCoverBoundsMeasured = { rect ->
-                                                    if (rect.width > 120f && rect.height > 120f) {
-                                                        fullCoverRectInRoot = rect
+                                                onCoverBoundsMeasured = { measuredInRoot ->
+                                                    // Convert live positionInRoot into exact destination rect at p=1f (0,0)
+                                                    val destLeft = measuredInRoot.left - curX
+                                                    val destTop = measuredInRoot.top - curY
+                                                    if (measuredInRoot.width > 120f && measuredInRoot.height > 120f && destTop >= 0f && destTop < rootHeightPx * 0.55f) {
+                                                        fullCoverRectInRoot = Rect(
+                                                            left = destLeft,
+                                                            top = destTop,
+                                                            right = destLeft + measuredInRoot.width,
+                                                            bottom = destTop + measuredInRoot.height
+                                                        )
                                                     }
                                                 },
                                                 onCollapseDragStart = { onPlayerDragStart() },
@@ -689,22 +719,19 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                                 }
 
                                 // LAYER B: FloatingMiniPlayer (stays mounted during drag-up so gesture stream never cancels!)
-                                if (!state.showNowPlaying || isDraggingPlayerSheet || p < 0.38f) {
+                                if (!state.showNowPlaying || isDraggingPlayerSheet || p < 0.35f) {
                                     CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopCenter)
                                                 .fillMaxWidth()
                                                 .onSizeChanged {
-                                                    if (p <= 0.01f && it.height > 20) {
+                                                    if (p <= 0.005f && !isDraggingPlayerSheet && it.height > 20) {
                                                         miniPlayerHeightPx = it.height.toFloat()
                                                     }
                                                 }
                                                 .graphicsLayer {
-                                                    alpha = (1f - (p / 0.26f)).coerceIn(0f, 1f)
-                                                    val miniSc = 1f + (0.03f * p)
-                                                    scaleX = miniSc
-                                                    scaleY = miniSc
+                                                    alpha = (1f - (p / 0.22f)).coerceIn(0f, 1f)
                                                 }
                                         ) {
                                             FloatingMiniPlayer(
@@ -714,7 +741,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                                                 fillContainerDirectly = true,
                                                 hideThumbnailForMorph = useHeroArtworkMorph,
                                                 onThumbnailBoundsMeasured = { rect ->
-                                                    if (p <= 0.01f && rect.width > 20f) {
+                                                    if (p <= 0.005f && !isDraggingPlayerSheet && rect.width > 20f) {
                                                         miniThumbRectInRoot = rect
                                                     }
                                                 },
@@ -745,7 +772,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                                 val pad20Px = with(rootDensity) { 20.dp.toPx() }
                                 val fallbackEndW = (rootWidthPx - pad20Px * 2f).coerceAtLeast(120f)
                                 val fallbackEndH = if (curTrack.isPodcastOrAudiobook) fallbackEndW * 9f / 16f else fallbackEndW
-                                val fallbackEndTop = statusBarTopPx + with(rootDensity) { 64.dp.toPx() }
+                                val fallbackEndTop = statusBarTopPx + with(rootDensity) { 68.dp.toPx() }
                                 val endRect = fullCoverRectInRoot ?: Rect(
                                     left = pad20Px,
                                     top = fallbackEndTop,
