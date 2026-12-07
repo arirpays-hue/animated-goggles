@@ -38,6 +38,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -576,8 +577,13 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
         }
     }
     val miniCtx = LocalContext.current
+    val miniHaptic = LocalHapticFeedback.current
     val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(miniCtx) }
+    val miniUsability by SonifyUsabilityStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        SonifySmartPrefsStore.ensureLoaded(miniCtx)
+        SonifyUsabilityStore.ensureLoaded(miniCtx)
+    }
     val isLiked = state.likedTracks.any { it.id == track.id }
     val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val accent by animateColorAsState(Color(state.dynamicAccentColor), animationSpec = tween(480), label = "mini_accent")
@@ -631,7 +637,15 @@ fun FloatingMiniPlayer(state: UiState, vm: AppViewModel, modifier: Modifier = Mo
         ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
-                modifier = Modifier.weight(1f).clickable { vm.setShowNowPlaying(true) }
+                modifier = Modifier.weight(1f).combinedClickable(
+                    onClick = { vm.setShowNowPlaying(true) },
+                    onLongClick = {
+                        if (miniUsability.hapticControlsEnabled) {
+                            miniHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        SonifyQuickOverlaysBridge.openQuickHub()
+                    }
+                )
                     .pointerInput(track.id) {
                         detectHorizontalDragGestures(
                             onDragEnd = {
@@ -1529,12 +1543,14 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
 
     val npVis by NowPlayingVisibilityStore.prefs.collectAsState()
     val powerPrefs by SonifyPowerPrefsStore.prefs.collectAsState()
+    val usabilityPrefs by SonifyUsabilityStore.prefs.collectAsState()
     var showClipQualitySheet by remember { mutableStateOf(false) }
     var showInlineOffsetBar by remember(track.id) { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         NowPlayingVisibilityStore.ensureLoaded(context)
         SongNotesAndRatingStore.ensureLoaded(context)
         SonifyPowerPrefsStore.ensureLoaded(context)
+        SonifyUsabilityStore.ensureLoaded(context)
     }
     val abLoopState by AbLoopManager.state.collectAsState()
     val sleepTracksLeft by SmartSleepByTracksManager.remainingTracks.collectAsState()
@@ -1567,7 +1583,7 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
     var fsSkipFeedback by remember { mutableStateOf<String?>(null) }
 
     // Keep screen awake during fullscreen OR inline video clips (when enabled) & manage landscape orientation
-    val shouldKeepScreenOn = isFullscreenVideo || (state.isVideoMode && !state.settings.offlineMode && powerPrefs.keepScreenOnInlineVideo)
+    val shouldKeepScreenOn = isFullscreenVideo || usabilityPrefs.keepScreenAwakeNowPlaying || (state.isVideoMode && !state.settings.offlineMode && powerPrefs.keepScreenOnInlineVideo)
     DisposableEffect(isFullscreenVideo, shouldKeepScreenOn) {
         if (shouldKeepScreenOn) {
             activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1705,7 +1721,10 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .alpha(if (isInFullscreenNow) 0f else 1f)
-                .background(Brush.verticalGradient(listOf(if (isPodcast) Color(0xFF1A1412) else accent, Color(0xFF121212), SpotifyBlack)))
+                .background(
+                    if (usabilityPrefs.amoledPureBlackNowPlaying) Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                    else Brush.verticalGradient(listOf(if (isPodcast) Color(0xFF1A1412) else accent, Color(0xFF121212), SpotifyBlack))
+                )
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -2940,6 +2959,13 @@ fun NowPlayingScreen(state: UiState, vm: AppViewModel) {
             }
 
             Spacer(Modifier.height(42.dp))
+            }
+            if (usabilityPrefs.nightLyricsDimAlpha > 0.01f && !isInFullscreenNow) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Color.Black.copy(alpha = usabilityPrefs.nightLyricsDimAlpha))
+                )
             }
         }
 
