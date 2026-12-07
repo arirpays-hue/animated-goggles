@@ -184,22 +184,85 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
 @Composable
 fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
     val str = state.strings
+    var histQuery by remember { mutableStateOf("") }
+    var histFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Songs, 2=Podcasts
+
+    val filteredHistory = remember(state.recentTracks, histQuery, histFilter) {
+        val byType = when (histFilter) {
+            1 -> state.recentTracks.filterNot { it.isPodcastOrAudiobook }
+            2 -> state.recentTracks.filter { it.isPodcastOrAudiobook }
+            else -> state.recentTracks
+        }
+        val q = histQuery.trim().lowercase()
+        if (q.isBlank()) byType
+        else byType.filter { it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q) }
+    }
+
     ModalBottomSheet(onDismissRequest = { vm.setShowHistorySheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(str.listeningHistory, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                Text("${str.listeningHistory} (${state.recentTracks.size})", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                 if (state.recentTracks.isNotEmpty()) {
                     TextButton(onClick = { vm.clearRecentHistory() }) {
                         Text(str.t("נקה הכל", "Clear All"), color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold)
                     }
                 }
             }
+            if (state.recentTracks.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = histQuery,
+                    onValueChange = { histQuery = it },
+                    placeholder = { Text(str.t("חפש בהיסטוריית השמעות...", "Search listening history..."), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (histQuery.isNotEmpty()) {
+                            IconButton(onClick = { histQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    item {
+                        FilterChip(selected = histFilter == 0, onClick = { histFilter = 0 }, label = { Text(str.t("הכל", "All"), fontSize = 11.5.sp) })
+                    }
+                    item {
+                        FilterChip(selected = histFilter == 1, onClick = { histFilter = 1 }, label = { Text(str.t("שירים", "Songs"), fontSize = 11.5.sp) })
+                    }
+                    item {
+                        FilterChip(selected = histFilter == 2, onClick = { histFilter = 2 }, label = { Text(str.t("פודקאסטים", "Podcasts"), fontSize = 11.5.sp) })
+                    }
+                    if (filteredHistory.isNotEmpty()) {
+                        item {
+                            AssistChip(
+                                onClick = { vm.setShowHistorySheet(false); vm.playTrack(filteredHistory.first(), filteredHistory) },
+                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
+                                label = { Text(str.t("נגן הכל", "Play All"), fontSize = 11.5.sp) }
+                            )
+                        }
+                        item {
+                            AssistChip(
+                                onClick = { vm.saveRecentHistoryAsPlaylist(filteredHistory) },
+                                leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
+                                label = { Text(str.t("שמור כפלייליסט", "Save Playlist"), fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             if (state.recentTracks.isEmpty()) {
                 Text(str.t("עדיין אין היסטוריית השמעות.", "No listening history yet."), color = SpotifySubtle, modifier = Modifier.padding(vertical = 24.dp))
+            } else if (filteredHistory.isEmpty()) {
+                Text(str.t("לא נמצאו תוצאות תואמות בהיסטוריה.", "No matching history items."), color = SpotifySubtle, modifier = Modifier.padding(vertical = 24.dp))
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 460.dp)) {
-                    items(state.recentTracks, key = { "hist_${it.id}" }) { trk ->
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(filteredHistory, key = { "hist_${it.id}" }) { trk ->
                         TrackRowItem(
                             track = trk,
                             isOffline = trk.id in state.offlineTrackIds,
@@ -207,9 +270,13 @@ fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
                             downloadPct = state.downloadProgress[trk.id],
                             isPlayingCurrent = state.currentTrack?.id == trk.id,
                             isAudioPlaying = state.isPlaying,
-                            onClick = { vm.setShowHistorySheet(false); vm.playTrack(trk, state.recentTracks) },
+                            onClick = { vm.setShowHistorySheet(false); vm.playTrack(trk, filteredHistory) },
                             onDownloadClick = { vm.downloadOffline(trk) },
-                            onMoreClick = { vm.openTrackOptions(trk) }
+                            onMoreClick = { vm.openTrackOptions(trk) },
+                            isLiked = state.likedTracks.any { it.id == trk.id },
+                            onLikeClick = { vm.toggleLike(trk) },
+                            onSwipeQueue = { vm.addToQueue(trk) },
+                            onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
                         )
                     }
                 }
