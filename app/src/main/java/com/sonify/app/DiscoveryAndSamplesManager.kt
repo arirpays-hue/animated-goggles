@@ -1292,6 +1292,7 @@ fun AppViewModel.removeSearchHistoryItem(q: String) {
     _uiState.update { it.copy(searchHistory = updated) }
 }
 
+// Clears all recent search history entries
 fun AppViewModel.clearSearchHistory() {
     prefs.edit().putString("search_history", "[]").apply()
     _uiState.update {
