@@ -18,7 +18,9 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +51,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -408,15 +412,99 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
         }
     }
 
+    val sheetScope = rememberCoroutineScope()
+    val hasTrack = state.currentTrack != null
+    val playerSheetProgress = remember { Animatable(if (state.showNowPlaying && hasTrack) 1f else 0f) }
+    var isDraggingPlayerSheet by remember { mutableStateOf(false) }
+    var dragTargetProgress by remember { mutableFloatStateOf(0f) }
+    var rootHeightPx by remember { mutableFloatStateOf(1f) }
+
+    val showNowPlayingOverlay by remember(hasTrack, state.showNowPlaying) {
+        derivedStateOf { hasTrack && (state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f) }
+    }
+    val showBottomChrome by remember(state.showSettings, state.samplesFeed == null, state.showNowPlaying) {
+        derivedStateOf { !state.showSettings && state.samplesFeed == null && (!state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value < 0.998f) }
+    }
+    val suppressMiniVideo by remember(state.showNowPlaying) {
+        derivedStateOf { state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.005f }
+    }
+
+    LaunchedEffect(state.showNowPlaying, hasTrack) {
+        if (!isDraggingPlayerSheet) {
+            val target = if (state.showNowPlaying && hasTrack) 1f else 0f
+            if (kotlin.math.abs(playerSheetProgress.value - target) > 0.001f) {
+                playerSheetProgress.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(
+                        dampingRatio = if (target == 1f) 0.88f else 0.92f,
+                        stiffness = 380f
+                    )
+                )
+            }
+        }
+    }
+
+    fun onPlayerDragStart() {
+        dragTargetProgress = playerSheetProgress.value
+        isDraggingPlayerSheet = true
+        sheetScope.launch { playerSheetProgress.stop() }
+    }
+
+    fun onPlayerDragDelta(deltaY: Float) {
+        val travel = rootHeightPx.coerceAtLeast(600f)
+        dragTargetProgress = (dragTargetProgress - (deltaY / travel)).coerceIn(0f, 1f)
+        val snapVal = dragTargetProgress
+        sheetScope.launch { playerSheetProgress.snapTo(snapVal) }
+    }
+
+    fun onPlayerDragEnd(velocityY: Float, startedExpanded: Boolean) {
+        val cur = dragTargetProgress
+        val shouldExpand = if (startedExpanded) {
+            !(velocityY > 520f || cur < 0.78f)
+        } else {
+            velocityY < -480f || cur > 0.16f
+        }
+        val target = if (shouldExpand) 1f else 0f
+        isDraggingPlayerSheet = false
+        if (shouldExpand != state.showNowPlaying) {
+            vm.setShowNowPlaying(shouldExpand)
+        }
+        sheetScope.launch {
+            playerSheetProgress.animateTo(
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = if (shouldExpand) 0.86f else 0.92f,
+                    stiffness = 380f
+                )
+            )
+        }
+    }
+
+    fun onPlayerDragCancel(startedExpanded: Boolean) {
+        val target = if (startedExpanded) 1f else 0f
+        isDraggingPlayerSheet = false
+        sheetScope.launch {
+            playerSheetProgress.animateTo(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f)
+            )
+        }
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides if (isEn) LayoutDirection.Ltr else LayoutDirection.Rtl) {
         SonifyTheme {
-            Box(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SpotifyBlack)
+                    .onSizeChanged { rootHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            ) {
 
                 // Mount hidden WebView host ONLY when WebEngine is actually active AND no visible surface
                 // (NowPlaying, FloatingMiniPlayer, or SongSamplesScreen) owns the WebView —
                 // eliminates 60MB+ cold-start RAM waste AND prevents WebView reparenting fights!
                 val otherSurfaceOwnsWebView = (state.samplesFeed != null) ||
-                    (state.isVideoMode && !state.settings.offlineMode && (state.showNowPlaying || !state.showSettings))
+                    (state.isVideoMode && !state.settings.offlineMode && (showNowPlayingOverlay || !state.showSettings))
                 if (state.isUsingWebEngine && !otherSurfaceOwnsWebView) {
                     AndroidView(
                         factory = { ctx -> FrameLayout(ctx).also { vm.audioEngine.attachWebView(it) } },
@@ -425,20 +513,33 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     )
                 }
 
-                when {
-                    state.showSettings -> SettingsScreen(state, vm)
-                    state.openedLiveEvent != null -> LiveEventDetailScreen(state.openedLiveEvent, state, vm)
-                    state.openedArtist != null -> ArtistPageScreen(state.openedArtist, state, vm)
-                    state.openedPlaylist != null -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
-                    state.openedCategoryHub != null -> CategoryHubScreen(state.openedCategoryHub, state, vm)
-                    else -> when (state.selectedTab) {
-                        MainTab.HOME -> HomeScreen(state, vm)
-                        MainTab.SEARCH -> SearchScreen(state, vm)
-                        MainTab.LIBRARY -> LibraryScreen(state, vm)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                            if (p > 0.001f) {
+                                val sc = 1f - (0.035f * p)
+                                scaleX = sc
+                                scaleY = sc
+                            }
+                        }
+                ) {
+                    when {
+                        state.showSettings -> SettingsScreen(state, vm)
+                        state.openedLiveEvent != null -> LiveEventDetailScreen(state.openedLiveEvent, state, vm)
+                        state.openedArtist != null -> ArtistPageScreen(state.openedArtist, state, vm)
+                        state.openedPlaylist != null -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
+                        state.openedCategoryHub != null -> CategoryHubScreen(state.openedCategoryHub, state, vm)
+                        else -> when (state.selectedTab) {
+                            MainTab.HOME -> HomeScreen(state, vm)
+                            MainTab.SEARCH -> SearchScreen(state, vm)
+                            MainTab.LIBRARY -> LibraryScreen(state, vm)
+                        }
                     }
                 }
 
-                if (!state.showSettings && !state.showNowPlaying && state.samplesFeed == null) {
+                if (showBottomChrome) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -453,18 +554,74 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                             .navigationBarsPadding()
                     ) {
                         if (state.currentTrack != null) {
-                            FloatingMiniPlayer(state = state, vm = vm)
+                            FloatingMiniPlayer(
+                                state = state,
+                                vm = vm,
+                                modifier = Modifier.graphicsLayer {
+                                    val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                                    translationY = -(p * 86.dp.toPx())
+                                    val sc = 1f + (0.03f * p)
+                                    scaleX = sc
+                                    scaleY = sc
+                                    alpha = (1f - (p / 0.26f)).coerceIn(0f, 1f)
+                                },
+                                suppressBackgroundVideo = suppressMiniVideo,
+                                onExpandDragStart = { onPlayerDragStart() },
+                                onExpandDragDelta = { dy -> onPlayerDragDelta(dy) },
+                                onExpandDragEnd = { vy -> onPlayerDragEnd(vy, startedExpanded = false) },
+                                onExpandDragCancel = { onPlayerDragCancel(startedExpanded = false) }
+                            )
                         }
-                        SpotifyBottomNavBar(state = state, vm = vm)
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                                translationY = 82.dp.toPx() * (p * 1.45f).coerceIn(0f, 1f)
+                                alpha = (1f - p * 2.2f).coerceIn(0f, 1f)
+                            }
+                        ) {
+                            SpotifyBottomNavBar(state = state, vm = vm)
+                        }
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = state.showNowPlaying && state.currentTrack != null,
-                    enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-                    exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
-                ) {
-                    NowPlayingScreen(state = state, vm = vm)
+                if (showNowPlayingOverlay) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (playerSheetProgress.value * 0.65f).coerceIn(0f, 0.65f)
+                            }
+                            .background(Color.Black)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                                val h = rootHeightPx.coerceAtLeast(1f)
+                                translationY = (1f - p) * h
+                                val sc = 0.93f + (0.07f * p)
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = (p / 0.14f).coerceIn(0f, 1f)
+                                val cornerPx = (28.dp.toPx() * (1f - p)).coerceAtLeast(0f)
+                                if (cornerPx > 0.5f) {
+                                    shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx, bottomEnd = 0f, bottomStart = 0f)
+                                    clip = true
+                                } else {
+                                    clip = false
+                                }
+                            }
+                    ) {
+                        NowPlayingScreen(
+                            state = state,
+                            vm = vm,
+                            onCollapseDragStart = { onPlayerDragStart() },
+                            onCollapseDragDelta = { dy -> onPlayerDragDelta(dy) },
+                            onCollapseDragEnd = { vy -> onPlayerDragEnd(vy, startedExpanded = true) },
+                            onCollapseDragCancel = { onPlayerDragCancel(startedExpanded = true) }
+                        )
+                    }
                 }
 
                 AnimatedVisibility(
