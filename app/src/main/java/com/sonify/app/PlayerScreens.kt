@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -87,6 +88,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -567,6 +569,9 @@ fun FloatingMiniPlayer(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
     suppressBackgroundVideo: Boolean = false,
+    fillContainerDirectly: Boolean = false,
+    hideThumbnailForMorph: Boolean = false,
+    onThumbnailBoundsMeasured: ((Rect) -> Unit)? = null,
     onExpandDragStart: (() -> Unit)? = null,
     onExpandDragDelta: ((Float) -> Unit)? = null,
     onExpandDragEnd: ((Float) -> Unit)? = null,
@@ -616,8 +621,11 @@ fun FloatingMiniPlayer(
     )
 
     Box(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
+        modifier = modifier.fillMaxWidth()
+            .then(
+                if (fillContainerDirectly) Modifier
+                else Modifier.padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
+            )
             .pointerInput(track.id, miniUsability.swipeUpMiniPlayerToExpand) {
                 if (miniUsability.swipeUpMiniPlayerToExpand) {
                     var dragStarted = false
@@ -700,7 +708,7 @@ fun FloatingMiniPlayer(
         }
 
         Column(
-            modifier = Modifier.fillMaxWidth().background(accent)
+            modifier = Modifier.fillMaxWidth().then(if (fillContainerDirectly) Modifier else Modifier.background(accent))
         ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
@@ -726,7 +734,20 @@ fun FloatingMiniPlayer(
 ,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ArtworkImage(track.artworkUrl, null, Modifier.size(42.dp), trackId = track.id, targetSizePx = 144)
+                ArtworkImage(
+                    track.artworkUrl,
+                    null,
+                    Modifier
+                        .size(42.dp)
+                        .onGloballyPositioned { coords ->
+                            if (!hideThumbnailForMorph) {
+                                onThumbnailBoundsMeasured?.invoke(coords.boundsInRoot())
+                            }
+                        }
+                        .alpha(if (hideThumbnailForMorph) 0f else 1f),
+                    trackId = track.id,
+                    targetSizePx = 144
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1539,6 +1560,9 @@ private fun AboutArtistInfoCard(
 fun NowPlayingScreen(
     state: UiState,
     vm: AppViewModel,
+    hideCoverForMorph: Boolean = false,
+    onScrollAtTopChanged: ((Boolean) -> Unit)? = null,
+    onCoverBoundsMeasured: ((Rect) -> Unit)? = null,
     onCollapseDragStart: (() -> Unit)? = null,
     onCollapseDragDelta: ((Float) -> Unit)? = null,
     onCollapseDragEnd: ((Float) -> Unit)? = null,
@@ -1727,6 +1751,8 @@ fun NowPlayingScreen(
     }
 
     val scrollState = rememberScrollState()
+    val isScrollAtTop by remember { derivedStateOf { scrollState.value == 0 } }
+    LaunchedEffect(isScrollAtTop) { onScrollAtTopChanged?.invoke(isScrollAtTop) }
     val qualityLabel = when {
         state.isUsingWebEngine -> "YouTube Stream"
         state.resolvedStreams != null -> state.resolvedStreams.codecLabel
@@ -1878,10 +1904,11 @@ fun NowPlayingScreen(
                 .nestedScroll(collapseNestedScroll)
         ) {
             Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 6.dp)) {
-            // Subtle Spotify/iOS interactive drag handle + Top Bar (direct pull-down works even when scrolled!)
-            Column(
+            // Clean Top Bar without down-arrow or handle pill (direct pull-down still works even when scrolled!)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(vertical = 2.dp)
                     .pointerInput(Unit) {
                         var topDragStarted = false
                         var downAccum = 0f
@@ -1929,24 +1956,11 @@ fun NowPlayingScreen(
                                 velY = 0f
                             }
                         )
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 2.dp, bottom = 4.dp)
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(SpotifyWhite.copy(alpha = 0.28f))
-                )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { vm.setShowNowPlaying(false) }) { Icon(Icons.Rounded.KeyboardArrowDown, "Minimize", tint = SpotifyWhite, modifier = Modifier.size(30.dp)) }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                Column(horizontalAlignment = Alignment.Start, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = when {
                             isPodcast -> str.t("משמיע מפודקאסט", "PLAYING FROM PODCAST")
@@ -2022,7 +2036,6 @@ fun NowPlayingScreen(
                     IconButton(onClick = { vm.openTrackOptions(track) }) { Icon(Icons.Rounded.MoreVert, "More", tint = SpotifyWhite) }
                 }
             }
-            }
 
             Spacer(Modifier.height(10.dp))
 
@@ -2046,8 +2059,12 @@ fun NowPlayingScreen(
                             inlineFramePosInWindow = coords.positionInWindow()
                             inlineFrameW = coords.size.width
                             inlineFrameH = coords.size.height
+                            if (!hideCoverForMorph && scrollState.value == 0) {
+                                onCoverBoundsMeasured?.invoke(coords.boundsInRoot())
+                            }
                         }
                     }
+                    .alpha(if (hideCoverForMorph && !isActiveVideoClip && scrollState.value == 0) 0f else 1f)
                     .clip(RoundedCornerShape(12.dp))
                     .clipToBounds()
                     .background(Color.Black),
