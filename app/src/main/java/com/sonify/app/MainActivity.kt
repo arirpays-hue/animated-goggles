@@ -25,6 +25,9 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -632,6 +635,7 @@ fun SonifyRootApp(
         LocalLiquidGlass provides lgRuntimeState
     ) {
         SonifyTheme {
+            LiquidGlassMaterialThemeOverride(lg = lgRuntimeState) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -742,28 +746,6 @@ fun SonifyRootApp(
                                             lgDesignPrefs.refractionIntensity,
                                             lgDesignPrefs.specularGlossIntensity
                                         )
-                                        val effectiveMiniAlpha = if (isFullLiquidGlassMode && hasTrack && showMorphingPlayerHost) {
-                                            liquidGlassState.miniAlpha.coerceIn(0f, 1f)
-                                        } else 0f
-                                        liquidGlassShader.setFloatUniform(
-                                            "miniRect",
-                                            liquidGlassState.miniLeftPx,
-                                            liquidGlassState.miniTopPx,
-                                            liquidGlassState.miniRightPx,
-                                            liquidGlassState.miniBottomPx
-                                        )
-                                        liquidGlassShader.setFloatUniform(
-                                            "miniParams",
-                                            effectiveMiniAlpha,
-                                            liquidGlassState.miniCornerPx,
-                                            liquidGlassState.miniTintR,
-                                            liquidGlassState.miniTintG
-                                        )
-                                        liquidGlassShader.setFloatUniform(
-                                            "miniExtra",
-                                            liquidGlassState.miniTintB,
-                                            lgDesignPrefs.glassTransparency
-                                        )
                                         AndroidRenderEffect
                                             .createRuntimeShaderEffect(liquidGlassShader, "content")
                                             .asComposeRenderEffect()
@@ -776,16 +758,48 @@ fun SonifyRootApp(
                             }
                         }
                 ) {
-                    when {
-                        state.showSettings -> SettingsScreen(state, vm)
-                        state.openedLiveEvent != null -> LiveEventDetailScreen(state.openedLiveEvent, state, vm)
-                        state.openedArtist != null -> ArtistPageScreen(state.openedArtist, state, vm)
-                        state.openedPlaylist != null -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
-                        state.openedCategoryHub != null -> CategoryHubScreen(state.openedCategoryHub, state, vm)
-                        else -> when (state.selectedTab) {
-                            MainTab.HOME -> HomeScreen(state, vm)
-                            MainTab.SEARCH -> SearchScreen(state, vm)
-                            MainTab.LIBRARY -> LibraryScreen(state, vm)
+                    val routeKey = when {
+                        state.showSettings -> "SETTINGS"
+                        state.openedLiveEvent != null -> "EVENT_${state.openedLiveEvent.id}"
+                        state.openedArtist != null -> "ARTIST_${state.openedArtist.artistName}"
+                        state.openedPlaylist != null -> "PL_${state.openedPlaylist.id}"
+                        state.openedCategoryHub != null -> "CAT_${state.openedCategoryHub.titleEn}"
+                        else -> "TAB_${state.selectedTab.name}"
+                    }
+                    if (isFullLiquidGlassMode && !lightweightNav) {
+                        AnimatedContent(
+                            targetState = routeKey,
+                            transitionSpec = {
+                                (fadeIn(tween(190)) + scaleIn(initialScale = 0.985f, animationSpec = tween(210)))
+                                    .togetherWith(fadeOut(tween(130)))
+                            },
+                            label = "lg_screen_transition"
+                        ) { targetRoute ->
+                            when {
+                                targetRoute == "SETTINGS" || state.showSettings -> SettingsScreen(state, vm)
+                                state.openedLiveEvent != null && targetRoute.startsWith("EVENT_") -> LiveEventDetailScreen(state.openedLiveEvent, state, vm)
+                                state.openedArtist != null && targetRoute.startsWith("ARTIST_") -> ArtistPageScreen(state.openedArtist, state, vm)
+                                state.openedPlaylist != null && targetRoute.startsWith("PL_") -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
+                                state.openedCategoryHub != null && targetRoute.startsWith("CAT_") -> CategoryHubScreen(state.openedCategoryHub, state, vm)
+                                else -> when (state.selectedTab) {
+                                    MainTab.HOME -> HomeScreen(state, vm)
+                                    MainTab.SEARCH -> SearchScreen(state, vm)
+                                    MainTab.LIBRARY -> LibraryScreen(state, vm)
+                                }
+                            }
+                        }
+                    } else {
+                        when {
+                            state.showSettings -> SettingsScreen(state, vm)
+                            state.openedLiveEvent != null -> LiveEventDetailScreen(state.openedLiveEvent, state, vm)
+                            state.openedArtist != null -> ArtistPageScreen(state.openedArtist, state, vm)
+                            state.openedPlaylist != null -> PlaylistDetailScreen(state.openedPlaylist, state, vm)
+                            state.openedCategoryHub != null -> CategoryHubScreen(state.openedCategoryHub, state, vm)
+                            else -> when (state.selectedTab) {
+                                MainTab.HOME -> HomeScreen(state, vm)
+                                MainTab.SEARCH -> SearchScreen(state, vm)
+                                MainTab.LIBRARY -> LibraryScreen(state, vm)
+                            }
                         }
                     }
                 }
@@ -895,7 +909,7 @@ fun SonifyRootApp(
                     val curBottom = miniBottom + (rootHeightPx - miniBottom) * bottomEase
                     val curH = (curBottom - curY).coerceAtLeast(miniH)
 
-                    val baseMiniCorner = if (isFullLiquidGlassMode) 20f else 10f
+                    val baseMiniCorner = if (isFullLiquidGlassMode) 18f else 10f
                     val topCornerDp = if (p >= 0.996f) 0.dp
                     else (baseMiniCorner * (1f - p) + 14f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
                     val bottomCornerDp = if (bottomEase >= 0.996f) 0.dp
@@ -906,20 +920,6 @@ fun SonifyRootApp(
                     val curWDp = with(rootDensity) { curW.toDp() }
                     val curHDp = with(rootDensity) { curH.toDp() }
 
-                    // Feed live Mini-Player capsule rect directly to the GPU AGSL frosted blur + refraction shader!
-                    SideEffect {
-                        val mFade = (1f - (p / 0.22f)).coerceIn(0f, 1f)
-                        liquidGlassState.miniLeftPx = curX
-                        liquidGlassState.miniTopPx = curY
-                        liquidGlassState.miniRightPx = curX + curW
-                        liquidGlassState.miniBottomPx = curY + curH
-                        liquidGlassState.miniCornerPx = with(rootDensity) { topCornerDp.coerceAtLeast(bottomCornerDp).toPx() }
-                        liquidGlassState.miniAlpha = if (isFullLiquidGlassMode && !state.showSettings && state.samplesFeed == null) mFade else 0f
-                        liquidGlassState.miniTintR = miniBgColor.red
-                        liquidGlassState.miniTintG = miniBgColor.green
-                        liquidGlassState.miniTintB = miniBgColor.blue
-                    }
-
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             // Morphing Card Container (exact Mini Player -> Full Screen)
@@ -929,48 +929,37 @@ fun SonifyRootApp(
                                 bottomStart = bottomCornerDp,
                                 bottomEnd = bottomCornerDp
                             )
-                            val useLiveGpuMiniGlass = isFullLiquidGlassMode && isAgslGlassActive && p < 0.20f
+                            val glassMiniTop = androidx.compose.ui.graphics.lerp(Color(0xFF182030), miniBgColor, 0.36f).copy(alpha = 0.94f)
+                            val glassMiniBot = androidx.compose.ui.graphics.lerp(Color(0xFF0E131E), miniBgColor, 0.22f).copy(alpha = 0.96f)
                             Box(
                                 modifier = Modifier
                                     .absoluteOffset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
                                     .size(width = curWDp, height = curHDp)
                                     .then(if (topCornerDp > 0.2.dp || bottomCornerDp > 0.2.dp) Modifier.clip(cardShape) else Modifier)
                                     .then(
-                                        when {
-                                            useLiveGpuMiniGlass -> {
-                                                // Real 25-tap GPU blur + refraction renders cleanly behind this capsule!
-                                                // Only draw a subtle dark-frost transition veil as user drags upward.
-                                                val dragVeilAlpha = ((p / 0.20f) * 0.72f).coerceIn(0f, 0.72f)
-                                                Modifier.background(Color(0xFF0A0D14).copy(alpha = dragVeilAlpha))
-                                            }
-                                            isFullLiquidGlassMode -> {
-                                                // High-legibility opaque-frosted glass fallback (API < 33 or mid-morph): zero text clashes!
-                                                Modifier.background(
+                                        if (isFullLiquidGlassMode) {
+                                            Modifier
+                                                .background(
                                                     Brush.verticalGradient(
                                                         listOf(
-                                                            androidx.compose.ui.graphics.lerp(
-                                                                androidx.compose.ui.graphics.lerp(Color(0xFF161B26), miniBgColor, 0.34f).copy(alpha = 0.90f),
-                                                                fullTopColor,
-                                                                p
-                                                            ),
-                                                            androidx.compose.ui.graphics.lerp(Color(0xFF0D1018).copy(alpha = 0.94f), fullMidColor, p),
-                                                            androidx.compose.ui.graphics.lerp(Color(0xFF080A10).copy(alpha = 0.96f), fullEndColor, p)
+                                                            androidx.compose.ui.graphics.lerp(glassMiniTop, fullTopColor, p),
+                                                            androidx.compose.ui.graphics.lerp(glassMiniBot, fullMidColor, p),
+                                                            androidx.compose.ui.graphics.lerp(glassMiniBot, fullEndColor, p)
                                                         )
                                                     )
                                                 )
-                                            }
-                                            else -> {
-                                                Modifier.background(
-                                                    if (p <= 0.005f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
-                                                    else Brush.verticalGradient(
-                                                        listOf(
-                                                            androidx.compose.ui.graphics.lerp(miniBgColor, fullTopColor, p),
-                                                            androidx.compose.ui.graphics.lerp(miniBgColor, fullMidColor, p),
-                                                            androidx.compose.ui.graphics.lerp(miniBgColor, fullEndColor, p)
-                                                        )
+                                                .then(if (p < 0.30f) Modifier.liquidGlassTopBevel(topCornerDp.coerceAtLeast(18.dp)) else Modifier)
+                                        } else {
+                                            Modifier.background(
+                                                if (p <= 0.005f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
+                                                else Brush.verticalGradient(
+                                                    listOf(
+                                                        androidx.compose.ui.graphics.lerp(miniBgColor, fullTopColor, p),
+                                                        androidx.compose.ui.graphics.lerp(miniBgColor, fullMidColor, p),
+                                                        androidx.compose.ui.graphics.lerp(miniBgColor, fullEndColor, p)
                                                     )
                                                 )
-                                            }
+                                            )
                                         }
                                     )
                             ) {
@@ -1263,6 +1252,7 @@ fun SonifyRootApp(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1290,15 +1280,6 @@ private class LiquidGlassDockState {
     var dockRightPx by mutableFloatStateOf(0f)
     var dockBottomPx by mutableFloatStateOf(0f)
     var dockCornerPx by mutableFloatStateOf(40f)
-    var miniLeftPx by mutableFloatStateOf(0f)
-    var miniTopPx by mutableFloatStateOf(0f)
-    var miniRightPx by mutableFloatStateOf(0f)
-    var miniBottomPx by mutableFloatStateOf(0f)
-    var miniCornerPx by mutableFloatStateOf(48f)
-    var miniAlpha by mutableFloatStateOf(0f)
-    var miniTintR by mutableFloatStateOf(0.10f)
-    var miniTintG by mutableFloatStateOf(0.12f)
-    var miniTintB by mutableFloatStateOf(0.18f)
     var lensCenterXPx by mutableFloatStateOf(-1000f)
     var lensCenterYPx by mutableFloatStateOf(-1000f)
     var lensHalfWPx by mutableFloatStateOf(0f)
@@ -1317,9 +1298,6 @@ uniform float4 dockRect;
 uniform float4 lensRect;
 uniform float4 params;
 uniform float4 extra;
-uniform float4 miniRect;
-uniform float4 miniParams;
-uniform float2 miniExtra;
 
 float sdRoundBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + float2(r, r);
@@ -1340,90 +1318,43 @@ float4 sampleClamped(float2 uv) {
     return float4(content.eval(safeUv));
 }
 
-// True 25-tap Dual-Ring Gaussian Frosted Glass Blur (40px blur diameter — completely dissolves background text!)
-float4 sampleFrostedGlass(float2 uv, float r1, float r2) {
-    if (r2 < 0.6) {
+float4 sampleSoft(float2 uv, float radius) {
+    if (radius < 0.45) {
         return sampleClamped(uv);
     }
-    float4 c = sampleClamped(uv) * 0.10;
-    // Inner ring: 8 taps at radius r1
-    float d1 = r1 * 0.7071;
-    c += sampleClamped(uv + float2( r1, 0.0)) * 0.055;
-    c += sampleClamped(uv + float2(-r1, 0.0)) * 0.055;
-    c += sampleClamped(uv + float2(0.0,  r1)) * 0.055;
-    c += sampleClamped(uv + float2(0.0, -r1)) * 0.055;
-    c += sampleClamped(uv + float2( d1,  d1)) * 0.055;
-    c += sampleClamped(uv + float2(-d1,  d1)) * 0.055;
-    c += sampleClamped(uv + float2( d1, -d1)) * 0.055;
-    c += sampleClamped(uv + float2(-d1, -d1)) * 0.055;
-    // Outer ring: 16 taps at radius r2 (rotated by 11.25 deg to eliminate any grid/text ghosting!)
-    float a1 = r2 * 0.9808; float b1 = r2 * 0.1951;
-    float a2 = r2 * 0.8315; float b2 = r2 * 0.5556;
-    c += sampleClamped(uv + float2( a1,  b1)) * 0.02875;
-    c += sampleClamped(uv + float2(-a1,  b1)) * 0.02875;
-    c += sampleClamped(uv + float2( a1, -b1)) * 0.02875;
-    c += sampleClamped(uv + float2(-a1, -b1)) * 0.02875;
-    c += sampleClamped(uv + float2( b1,  a1)) * 0.02875;
-    c += sampleClamped(uv + float2(-b1,  a1)) * 0.02875;
-    c += sampleClamped(uv + float2( b1, -a1)) * 0.02875;
-    c += sampleClamped(uv + float2(-b1, -a1)) * 0.02875;
-    c += sampleClamped(uv + float2( a2,  b2)) * 0.02875;
-    c += sampleClamped(uv + float2(-a2,  b2)) * 0.02875;
-    c += sampleClamped(uv + float2( a2, -b2)) * 0.02875;
-    c += sampleClamped(uv + float2(-a2, -b2)) * 0.02875;
-    c += sampleClamped(uv + float2( b2,  a2)) * 0.02875;
-    c += sampleClamped(uv + float2(-b2,  a2)) * 0.02875;
-    c += sampleClamped(uv + float2( b2, -a2)) * 0.02875;
-    c += sampleClamped(uv + float2(-b2, -a2)) * 0.02875;
-    return c;
-}
-
-float4 sampleFastSoft(float2 uv, float radius) {
-    if (radius < 0.5) return sampleClamped(uv);
-    float4 c = sampleClamped(uv) * 0.28;
-    c += sampleClamped(uv + float2( radius,  0.0)) * 0.12;
-    c += sampleClamped(uv + float2(-radius,  0.0)) * 0.12;
-    c += sampleClamped(uv + float2( 0.0,  radius)) * 0.12;
-    c += sampleClamped(uv + float2( 0.0, -radius)) * 0.12;
+    float4 c = sampleClamped(uv) * 0.24;
+    c += sampleClamped(uv + float2( radius,  0.0)) * 0.11;
+    c += sampleClamped(uv + float2(-radius,  0.0)) * 0.11;
+    c += sampleClamped(uv + float2( 0.0,  radius)) * 0.11;
+    c += sampleClamped(uv + float2( 0.0, -radius)) * 0.11;
     float d = radius * 0.7071;
-    c += sampleClamped(uv + float2( d,  d)) * 0.06;
-    c += sampleClamped(uv + float2(-d,  d)) * 0.06;
-    c += sampleClamped(uv + float2( d, -d)) * 0.06;
-    c += sampleClamped(uv + float2(-d, -d)) * 0.06;
+    c += sampleClamped(uv + float2( d,  d)) * 0.08;
+    c += sampleClamped(uv + float2(-d,  d)) * 0.08;
+    c += sampleClamped(uv + float2( d, -d)) * 0.08;
+    c += sampleClamped(uv + float2(-d, -d)) * 0.08;
     return c;
 }
 
 half4 main(float2 fragCoord) {
     float dockAlpha = params.w;
-    float miniAlpha = miniParams.x;
-
-    bool validDock = (dockAlpha > 0.01 && dockRect.z > dockRect.x + 2.0 && dockRect.w > dockRect.y + 2.0);
-    bool validMini = (miniAlpha > 0.01 && miniRect.z > miniRect.x + 2.0 && miniRect.w > miniRect.y + 2.0);
-    if (!validDock && !validMini) {
+    if (dockAlpha <= 0.01 || dockRect.z <= dockRect.x + 2.0 || dockRect.w <= dockRect.y + 2.0) {
         return content.eval(fragCoord);
     }
 
     float2 dockCenter = 0.5 * (dockRect.xy + dockRect.zw);
-    float2 dockHalf = max(0.5 * (dockRect.zw - dockRect.xy), float2(1.0, 1.0));
+    float2 dockHalf = 0.5 * (dockRect.zw - dockRect.xy);
     float dockR = min(extra.y, min(dockHalf.x, dockHalf.y));
     float2 pDock = fragCoord - dockCenter;
-    float dDock = validDock ? sdRoundBox(pDock, dockHalf, dockR) : 1000.0;
+    float dDock = sdRoundBox(pDock, dockHalf, dockR);
 
-    float2 miniCenter = 0.5 * (miniRect.xy + miniRect.zw);
-    float2 miniHalf = max(0.5 * (miniRect.zw - miniRect.xy), float2(1.0, 1.0));
-    float miniR = min(miniParams.y, min(miniHalf.x, miniHalf.y));
-    float2 pMini = fragCoord - miniCenter;
-    float dMini = validMini ? sdRoundBox(pMini, miniHalf, miniR) : 1000.0;
-
-    bool hasLens = (validDock && lensRect.z > 2.0 && lensRect.w > 2.0);
+    bool hasLens = (lensRect.z > 2.0 && lensRect.w > 2.0);
     float2 lensCenter = lensRect.xy;
     float2 lensHalf = max(lensRect.zw, float2(1.0, 1.0));
     float lensR = min(lensHalf.x, lensHalf.y);
     float2 pLens = fragCoord - lensCenter;
     float dLens = hasLens ? sdRoundBox(pLens, lensHalf, lensR) : 1000.0;
 
-    // Fast path for 85%+ of screen pixels: 1 texture lookup, 100% razor sharp!
-    if (dDock > 2.5 && dLens > 2.5 && dMini > 2.5) {
+    if (dDock > 3.0 && dLens > 3.0) {
         return content.eval(fragCoord);
     }
 
@@ -1434,142 +1365,98 @@ half4 main(float2 fragCoord) {
     float moveDir = extra.x;
     float refrScale = clamp(extra.z, 0.25, 1.45);
     float glossScale = clamp(extra.w, 0.20, 1.45);
-    float clarity = clamp(miniExtra.y, 0.25, 0.85);
 
-    // 3D physical light direction from device tilt + gesture momentum
-    float3 L = normalize(float3(tiltX * 1.45 + moveDir * 0.42, tiltY * 1.45 - 0.58, 0.90));
+    // Physically-based 3D environment light vector driven by phone tilt + swipe momentum
+    float3 L = normalize(float3(tiltX * 1.45 + moveDir * 0.42, tiltY * 1.45 - 0.55, 0.88));
     float3 V = float3(0.0, 0.0, 1.0);
     float3 H = normalize(L + V);
     float3 Lopp = normalize(float3(-L.x, -L.y, 0.72));
     float3 Hopp = normalize(Lopp + V);
 
+    float dockMask = 1.0 - smoothstep(-1.2, 1.2, dDock);
+    float lensMask = hasLens ? (1.0 - smoothstep(-1.2, 1.2, dLens)) : 0.0;
+
     float4 outCol = orig;
 
-    // 1. FLOATING MINI-PLAYER CAPSULE: True 40px Silky Frosted Blur + Edge Meniscus Refraction
-    if (validMini && dMini <= 2.0) {
-        float miniMask = 1.0 - smoothstep(-1.2, 1.2, dMini);
-        float mBevelW = min(miniHalf.y * 0.55, 24.0);
-        float mDepth = clamp((-dMini) / max(mBevelW, 1.0), 0.0, 1.0);
-        float mCurve = pow(max(1.0 - mDepth, 0.0001), 2.1);
-        float2 nMini = calcNormal(pMini, miniHalf, miniR);
-
-        float2 miniUV = fragCoord - nMini * (mCurve * 20.0 * refrScale);
-        float4 frostedMini = sampleFrostedGlass(miniUV, 9.0, 20.5);
-        float3 miniRGB = frostedMini.rgb;
-
-        // Subtle chromatic edge split only at curved bevel
-        if (mCurve > 0.15) {
-            float mDisp = mCurve * 2.4 * refrScale;
-            miniRGB.r = mix(miniRGB.r, sampleFastSoft(miniUV + nMini * mDisp, 7.0).r, 0.65);
-            miniRGB.b = mix(miniRGB.b, sampleFastSoft(miniUV - nMini * mDisp, 7.0).b, 0.65);
-        }
-
-        // Rich vibrant frosted watercolor tint + high-contrast smoked crystal veil for 100% readable song titles!
-        float mLuma = dot(miniRGB, float3(0.299, 0.587, 0.114));
-        miniRGB = mix(float3(mLuma), miniRGB, 1.28);
-        float3 songTint = float3(miniParams.z, miniParams.w, miniExtra.x);
-        float3 darkCrystal = mix(float3(0.075, 0.088, 0.118), songTint * 0.42, 0.38);
-        float frostOpacity = clamp(0.66 - clarity * 0.22, 0.46, 0.66);
-        miniRGB = mix(miniRGB, darkCrystal, frostOpacity);
-
-        // Single clean 3D Blinn-Phong curved glass specular edge
-        float3 n3Mini = normalize(float3(nMini * (mCurve * 0.90), sqrt(max(0.08, 1.0 - mCurve * mCurve * 0.82))));
-        float mNdh = max(dot(n3Mini, H), 0.0001);
-        float mNdhOpp = max(dot(n3Mini, Hopp), 0.0001);
-        float mRim = exp(-abs(dMini) * 0.55);
-        miniRGB += float3(1.0, 1.0, 1.0) * (mRim * (0.09 + 0.22 * pow(mNdh, 6.0) + 0.48 * pow(mNdh, 32.0)) * glossScale);
-        miniRGB += float3(0.76, 0.92, 1.0) * (mRim * 0.18 * pow(mNdhOpp, 14.0) * glossScale);
-
-        outCol = mix(outCol, float4(clamp(miniRGB, 0.0, 1.0), orig.a), miniMask * miniAlpha);
-    }
-
-    // 2. FLOATING BOTTOM NAVIGATION DOCK: True 40px Silky Frosted Blur + Optical Meniscus Refraction
-    if (validDock && dDock <= 2.0) {
-        float dockMask = 1.0 - smoothstep(-1.2, 1.2, dDock);
-        float bevelW = min(dockHalf.y * 0.58, 26.0);
+    if (dockMask > 0.001) {
+        // 1. Curved Floating Glass Dock: Edge Bevel Refraction + Crisp Soft Blur (Restored!)
+        float bevelW = min(dockHalf.y * 0.60, 28.0);
         float edgeDepth = clamp((-dDock) / max(bevelW, 1.0), 0.0, 1.0);
         float edgeCurve = pow(max(1.0 - edgeDepth, 0.0001), 2.1);
         float2 nDock = calcNormal(pDock, dockHalf, dockR);
 
-        float2 dockUV = fragCoord - nDock * (edgeCurve * 24.0 * refrScale) - (pDock * 0.03 * refrScale * (1.0 - edgeCurve));
-        float4 frostedDock = sampleFrostedGlass(dockUV, 9.5, 22.0);
-        float3 glassRGB = frostedDock.rgb;
+        float2 dockUV = fragCoord - nDock * (edgeCurve * 26.0 * refrScale) - (pDock * 0.035 * refrScale * (1.0 - edgeCurve));
+        float dispDock = edgeCurve * (2.6 + 1.8 * abs(tiltX));
+        float4 baseDock = sampleSoft(dockUV, 5.2);
+        float rDock = sampleSoft(dockUV + nDock * dispDock, 3.8).r;
+        float bDock = sampleSoft(dockUV - nDock * dispDock, 3.8).b;
+        float3 glassRGB = float3(rDock, baseDock.g, bDock);
 
-        if (edgeCurve > 0.15) {
-            float dispDock = edgeCurve * (2.6 + 1.6 * abs(tiltX)) * refrScale;
-            glassRGB.r = mix(glassRGB.r, sampleFastSoft(dockUV + nDock * dispDock, 7.5).r, 0.65);
-            glassRGB.b = mix(glassRGB.b, sampleFastSoft(dockUV - nDock * dispDock, 7.5).b, 0.65);
-        }
-
-        // Silky dark smoked crystal so background text dissolves completely while colors glow softly!
         float luma = dot(glassRGB, float3(0.299, 0.587, 0.114));
-        glassRGB = mix(float3(luma), glassRGB, 1.32);
-        float dockFrost = clamp(0.68 - clarity * 0.22, 0.48, 0.68);
-        glassRGB = mix(glassRGB, float3(0.068, 0.078, 0.102), dockFrost);
+        glassRGB = mix(float3(luma), glassRGB, 1.28);
+        glassRGB = mix(glassRGB, float3(0.085, 0.09, 0.11), 0.44);
 
         float3 n3Dock = normalize(float3(nDock * (edgeCurve * 0.92), sqrt(max(0.08, 1.0 - edgeCurve * edgeCurve * 0.85))));
         float ndh = max(dot(n3Dock, H), 0.0001);
         float ndhOpp = max(dot(n3Dock, Hopp), 0.0001);
-        float rimBand = exp(-abs(dDock) * 0.52);
+        float rimBand = exp(-abs(dDock) * 0.48);
 
         float tightGleam = pow(ndh, 34.0);
         float softSheen = pow(ndh, 6.0);
         float oppBounce = pow(ndhOpp, 14.0);
-        float3 subtlePrism = mix(float3(0.76, 0.95, 1.0), float3(0.88, 0.82, 1.0), clamp(0.5 + 0.5 * tiltX, 0.0, 1.0));
+        float3 subtlePrism = mix(float3(0.76, 0.96, 1.0), float3(0.92, 0.84, 1.0), clamp(0.5 + 0.5 * tiltX, 0.0, 1.0));
 
-        glassRGB += float3(1.0, 1.0, 1.0) * (rimBand * (0.09 + 0.24 * softSheen + 0.50 * tightGleam) * glossScale);
-        glassRGB += subtlePrism * (rimBand * 0.22 * oppBounce * glossScale);
+        glassRGB += float3(1.0, 1.0, 1.0) * (rimBand * (0.09 + 0.24 * softSheen + 0.52 * tightGleam) * glossScale);
+        glassRGB += subtlePrism * (rimBand * 0.26 * oppBounce);
+        glassRGB += float3(0.92, 0.97, 1.0) * (softSheen * (1.0 - edgeCurve) * 0.055);
 
         outCol = mix(outCol, float4(clamp(glassRGB, 0.0, 1.0), orig.a), dockMask * dockAlpha);
     }
 
-    // 3. ACTIVE LIQUID GLASS DROPLET LENS (Convex Magnification + Clear Crystal Dome + Specular Sheen!)
-    if (hasLens && dLens <= 2.0) {
-        float lensMask = 1.0 - smoothstep(-1.2, 1.2, dLens);
-        float lBevelW = min(lensHalf.y * 0.78, 28.0);
+    if (lensMask > 0.001) {
+        // 2. Active Liquid Glass Droplet: Clear Convex Lens Magnification + Smooth Optical Specular Dome (Restored!)
+        float lBevelW = min(lensHalf.y * 0.80, 30.0);
         float lDepth = clamp((-dLens) / max(lBevelW, 1.0), 0.0, 1.0);
         float lCurve = pow(max(1.0 - lDepth, 0.0001), 1.70);
         float2 nLens = calcNormal(pLens, lensHalf, lensR);
 
-        float magFactor = 0.18 + 0.16 * lift;
+        float magFactor = 0.16 + 0.16 * lift;
         float2 domeUV = lensCenter + pLens * (1.0 - magFactor * lDepth);
-        float2 refractUV = domeUV - nLens * (lCurve * (24.0 + 24.0 * lift) * refrScale);
+        float2 refractUV = domeUV - nLens * (lCurve * (25.0 + 25.0 * lift) * refrScale);
 
-        // Droplet clears into a brighter crystal lens when lifted/sliding, staying silky frosted at rest!
-        float rInner = mix(6.0, 1.5, clamp(lift, 0.0, 1.0));
-        float rOuter = mix(13.0, 3.2, clamp(lift, 0.0, 1.0));
-        float4 baseLens = sampleFrostedGlass(refractUV, rInner, rOuter);
-        float3 lensRGB = baseLens.rgb;
+        float disp = (2.4 + 5.4 * lift + 2.2 * abs(tiltX)) * (0.28 + 0.72 * lCurve) * refrScale;
+        float blurR = max(0.0, 2.0 - 1.6 * lift);
+        float rCh = sampleSoft(refractUV + nLens * disp, blurR).r;
+        float gCh = sampleSoft(refractUV, blurR).g;
+        float bCh = sampleSoft(refractUV - nLens * disp, blurR).b;
+        float3 lensRGB = float3(rCh, gCh, bCh);
 
-        float disp = (2.4 + 5.2 * lift + 2.0 * abs(tiltX)) * (0.30 + 0.70 * lCurve) * refrScale;
-        lensRGB.r = mix(lensRGB.r, sampleFastSoft(refractUV + nLens * disp, rInner).r, 0.70);
-        lensRGB.b = mix(lensRGB.b, sampleFastSoft(refractUV - nLens * disp, rInner).b, 0.70);
-
-        // Luminous lifted crystal pill inside the dock so the active tab is IMMEDIATELY visible & tactile!
         float lumaL = dot(lensRGB, float3(0.299, 0.587, 0.114));
         lensRGB = mix(float3(lumaL), lensRGB, 1.38);
-        lensRGB = mix(lensRGB, float3(0.22, 0.26, 0.34), max(0.24, 0.38 - 0.12 * lift));
+        lensRGB = mix(lensRGB, float3(0.20, 0.23, 0.28), max(0.10, 0.22 - 0.10 * lift));
 
         float2 domeTilt = (pLens / max(lensHalf, float2(1.0, 1.0))) * 0.28;
         float2 xyNorm = nLens * (lCurve * 0.94) + domeTilt * (1.0 - lCurve);
         float zNorm = sqrt(max(0.06, 1.0 - clamp(dot(xyNorm, xyNorm), 0.0, 0.94)));
         float3 n3Lens = normalize(float3(xyNorm, zNorm));
 
-        float lRim = exp(-abs(dLens) * 0.48);
+        float lRim = exp(-abs(dLens) * 0.46);
         float ndhL = max(dot(n3Lens, H), 0.0001);
         float ndhLOpp = max(dot(n3Lens, Hopp), 0.0001);
 
-        float razorGlint = pow(ndhL, 38.0);
-        float broadGlow = pow(ndhL, 6.0);
+        float razorGlint = pow(ndhL, 42.0);
+        float broadGlow = pow(ndhL, 6.5);
         float internalBounce = pow(ndhLOpp, 14.0);
 
         float2 causticPos = -L.xy * (lensHalf * 0.42);
-        float causticPool = exp(-length((pLens - causticPos) / max(lensHalf, float2(1.0, 1.0))) * 2.1);
+        float causticPool = exp(-length((pLens - causticPos) / max(lensHalf, float2(1.0, 1.0))) * 2.2);
 
-        lensRGB += float3(1.0, 1.0, 1.0) * (lRim * (0.16 + 0.30 * broadGlow + 0.68 * razorGlint) * (0.90 + 0.28 * lift) * glossScale);
-        lensRGB += float3(0.76, 0.95, 1.0) * (lRim * 0.24 * broadGlow * (0.75 + 0.35 * lift));
-        lensRGB += float3(0.88, 0.80, 1.0) * (lRim * 0.30 * internalBounce * (0.75 + 0.35 * lift));
-        lensRGB += float3(0.95, 0.98, 1.0) * (causticPool * (0.10 + 0.12 * lift) + 0.05);
+        float3 iceHighlight = float3(0.76, 0.96, 1.0);
+        float3 pearlBounce = float3(0.90, 0.80, 1.0);
+        lensRGB += float3(1.0, 1.0, 1.0) * (lRim * (0.12 + 0.30 * broadGlow + 0.72 * razorGlint) * (0.90 + 0.28 * lift) * glossScale);
+        lensRGB += iceHighlight * (lRim * 0.28 * broadGlow * (0.75 + 0.40 * lift));
+        lensRGB += pearlBounce * (lRim * 0.36 * internalBounce * (0.75 + 0.40 * lift));
+        lensRGB += float3(0.94, 0.98, 1.0) * (causticPool * (0.10 + 0.12 * lift) + broadGlow * (1.0 - lCurve) * 0.08);
 
         outCol = mix(outCol, float4(clamp(lensRGB, 0.0, 1.0), orig.a), lensMask * dockAlpha);
     }
@@ -1931,8 +1818,8 @@ private fun SpotifyBottomNavBar(
                 else Modifier.background(
                     Brush.verticalGradient(
                         listOf(
-                            Color(0xFF1D222D).copy(alpha = 0.88f),
-                            Color(0xFF11141C).copy(alpha = 0.94f)
+                            Color(0xFF282A30).copy(alpha = 0.56f),
+                            Color(0xFF131418).copy(alpha = 0.72f)
                         )
                     )
                 )
