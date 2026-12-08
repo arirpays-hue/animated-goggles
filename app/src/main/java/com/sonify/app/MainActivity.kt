@@ -430,12 +430,28 @@ fun SonifyRootApp(
 
     val rootContext = LocalContext.current
     val usabilityPrefs by SonifyUsabilityStore.prefs.collectAsState()
+    val lgDesignPrefs by LiquidGlassDesignStore.prefs.collectAsState()
     val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
     val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
     LaunchedEffect(Unit) {
         SonifyUsabilityStore.ensureLoaded(rootContext)
+        LiquidGlassDesignStore.ensureLoaded(rootContext)
         LowEndDeviceTurboBooster.ensureLoaded(rootContext)
         SonifySmartPrefsStore.ensureLoaded(rootContext)
+    }
+    val isFullLiquidGlassMode = lgDesignPrefs.designMode == AppDesignMode.LIQUID_GLASS
+    val isWeakForGlass = lgDesignPrefs.autoLightOnWeakDevice &&
+        (turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS || SonifyMiniPlayerAnimGuard.isHardwareWeakForMorph(rootContext))
+    val lgRuntimeState = remember { LiquidGlassRuntimeState() }
+    SideEffect {
+        lgRuntimeState.isActive = isFullLiquidGlassMode
+        lgRuntimeState.isLightweight = isWeakForGlass
+        lgRuntimeState.accentColor = Color(state.dynamicAccentColor)
+        lgRuntimeState.refractionIntensity = lgDesignPrefs.refractionIntensity
+        lgRuntimeState.specularGlossIntensity = lgDesignPrefs.specularGlossIntensity
+        lgRuntimeState.opticalGlintIntensity = lgDesignPrefs.opticalGlintIntensity
+        lgRuntimeState.glassTransparency = lgDesignPrefs.glassTransparency
+        lgRuntimeState.ambientAuraEnabled = lgDesignPrefs.ambientAuraBackdropEnabled
     }
     val miniAnimStatus = remember(usabilityPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
         SonifyMiniPlayerAnimGuard.evaluate(rootContext, usabilityPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
@@ -610,7 +626,10 @@ fun SonifyRootApp(
     val appLayoutDir = if (isEn) LayoutDirection.Ltr else LayoutDirection.Rtl
     val statusBarTopPx = WindowInsets.statusBars.getTop(rootDensity).toFloat()
 
-    CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
+    CompositionLocalProvider(
+        LocalLayoutDirection provides appLayoutDir,
+        LocalLiquidGlass provides lgRuntimeState
+    ) {
         SonifyTheme {
             Box(
                 modifier = Modifier
@@ -635,8 +654,9 @@ fun SonifyRootApp(
                     )
                 }
 
-                val lightweightNav = turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS
-                val isLiquidGlassNav = usabilityPrefs.bottomNavBarStyle == BottomNavBarStyle.LIQUID_GLASS
+                val lightweightNav = isWeakForGlass || turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS
+                val effectiveNavStyle = if (isFullLiquidGlassMode) BottomNavBarStyle.LIQUID_GLASS else usabilityPrefs.bottomNavBarStyle
+                val isLiquidGlassNav = effectiveNavStyle == BottomNavBarStyle.LIQUID_GLASS
                 val liquidGlassState = remember { LiquidGlassDockState() }
                 val liquidGlassShader = remember {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -649,10 +669,15 @@ fun SonifyRootApp(
                     showBottomChrome &&
                     !lightweightNav
 
-                // Live 60Hz Hardware Tilt / Gravity Sensor (drives angle-reactive refraction, rim light & sparkles!)
+                // Live 60Hz Hardware Tilt / Gravity Sensor (drives angle-reactive refraction, rim light & gloss across ALL glass UI!)
+                val tiltSensorNeeded = appInForeground &&
+                    !lightweightNav &&
+                    lgDesignPrefs.tiltReactivityEnabled &&
+                    (isFullLiquidGlassMode || (isLiquidGlassNav && showBottomChrome) || state.showSettings)
                 LiquidGlassTiltSensorEffect(
-                    enabled = appInForeground && isLiquidGlassNav && showBottomChrome && !lightweightNav,
-                    glassState = liquidGlassState
+                    enabled = tiltSensorNeeded,
+                    glassState = liquidGlassState,
+                    runtimeState = lgRuntimeState
                 )
 
                 Box(
@@ -712,7 +737,9 @@ fun SonifyRootApp(
                                         liquidGlassShader.setFloatUniform(
                                             "extra",
                                             liquidGlassState.moveDir,
-                                            liquidGlassState.dockCornerPx
+                                            liquidGlassState.dockCornerPx,
+                                            lgDesignPrefs.refractionIntensity,
+                                            lgDesignPrefs.specularGlossIntensity
                                         )
                                         AndroidRenderEffect
                                             .createRuntimeShaderEffect(liquidGlassShader, "content")
@@ -779,7 +806,7 @@ fun SonifyRootApp(
                         SpotifyBottomNavBar(
                             state = state,
                             vm = vm,
-                            navBarStyle = usabilityPrefs.bottomNavBarStyle,
+                            navBarStyle = effectiveNavStyle,
                             glassState = liquidGlassState,
                             hasAgslBackdrop = isAgslGlassActive,
                             lightweightNavAnim = lightweightNav,
@@ -845,10 +872,11 @@ fun SonifyRootApp(
                     val curBottom = miniBottom + (rootHeightPx - miniBottom) * bottomEase
                     val curH = (curBottom - curY).coerceAtLeast(miniH)
 
+                    val baseMiniCorner = if (isFullLiquidGlassMode) 20f else 10f
                     val topCornerDp = if (p >= 0.996f) 0.dp
-                    else (10f * (1f - p) + 14f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
+                    else (baseMiniCorner * (1f - p) + 14f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
                     val bottomCornerDp = if (bottomEase >= 0.996f) 0.dp
-                    else (10f * (1f - bottomEase)).coerceAtLeast(0f).dp
+                    else (baseMiniCorner * (1f - bottomEase)).coerceAtLeast(0f).dp
 
                     val rootWDp = with(rootDensity) { rootWidthPx.toDp() }
                     val rootHDp = with(rootDensity) { rootHeightPx.toDp() }
@@ -869,15 +897,27 @@ fun SonifyRootApp(
                                     .absoluteOffset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
                                     .size(width = curWDp, height = curHDp)
                                     .then(if (topCornerDp > 0.2.dp || bottomCornerDp > 0.2.dp) Modifier.clip(cardShape) else Modifier)
-                                    .background(
-                                        if (p <= 0.005f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
-                                        else Brush.verticalGradient(
-                                            listOf(
-                                                androidx.compose.ui.graphics.lerp(miniBgColor, fullTopColor, p),
-                                                androidx.compose.ui.graphics.lerp(miniBgColor, fullMidColor, p),
-                                                androidx.compose.ui.graphics.lerp(miniBgColor, fullEndColor, p)
+                                    .then(
+                                        if (isFullLiquidGlassMode && p < 0.72f) {
+                                            Modifier.liquidGlassSurface(
+                                                cornerRadius = topCornerDp.coerceAtLeast(bottomCornerDp),
+                                                tintColor = miniBgColor,
+                                                tintStrength = 0.52f * (1f - p) + 0.22f * p,
+                                                rimBoost = (1.15f * (1f - p * 0.85f)).coerceAtLeast(0.2f),
+                                                activeGlow = p < 0.35f
                                             )
-                                        )
+                                        } else {
+                                            Modifier.background(
+                                                if (p <= 0.005f) Brush.verticalGradient(listOf(miniBgColor, miniBgColor))
+                                                else Brush.verticalGradient(
+                                                    listOf(
+                                                        androidx.compose.ui.graphics.lerp(miniBgColor, fullTopColor, p),
+                                                        androidx.compose.ui.graphics.lerp(miniBgColor, fullMidColor, p),
+                                                        androidx.compose.ui.graphics.lerp(miniBgColor, fullEndColor, p)
+                                                    )
+                                                )
+                                            )
+                                        }
                                     )
                             ) {
                                 // LAYER A: Full NowPlayingScreen pinned cleanly at TopStart with transparent morph backdrop
@@ -1213,7 +1253,7 @@ uniform float2 resolution;
 uniform float4 dockRect;
 uniform float4 lensRect;
 uniform float4 params;
-uniform float2 extra;
+uniform float4 extra;
 
 float sdRoundBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + float2(r, r);
@@ -1279,6 +1319,8 @@ half4 main(float2 fragCoord) {
     float tiltX = params.y;
     float tiltY = params.z;
     float moveDir = extra.x;
+    float refrScale = clamp(extra.z, 0.25, 1.45);
+    float glossScale = clamp(extra.w, 0.20, 1.45);
 
     // Physically-based 3D environment light vector driven by phone tilt + swipe momentum
     float3 L = normalize(float3(tiltX * 1.45 + moveDir * 0.42, tiltY * 1.45 - 0.55, 0.88));
@@ -1299,7 +1341,7 @@ half4 main(float2 fragCoord) {
         float edgeCurve = pow(max(1.0 - edgeDepth, 0.0001), 2.1);
         float2 nDock = calcNormal(pDock, dockHalf, dockR);
 
-        float2 dockUV = fragCoord - nDock * (edgeCurve * 26.0) - (pDock * 0.035 * (1.0 - edgeCurve));
+        float2 dockUV = fragCoord - nDock * (edgeCurve * 26.0 * refrScale) - (pDock * 0.035 * refrScale * (1.0 - edgeCurve));
         float dispDock = edgeCurve * (2.6 + 1.8 * abs(tiltX));
         float4 baseDock = sampleSoft(dockUV, 5.2);
         float rDock = sampleSoft(dockUV + nDock * dispDock, 3.8).r;
@@ -1321,7 +1363,7 @@ half4 main(float2 fragCoord) {
         float oppBounce = pow(ndhOpp, 14.0);
         float3 subtlePrism = mix(float3(0.76, 0.96, 1.0), float3(0.92, 0.84, 1.0), clamp(0.5 + 0.5 * tiltX, 0.0, 1.0));
 
-        glassRGB += float3(1.0, 1.0, 1.0) * (rimBand * (0.09 + 0.24 * softSheen + 0.52 * tightGleam));
+        glassRGB += float3(1.0, 1.0, 1.0) * (rimBand * (0.09 + 0.24 * softSheen + 0.52 * tightGleam) * glossScale);
         glassRGB += subtlePrism * (rimBand * 0.26 * oppBounce);
         glassRGB += float3(0.92, 0.97, 1.0) * (softSheen * (1.0 - edgeCurve) * 0.055);
 
@@ -1337,9 +1379,9 @@ half4 main(float2 fragCoord) {
 
         float magFactor = 0.16 + 0.16 * lift;
         float2 domeUV = lensCenter + pLens * (1.0 - magFactor * lDepth);
-        float2 refractUV = domeUV - nLens * (lCurve * (25.0 + 25.0 * lift));
+        float2 refractUV = domeUV - nLens * (lCurve * (25.0 + 25.0 * lift) * refrScale);
 
-        float disp = (2.4 + 5.4 * lift + 2.2 * abs(tiltX)) * (0.28 + 0.72 * lCurve);
+        float disp = (2.4 + 5.4 * lift + 2.2 * abs(tiltX)) * (0.28 + 0.72 * lCurve) * refrScale;
         float blurR = max(0.0, 2.0 - 1.6 * lift);
         float rCh = sampleSoft(refractUV + nLens * disp, blurR).r;
         float gCh = sampleSoft(refractUV, blurR).g;
@@ -1370,7 +1412,7 @@ half4 main(float2 fragCoord) {
 
         float3 iceHighlight = float3(0.76, 0.96, 1.0);
         float3 pearlBounce = float3(0.90, 0.80, 1.0);
-        lensRGB += float3(1.0, 1.0, 1.0) * (lRim * (0.12 + 0.30 * broadGlow + 0.72 * razorGlint) * (0.90 + 0.28 * lift));
+        lensRGB += float3(1.0, 1.0, 1.0) * (lRim * (0.12 + 0.30 * broadGlow + 0.72 * razorGlint) * (0.90 + 0.28 * lift) * glossScale);
         lensRGB += iceHighlight * (lRim * 0.28 * broadGlow * (0.75 + 0.40 * lift));
         lensRGB += pearlBounce * (lRim * 0.36 * internalBounce * (0.75 + 0.40 * lift));
         lensRGB += float3(0.94, 0.98, 1.0) * (causticPool * (0.10 + 0.12 * lift) + broadGlow * (1.0 - lCurve) * 0.08);
@@ -1384,13 +1426,16 @@ half4 main(float2 fragCoord) {
 @Composable
 private fun LiquidGlassTiltSensorEffect(
     enabled: Boolean,
-    glassState: LiquidGlassDockState
+    glassState: LiquidGlassDockState,
+    runtimeState: LiquidGlassRuntimeState? = null
 ) {
     val context = LocalContext.current
     DisposableEffect(context, enabled) {
         if (!enabled) {
             glassState.tiltX = 0f
             glassState.tiltY = 0f
+            runtimeState?.tiltX = 0f
+            runtimeState?.tiltY = 0f
             return@DisposableEffect onDispose {}
         }
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -1424,6 +1469,8 @@ private fun LiquidGlassTiltSensorEffect(
                 if (abs(smoothX - glassState.tiltX) > 0.003f || abs(smoothY - glassState.tiltY) > 0.003f) {
                     glassState.tiltX = smoothX
                     glassState.tiltY = smoothY
+                    runtimeState?.tiltX = smoothX
+                    runtimeState?.tiltY = smoothY
                 }
             }
 
@@ -1538,7 +1585,7 @@ private fun SpotifyBottomNavBar(
     var dockRootY by remember { mutableFloatStateOf(0f) }
     val itemCenterXs = remember { mutableStateMapOf<Int, Float>() }
 
-    // Apple Liquid Glass live physics state
+    // Liquid Glass live physics state
     var isSlidingGlass by remember { mutableStateOf(false) }
     var hoveredIdx by remember { mutableIntStateOf(-1) }
     var prevSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
@@ -1718,7 +1765,7 @@ private fun SpotifyBottomNavBar(
         }
     }
 
-    // Floating Apple Liquid Glass Dock Container:
+    // Floating Liquid Glass Dock Container:
     // On API 33+ (hasAgslBackdrop = true), background is transparent so the REAL GPU-refracted pixels shine straight through!
     Box(
         modifier = Modifier
