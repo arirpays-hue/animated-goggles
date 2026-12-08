@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
 
 private enum class LocalExtraSettingsPage {
     NONE,
+    LIQUID_GLASS_MODE,
     FEATURES,
     SPOTIFY_PREMIUM,
     ANDROID_AUTO,
@@ -78,6 +79,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val isEn = str.isEn
     val s = state.settings
     val context = LocalContext.current
+    val lgRuntime = LocalLiquidGlass.current
+    val lgDesignPrefs by LiquidGlassDesignStore.prefs.collectAsState()
+    LaunchedEffect(Unit) { LiquidGlassDesignStore.ensureLoaded(context) }
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
     val ambientState by AmbientSoundscapeEngine.state.collectAsState()
     val deviceAudioSpec = remember(adaptiveAudioState.detectedType, adaptiveAudioState.deviceName, isEn) {
@@ -182,11 +186,20 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 extraPage = LocalExtraSettingsPage.FEATURES
             ),
             SettingsSearchEntry(
-                titleHe = "סגנון הסרגל התחתון: זכוכית נוזלית (Apple) / סגנון רגיל",
-                titleEn = "Bottom Navigation Style: Liquid Glass (Apple) / Regular Classic",
-                keywords = "זכוכית נוזלית זכוכית אפל apple ios liquid glass סרגל תחתון ניווט סמלים סגנון רגיל קלאסי classic regular bottom nav bar style",
-                section = SettingsSection.UI_LANGUAGE,
+                titleHe = "מצב עיצוב חדש: זכוכית נוזלית (Liquid Glass) — השתקפות, עיוות והברקה",
+                titleEn = "Design Mode: Liquid Glass — Reflection, Refraction, Gloss & Glint",
+                keywords = "זכוכית נוזלית מצב עיצוב עיצוב חדש קריסטל השתקפות עיוות עדשה ניצנוץ הברקה זווית שקיפות פריזמה liquid glass design mode theme reflection refraction distortion gloss glint tilt crystal",
+                section = SettingsSection.ROOT,
                 icon = Icons.Rounded.AutoAwesome,
+                targetKey = "lg_top",
+                extraPage = LocalExtraSettingsPage.LIQUID_GLASS_MODE
+            ),
+            SettingsSearchEntry(
+                titleHe = "סגנון הסרגל התחתון: זכוכית נוזלית / סגנון רגיל",
+                titleEn = "Bottom Navigation Style: Liquid Glass / Regular Classic",
+                keywords = "זכוכית נוזלית זכוכית liquid glass סרגל תחתון ניווט סמלים סגנון רגיל קלאסי classic regular bottom nav bar style",
+                section = SettingsSection.UI_LANGUAGE,
+                icon = Icons.Rounded.ViewAgenda,
                 targetKey = "ui_usability"
             ),
             SettingsSearchEntry(
@@ -402,11 +415,28 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
     val isInsideSubPage = state.settingsSection != SettingsSection.ROOT || extraPage != LocalExtraSettingsPage.NONE
 
-    Column(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding().navigationBarsPadding()
+    Box(
+        modifier = Modifier.fillMaxSize().background(if (lgRuntime.isActive) Color(0xFF06080D) else SpotifyBlack)
     ) {
+        if (lgRuntime.isActive) {
+            LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
+        }
+        Column(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (lgRuntime.isActive) {
+                        Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.28f)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    } else {
+                        Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                    }
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = {
@@ -424,6 +454,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             Spacer(Modifier.width(6.dp))
             Text(
                 text = when {
+                    extraPage == LocalExtraSettingsPage.LIQUID_GLASS_MODE -> str.t("מצב עיצוב • זכוכית נוזלית", "Design Mode • Liquid Glass")
                     extraPage == LocalExtraSettingsPage.FEATURES -> str.t("פיצ'רים ותכונות", "Features & Smart Tools")
                     extraPage == LocalExtraSettingsPage.SPOTIFY_PREMIUM -> str.t("Sonify Plus", "Sonify Plus")
                     extraPage == LocalExtraSettingsPage.ANDROID_AUTO -> str.t("Android Auto ואינטגרציות", "Android Auto & Integrations")
@@ -449,8 +480,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 Box(
                     modifier = Modifier
                         .padding(end = 6.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(SpotifyGreen.copy(alpha = 0.18f))
+                        .then(
+                            if (lgRuntime.isActive) Modifier.liquidGlassPill(selected = true, accentColor = SpotifyGreen)
+                            else Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen.copy(alpha = 0.18f))
+                        )
                         .clickable {
                             extraPage = LocalExtraSettingsPage.NONE
                             vm.setSettingsSection(SettingsSection.ROOT)
@@ -472,6 +505,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when {
+                extraPage == LocalExtraSettingsPage.LIQUID_GLASS_MODE -> {
+                    SettingsAnchorBox("LIQUID_GLASS_MODE:lg_top", anchorYMap, highlightedAnchorKey) {
+                        LiquidGlassDesignSettingsPage(state = state, vm = vm)
+                    }
+                }
+
                 extraPage == LocalExtraSettingsPage.FEATURES -> {
                     SettingsAnchorBox("FEATURES:feat_usability_power", anchorYMap, highlightedAnchorKey) {
                         UsabilityAndQuickToolsSettingsCard(state = state, vm = vm)
@@ -1014,7 +1053,18 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             if (state.snoozedTracks.isNotEmpty()) add("${state.snoozedTracks.size} ${str.t("מושהים ל-30 יום", "snoozed")}")
                         }.joinToString(" • ")
                         val installedVer = remember(context) { AppAutoUpdaterEngine.installedVersionName(context) }
+                        val designModeSummary = if (lgDesignPrefs.designMode == AppDesignMode.LIQUID_GLASS) {
+                            str.t("זכוכית נוזלית פעילה • עיוות ${(lgDesignPrefs.refractionIntensity * 100f).toInt()}% • הברקה ${(lgDesignPrefs.specularGlossIntensity * 100f).toInt()}%", "Liquid Glass Active • Refraction ${(lgDesignPrefs.refractionIntensity * 100f).toInt()}% • Gloss ${(lgDesignPrefs.specularGlossIntensity * 100f).toInt()}%")
+                        } else {
+                            str.t("סגנון רגיל • עבור למצב זכוכית נוזלית מלא עם השתקפות ועיוות", "Classic Mode • Switch to full Liquid Glass with reflection & refraction")
+                        }
 
+                        SettingsNavTile(
+                            Icons.Rounded.AutoAwesome,
+                            str.t("מצב עיצוב • זכוכית נוזלית / רגיל", "Design Mode • Liquid Glass / Classic"),
+                            designModeSummary,
+                            isEn
+                        ) { navigateTo(SettingsSection.ROOT, LocalExtraSettingsPage.LIQUID_GLASS_MODE, "lg_top") }
                         SettingsNavTile(
                             Icons.Rounded.AutoFixHigh,
                             str.t("פיצ'רים ותכונות", "Features & Smart Tools"),
@@ -2020,9 +2070,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         val isFeaturesOrAudio = extraPage == LocalExtraSettingsPage.FEATURES || state.settingsSection == SettingsSection.PLAYBACK_AUDIO
         if (isFeaturesOrAudio || state.settingsSection == SettingsSection.EQUALIZER) {
             Surface(
-                color = SpotifyDarkSurface,
-                tonalElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
+                color = if (lgRuntime.isActive) liquidGlassSheetContainerColor(lgRuntime) else SpotifyDarkSurface,
+                tonalElevation = if (lgRuntime.isActive) 0.dp else 6.dp,
+                modifier = Modifier.fillMaxWidth().then(if (lgRuntime.isActive) Modifier.liquidGlassTopBevel(20.dp) else Modifier)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(color = SpotifyCard)
@@ -2086,6 +2136,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             }
+        }
         }
     }
 
@@ -2609,8 +2660,13 @@ private fun LiveTopPillAndHomeFeedCard(
 
 @Composable
 private fun QuickSettingsChip(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val lg = LocalLiquidGlass.current
     Row(
-        modifier = modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyDarkSurface)
+        modifier = modifier
+            .then(
+                if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 16.dp, tintStrength = 0.26f)
+                else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyDarkSurface)
+            )
             .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -2623,12 +2679,24 @@ private fun QuickSettingsChip(icon: ImageVector, label: String, modifier: Modifi
 
 @Composable
 private fun SettingsNavTile(icon: ImageVector, title: String, subtitle: String, isEn: Boolean, onClick: () -> Unit) {
+    val lg = LocalLiquidGlass.current
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintStrength = 0.28f)
+                else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+            )
             .clickable(onClick = onClick).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(40.dp).clip(CircleShape).background(SpotifyCard), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.size(40.dp).then(
+                if (lg.isActive) Modifier.liquidGlassPill(selected = false)
+                else Modifier.clip(CircleShape).background(SpotifyCard)
+            ),
+            contentAlignment = Alignment.Center
+        ) {
             Icon(icon, null, tint = SpotifyGreen, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -2636,7 +2704,7 @@ private fun SettingsNavTile(icon: ImageVector, title: String, subtitle: String, 
             Text(title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = SpotifyMuted)
+        Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = if (lg.isActive) SpotifyWhite.copy(alpha = 0.7f) else SpotifyMuted)
     }
 }
 
@@ -2692,11 +2760,12 @@ private fun SettingsSectionCard(
     } else {
         Modifier.fillMaxWidth()
     }
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = baseMod,
-        shape = RoundedCornerShape(16.dp),
+        modifier = baseMod.then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintStrength = 0.26f) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
         border = if (borderColor != Color.Transparent) BorderStroke(1.8.dp, borderColor) else null,
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(title, color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
