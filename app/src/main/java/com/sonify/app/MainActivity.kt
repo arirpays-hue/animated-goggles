@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1065,10 +1066,18 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 }
 
+private enum class BottomNavAnimStyle {
+    HOME_BOUNCE,
+    SEARCH_TILT,
+    LIBRARY_SWAY,
+    CREATE_SPIN
+}
+
 private data class BottomNavSpec(
     val id: String,
     val label: String,
     val selected: Boolean,
+    val animStyle: BottomNavAnimStyle,
     val isCreateAction: Boolean,
     val onSelect: () -> Unit,
     val icon: @Composable (Boolean, Color) -> Unit
@@ -1095,6 +1104,7 @@ private fun SpotifyBottomNavBar(
                 id = "home",
                 label = str.home,
                 selected = isTopLevel && state.selectedTab == MainTab.HOME,
+                animStyle = BottomNavAnimStyle.HOME_BOUNCE,
                 isCreateAction = false,
                 onSelect = { vm.selectTab(MainTab.HOME) },
                 icon = { sel, tint -> SpotifyNavHomeIcon(sel, tint, size = 23.dp) }
@@ -1105,6 +1115,7 @@ private fun SpotifyBottomNavBar(
                 id = "search",
                 label = str.search,
                 selected = isTopLevel && state.selectedTab == MainTab.SEARCH,
+                animStyle = BottomNavAnimStyle.SEARCH_TILT,
                 isCreateAction = false,
                 onSelect = { vm.selectTab(MainTab.SEARCH) },
                 icon = { sel, tint -> SpotifyNavSearchIcon(sel, tint, size = 23.dp) }
@@ -1115,6 +1126,7 @@ private fun SpotifyBottomNavBar(
                 id = "library",
                 label = str.yourLibrary,
                 selected = isTopLevel && state.selectedTab == MainTab.LIBRARY,
+                animStyle = BottomNavAnimStyle.LIBRARY_SWAY,
                 isCreateAction = false,
                 onSelect = { vm.selectTab(MainTab.LIBRARY) },
                 icon = { sel, tint -> SpotifyNavLibraryIcon(sel, tint, size = 23.dp) }
@@ -1126,6 +1138,7 @@ private fun SpotifyBottomNavBar(
                     id = "create",
                     label = str.create,
                     selected = state.showCreateSheet,
+                    animStyle = BottomNavAnimStyle.CREATE_SPIN,
                     isCreateAction = true,
                     onSelect = { vm.setShowCreateSheet(true) },
                     icon = { _, tint -> SpotifyNavCreateIcon(tint, size = 23.dp) }
@@ -1144,6 +1157,8 @@ private fun SpotifyBottomNavBar(
                 ClassicNavItemBox(
                     label = spec.label,
                     selected = spec.selected,
+                    animStyle = spec.animStyle,
+                    lightweight = lightweightNavAnim,
                     onClick = spec.onSelect,
                     icon = spec.icon
                 )
@@ -1778,22 +1793,152 @@ private fun NavItemBox(
 private fun ClassicNavItemBox(
     label: String,
     selected: Boolean,
+    animStyle: BottomNavAnimStyle,
+    lightweight: Boolean,
     onClick: () -> Unit,
     icon: @Composable (Boolean, Color) -> Unit
 ) {
     val tint by animateColorAsState(
         targetValue = if (selected) SpotifyWhite else SpotifySubtle,
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = tween(durationMillis = if (lightweight) 90 else 180),
         label = "classic_nav_tint"
     )
+    val density = LocalDensity.current
+    var clickBurst by remember { mutableIntStateOf(0) }
+    val scaleXAnim = remember { Animatable(1f) }
+    val scaleYAnim = remember { Animatable(1f) }
+    val offsetYAnim = remember { Animatable(0f) }
+    val rotationAnim = remember { Animatable(0f) }
+    val glowAlphaAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(clickBurst) {
+        if (clickBurst == 0) return@LaunchedEffect
+        val liftPx = with(density) { 4.5.dp.toPx() }
+        launch {
+            glowAlphaAnim.snapTo(if (lightweight) 0.14f else 0.22f)
+            glowAlphaAnim.animateTo(0f, animationSpec = tween(durationMillis = if (lightweight) 160 else 280))
+        }
+        when (animStyle) {
+            BottomNavAnimStyle.HOME_BOUNCE -> {
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.14f)
+                    scaleYAnim.snapTo(1.14f)
+                    launch { scaleXAnim.animateTo(1f, tween(150)) }
+                    scaleYAnim.animateTo(1f, tween(150))
+                } else {
+                    launch { scaleXAnim.animateTo(1.12f, tween(55)) }
+                    launch { scaleYAnim.animateTo(0.86f, tween(55)) }
+                    offsetYAnim.animateTo(liftPx * 0.3f, tween(55))
+                    launch { scaleXAnim.animateTo(1.16f, tween(95)) }
+                    launch { scaleYAnim.animateTo(1.16f, tween(95)) }
+                    offsetYAnim.animateTo(-liftPx, tween(95))
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f)) }
+                    launch { scaleYAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f)) }
+                    offsetYAnim.animateTo(0f, spring(dampingRatio = 0.50f, stiffness = 480f))
+                }
+            }
+            BottomNavAnimStyle.SEARCH_TILT -> {
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.14f)
+                    scaleYAnim.snapTo(1.14f)
+                    rotationAnim.snapTo(-14f)
+                    launch { scaleXAnim.animateTo(1f, tween(160)) }
+                    launch { scaleYAnim.animateTo(1f, tween(160)) }
+                    rotationAnim.animateTo(0f, tween(160))
+                } else {
+                    launch { scaleXAnim.animateTo(1.20f, tween(85)) }
+                    launch { scaleYAnim.animateTo(1.20f, tween(85)) }
+                    rotationAnim.animateTo(-18f, tween(85))
+                    rotationAnim.animateTo(10f, tween(95))
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 500f)) }
+                    launch { scaleYAnim.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 500f)) }
+                    rotationAnim.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 460f))
+                }
+            }
+            BottomNavAnimStyle.LIBRARY_SWAY -> {
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.14f)
+                    scaleYAnim.snapTo(1.10f)
+                    rotationAnim.snapTo(10f)
+                    launch { scaleXAnim.animateTo(1f, tween(160)) }
+                    launch { scaleYAnim.animateTo(1f, tween(160)) }
+                    rotationAnim.animateTo(0f, tween(160))
+                } else {
+                    launch { scaleXAnim.animateTo(1.18f, tween(85)) }
+                    launch { scaleYAnim.animateTo(1.10f, tween(85)) }
+                    launch { offsetYAnim.animateTo(-liftPx * 0.78f, tween(85)) }
+                    rotationAnim.animateTo(11f, tween(85))
+                    rotationAnim.animateTo(-5f, tween(90))
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 500f)) }
+                    launch { scaleYAnim.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 500f)) }
+                    launch { offsetYAnim.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 480f)) }
+                    rotationAnim.animateTo(0f, spring(dampingRatio = 0.46f, stiffness = 460f))
+                }
+            }
+            BottomNavAnimStyle.CREATE_SPIN -> {
+                rotationAnim.snapTo(0f)
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.18f)
+                    scaleYAnim.snapTo(1.18f)
+                    launch { scaleXAnim.animateTo(1f, tween(170)) }
+                    launch { scaleYAnim.animateTo(1f, tween(170)) }
+                    rotationAnim.animateTo(90f, tween(180))
+                    rotationAnim.snapTo(0f)
+                } else {
+                    launch { scaleXAnim.animateTo(1.24f, tween(90)) }
+                    launch { scaleYAnim.animateTo(1.24f, tween(90)) }
+                    launch {
+                        rotationAnim.animateTo(90f, spring(dampingRatio = 0.62f, stiffness = 420f))
+                        rotationAnim.snapTo(0f)
+                    }
+                    delay(85L)
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f)) }
+                    scaleYAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f))
+                }
+            }
+        }
+    }
+
+    val glowColor = if (animStyle == BottomNavAnimStyle.CREATE_SPIN) SpotifyGreen else SpotifyWhite
     Column(
         modifier = Modifier
-            .spotifyPressClickable(pressedScale = 0.90f, onClick = onClick)
+            .spotifyPressClickable(pressedScale = 0.90f) {
+                clickBurst++
+                onClick()
+            }
             .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        icon(selected, tint)
-        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier.size(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (glowAlphaAnim.value > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer {
+                            alpha = glowAlphaAnim.value
+                            val gSc = 0.85f + (1f - glowAlphaAnim.value / 0.22f).coerceIn(0f, 1f) * 0.45f
+                            scaleX = gSc
+                            scaleY = gSc
+                        }
+                        .clip(CircleShape)
+                        .background(glowColor)
+                )
+            }
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = scaleXAnim.value
+                    scaleY = scaleYAnim.value
+                    translationY = offsetYAnim.value
+                    rotationZ = rotationAnim.value
+                }
+            ) {
+                icon(selected, tint)
+            }
+        }
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             color = tint,
