@@ -763,7 +763,7 @@ fun SonifyRootApp(
                         state.openedLiveEvent != null -> "EVENT_${state.openedLiveEvent.id}"
                         state.openedArtist != null -> "ARTIST_${state.openedArtist.artistName}"
                         state.openedPlaylist != null -> "PL_${state.openedPlaylist.id}"
-                        state.openedCategoryHub != null -> "CAT_${state.openedCategoryHub.titleEn}"
+                        state.openedCategoryHub != null -> "CAT_${state.openedCategoryHub.category.titleEn}"
                         else -> "TAB_${state.selectedTab.name}"
                     }
                     if (isFullLiquidGlassMode && !lightweightNav) {
