@@ -620,11 +620,13 @@ fun FloatingMiniPlayer(
         label = "mini_like_pop"
     )
 
+    val lgMini = LocalLiquidGlass.current
     var miniRootPosInRoot by remember { mutableStateOf(Offset.Zero) }
     Box(
         modifier = modifier.fillMaxWidth()
             .then(
                 if (fillContainerDirectly) Modifier
+                else if (lgMini.isActive) Modifier.padding(horizontal = 8.dp, vertical = 4.dp).liquidGlassSurface(cornerRadius = 20.dp, tintColor = accent, tintStrength = 0.45f, activeGlow = true)
                 else Modifier.padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
             )
             .onGloballyPositioned { coords ->
@@ -712,7 +714,7 @@ fun FloatingMiniPlayer(
         }
 
         Column(
-            modifier = Modifier.fillMaxWidth().then(if (fillContainerDirectly) Modifier else Modifier.background(accent))
+            modifier = Modifier.fillMaxWidth().then(if (fillContainerDirectly || lgMini.isActive) Modifier else Modifier.background(accent))
         ) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
@@ -1465,10 +1467,11 @@ private fun AboutArtistInfoCard(
 ) {
     var expandBio by remember(artistName) { mutableStateOf(false) }
 
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier.fillMaxWidth().animateContentSize().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintStrength = 0.28f) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column {
             Box(
@@ -1583,6 +1586,7 @@ fun NowPlayingScreen(
     val track = state.currentTrack ?: return
     val str = state.strings
     val context = LocalContext.current
+    val lg = LocalLiquidGlass.current
     val activity = context as? Activity
     val isPodcast = track.isPodcastOrAudiobook
     val extras = state.nowPlayingExtras?.takeIf { it.trackId == track.id }
@@ -1898,14 +1902,12 @@ fun NowPlayingScreen(
                 .fillMaxSize()
                 .alpha(if (isInFullscreenNow) 0f else 1f)
                 .then(
-                    if (transparentBackgroundForMorph) Modifier
+                    if (transparentBackgroundForMorph || lg.isActive) Modifier
                     else Modifier.background(
                         if (usabilityPrefs.amoledPureBlackNowPlaying) Brush.verticalGradient(listOf(Color.Black, Color.Black))
                         else Brush.verticalGradient(listOf(if (isPodcast) Color(0xFF1A1412) else accent, Color(0xFF121212), SpotifyBlack))
                     )
                 )
-                .statusBarsPadding()
-                .navigationBarsPadding()
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -1924,12 +1926,21 @@ fun NowPlayingScreen(
                 }
                 .nestedScroll(collapseNestedScroll)
         ) {
-            Column(modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 6.dp)) {
+            if (lg.isActive && !transparentBackgroundForMorph) {
+                LiquidGlassAmbientBackdrop(
+                    accentColor = if (isPodcast) Color(0xFF3E261C) else accent,
+                    pureBlackOverride = usabilityPrefs.amoledPureBlackNowPlaying
+                )
+            }
+            Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().verticalScroll(scrollState).padding(horizontal = 20.dp, vertical = 6.dp)) {
             // Clean Top Bar without down-arrow or handle pill (direct pull-down still works even when scrolled!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 2.dp)
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.24f).padding(horizontal = 14.dp, vertical = 4.dp)
+                        else Modifier.padding(vertical = 2.dp)
+                    )
                     .pointerInput(Unit) {
                         var topDragStarted = false
                         var downAccum = 0f
@@ -2337,12 +2348,18 @@ fun NowPlayingScreen(
                         }
                         PodcastSkip15Button(isForward = false, onClick = { vm.skipByDelta(-15_000L) })
                         Box(
-                            modifier = Modifier.size(playBtnSize).clip(CircleShape).background(SpotifyWhite)
+                            modifier = Modifier
+                                .size(playBtnSize)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = true, accentColor = accent)
+                                    else Modifier.clip(CircleShape).background(SpotifyWhite)
+                                )
                                 .spotifyPressClickable(pressedScale = 0.90f) { vm.togglePlayPause() },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (state.isBusyLoading) CircularProgressIndicator(color = Color.Black, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
-                            else Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = Color.Black, modifier = Modifier.size(38.dp))
+                            val playTint = if (lg.isActive) SpotifyWhite else Color.Black
+                            if (state.isBusyLoading) CircularProgressIndicator(color = playTint, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                            else Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = playTint, modifier = Modifier.size(38.dp))
                         }
                         PodcastSkip15Button(isForward = true, onClick = { vm.skipByDelta(15_000L) })
                         IconButton(onClick = { showSleepSheet = true }) {
@@ -2366,12 +2383,18 @@ fun NowPlayingScreen(
                             Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(38.dp))
                         }
                         Box(
-                            modifier = Modifier.size(playBtnSize).clip(CircleShape).background(SpotifyWhite)
+                            modifier = Modifier
+                                .size(playBtnSize)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = true, accentColor = accent)
+                                    else Modifier.clip(CircleShape).background(SpotifyWhite)
+                                )
                                 .spotifyPressClickable(pressedScale = 0.90f) { vm.togglePlayPause() },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (state.isBusyLoading) CircularProgressIndicator(color = Color.Black, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
-                            else Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = Color.Black, modifier = Modifier.size(38.dp))
+                            val playTint = if (lg.isActive) SpotifyWhite else Color.Black
+                            if (state.isBusyLoading) CircularProgressIndicator(color = playTint, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                            else Icon(if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = playTint, modifier = Modifier.size(38.dp))
                         }
                         Box(modifier = Modifier.size(46.dp).spotifyPressClickable { vm.skipNext() }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(38.dp))
@@ -2389,7 +2412,16 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(14.dp))
 
             // Devices (with Live Adaptive Audio), QR, Share (Online Only) & Queue Row
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.26f).padding(horizontal = 8.dp, vertical = 4.dp)
+                        else Modifier
+                    ),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(50))
                         .background(if (hasExternalOutput || state.jamState.active) SpotifyGreen.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.08f))
@@ -2542,9 +2574,9 @@ fun NowPlayingScreen(
 
                 // 1. Podcast Comments Card
                 Card(
-                    modifier = Modifier.fillMaxWidth().clickable { showPodcastCommentsSheet = true },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier).clickable { showPodcastCommentsSheet = true },
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -2618,7 +2650,7 @@ fun NowPlayingScreen(
                     }
                 }
 
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = contrastPalette.cardBackground)) {
+                Card(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintColor = contrastPalette.cardBackground, tintStrength = 0.72f) else Modifier), shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp), colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else contrastPalette.cardBackground)) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(str.t("תמלול הפרק", "Episode Transcript"), color = contrastPalette.headerText, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
@@ -2682,9 +2714,9 @@ fun NowPlayingScreen(
 
                 // 3. About the Podcast Card (Tap bio to expand full text, tap header to open show page)
                 Card(
-                    modifier = Modifier.fillMaxWidth().animateContentSize(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier.fillMaxWidth().animateContentSize().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(str.t("מידע כללי על הפודקאסט", "About the podcast"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
@@ -2743,9 +2775,9 @@ fun NowPlayingScreen(
 
                 // 4. About the Episode Card (Tap anywhere on card to expand full title & full description)
                 Card(
-                    modifier = Modifier.fillMaxWidth().animateContentSize().clickable { expandEpisodeDesc = !expandEpisodeDesc },
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier.fillMaxWidth().animateContentSize().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier).clickable { expandEpisodeDesc = !expandEpisodeDesc },
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(str.t("מידע כללי על הפרק", "About the episode"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
@@ -2801,7 +2833,7 @@ fun NowPlayingScreen(
                 val podRelatedEpisodes = extras?.artistEpisodes.orEmpty()
                 if (podRelatedEpisodes.isNotEmpty() && !state.settings.offlineMode) {
                     Spacer(Modifier.height(14.dp))
-                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+                    Card(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier), shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp), colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(str.t("עיון בפרקים שקשורים לנושא", "Explore related episodes"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                             Spacer(Modifier.height(12.dp))
@@ -2852,7 +2884,7 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = contrastPalette.cardBackground)) {
+                    Card(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintColor = contrastPalette.cardBackground, tintStrength = 0.72f) else Modifier), shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp), colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else contrastPalette.cardBackground)) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
@@ -3018,9 +3050,9 @@ fun NowPlayingScreen(
                 // 2. Explore Artist & Vertical Song Samples Feed
                 if (npVis.showExploreArtistCard && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier),
+                        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
@@ -3159,7 +3191,7 @@ fun NowPlayingScreen(
                 // 5. Credits & Live Adaptive Audio Profile Card
                 if (npVis.showCreditsCard) {
                 Spacer(Modifier.height(14.dp))
-                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+                Card(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier), shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp), colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(str.t("קרדיטים", "Credits"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
@@ -3244,7 +3276,7 @@ fun NowPlayingScreen(
                 val artistRelatedEpisodes = extras?.artistEpisodes.orEmpty()
                 if (npVis.showMoreAboutArtistCard && artistRelatedEpisodes.isNotEmpty() && !state.settings.offlineMode && !isLocalTrack && !isUnknownArtist) {
                     Spacer(Modifier.height(14.dp))
-                    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+                    Card(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp) else Modifier), shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp), colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(str.t("עוד מידע על ${track.artist}", "More about ${track.artist}"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                             artistRelatedEpisodes.forEach { ep ->
@@ -3719,7 +3751,7 @@ fun NowPlayingScreen(
         var commentInput by remember { mutableStateOf("") }
         var attachTimestamp by remember { mutableStateOf(true) }
 
-        ModalBottomSheet(onDismissRequest = { showPodcastCommentsSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showPodcastCommentsSheet = false }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).imePadding()) {
                 Text("${str.t("הערות לפרק", "Episode Comments")} (${epComments.size})", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(10.dp))
@@ -3798,7 +3830,7 @@ fun NowPlayingScreen(
 
     // Full Credits & Specs Modal Sheet
     if (showAllCreditsSheet) {
-        ModalBottomSheet(onDismissRequest = { showAllCreditsSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showAllCreditsSheet = false }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Text(str.t("קרדיטים מלאים", "Full Song Credits"), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(4.dp))
@@ -3836,7 +3868,7 @@ fun NowPlayingScreen(
 
     if (showSpeedSheet) {
         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f, 3.5f)
-        ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
                 Text(str.speedTitle, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
@@ -4020,7 +4052,7 @@ fun NowPlayingScreen(
                 isSettlingDrop = false
                 showQueueSheet = false
             },
-            containerColor = SpotifyDarkSurface,
+            containerColor = liquidGlassSheetContainerColor(lg),
             contentColor = SpotifyWhite
         ) {
             var queueTab by remember { mutableIntStateOf(0) } // 0=Up Next, 1=Previously Played
@@ -4464,7 +4496,7 @@ fun NowPlayingScreen(
 
     if (showSleepSheet) {
         var customSleepMin by remember { mutableIntStateOf((state.sleepMinutesLeft ?: 20).coerceIn(1, 180)) }
-        ModalBottomSheet(onDismissRequest = { showSleepSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showSleepSheet = false }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("${str.sleepTimer} (Fade-out)", fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -4879,7 +4911,8 @@ fun DevicesBottomSheet(state: UiState, vm: AppViewModel) {
         }
     }
 
-    ModalBottomSheet(onDismissRequest = { vm.setShowDevicesSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    val lgDev = LocalLiquidGlass.current
+    ModalBottomSheet(onDismissRequest = { vm.setShowDevicesSheet(false) }, containerColor = liquidGlassSheetContainerColor(lgDev), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SpotifyConnectIcon(isConnectedExternal = true, tint = SpotifyGreen, size = 24.dp)
