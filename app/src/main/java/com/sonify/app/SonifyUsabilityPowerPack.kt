@@ -777,32 +777,35 @@ private fun QuickHubTile(
     onClick: () -> Unit
 ) {
     val lg = LocalLiquidGlass.current
+    val tileAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
     Row(
         modifier = modifier
             .then(
                 if (lg.isActive) {
-                    Modifier.liquidGlassSurface(
-                        cornerRadius = 14.dp,
-                        tintColor = if (active) Color(0xFF144228) else Color(0xFF1B202C),
-                        tintStrength = if (active) 0.65f else 0.28f,
-                        activeGlow = active
-                    )
+                    Modifier
+                        .liquidGlassCard(
+                            cornerRadius = 15.dp,
+                            tintColor = if (active) tileAccent else Color.White,
+                            tintStrength = if (active) 0.34f else 0.06f,
+                            activeGlow = active
+                        )
+                        .liquidGlassClickable(cornerRadius = 15.dp, onClick = onClick)
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (active) Color(0xFF1A3A2E) else SpotifyCard)
+                        .clickable(onClick = onClick)
                 }
             )
-            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        Icon(icon, null, tint = if (active) SpotifyGreen else SpotifyWhite, modifier = Modifier.size(17.dp))
+        Icon(icon, null, tint = if (active) tileAccent else SpotifyWhite, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(6.dp))
         Text(
             text = label,
-            color = if (active) SpotifyGreen else SpotifyWhite,
+            color = if (active) tileAccent else SpotifyWhite,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -969,9 +972,10 @@ fun UsabilityAndQuickToolsSettingsCard(
     }
 
     val lg = LocalLiquidGlass.current
+    val uiAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
     Card(
-        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp) else Modifier),
-        shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
         colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -981,10 +985,10 @@ fun UsabilityAndQuickToolsSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Bolt, null, tint = uiAccent, modifier = Modifier.size(20.dp))
                     Text(
                         str.t("נוחות שימוש, קיצורים וטיימר פוקוס", "Usability, Controls & Focus Tools"),
-                        color = SpotifyGreen,
+                        color = uiAccent,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.5.sp
                     )
@@ -1192,11 +1196,13 @@ private fun UsabilitySwitchRow(
             )
             if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor, fontSize = 11.sp)
         }
+        val lgSw = LocalLiquidGlass.current
+        val swAccent = if (lgSw.isActive) lgSw.resolvedAccent else SpotifyGreen
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = if (lgSw.isActive) lgSw.onResolvedAccent else Color.Black, checkedTrackColor = swAccent)
         )
     }
 }
