@@ -182,6 +182,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 extraPage = LocalExtraSettingsPage.FEATURES
             ),
             SettingsSearchEntry(
+                titleHe = "סגנון הסרגל התחתון: זכוכית נוזלית (Apple) / סגנון רגיל",
+                titleEn = "Bottom Navigation Style: Liquid Glass (Apple) / Regular Classic",
+                keywords = "זכוכית נוזלית זכוכית אפל apple ios liquid glass סרגל תחתון ניווט סמלים סגנון רגיל קלאסי classic regular bottom nav bar style",
+                section = SettingsSection.UI_LANGUAGE,
+                icon = Icons.Rounded.AutoAwesome,
+                targetKey = "ui_usability"
+            ),
+            SettingsSearchEntry(
                 titleHe = "אנימציית הגדלת המיני-נגן (כיבוי ידני ואוטומטי במכשירים חלשים)",
                 titleEn = "Mini-Player Expand Morph Animation (Manual & Weak-Device Auto-Off)",
                 keywords = "אנימציה אנימציית מיני נגן הגדלת הגדלה משיכה ביטול לבטל כבה מכשיר חלש ביצועים מורפינג mini player expand morph animation disable turn off weak device",
