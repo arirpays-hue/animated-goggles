@@ -27,7 +27,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -40,14 +43,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -59,6 +73,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -656,7 +673,8 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                         SpotifyBottomNavBar(
                             state = state,
                             vm = vm,
-                            lightweightNavAnim = turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS
+                            lightweightNavAnim = turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS,
+                            hapticEnabled = usabilityPrefs.hapticControlsEnabled
                         )
                     }
                 }
@@ -1053,11 +1071,30 @@ private enum class BottomNavAnimStyle {
     CREATE_SPIN
 }
 
+private data class BottomNavSpec(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val animStyle: BottomNavAnimStyle,
+    val isCreateAction: Boolean,
+    val onSelect: () -> Unit,
+    val icon: @Composable (Boolean, Color) -> Unit
+)
+
+private data class NavSwipeLandingEvent(
+    val id: Int = 0,
+    val targetIndex: Int = -1,
+    val startIndex: Int = -1,
+    val direction: Float = 0f,
+    val spanSteps: Int = 0
+)
+
 @Composable
 private fun SpotifyBottomNavBar(
     state: UiState,
     vm: AppViewModel,
-    lightweightNavAnim: Boolean = false
+    lightweightNavAnim: Boolean = false,
+    hapticEnabled: Boolean = true
 ) {
     val str = state.strings
     val isTopLevel = state.openedPlaylist == null &&
@@ -1065,69 +1102,627 @@ private fun SpotifyBottomNavBar(
         state.openedCategoryHub == null &&
         state.openedLiveEvent == null
 
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        NavItemBox(
-            label = str.home,
-            selected = isTopLevel && state.selectedTab == MainTab.HOME,
-            animStyle = BottomNavAnimStyle.HOME_BOUNCE,
-            lightweight = lightweightNavAnim,
-            onClick = { vm.selectTab(MainTab.HOME) }
-        ) { sel, tint -> SpotifyNavHomeIcon(sel, tint, size = 23.dp) }
-
-        NavItemBox(
-            label = str.search,
-            selected = isTopLevel && state.selectedTab == MainTab.SEARCH,
-            animStyle = BottomNavAnimStyle.SEARCH_TILT,
-            lightweight = lightweightNavAnim,
-            onClick = { vm.selectTab(MainTab.SEARCH) }
-        ) { sel, tint -> SpotifyNavSearchIcon(sel, tint, size = 23.dp) }
-
-        NavItemBox(
-            label = str.yourLibrary,
-            selected = isTopLevel && state.selectedTab == MainTab.LIBRARY,
-            animStyle = BottomNavAnimStyle.LIBRARY_SWAY,
-            lightweight = lightweightNavAnim,
-            onClick = { vm.selectTab(MainTab.LIBRARY) }
-        ) { sel, tint -> SpotifyNavLibraryIcon(sel, tint, size = 23.dp) }
-
+    val navSpecs = buildList {
+        add(
+            BottomNavSpec(
+                id = "home",
+                label = str.home,
+                selected = isTopLevel && state.selectedTab == MainTab.HOME,
+                animStyle = BottomNavAnimStyle.HOME_BOUNCE,
+                isCreateAction = false,
+                onSelect = { vm.selectTab(MainTab.HOME) },
+                icon = { sel, tint -> SpotifyNavHomeIcon(sel, tint, size = 23.dp) }
+            )
+        )
+        add(
+            BottomNavSpec(
+                id = "search",
+                label = str.search,
+                selected = isTopLevel && state.selectedTab == MainTab.SEARCH,
+                animStyle = BottomNavAnimStyle.SEARCH_TILT,
+                isCreateAction = false,
+                onSelect = { vm.selectTab(MainTab.SEARCH) },
+                icon = { sel, tint -> SpotifyNavSearchIcon(sel, tint, size = 23.dp) }
+            )
+        )
+        add(
+            BottomNavSpec(
+                id = "library",
+                label = str.yourLibrary,
+                selected = isTopLevel && state.selectedTab == MainTab.LIBRARY,
+                animStyle = BottomNavAnimStyle.LIBRARY_SWAY,
+                isCreateAction = false,
+                onSelect = { vm.selectTab(MainTab.LIBRARY) },
+                icon = { sel, tint -> SpotifyNavLibraryIcon(sel, tint, size = 23.dp) }
+            )
+        )
         if (state.settings.showCreateNavButton) {
-            NavItemBox(
-                label = str.create,
-                selected = state.showCreateSheet,
-                animStyle = BottomNavAnimStyle.CREATE_SPIN,
-                lightweight = lightweightNavAnim,
-                onClick = { vm.setShowCreateSheet(true) }
-            ) { _, tint -> SpotifyNavCreateIcon(tint, size = 23.dp) }
+            add(
+                BottomNavSpec(
+                    id = "create",
+                    label = str.create,
+                    selected = state.showCreateSheet,
+                    animStyle = BottomNavAnimStyle.CREATE_SPIN,
+                    isCreateAction = true,
+                    onSelect = { vm.setShowCreateSheet(true) },
+                    icon = { _, tint -> SpotifyNavCreateIcon(tint, size = 23.dp) }
+                )
+            )
+        }
+    }
+
+    val latestNavSpecs by rememberUpdatedState(navSpecs)
+    val latestHapticEnabled by rememberUpdatedState(hapticEnabled)
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val navScope = rememberCoroutineScope()
+
+    var navBarWidthPx by remember { mutableFloatStateOf(1f) }
+    var navBarRootX by remember { mutableFloatStateOf(0f) }
+    val itemCenterXs = remember { mutableStateMapOf<Int, Float>() }
+
+    // Live interactive finger-slide state
+    var isSlidingNav by remember { mutableStateOf(false) }
+    var slideStartX by remember { mutableFloatStateOf(0f) }
+    var slideStartIdx by remember { mutableIntStateOf(-1) }
+    var slideFingerX by remember { mutableFloatStateOf(0f) }
+    var slideDirection by remember { mutableFloatStateOf(0f) } // +1f = L->R, -1f = R->L
+    var slideSpeedNorm by remember { mutableFloatStateOf(0f) } // 0f..1f
+    var hoveredIdx by remember { mutableIntStateOf(-1) }
+
+    // Animated comet/aurora ribbon & arrival ripple state
+    val headXAnim = remember { Animatable(0f) }
+    val tailXAnim = remember { Animatable(0f) }
+    val effectAlphaAnim = remember { Animatable(0f) }
+    val arrivalRippleAnim = remember { Animatable(0f) }
+    var arrivalCenterX by remember { mutableFloatStateOf(0f) }
+    var arrivalDir by remember { mutableFloatStateOf(1f) }
+    var arrivalIsCreate by remember { mutableStateOf(false) }
+    var landingEvent by remember { mutableStateOf(NavSwipeLandingEvent()) }
+    var releaseAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    val dynamicAccent by animateColorAsState(
+        targetValue = Color(state.dynamicAccentColor),
+        animationSpec = tween(420),
+        label = "nav_slide_accent"
+    )
+
+    fun centerXFor(index: Int, count: Int): Float {
+        itemCenterXs[index]?.let { return it }
+        if (count <= 0) return navBarWidthPx * 0.5f
+        val slotW = navBarWidthPx / count.toFloat()
+        return slotW * (index + 0.5f)
+    }
+
+    fun nearestIndexForX(x: Float, count: Int): Int {
+        if (count <= 0) return 0
+        var bestIdx = 0
+        var bestDist = Float.MAX_VALUE
+        for (i in 0 until count) {
+            val d = abs(centerXFor(i, count) - x)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                navBarRootX = coords.positionInRoot().x
+                navBarWidthPx = coords.size.width.toFloat().coerceAtLeast(1f)
+            }
+            .pointerInput(navSpecs.size, lightweightNavAnim) {
+                val slop = (viewConfiguration.touchSlop * 0.60f).coerceAtLeast(10f)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val startX = down.position.x.coerceIn(0f, navBarWidthPx)
+                    val startY = down.position.y
+                    var lastX = startX
+                    var lastNs = System.nanoTime()
+                    var activeSlide = false
+                    var lastHover = -1
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                        if (!change.pressed) {
+                            if (activeSlide) {
+                                change.consume()
+                                val specs = latestNavSpecs
+                                val count = specs.size
+                                val endX = change.position.x.coerceIn(0f, navBarWidthPx)
+                                val endIdx = nearestIndexForX(endX, count)
+                                val endCenter = centerXFor(endIdx, count)
+                                val totalDelta = endX - slideStartX
+                                val finalDir = when {
+                                    abs(totalDelta) > 8f -> if (totalDelta > 0f) 1f else -1f
+                                    abs(slideDirection) > 0.1f -> if (slideDirection > 0f) 1f else -1f
+                                    else -> 1f
+                                }
+                                val spanSteps = if (slideStartIdx >= 0) abs(endIdx - slideStartIdx) else 1
+                                val landedSpec = specs.getOrNull(endIdx)
+
+                                isSlidingNav = false
+                                hoveredIdx = -1
+                                slideSpeedNorm = 0f
+                                arrivalCenterX = endCenter
+                                arrivalDir = finalDir
+                                arrivalIsCreate = landedSpec?.isCreateAction == true
+                                landingEvent = NavSwipeLandingEvent(
+                                    id = landingEvent.id + 1,
+                                    targetIndex = endIdx,
+                                    startIndex = slideStartIdx,
+                                    direction = finalDir,
+                                    spanSteps = spanSteps
+                                )
+
+                                if (latestHapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                landedSpec?.onSelect?.invoke()
+
+                                releaseAnimJob?.cancel()
+                                releaseAnimJob = navScope.launch {
+                                    val tailDuration = (190 + spanSteps * 55).coerceAtMost(360)
+                                    val settleHeadJob = launch {
+                                        headXAnim.animateTo(
+                                            targetValue = endCenter,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.64f,
+                                                stiffness = 480f
+                                            )
+                                        )
+                                    }
+                                    val catchUpTailJob = launch {
+                                        tailXAnim.animateTo(
+                                            targetValue = endCenter,
+                                            animationSpec = tween(durationMillis = if (lightweightNavAnim) 150 else tailDuration)
+                                        )
+                                    }
+                                    launch {
+                                        arrivalRippleAnim.snapTo(0.02f)
+                                        arrivalRippleAnim.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(durationMillis = if (lightweightNavAnim) 200 else 360)
+                                        )
+                                        arrivalRippleAnim.snapTo(0f)
+                                    }
+                                    settleHeadJob.join()
+                                    catchUpTailJob.join()
+                                    effectAlphaAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(durationMillis = if (lightweightNavAnim) 130 else 220)
+                                    )
+                                }
+                            }
+                            break
+                        }
+
+                        val curX = change.position.x.coerceIn(0f, navBarWidthPx)
+                        val dxFromStart = curX - startX
+                        val dyFromStart = change.position.y - startY
+
+                        if (!activeSlide) {
+                            if (abs(dxFromStart) > slop && abs(dxFromStart) >= abs(dyFromStart) * 0.85f) {
+                                activeSlide = true
+                                change.consume()
+                                releaseAnimJob?.cancel()
+                                val specs = latestNavSpecs
+                                val sIdx = nearestIndexForX(startX, specs.size)
+                                val sAnchorX = centerXFor(sIdx, specs.size)
+                                slideStartX = sAnchorX
+                                slideStartIdx = sIdx
+                                slideFingerX = curX
+                                slideDirection = if (dxFromStart >= 0f) 1f else -1f
+                                slideSpeedNorm = 0.35f
+                                isSlidingNav = true
+                                lastHover = nearestIndexForX(curX, specs.size)
+                                hoveredIdx = lastHover
+                                lastX = curX
+                                lastNs = System.nanoTime()
+
+                                if (latestHapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                navScope.launch {
+                                    arrivalRippleAnim.snapTo(0f)
+                                    tailXAnim.snapTo(sAnchorX)
+                                    headXAnim.snapTo(curX)
+                                    effectAlphaAnim.animateTo(1f, animationSpec = tween(110))
+                                }
+                            }
+                        } else {
+                            change.consume()
+                            val stepDx = curX - lastX
+                            val nowNs = System.nanoTime()
+                            val dtSec = ((nowNs - lastNs) / 1_000_000_000f).coerceAtLeast(0.004f)
+                            lastNs = nowNs
+                            lastX = curX
+
+                            if (abs(stepDx) > 0.6f) {
+                                val instantDir = if (stepDx > 0f) 1f else -1f
+                                slideDirection = (slideDirection * 0.62f + instantDir * 0.38f).coerceIn(-1f, 1f)
+                            }
+                            val speedPxPerSec = abs(stepDx) / dtSec
+                            val targetSpeedNorm = (speedPxPerSec / 1800f).coerceIn(0f, 1f)
+                            slideSpeedNorm = slideSpeedNorm * 0.70f + targetSpeedNorm * 0.30f
+                            slideFingerX = curX
+
+                            val specs = latestNavSpecs
+                            val newHover = nearestIndexForX(curX, specs.size)
+                            if (newHover != lastHover) {
+                                lastHover = newHover
+                                hoveredIdx = newHover
+                                if (latestHapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+
+                            navScope.launch {
+                                headXAnim.snapTo(curX)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        val showCanvasFx = isSlidingNav || effectAlphaAnim.value > 0.01f || arrivalRippleAnim.value > 0.01f
+        if (showCanvasFx) {
+            val activeAccent = if (
+                (isSlidingNav && navSpecs.getOrNull(hoveredIdx)?.isCreateAction == true) ||
+                (!isSlidingNav && arrivalIsCreate)
+            ) {
+                SpotifyGreen
+            } else {
+                androidx.compose.ui.graphics.lerp(SpotifyGreen, dynamicAccent, 0.35f)
+            }
+
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val h = size.height
+                val cy = h * 0.44f
+                val fxAlpha = effectAlphaAnim.value.coerceIn(0f, 1f)
+                val headX = if (isSlidingNav) slideFingerX else headXAnim.value
+                val tailX = tailXAnim.value
+                val spanPx = abs(headX - tailX)
+                val dirSign = when {
+                    spanPx > 3f -> if (headX >= tailX) 1f else -1f
+                    abs(slideDirection) > 0.05f -> if (slideDirection >= 0f) 1f else -1f
+                    else -> arrivalDir
+                }
+
+                if (fxAlpha > 0.01f) {
+                    // 1. Origin Anchor Star/Dot at the exact start position of the swipe
+                    if (!lightweightNavAnim && spanPx > 14.dp.toPx()) {
+                        val originRadius = 11.dp.toPx() * fxAlpha
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    activeAccent.copy(alpha = 0.55f * fxAlpha),
+                                    Color.Transparent
+                                ),
+                                center = Offset(tailX, cy),
+                                radius = originRadius * 1.9f
+                            ),
+                            radius = originRadius * 1.9f,
+                            center = Offset(tailX, cy)
+                        )
+                        drawCircle(
+                            color = SpotifyWhite.copy(alpha = 0.75f * fxAlpha),
+                            radius = 2.6.dp.toPx(),
+                            center = Offset(tailX, cy)
+                        )
+                    }
+
+                    // 2. Direction-Aware Tapered Aurora / Comet Ribbon connecting Start -> Finger/End
+                    if (spanPx > 4.dp.toPx()) {
+                        val ribbonBrush = Brush.linearGradient(
+                            colors = listOf(
+                                activeAccent.copy(alpha = 0.08f * fxAlpha),
+                                activeAccent.copy(alpha = 0.42f * fxAlpha),
+                                SpotifyWhite.copy(alpha = 0.72f * fxAlpha)
+                            ),
+                            start = Offset(tailX, cy),
+                            end = Offset(headX, cy)
+                        )
+                        // Wide luminous glow trail
+                        if (!lightweightNavAnim) {
+                            drawLine(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        activeAccent.copy(alpha = 0.24f * fxAlpha),
+                                        activeAccent.copy(alpha = 0.45f * fxAlpha)
+                                    ),
+                                    start = Offset(tailX, cy),
+                                    end = Offset(headX, cy)
+                                ),
+                                start = Offset(tailX, cy),
+                                end = Offset(headX, cy),
+                                strokeWidth = 22.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        // Crisp glowing silk filament core
+                        drawLine(
+                            brush = ribbonBrush,
+                            start = Offset(tailX, cy),
+                            end = Offset(headX, cy),
+                            strokeWidth = if (lightweightNavAnim) 3.dp.toPx() else 4.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+
+                        // Directional light beads flowing along the swept trajectory
+                        if (!lightweightNavAnim && spanPx > 36.dp.toPx()) {
+                            val beadCount = (spanPx / 52.dp.toPx()).toInt().coerceIn(2, 5)
+                            for (b in 1..beadCount) {
+                                val frac = b.toFloat() / (beadCount + 1).toFloat()
+                                val bx = tailX + (headX - tailX) * frac
+                                val waveY = cy - (kotlin.math.sin(frac * PI).toFloat() * 4.5.dp.toPx())
+                                val bRadius = (1.6f + frac * 1.9f).dp.toPx()
+                                drawCircle(
+                                    color = SpotifyWhite.copy(alpha = (0.28f + 0.55f * frac) * fxAlpha),
+                                    radius = bRadius,
+                                    center = Offset(bx, waveY)
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Elastic Liquid Pill that stretches forward in the swipe direction!
+                    val basePillW = 66.dp.toPx()
+                    val speedStretch = if (isSlidingNav) (slideSpeedNorm * 28.dp.toPx()) else 0f
+                    val pillW = basePillW + speedStretch
+                    val pillH = (44.dp.toPx() - (slideSpeedNorm * 4.dp.toPx())).coerceAtLeast(36.dp.toPx())
+                    val leadBias = dirSign * speedStretch * 0.18f
+                    val pillCenterX = (headX + leadBias).coerceIn(pillW / 2f, (size.width - pillW / 2f).coerceAtLeast(pillW / 2f))
+                    val pillTopLeft = Offset(pillCenterX - pillW / 2f, (h - pillH) * 0.46f)
+                    val cornerRad = CornerRadius(pillH / 2f, pillH / 2f)
+
+                    if (!lightweightNavAnim) {
+                        // Soft ambient halo beneath the liquid pill
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    activeAccent.copy(alpha = 0.34f * fxAlpha),
+                                    Color.Transparent
+                                ),
+                                center = Offset(pillCenterX, cy),
+                                radius = pillW * 0.68f
+                            ),
+                            radius = pillW * 0.68f,
+                            center = Offset(pillCenterX, cy)
+                        )
+                    }
+
+                    // Translucent directional glass capsule
+                    val leadEdgeColor = activeAccent.copy(alpha = 0.34f * fxAlpha)
+                    val trailEdgeColor = Color.White.copy(alpha = 0.10f * fxAlpha)
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = if (dirSign >= 0f) listOf(trailEdgeColor, leadEdgeColor) else listOf(leadEdgeColor, trailEdgeColor),
+                            startX = pillTopLeft.x,
+                            endX = pillTopLeft.x + pillW
+                        ),
+                        topLeft = pillTopLeft,
+                        size = Size(pillW, pillH),
+                        cornerRadius = cornerRad
+                    )
+                    // Luminous directional rim highlight
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = if (dirSign >= 0f) {
+                                listOf(SpotifyWhite.copy(alpha = 0.14f * fxAlpha), activeAccent.copy(alpha = 0.80f * fxAlpha))
+                            } else {
+                                listOf(activeAccent.copy(alpha = 0.80f * fxAlpha), SpotifyWhite.copy(alpha = 0.14f * fxAlpha))
+                            },
+                            startX = pillTopLeft.x,
+                            endX = pillTopLeft.x + pillW
+                        ),
+                        topLeft = pillTopLeft,
+                        size = Size(pillW, pillH),
+                        cornerRadius = cornerRad,
+                        style = Stroke(width = 1.15.dp.toPx())
+                    )
+                }
+
+                // 4. Directional Arrival Shockwave Ring upon Finger Release at the Stop Position
+                val rProg = arrivalRippleAnim.value
+                if (rProg in 0.01f..0.99f) {
+                    val easeR = 1f - (1f - rProg) * (1f - rProg)
+                    val ringFade = (1f - easeR).coerceIn(0f, 1f)
+                    val ringRadius = (12.dp.toPx() + 34.dp.toPx() * easeR)
+                    val driftX = arrivalCenterX + arrivalDir * (6.dp.toPx() * easeR)
+                    drawCircle(
+                        color = activeAccent.copy(alpha = 0.65f * ringFade),
+                        radius = ringRadius,
+                        center = Offset(driftX, cy),
+                        style = Stroke(width = (2.6f * (1f - easeR * 0.6f)).dp.toPx())
+                    )
+                    if (!lightweightNavAnim) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    SpotifyWhite.copy(alpha = 0.30f * ringFade),
+                                    Color.Transparent
+                                ),
+                                center = Offset(arrivalCenterX, cy),
+                                radius = ringRadius * 0.9f
+                            ),
+                            radius = ringRadius * 0.9f,
+                            center = Offset(arrivalCenterX, cy)
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            navSpecs.forEachIndexed { idx, spec ->
+                // Compute real-time magnetic dock proximity & directional lean for this icon
+                val iconCenter = centerXFor(idx, navSpecs.size)
+                val influenceRadius = (navBarWidthPx / navSpecs.size.coerceAtLeast(1).toFloat()) * 1.15f
+                val rawProx = if (isSlidingNav) {
+                    val dist = abs(iconCenter - slideFingerX)
+                    if (dist < influenceRadius) {
+                        ((1f + cos((dist / influenceRadius) * PI).toFloat()) * 0.5f).coerceIn(0f, 1f)
+                    } else 0f
+                } else 0f
+
+                val isHoveredNow = isSlidingNav && hoveredIdx == idx
+                val dirPullPx = if (isSlidingNav && rawProx > 0.01f) {
+                    val towardFinger = ((slideFingerX - iconCenter) / influenceRadius.coerceAtLeast(1f)).coerceIn(-1f, 1f)
+                    with(density) { (towardFinger * 4.5f + slideDirection * slideSpeedNorm * 3.5f).dp.toPx() } * rawProx
+                } else 0f
+
+                val liveTiltDeg = if (isSlidingNav && rawProx > 0.01f) {
+                    slideDirection * (6.5f + slideSpeedNorm * 10.5f) * rawProx
+                } else 0f
+
+                NavItemBox(
+                    index = idx,
+                    label = spec.label,
+                    selected = spec.selected,
+                    isSlideHovered = isHoveredNow,
+                    isAnySliding = isSlidingNav,
+                    slideProximity = rawProx,
+                    slideTiltDeg = liveTiltDeg,
+                    slidePullXPx = dirPullPx,
+                    landingEvent = landingEvent,
+                    animStyle = spec.animStyle,
+                    lightweight = lightweightNavAnim,
+                    onCenterXMeasured = { cx -> itemCenterXs[idx] = cx },
+                    navBarRootX = navBarRootX,
+                    onClick = spec.onSelect,
+                    icon = spec.icon
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun NavItemBox(
+    index: Int,
     label: String,
     selected: Boolean,
+    isSlideHovered: Boolean,
+    isAnySliding: Boolean,
+    slideProximity: Float,
+    slideTiltDeg: Float,
+    slidePullXPx: Float,
+    landingEvent: NavSwipeLandingEvent,
     animStyle: BottomNavAnimStyle,
     lightweight: Boolean,
+    onCenterXMeasured: (Float) -> Unit,
+    navBarRootX: Float,
     onClick: () -> Unit,
     icon: @Composable (Boolean, Color) -> Unit
 ) {
+    val activeHighlight = isSlideHovered || (!isAnySliding && selected)
+    val targetTint = when {
+        isSlideHovered && animStyle == BottomNavAnimStyle.CREATE_SPIN -> SpotifyGreen
+        activeHighlight -> SpotifyWhite
+        isAnySliding -> SpotifySubtle.copy(alpha = 0.65f + 0.35f * slideProximity)
+        else -> SpotifySubtle
+    }
     val tint by animateColorAsState(
-        targetValue = if (selected) SpotifyWhite else SpotifySubtle,
-        animationSpec = tween(durationMillis = if (lightweight) 90 else 180),
+        targetValue = targetTint,
+        animationSpec = tween(durationMillis = if (lightweight || isAnySliding) 80 else 180),
         label = "nav_tint"
     )
     val density = LocalDensity.current
     var clickBurst by remember { mutableIntStateOf(0) }
     val scaleXAnim = remember { Animatable(1f) }
     val scaleYAnim = remember { Animatable(1f) }
+    val offsetXAnim = remember { Animatable(0f) }
     val offsetYAnim = remember { Animatable(0f) }
     val rotationAnim = remember { Animatable(0f) }
     val glowAlphaAnim = remember { Animatable(0f) }
 
+    // Smoothly follow magnetic dock wave while finger is sliding across the 4 icons
+    val hoverScale by animateFloatAsState(
+        targetValue = if (isAnySliding) 1f + (if (lightweight) 0.18f else 0.28f) * slideProximity else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+        label = "nav_hover_scale"
+    )
+    val hoverLiftPx by animateFloatAsState(
+        targetValue = if (isAnySliding) -with(density) { (if (lightweight) 4.dp else 8.dp).toPx() } * slideProximity else 0f,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 600f),
+        label = "nav_hover_lift"
+    )
+    val hoverTilt by animateFloatAsState(
+        targetValue = if (isAnySliding && !lightweight) slideTiltDeg else 0f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 540f),
+        label = "nav_hover_tilt"
+    )
+    val hoverPullX by animateFloatAsState(
+        targetValue = if (isAnySliding && !lightweight) slidePullXPx else 0f,
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 580f),
+        label = "nav_hover_pull"
+    )
+
+    // Direction-aware + Start/End-aware Arrival & Domino Wave Animation on finger lift!
+    LaunchedEffect(landingEvent.id) {
+        if (landingEvent.id == 0) return@LaunchedEffect
+        val dir = if (landingEvent.direction >= 0f) 1f else -1f
+        val liftPx = with(density) { 5.5.dp.toPx() }
+        val shiftPx = with(density) { 5.dp.toPx() }
+        val spanFactor = (1f + landingEvent.spanSteps * 0.14f).coerceAtMost(1.45f)
+
+        if (landingEvent.targetIndex == index) {
+            // Landing destination icon: directional elastic arrival matching swipe direction & span!
+            launch {
+                glowAlphaAnim.snapTo(if (lightweight) 0.18f else 0.28f)
+                glowAlphaAnim.animateTo(0f, tween(if (lightweight) 180 else 320))
+            }
+            if (animStyle == BottomNavAnimStyle.CREATE_SPIN) {
+                rotationAnim.snapTo(0f)
+                launch {
+                    rotationAnim.animateTo(
+                        targetValue = 90f * dir,
+                        animationSpec = spring(dampingRatio = 0.58f, stiffness = 420f)
+                    )
+                    rotationAnim.snapTo(0f)
+                }
+            } else if (!lightweight) {
+                rotationAnim.snapTo(15f * dir * spanFactor)
+                launch {
+                    rotationAnim.animateTo(0f, spring(dampingRatio = 0.44f, stiffness = 440f))
+                }
+            }
+            offsetXAnim.snapTo(shiftPx * dir * spanFactor)
+            offsetYAnim.snapTo(-liftPx * spanFactor)
+            scaleXAnim.snapTo(1.22f)
+            scaleYAnim.snapTo(1.22f)
+            launch { offsetXAnim.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 460f)) }
+            launch { offsetYAnim.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 480f)) }
+            launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 500f)) }
+            scaleYAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 500f))
+        } else if (!lightweight && landingEvent.startIndex >= 0 && landingEvent.targetIndex >= 0) {
+            // Passed-over icons between startIndex & targetIndex get a staggered directional domino wake!
+            val minI = minOf(landingEvent.startIndex, landingEvent.targetIndex)
+            val maxI = maxOf(landingEvent.startIndex, landingEvent.targetIndex)
+            if (index in minI..maxI) {
+                val stepFromStart = abs(index - landingEvent.startIndex)
+                delay((stepFromStart * 32L).coerceAtMost(120L))
+                offsetXAnim.snapTo(shiftPx * 0.45f * dir)
+                rotationAnim.snapTo(7f * dir)
+                launch { offsetXAnim.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = 520f)) }
+                rotationAnim.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = 520f))
+            }
+        }
+    }
+
+    // Per-icon signature click animation on normal taps
     LaunchedEffect(clickBurst) {
         if (clickBurst == 0) return@LaunchedEffect
         val liftPx = with(density) { 4.5.dp.toPx() }
@@ -1219,6 +1814,10 @@ private fun NavItemBox(
     val glowColor = if (animStyle == BottomNavAnimStyle.CREATE_SPIN) SpotifyGreen else SpotifyWhite
     Column(
         modifier = Modifier
+            .onGloballyPositioned { coords ->
+                val relCenter = (coords.positionInRoot().x - navBarRootX) + (coords.size.width / 2f)
+                onCenterXMeasured(relCenter)
+            }
             .spotifyPressClickable(pressedScale = 0.90f) {
                 clickBurst++
                 onClick()
@@ -1236,7 +1835,7 @@ private fun NavItemBox(
                         .size(34.dp)
                         .graphicsLayer {
                             alpha = glowAlphaAnim.value
-                            val gSc = 0.85f + (1f - glowAlphaAnim.value / 0.22f).coerceIn(0f, 1f) * 0.45f
+                            val gSc = 0.85f + (1f - glowAlphaAnim.value / 0.28f).coerceIn(0f, 1f) * 0.48f
                             scaleX = gSc
                             scaleY = gSc
                         }
@@ -1246,13 +1845,14 @@ private fun NavItemBox(
             }
             Box(
                 modifier = Modifier.graphicsLayer {
-                    scaleX = scaleXAnim.value
-                    scaleY = scaleYAnim.value
-                    translationY = offsetYAnim.value
-                    rotationZ = rotationAnim.value
+                    scaleX = scaleXAnim.value * hoverScale
+                    scaleY = scaleYAnim.value * hoverScale
+                    translationX = offsetXAnim.value + hoverPullX
+                    translationY = offsetYAnim.value + hoverLiftPx
+                    rotationZ = rotationAnim.value + hoverTilt
                 }
             ) {
-                icon(selected, tint)
+                icon(activeHighlight, tint)
             }
         }
         Spacer(Modifier.height(2.dp))
@@ -1260,7 +1860,14 @@ private fun NavItemBox(
             label,
             color = tint,
             fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            fontWeight = if (activeHighlight) FontWeight.Bold else FontWeight.Medium,
+            modifier = Modifier.graphicsLayer {
+                if (isAnySliding && slideProximity > 0.01f) {
+                    val lblSc = 1f + 0.06f * slideProximity
+                    scaleX = lblSc
+                    scaleY = lblSc
+                }
+            }
         )
     }
 }
