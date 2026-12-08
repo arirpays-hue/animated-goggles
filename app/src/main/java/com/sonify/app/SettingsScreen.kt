@@ -173,13 +173,21 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 extraPage = LocalExtraSettingsPage.ANDROID_AUTO
             ),
             SettingsSearchEntry(
-                titleHe = "נוחות שימוש: כפתורי ווליום, לחיצה כפולה ליציאה, מסך פתיחה, AMOLED וטיימר פוקוס",
-                titleEn = "Usability: Volume Skip, Double-Back Exit, Startup Tab, AMOLED & Focus Timer",
-                keywords = "ווליום דילוג יציאה מסך פתיחה לשונית אחרונה החזרה אחורה השהיה amoled שחור פוקוס פומודורו קיצורים עמעום volume skip back exit startup rewind focus pomodoro",
+                titleHe = "נוחות שימוש: אנימציית מיני-נגן, כפתורי ווליום, יציאה כפולה, AMOLED ופוקוס",
+                titleEn = "Usability: Mini-Player Animation, Volume Skip, Double-Back, AMOLED & Focus",
+                keywords = "אנימציה אנימציית מיני נגן הגדלה משיכה ביטול מכשיר חלש ווליום דילוג יציאה מסך פתיחה לשונית אחרונה החזרה אחורה השהיה amoled שחור פוקוס פומודורו קיצורים עמעום mini player morph animation disable weak device volume skip back exit startup rewind focus pomodoro",
                 section = SettingsSection.ROOT,
                 icon = Icons.Rounded.Bolt,
                 targetKey = "feat_usability_power",
                 extraPage = LocalExtraSettingsPage.FEATURES
+            ),
+            SettingsSearchEntry(
+                titleHe = "אנימציית הגדלת המיני-נגן (כיבוי ידני ואוטומטי במכשירים חלשים)",
+                titleEn = "Mini-Player Expand Morph Animation (Manual & Weak-Device Auto-Off)",
+                keywords = "אנימציה אנימציית מיני נגן הגדלת הגדלה משיכה ביטול לבטל כבה מכשיר חלש ביצועים מורפינג mini player expand morph animation disable turn off weak device",
+                section = SettingsSection.UI_LANGUAGE,
+                icon = Icons.Rounded.Animation,
+                targetKey = "ui_usability"
             ),
             SettingsSearchEntry("התאמת סאונד חכמה למכשיר המחובר (אוזניות / Bluetooth / DAC)", "Adaptive Device Sound Mastering (Headphones / Bluetooth / DAC)", "אוזניות bluetooth רמקול dac בס בהירות סאונד שטוח מאסטרינג התאמת מכשיר פיצרים", SettingsSection.ROOT, Icons.Rounded.Headphones, "feat_adaptive", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("סורק אקוסטיקת המכשיר והאוזניות (AutoEQ)", "Device Acoustic Scanner & AutoEQ Calibration", "סורק אקוסטיקה אוזניות דגם autoeq כיול מכשיר פיצרים", SettingsSection.ROOT, Icons.Rounded.Radar, "feat_scanner", LocalExtraSettingsPage.FEATURES),
