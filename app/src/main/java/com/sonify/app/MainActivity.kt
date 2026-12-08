@@ -1798,11 +1798,11 @@ private fun SpotifyBottomNavBar(
                     // Crisp 4-point angle-reactive sparkle glints on the glass surface
                     val sparkleIntensity = ((0.22f + 0.65f * lift + 0.35f * abs(angleFactor)).coerceIn(0f, 1f)) * visAlpha
                     if (sparkleIntensity > 0.04f) {
-                        val s1Pos = Offset(
-                            x = (glintCenterX - angleFactor * pillW * 0.10f).coerceIn(topLeft.x + 8.dp.toPx(), topLeft.x + pillW - 8.dp.toPx()),
-                            y = topLeft.y + pillH * (0.24f + (touchNormY - 0.5f) * 0.12f)
-                        )
-                        val r1 = (2.8.dp.toPx() + 2.4.dp.toPx() * lift) * (0.65f + 0.35f * abs(cos(angleFactor * 2.2)))
+                        val s1X: Float = (glintCenterX - angleFactor * pillW * 0.10f)
+                            .coerceIn(topLeft.x + 8.dp.toPx(), topLeft.x + pillW - 8.dp.toPx())
+                        val s1Y: Float = topLeft.y + pillH * (0.24f + (touchNormY - 0.5f) * 0.12f)
+                        val s1Pos = Offset(s1X, s1Y)
+                        val r1: Float = (2.8.dp.toPx() + 2.4.dp.toPx() * lift) * (0.65f + 0.35f * abs(cos(angleFactor * 2.2f)))
                         drawLine(
                             color = Color.White.copy(alpha = sparkleIntensity * 0.92f),
                             start = Offset(s1Pos.x - r1, s1Pos.y),
@@ -1818,11 +1818,11 @@ private fun SpotifyBottomNavBar(
                             cap = StrokeCap.Round
                         )
 
-                        val s2Pos = Offset(
-                            x = (cx - glintShiftX * 0.75f).coerceIn(topLeft.x + 10.dp.toPx(), topLeft.x + pillW - 10.dp.toPx()),
-                            y = topLeft.y + pillH * 0.72f
-                        )
-                        val r2 = (1.8.dp.toPx() + 1.5.dp.toPx() * lift) * abs(sin(angleFactor * 2.6 + 0.7f))
+                        val s2X: Float = (cx - glintShiftX * 0.75f)
+                            .coerceIn(topLeft.x + 10.dp.toPx(), topLeft.x + pillW - 10.dp.toPx())
+                        val s2Y: Float = topLeft.y + pillH * 0.72f
+                        val s2Pos = Offset(s2X, s2Y)
+                        val r2: Float = (1.8.dp.toPx() + 1.5.dp.toPx() * lift) * abs(sin(angleFactor * 2.6f + 0.7f))
                         if (r2 > 0.5f) {
                             drawCircle(
                                 color = Color(0xFFD8FBFF).copy(alpha = sparkleIntensity * 0.85f),
