@@ -770,8 +770,10 @@ fun SonifyRootApp(
                         AnimatedContent(
                             targetState = routeKey,
                             transitionSpec = {
-                                (fadeIn(tween(190)) + scaleIn(initialScale = 0.985f, animationSpec = tween(210)))
-                                    .togetherWith(fadeOut(tween(130)))
+                                (fadeIn(tween(220)) +
+                                    scaleIn(initialScale = 0.972f, animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)) +
+                                    slideInVertically(animationSpec = tween(230)) { it / 32 })
+                                    .togetherWith(fadeOut(tween(135)))
                             },
                             label = "lg_screen_transition"
                         ) { targetRoute ->
@@ -909,7 +911,7 @@ fun SonifyRootApp(
                     val curBottom = miniBottom + (rootHeightPx - miniBottom) * bottomEase
                     val curH = (curBottom - curY).coerceAtLeast(miniH)
 
-                    val baseMiniCorner = if (isFullLiquidGlassMode) 18f else 10f
+                    val baseMiniCorner = if (isFullLiquidGlassMode) 22f else 10f
                     val topCornerDp = if (p >= 0.996f) 0.dp
                     else (baseMiniCorner * (1f - p) + 14f * kotlin.math.sin(p * Math.PI).toFloat()).coerceAtLeast(0f).dp
                     val bottomCornerDp = if (bottomEase >= 0.996f) 0.dp
@@ -929,8 +931,13 @@ fun SonifyRootApp(
                                 bottomStart = bottomCornerDp,
                                 bottomEnd = bottomCornerDp
                             )
-                            val glassMiniTop = androidx.compose.ui.graphics.lerp(Color(0xFF182030), miniBgColor, 0.36f).copy(alpha = 0.94f)
-                            val glassMiniBot = androidx.compose.ui.graphics.lerp(Color(0xFF0E131E), miniBgColor, 0.22f).copy(alpha = 0.96f)
+                            val lgAcc = lgRuntimeState.resolvedAccent
+                            val glassMiniTop = androidx.compose.ui.graphics.lerp(
+                                androidx.compose.ui.graphics.lerp(Color(0xFF132038), lgAcc, 0.16f),
+                                miniBgColor,
+                                0.28f
+                            ).copy(alpha = 0.95f)
+                            val glassMiniBot = androidx.compose.ui.graphics.lerp(Color(0xFF091020), miniBgColor, 0.18f).copy(alpha = 0.97f)
                             Box(
                                 modifier = Modifier
                                     .absoluteOffset { IntOffset(curX.roundToInt(), curY.roundToInt()) }
@@ -1150,10 +1157,10 @@ fun SonifyRootApp(
                     Card(
                         modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp),
                         shape = RoundedCornerShape(50),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        colors = CardDefaults.cardColors(containerColor = lgSurfaceBg())
                     ) {
                         Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = if (state.isBuildingAiPlaylist) {
@@ -2228,7 +2235,7 @@ private fun NavItemBox(
     icon: @Composable (Boolean, Color) -> Unit
 ) {
     val targetTint = when {
-        isUnderLens && isCreateAction && lensLift > 0.15f -> SpotifyGreen
+        isUnderLens && isCreateAction && lensLift > 0.15f -> lgAccent()
         isUnderLens -> SpotifyWhite
         lensProximity > 0.35f -> androidx.compose.ui.graphics.lerp(SpotifySubtle, SpotifyWhite, lensProximity)
         else -> SpotifySubtle
