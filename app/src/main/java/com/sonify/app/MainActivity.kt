@@ -673,6 +673,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                         SpotifyBottomNavBar(
                             state = state,
                             vm = vm,
+                            navBarStyle = usabilityPrefs.bottomNavBarStyle,
                             lightweightNavAnim = turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS,
                             hapticEnabled = usabilityPrefs.hapticControlsEnabled
                         )
@@ -1077,6 +1078,7 @@ private data class BottomNavSpec(
 private fun SpotifyBottomNavBar(
     state: UiState,
     vm: AppViewModel,
+    navBarStyle: BottomNavBarStyle = BottomNavBarStyle.LIQUID_GLASS,
     lightweightNavAnim: Boolean = false,
     hapticEnabled: Boolean = true
 ) {
@@ -1130,6 +1132,24 @@ private fun SpotifyBottomNavBar(
                 )
             )
         }
+    }
+
+    if (navBarStyle == BottomNavBarStyle.CLASSIC) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            navSpecs.forEach { spec ->
+                ClassicNavItemBox(
+                    label = spec.label,
+                    selected = spec.selected,
+                    onClick = spec.onSelect,
+                    icon = spec.icon
+                )
+            }
+        }
+        return
     }
 
     val selectedIndex = navSpecs.indexOfFirst { it.selected }
@@ -1750,6 +1770,35 @@ private fun NavItemBox(
                     scaleY = lblSc
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun ClassicNavItemBox(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable (Boolean, Color) -> Unit
+) {
+    val tint by animateColorAsState(
+        targetValue = if (selected) SpotifyWhite else SpotifySubtle,
+        animationSpec = tween(durationMillis = 160),
+        label = "classic_nav_tint"
+    )
+    Column(
+        modifier = Modifier
+            .spotifyPressClickable(pressedScale = 0.90f, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        icon(selected, tint)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
