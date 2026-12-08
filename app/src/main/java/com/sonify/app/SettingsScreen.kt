@@ -724,7 +724,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { triggerAiSettingsSearch(settingsSearch) }),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(if (lgRuntime.isActive) 50.dp else 12.dp),
+                        colors = if (lgRuntime.isActive) OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color(0xFF151923).copy(alpha = 0.76f),
+                            unfocusedContainerColor = Color(0xFF131720).copy(alpha = 0.68f),
+                            focusedBorderColor = lgRuntime.resolvedAccent.copy(alpha = 0.55f),
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.14f)
+                        ) else OutlinedTextFieldDefaults.colors(),
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -1013,33 +1019,69 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                         }
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            QuickSettingsChip(Icons.Rounded.BarChart, str.t("סטטיסטיקות", "Wrapped"), Modifier.weight(1f)) { vm.setShowStatsSheet(true) }
-                            QuickSettingsChip(Icons.Rounded.Devices, str.t("מכשירים ו-Jam", "Devices"), Modifier.weight(1f)) { vm.setShowDevicesSheet(true) }
-                            QuickSettingsChip(Icons.Rounded.History, str.t("היסטוריה", "History"), Modifier.weight(1f)) { vm.setShowHistorySheet(true) }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            QuickSettingsChip(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt"), Modifier.weight(1f)) { showReceiptStreakSheet = true }
-                            QuickSettingsChip(Icons.Rounded.Badge, str.t("כרטיס נתונים", "Summary Card"), Modifier.weight(1f)) { showListeningCardSheet = true }
-                            QuickSettingsChip(Icons.Rounded.Tune, str.t("Automix", "Automix"), Modifier.weight(1f)) { showAutomixStudioSheet = true }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            QuickSettingsChip(Icons.Rounded.FitnessCenter, str.t("מצב אימון מהיר", "Workout Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.WORKOUT }
-                            QuickSettingsChip(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה מהיר", "Drive Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
-                            QuickSettingsChip(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            QuickSettingsChip(Icons.Rounded.AutoAwesome, str.t("קפסולת צלילים", "Sound Capsule"), Modifier.weight(1f)) { showSoundCapsuleSheet = true }
-                            QuickSettingsChip(Icons.Rounded.HistoryToggleOff, str.t("קפסולת זמן", "Time Capsule"), Modifier.weight(1f)) { vm.createTimeCapsulePlaylist() }
-                            QuickSettingsChip(Icons.Rounded.Diamond, str.t("נשכחו", "Forgotten"), Modifier.weight(1f)) { vm.createForgottenGemsPlaylist() }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            QuickSettingsChip(Icons.Rounded.Bolt, str.t("פקודות מהירות", "Quick Hub"), Modifier.weight(1f)) { SonifyQuickOverlaysBridge.openQuickHub() }
-                            QuickSettingsChip(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer"), Modifier.weight(1f)) { SonifyQuickOverlaysBridge.openFocusTimer() }
-                            QuickSettingsChip(Icons.Rounded.DarkMode, str.t("AMOLED שחור", "AMOLED"), Modifier.weight(1f)) {
-                                val next = !SonifyUsabilityStore.ensureLoaded(context).amoledPureBlackNowPlaying
-                                SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = next) }
-                                vm.notifyStatus(if (next) str.t("AMOLED שחור הופעל", "AMOLED Black ON") else str.t("AMOLED שחור כובה", "AMOLED Black OFF"))
+                        if (lgRuntime.isActive) {
+                            val quickActionsRow1 = listOf(
+                                Triple(Icons.Rounded.Bolt, str.t("פקודות מהירות", "Quick Hub")) { SonifyQuickOverlaysBridge.openQuickHub() },
+                                Triple(Icons.Rounded.BarChart, str.t("סטטיסטיקות", "Wrapped")) { vm.setShowStatsSheet(true) },
+                                Triple(Icons.Rounded.Devices, str.t("מכשירים ו-Jam", "Devices")) { vm.setShowDevicesSheet(true) },
+                                Triple(Icons.Rounded.History, str.t("היסטוריה", "History")) { vm.setShowHistorySheet(true) },
+                                Triple(Icons.Rounded.Tune, "Automix") { showAutomixStudioSheet = true },
+                                Triple(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("צלילי רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes")) { showAmbientSoundscapesSheet = true },
+                                Triple(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer")) { SonifyQuickOverlaysBridge.openFocusTimer() }
+                            )
+                            val quickActionsRow2 = listOf(
+                                Triple(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt")) { showReceiptStreakSheet = true },
+                                Triple(Icons.Rounded.Badge, str.t("כרטיס נתונים", "Summary Card")) { showListeningCardSheet = true },
+                                Triple(Icons.Rounded.AutoAwesome, str.t("קפסולת צלילים", "Sound Capsule")) { showSoundCapsuleSheet = true },
+                                Triple(Icons.Rounded.HistoryToggleOff, str.t("קפסולת זמן", "Time Capsule")) { vm.createTimeCapsulePlaylist() },
+                                Triple(Icons.Rounded.Diamond, str.t("נשכחו", "Forgotten")) { vm.createForgottenGemsPlaylist() },
+                                Triple(Icons.Rounded.FitnessCenter, str.t("מצב אימון", "Workout")) { quickDeckLaunchMode = QuickDeckMode.WORKOUT },
+                                Triple(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה", "Drive")) { quickDeckLaunchMode = QuickDeckMode.COMMUTE },
+                                Triple(Icons.Rounded.DarkMode, str.t("AMOLED שחור", "AMOLED")) {
+                                    val next = !SonifyUsabilityStore.ensureLoaded(context).amoledPureBlackNowPlaying
+                                    SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = next) }
+                                    vm.notifyStatus(if (next) str.t("AMOLED שחור הופעל", "AMOLED Black ON") else str.t("AMOLED שחור כובה", "AMOLED Black OFF"))
+                                }
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(quickActionsRow1) { (ic, lbl, act) ->
+                                    QuickSettingsChip(ic, lbl, onClick = act)
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(quickActionsRow2) { (ic, lbl, act) ->
+                                    QuickSettingsChip(ic, lbl, onClick = act)
+                                }
+                            }
+                        } else {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.BarChart, str.t("סטטיסטיקות", "Wrapped"), Modifier.weight(1f)) { vm.setShowStatsSheet(true) }
+                                QuickSettingsChip(Icons.Rounded.Devices, str.t("מכשירים ו-Jam", "Devices"), Modifier.weight(1f)) { vm.setShowDevicesSheet(true) }
+                                QuickSettingsChip(Icons.Rounded.History, str.t("היסטוריה", "History"), Modifier.weight(1f)) { vm.setShowHistorySheet(true) }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt"), Modifier.weight(1f)) { showReceiptStreakSheet = true }
+                                QuickSettingsChip(Icons.Rounded.Badge, str.t("כרטיס נתונים", "Summary Card"), Modifier.weight(1f)) { showListeningCardSheet = true }
+                                QuickSettingsChip(Icons.Rounded.Tune, str.t("Automix", "Automix"), Modifier.weight(1f)) { showAutomixStudioSheet = true }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.FitnessCenter, str.t("מצב אימון מהיר", "Workout Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.WORKOUT }
+                                QuickSettingsChip(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה מהיר", "Drive Deck"), Modifier.weight(1f)) { quickDeckLaunchMode = QuickDeckMode.COMMUTE }
+                                QuickSettingsChip(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes"), Modifier.weight(1f)) { showAmbientSoundscapesSheet = true }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.AutoAwesome, str.t("קפסולת צלילים", "Sound Capsule"), Modifier.weight(1f)) { showSoundCapsuleSheet = true }
+                                QuickSettingsChip(Icons.Rounded.HistoryToggleOff, str.t("קפסולת זמן", "Time Capsule"), Modifier.weight(1f)) { vm.createTimeCapsulePlaylist() }
+                                QuickSettingsChip(Icons.Rounded.Diamond, str.t("נשכחו", "Forgotten"), Modifier.weight(1f)) { vm.createForgottenGemsPlaylist() }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.Bolt, str.t("פקודות מהירות", "Quick Hub"), Modifier.weight(1f)) { SonifyQuickOverlaysBridge.openQuickHub() }
+                                QuickSettingsChip(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer"), Modifier.weight(1f)) { SonifyQuickOverlaysBridge.openFocusTimer() }
+                                QuickSettingsChip(Icons.Rounded.DarkMode, str.t("AMOLED שחור", "AMOLED"), Modifier.weight(1f)) {
+                                    val next = !SonifyUsabilityStore.ensureLoaded(context).amoledPureBlackNowPlaying
+                                    SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = next) }
+                                    vm.notifyStatus(if (next) str.t("AMOLED שחור הופעל", "AMOLED Black ON") else str.t("AMOLED שחור כובה", "AMOLED Black OFF"))
+                                }
                             }
                         }
 
@@ -2661,50 +2703,68 @@ private fun LiveTopPillAndHomeFeedCard(
 @Composable
 private fun QuickSettingsChip(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val lg = LocalLiquidGlass.current
+    val accent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
     Row(
         modifier = modifier
             .then(
-                if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 16.dp, tintStrength = 0.26f)
-                else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyDarkSurface)
-            )
-            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 11.dp),
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 50.dp, tintStrength = 0.22f)
+                        .liquidGlassClickable(cornerRadius = 50.dp, onClick = onClick)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SpotifyDarkSurface)
+                        .clickable(onClick = onClick)
+                        .padding(horizontal = 10.dp, vertical = 11.dp)
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        Icon(icon, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(label, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, null, tint = accent, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = SpotifyWhite, fontSize = if (lg.isActive) 12.sp else 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun SettingsNavTile(icon: ImageVector, title: String, subtitle: String, isEn: Boolean, onClick: () -> Unit) {
     val lg = LocalLiquidGlass.current
+    val accent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintStrength = 0.28f)
-                else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 20.dp, tintStrength = 0.22f)
+                        .liquidGlassClickable(cornerRadius = 20.dp, onClick = onClick)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyDarkSurface)
+                        .clickable(onClick = onClick)
+                }
             )
-            .clickable(onClick = onClick).padding(14.dp),
+            .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(40.dp).then(
-                if (lg.isActive) Modifier.liquidGlassPill(selected = false)
-                else Modifier.clip(CircleShape).background(SpotifyCard)
+            modifier = Modifier.size(40.dp).clip(CircleShape).background(
+                if (lg.isActive) accent.copy(alpha = 0.14f) else SpotifyCard
             ),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, null, tint = SpotifyGreen, modifier = Modifier.size(21.dp))
+            Icon(icon, null, tint = accent, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = if (lg.isActive) SpotifyWhite.copy(alpha = 0.7f) else SpotifyMuted)
+        Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = if (lg.isActive) SpotifyWhite.copy(alpha = 0.52f) else SpotifyMuted)
     }
 }
 
@@ -2761,14 +2821,15 @@ private fun SettingsSectionCard(
         Modifier.fillMaxWidth()
     }
     val lg = LocalLiquidGlass.current
+    val accent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
     Card(
-        modifier = baseMod.then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintStrength = 0.26f) else Modifier),
+        modifier = baseMod.then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp, tintStrength = 0.20f) else Modifier),
         shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
         border = if (borderColor != Color.Transparent) BorderStroke(1.8.dp, borderColor) else null,
         colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(title, color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            Text(title, color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
             Spacer(Modifier.height(10.dp))
             content()
         }
@@ -2777,12 +2838,14 @@ private fun SettingsSectionCard(
 
 @Composable
 private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val lg = LocalLiquidGlass.current
+    val accent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(title, color = SpotifyWhite, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
             if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 11.5.sp)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF070A0F), checkedTrackColor = accent))
     }
 }
 
