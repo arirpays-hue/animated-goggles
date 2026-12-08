@@ -733,24 +733,31 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(HomeFilter.entries) { filter ->
-                        val sel = state.homeFilter == filter
-                        Box(
-                            modifier = Modifier
-                                .then(
-                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = SpotifyGreen)
-                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                if (lg.isActive) {
+                    LiquidGlassSegmentedBar(
+                        items = HomeFilter.entries.toList(),
+                        selectedItem = state.homeFilter,
+                        labelFor = { it.label(isEn) },
+                        onSelect = { vm.setHomeFilter(it) },
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                } else {
+                    LazyRow(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(HomeFilter.entries) { filter ->
+                            val sel = state.homeFilter == filter
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (sel) SpotifyGreen else SpotifyCard)
+                                    .spotifyPressClickable { vm.setHomeFilter(filter) }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    filter.label(isEn),
+                                    color = if (sel) Color.Black else SpotifyWhite,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                .spotifyPressClickable { vm.setHomeFilter(filter) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                filter.label(isEn),
-                                color = if (sel && !lg.isActive) Color.Black else SpotifyWhite,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            }
                         }
                     }
                 }
@@ -951,10 +958,17 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                     .weight(1f)
                                     .height(58.dp)
                                     .then(
-                                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 14.dp, tintStrength = 0.30f)
-                                        else Modifier.clip(RoundedCornerShape(6.dp)).background(SpotifyCard)
-                                    )
-                                    .spotifyPressClickable(pressedScale = 0.96f, onClick = tile.onTap),
+                                        if (lg.isActive) {
+                                            Modifier
+                                                .liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.22f)
+                                                .liquidGlassClickable(cornerRadius = 14.dp, pressedScale = 0.955f, onClick = tile.onTap)
+                                        } else {
+                                            Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(SpotifyCard)
+                                                .spotifyPressClickable(pressedScale = 0.96f, onClick = tile.onTap)
+                                        }
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (tile.playlistObj != null) {
@@ -1025,7 +1039,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         modifier = Modifier
                             .weight(1.35f)
                             .height(92.dp)
-                            .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintStrength = 0.28f) else Modifier),
+                            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintStrength = 0.22f) else Modifier),
                         shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
                         colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                     ) {
@@ -1050,7 +1064,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     modifier = Modifier
                         .weight(1f)
                         .height(92.dp)
-                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = Color(0xFF157A58), tintStrength = 0.55f, activeGlow = true) else Modifier),
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintColor = Color(0xFF16354A), tintStrength = 0.45f, activeGlow = true) else Modifier),
                     shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
@@ -1657,8 +1671,8 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     Box(
                         modifier = Modifier
                             .height(48.dp)
-                            .liquidGlassPill(selected = true, accentColor = SpotifyGreen)
-                            .spotifyPressClickable { focusManager.clearFocus(); vm.performSearch() }
+                            .liquidGlassPill(selected = true)
+                            .liquidGlassClickable(cornerRadius = 50.dp) { focusManager.clearFocus(); vm.performSearch() }
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1685,10 +1699,10 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                         Box(
                             modifier = Modifier
                                 .then(
-                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = SpotifyGreen)
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
                                     else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
                                 )
-                                .spotifyPressClickable {
+                                .liquidGlassClickable(cornerRadius = 50.dp) {
                                     searchQuickFilter = "ALL"
                                     vm.setSearchMode(mode, triggerSearch = state.hasSearched)
                                 }
@@ -2735,10 +2749,19 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         }
     }
 
+    val lgPl = LocalLiquidGlass.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpotifyBlack)
+            .background(if (lgPl.isActive) Color(0xFF06080D) else SpotifyBlack)
+            .clipToBounds()
+    ) {
+    if (lgPl.isActive) {
+        LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
             .statusBarsPadding()
             .clipToBounds()
             .onSizeChanged {
@@ -3715,6 +3738,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         )
     }
     }
+    }
 
     inlineLocalActionTarget?.let { (targetTrk, act) ->
         LocalAudioTrackFileEditHost(
@@ -4195,19 +4219,27 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 val visibleFilters = remember(state.folders.size) {
                     LibraryFilter.entries.filter { it != LibraryFilter.FOLDERS || state.folders.isNotEmpty() }
                 }
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(visibleFilters) { f ->
-                        val sel = state.libraryFilter == f
-                        Box(
-                            Modifier
-                                .then(
-                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = SpotifyGreen)
-                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
-                                )
-                                .spotifyPressClickable { vm.setLibraryFilter(f) }
-                                .padding(horizontal = 13.dp, vertical = 7.dp)
-                        ) {
-                            Text(f.label(isEn), color = if (sel && !lg.isActive) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (lg.isActive) {
+                    LiquidGlassSegmentedBar(
+                        items = visibleFilters,
+                        selectedItem = state.libraryFilter,
+                        labelFor = { it.label(isEn) },
+                        onSelect = { vm.setLibraryFilter(it) },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                } else {
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(visibleFilters) { f ->
+                            val sel = state.libraryFilter == f
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (sel) SpotifyGreen else SpotifyCard)
+                                    .spotifyPressClickable { vm.setLibraryFilter(f) }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp)
+                            ) {
+                                Text(f.label(isEn), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -4265,8 +4297,21 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         str.t("סרטים וסרטונים • אחסון מקומי", "Movies & Videos • Local Storage")
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SpotifyDarkSurface)
-                            .spotifyPressClickable(pressedScale = 0.98f) { showDeviceVideosHub = true }.padding(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (lg.isActive) {
+                                    Modifier
+                                        .liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.22f)
+                                        .liquidGlassClickable(cornerRadius = 16.dp, pressedScale = 0.97f) { showDeviceVideosHub = true }
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(SpotifyDarkSurface)
+                                        .spotifyPressClickable(pressedScale = 0.98f) { showDeviceVideosHub = true }
+                                }
+                            )
+                            .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         DeviceVideoLibraryIconBox(size = 52.dp, cornerRadius = 8.dp)
@@ -4631,10 +4676,18 @@ private fun LibrarySpecialRow(title: String, subtitle: String, bgHex: Long, icon
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 16.dp, tintStrength = 0.28f)
-                else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyDarkSurface)
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.22f)
+                        .liquidGlassClickable(cornerRadius = 16.dp, pressedScale = 0.97f, onClick = onClick)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SpotifyDarkSurface)
+                        .spotifyPressClickable(pressedScale = 0.98f, onClick = onClick)
+                }
             )
-            .spotifyPressClickable(pressedScale = 0.98f, onClick = onClick).padding(8.dp),
+            .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(Color(bgHex)), contentAlignment = Alignment.Center) {
@@ -5451,9 +5504,9 @@ private fun OptionSheetRow(icon: ImageVector, label: String, tint: Color = Spoti
             .then(
                 if (lg.isActive) {
                     Modifier
-                        .padding(vertical = 3.dp)
-                        .liquidGlassSurface(cornerRadius = 14.dp, tintStrength = 0.22f)
-                        .clickable(onClick = onClick)
+                        .padding(vertical = 2.5.dp)
+                        .liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.16f)
+                        .liquidGlassClickable(cornerRadius = 14.dp, pressedScale = 0.97f, onClick = onClick)
                         .padding(vertical = 11.dp, horizontal = 12.dp)
                 } else {
                     Modifier
