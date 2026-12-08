@@ -75,7 +75,7 @@ enum class QuickProfileMode(val labelHe: String, val labelEn: String, val icon: 
 }
 
 enum class BottomNavBarStyle(val labelHe: String, val labelEn: String) {
-    LIQUID_GLASS("זכוכית נוזלית (Apple)", "Liquid Glass (Apple)"),
+    LIQUID_GLASS("זכוכית נוזלית", "Liquid Glass"),
     CLASSIC("סגנון רגיל (קלאסי)", "Classic (Regular)");
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
@@ -580,12 +580,17 @@ fun QuickCommandHubSheet(
     val isEn = str.isEn
     val context = LocalContext.current
     val usability by SonifyUsabilityStore.prefs.collectAsState()
+    val lgDesignPrefs by LiquidGlassDesignStore.prefs.collectAsState()
     val focus by SonifyFocusPomodoroManager.state.collectAsState()
-    LaunchedEffect(Unit) { SonifyUsabilityStore.ensureLoaded(context) }
+    LaunchedEffect(Unit) {
+        SonifyUsabilityStore.ensureLoaded(context)
+        LiquidGlassDesignStore.ensureLoaded(context)
+    }
 
+    val lgRuntime = LocalLiquidGlass.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = liquidGlassSheetContainerColor(lgRuntime),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -686,6 +691,23 @@ fun QuickCommandHubSheet(
                         SonifyUsabilityStore.update(context) { it.copy(keepScreenAwakeNowPlaying = !it.keepScreenAwakeNowPlaying) }
                     }
                 }
+                val isLiquidModeOn = lgDesignPrefs.designMode == AppDesignMode.LIQUID_GLASS
+                QuickHubTile(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = if (isLiquidModeOn) str.t("מצב זכוכית נוזלית: פעיל", "Liquid Glass Mode: ON") else str.t("הפעל מצב זכוכית נוזלית", "Enable Liquid Glass Mode"),
+                    active = isLiquidModeOn,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val nextMode = if (isLiquidModeOn) AppDesignMode.CLASSIC else AppDesignMode.LIQUID_GLASS
+                    LiquidGlassDesignStore.update(context) { it.copy(designMode = nextMode) }
+                    if (nextMode == AppDesignMode.LIQUID_GLASS) {
+                        SonifyUsabilityStore.update(context) { it.copy(bottomNavBarStyle = BottomNavBarStyle.LIQUID_GLASS) }
+                    }
+                    vm.notifyStatus(
+                        if (nextMode == AppDesignMode.LIQUID_GLASS) str.t("מצב זכוכית נוזלית הופעל", "Liquid Glass Mode ON")
+                        else str.t("עבר למצב הרגיל", "Switched to Classic Mode")
+                    )
+                }
             }
 
             // 2.5 Pinned Quick-Launch Tracks & Quick Folders
@@ -754,10 +776,23 @@ private fun QuickHubTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) Color(0xFF1A3A2E) else SpotifyCard)
+            .then(
+                if (lg.isActive) {
+                    Modifier.liquidGlassSurface(
+                        cornerRadius = 14.dp,
+                        tintColor = if (active) Color(0xFF144228) else Color(0xFF1B202C),
+                        tintStrength = if (active) 0.65f else 0.28f,
+                        activeGlow = active
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (active) Color(0xFF1A3A2E) else SpotifyCard)
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -793,9 +828,10 @@ fun FocusPomodoroSheet(
     var pauseOnBreak by remember { mutableStateOf(focus.pauseMusicOnBreak) }
     var resumeOnFocus by remember { mutableStateOf(focus.resumeMusicOnFocus) }
 
+    val lgRuntime = LocalLiquidGlass.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = liquidGlassSheetContainerColor(lgRuntime),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -932,10 +968,11 @@ fun UsabilityAndQuickToolsSettingsCard(
         SonifyMiniPlayerAnimGuard.evaluate(context, prefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
     }
 
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
