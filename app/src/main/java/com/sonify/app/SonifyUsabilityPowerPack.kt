@@ -74,6 +74,13 @@ enum class QuickProfileMode(val labelHe: String, val labelEn: String, val icon: 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
+enum class BottomNavBarStyle(val labelHe: String, val labelEn: String) {
+    LIQUID_GLASS("זכוכית נוזלית (Apple)", "Liquid Glass (Apple)"),
+    CLASSIC("סגנון רגיל (קלאסי)", "Classic (Regular)");
+
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
+}
+
 data class SonifyUsabilityPrefs(
     val volumeLongPressSkipEnabled: Boolean = true,
     val doubleBackToExitEnabled: Boolean = true,
@@ -87,7 +94,8 @@ data class SonifyUsabilityPrefs(
     val hapticControlsEnabled: Boolean = true,
     val autoStartPlaybackOnAppLaunch: Boolean = false,
     val nightLyricsDimAlpha: Float = 0f,
-    val miniPlayerMorphAnimationEnabled: Boolean = true
+    val miniPlayerMorphAnimationEnabled: Boolean = true,
+    val bottomNavBarStyle: BottomNavBarStyle = BottomNavBarStyle.LIQUID_GLASS
 )
 
 object SonifyUsabilityStore {
@@ -122,7 +130,10 @@ object SonifyUsabilityStore {
                 hapticControlsEnabled = p.getBoolean("haptic_controls", true),
                 autoStartPlaybackOnAppLaunch = p.getBoolean("auto_start_launch", false),
                 nightLyricsDimAlpha = p.getFloat("night_dim_alpha", 0f).coerceIn(0f, 0.45f),
-                miniPlayerMorphAnimationEnabled = p.getBoolean("mini_player_morph_anim", true)
+                miniPlayerMorphAnimationEnabled = p.getBoolean("mini_player_morph_anim", true),
+                bottomNavBarStyle = runCatching {
+                    BottomNavBarStyle.valueOf(p.getString("bottom_nav_bar_style", BottomNavBarStyle.LIQUID_GLASS.name) ?: BottomNavBarStyle.LIQUID_GLASS.name)
+                }.getOrDefault(BottomNavBarStyle.LIQUID_GLASS)
             )
             _prefs.value = loadedPrefs
             loaded = true
@@ -147,6 +158,7 @@ object SonifyUsabilityStore {
             .putBoolean("auto_start_launch", next.autoStartPlaybackOnAppLaunch)
             .putFloat("night_dim_alpha", next.nightLyricsDimAlpha.coerceIn(0f, 0.45f))
             .putBoolean("mini_player_morph_anim", next.miniPlayerMorphAnimationEnabled)
+            .putString("bottom_nav_bar_style", next.bottomNavBarStyle.name)
             .apply()
         return next
     }
@@ -988,6 +1000,51 @@ fun UsabilityAndQuickToolsSettingsCard(
                             label = { Text("-${sec}s", fontSize = 11.5.sp) }
                         )
                     }
+                }
+            }
+
+            HorizontalDivider(color = SpotifyCard)
+
+            // Bottom Navigation Bar Style Selector (Liquid Glass vs Regular/Classic)
+            Text(
+                str.t("סגנון הסרגל התחתון (ארבעת הסמלים):", "Bottom Navigation Bar Style:"),
+                color = SpotifyWhite,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                if (prefs.bottomNavBarStyle == BottomNavBarStyle.LIQUID_GLASS) {
+                    str.t("עדשת זכוכית נוזלית אינטראקטיבית עם החלקה והגדלה אופטית", "Interactive refractive Liquid Glass lens with smooth slide & magnification")
+                } else {
+                    str.t("סרגל תחתון נקי ורגיל ללא בועת זכוכית נוזלית", "Clean regular bottom bar without Liquid Glass lens")
+                },
+                color = SpotifySubtle,
+                fontSize = 11.sp
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(BottomNavBarStyle.entries) { styleOpt ->
+                    FilterChip(
+                        selected = prefs.bottomNavBarStyle == styleOpt,
+                        onClick = {
+                            SonifyUsabilityStore.update(context) { it.copy(bottomNavBarStyle = styleOpt) }
+                            vm.notifyStatus(
+                                if (styleOpt == BottomNavBarStyle.LIQUID_GLASS) {
+                                    str.t("סגנון זכוכית נוזלית הופעל", "Liquid Glass style enabled")
+                                } else {
+                                    str.t("עבר לסגנון הסרגל הרגיל", "Switched to Regular style")
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (styleOpt == BottomNavBarStyle.LIQUID_GLASS) Icons.Rounded.AutoAwesome else Icons.Rounded.ViewAgenda,
+                                null,
+                                tint = if (prefs.bottomNavBarStyle == styleOpt) SpotifyGreen else SpotifySubtle,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(styleOpt.label(isEn), fontSize = 12.sp) }
+                    )
                 }
             }
 
