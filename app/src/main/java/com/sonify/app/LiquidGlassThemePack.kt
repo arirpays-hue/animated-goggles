@@ -5,6 +5,8 @@ package com.sonify.app
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -49,12 +51,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,7 +70,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 // =====================================================================
-// 1. DESIGN MODE ENUM, COLOR PALETTES, PREFERENCES & PERSISTENT STORE
+// 1. DESIGN MODE ENUM, BESPOKE LIQUID GLASS PALETTES & PERSISTENT STORE
 // =====================================================================
 
 enum class AppDesignMode(val labelHe: String, val labelEn: String, val descHe: String, val descEn: String) {
@@ -79,26 +83,26 @@ enum class AppDesignMode(val labelHe: String, val labelEn: String, val descHe: S
     LIQUID_GLASS(
         labelHe = "זכוכית נוזלית (Liquid Glass)",
         labelEn = "Liquid Glass",
-        descHe = "ממשק זכוכית שקוף ונקי עם השתקפות שפה, עיוות אופטי, הברקה ואנימציות חלקות",
-        descEn = "Clean luminous glass UI with rim reflection, optical sheen, cohesive palette & fluid motion"
+        descHe = "ממשק זכוכית מרחף וייחודי עם פלטת Aurora חדשה, מסגרות קריסטל ואנימציות נוזליות מלאות",
+        descEn = "Signature floating spatial glass UI with Aurora palette, crystal frames & fluid physics"
     );
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
     fun desc(isEn: Boolean) = if (isEn) descEn else descHe
 }
 
-enum class LiquidGlassColorTheme(val labelHe: String, val labelEn: String, val swatchHex: Long) {
-    CRYSTAL_AQUA("קריסטל אקווה", "Crystal Aqua", 0xFF64D2FFL),
-    DYNAMIC_ALBUM("דינמי לפי השיר", "Dynamic Track", 0xFF8E9EFFL),
-    PLATINUM_FROST("פלטינה צלולה", "Platinum Frost", 0xFFEAF2FAL),
-    EMERALD_GLASS("אמרלד זכוכית", "Emerald Glass", 0xFF30D158L);
+enum class LiquidGlassColorTheme(val labelHe: String, val labelEn: String, val swatchHex: Long, val secondaryHex: Long) {
+    CRYSTAL_AQUA("אורורה ספיר", "Aurora Sapphire", 0xFF38C6FFL, 0xFF8B7AFFL),
+    DYNAMIC_ALBUM("פריזמה לפי השיר", "Album Prism", 0xFF7B9CFFL, 0xFFC084FCL),
+    PLATINUM_FROST("כסף קריסטלי", "Liquid Silver", 0xFFC7E0F8L, 0xFF7C94C0L),
+    EMERALD_GLASS("אורורה מנטה", "Aurora Mint", 0xFF2EE6A6L, 0xFF38BDF8L);
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
 enum class LiquidGlassPreset(val labelHe: String, val labelEn: String) {
-    CRYSTAL("קריסטל צלול", "Crystal Clear"),
-    OBSIDIAN("זכוכית מעושנת", "Smoked Obsidian"),
+    CRYSTAL("אורורה צלולה", "Clear Aurora"),
+    OBSIDIAN("זכוכית כסופה", "Liquid Silver"),
     VIVID_PRISM("פריזמה חיה", "Vivid Prism"),
     SUBTLE_LIGHT("עדין וחסכוני", "Subtle & Light");
 
@@ -108,10 +112,10 @@ enum class LiquidGlassPreset(val labelHe: String, val labelEn: String) {
 data class LiquidGlassDesignPrefs(
     val designMode: AppDesignMode = AppDesignMode.CLASSIC,
     val colorTheme: LiquidGlassColorTheme = LiquidGlassColorTheme.CRYSTAL_AQUA,
-    val refractionIntensity: Float = 0.95f,
-    val specularGlossIntensity: Float = 0.90f,
-    val opticalGlintIntensity: Float = 0.85f,
-    val glassTransparency: Float = 0.56f,
+    val refractionIntensity: Float = 0.98f,
+    val specularGlossIntensity: Float = 0.95f,
+    val opticalGlintIntensity: Float = 0.88f,
+    val glassTransparency: Float = 0.58f,
     val tiltReactivityEnabled: Boolean = true,
     val ambientAuraBackdropEnabled: Boolean = true,
     val autoLightOnWeakDevice: Boolean = true
@@ -139,10 +143,10 @@ object LiquidGlassDesignStore {
             val loadedPrefs = LiquidGlassDesignPrefs(
                 designMode = parsedMode,
                 colorTheme = parsedTheme,
-                refractionIntensity = p.getFloat("refraction_intensity", 0.95f).coerceIn(0.25f, 1.40f),
-                specularGlossIntensity = p.getFloat("specular_gloss", 0.90f).coerceIn(0.20f, 1.40f),
-                opticalGlintIntensity = p.getFloat("optical_glint", 0.85f).coerceIn(0f, 1.35f),
-                glassTransparency = p.getFloat("glass_transparency", 0.56f).coerceIn(0.25f, 0.85f),
+                refractionIntensity = p.getFloat("refraction_intensity", 0.98f).coerceIn(0.25f, 1.40f),
+                specularGlossIntensity = p.getFloat("specular_gloss", 0.95f).coerceIn(0.20f, 1.40f),
+                opticalGlintIntensity = p.getFloat("optical_glint", 0.88f).coerceIn(0f, 1.35f),
+                glassTransparency = p.getFloat("glass_transparency", 0.58f).coerceIn(0.25f, 0.85f),
                 tiltReactivityEnabled = p.getBoolean("tilt_reactivity", true),
                 ambientAuraBackdropEnabled = p.getBoolean("ambient_aura", true),
                 autoLightOnWeakDevice = p.getBoolean("auto_light_weak", true)
@@ -177,19 +181,19 @@ object LiquidGlassDesignStore {
                     designMode = AppDesignMode.LIQUID_GLASS,
                     colorTheme = LiquidGlassColorTheme.CRYSTAL_AQUA,
                     refractionIntensity = 1.05f,
-                    specularGlossIntensity = 1.00f,
-                    opticalGlintIntensity = 0.92f,
-                    glassTransparency = 0.66f,
+                    specularGlossIntensity = 1.02f,
+                    opticalGlintIntensity = 0.94f,
+                    glassTransparency = 0.64f,
                     tiltReactivityEnabled = true,
                     ambientAuraBackdropEnabled = true
                 )
                 LiquidGlassPreset.OBSIDIAN -> cur.copy(
                     designMode = AppDesignMode.LIQUID_GLASS,
                     colorTheme = LiquidGlassColorTheme.PLATINUM_FROST,
-                    refractionIntensity = 0.82f,
-                    specularGlossIntensity = 0.80f,
-                    opticalGlintIntensity = 0.65f,
-                    glassTransparency = 0.36f,
+                    refractionIntensity = 0.86f,
+                    specularGlossIntensity = 0.88f,
+                    opticalGlintIntensity = 0.72f,
+                    glassTransparency = 0.44f,
                     tiltReactivityEnabled = true,
                     ambientAuraBackdropEnabled = true
                 )
@@ -205,10 +209,10 @@ object LiquidGlassDesignStore {
                 )
                 LiquidGlassPreset.SUBTLE_LIGHT -> cur.copy(
                     designMode = AppDesignMode.LIQUID_GLASS,
-                    refractionIntensity = 0.55f,
-                    specularGlossIntensity = 0.58f,
-                    opticalGlintIntensity = 0.42f,
-                    glassTransparency = 0.46f,
+                    refractionIntensity = 0.58f,
+                    specularGlossIntensity = 0.62f,
+                    opticalGlintIntensity = 0.46f,
+                    glassTransparency = 0.48f,
                     tiltReactivityEnabled = true,
                     ambientAuraBackdropEnabled = false
                 )
@@ -230,7 +234,7 @@ object LiquidGlassDesignStore {
 }
 
 // =====================================================================
-// 2. LIVE RUNTIME OPTICAL STATE & MATERIAL 3 PALETTE OVERRIDE
+// 2. LIVE RUNTIME OPTICAL STATE, SEMANTIC THEME TOKENS & M3 OVERRIDE
 // =====================================================================
 
 class LiquidGlassRuntimeState {
@@ -240,10 +244,10 @@ class LiquidGlassRuntimeState {
     var tiltY by mutableFloatStateOf(0f)
     var accentColor by mutableStateOf(SpotifyGreen)
     var colorTheme by mutableStateOf(LiquidGlassColorTheme.CRYSTAL_AQUA)
-    var refractionIntensity by mutableFloatStateOf(0.95f)
-    var specularGlossIntensity by mutableFloatStateOf(0.90f)
-    var opticalGlintIntensity by mutableFloatStateOf(0.85f)
-    var glassTransparency by mutableFloatStateOf(0.56f)
+    var refractionIntensity by mutableFloatStateOf(0.98f)
+    var specularGlossIntensity by mutableFloatStateOf(0.95f)
+    var opticalGlintIntensity by mutableFloatStateOf(0.88f)
+    var glassTransparency by mutableFloatStateOf(0.58f)
     var ambientAuraEnabled by mutableStateOf(true)
 
     val resolvedAccent: Color
@@ -251,14 +255,26 @@ class LiquidGlassRuntimeState {
             SpotifyGreen
         } else {
             when (colorTheme) {
-                LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF64D2FF)
-                LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFFEAF2FA)
-                LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF30D158)
+                LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF38C6FF)
+                LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFFBBD9F8)
+                LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF2EE6A6)
                 LiquidGlassColorTheme.DYNAMIC_ALBUM -> {
                     val lum = 0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue
-                    if (lum < 0.44f) lerp(accentColor, Color(0xFF9DE8FF), 0.60f)
-                    else lerp(accentColor, Color.White, 0.22f)
+                    if (lum < 0.45f) lerp(accentColor, Color(0xFF7CD4FF), 0.62f)
+                    else lerp(accentColor, Color.White, 0.18f)
                 }
+            }
+        }
+
+    val resolvedSecondary: Color
+        get() = if (!isActive) {
+            Color(0xFF0D47A1)
+        } else {
+            when (colorTheme) {
+                LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF8B7AFF)
+                LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF768EB8)
+                LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF38BDF8)
+                LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(resolvedAccent, Color(0xFF9C7AFF), 0.55f)
             }
         }
 
@@ -266,15 +282,108 @@ class LiquidGlassRuntimeState {
         get() {
             val c = resolvedAccent
             val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
-            return if (lum > 0.52f) Color(0xFF070A0F) else Color.White
+            return if (lum > 0.50f) Color(0xFF050914) else Color.White
+        }
+
+    val canvasTopColor: Color
+        get() = when (colorTheme) {
+            LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF0A1224)
+            LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF0D111A)
+            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF061614)
+            LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(Color(0xFF0B1120), accentColor, 0.16f)
+        }
+
+    val canvasBottomColor: Color
+        get() = when (colorTheme) {
+            LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF040710)
+            LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF06080E)
+            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF030A09)
+            LiquidGlassColorTheme.DYNAMIC_ALBUM -> Color(0xFF04070F)
         }
 }
 
 val LocalLiquidGlass = staticCompositionLocalOf { LiquidGlassRuntimeState() }
 
+// Global Semantic Theme Tokens — 100% Classic when off, 100% Aurora Liquid Glass when on!
+@Composable
+fun lgAccent(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) lg.resolvedAccent else SpotifyGreen
+}
+
+@Composable
+fun lgSecondary(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) lg.resolvedSecondary else Color(0xFF0D47A1)
+}
+
+@Composable
+fun lgOnAccent(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) lg.onResolvedAccent else Color.Black
+}
+
+@Composable
+fun lgSheetBg(): Color = liquidGlassSheetContainerColor(LocalLiquidGlass.current)
+
+@Composable
+fun lgSurfaceBg(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) {
+        lerp(Color(0xFF10192B), lg.resolvedAccent, 0.05f).copy(alpha = 0.72f)
+    } else SpotifyDarkSurface
+}
+
+@Composable
+fun lgCardBg(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) {
+        Color.White.copy(alpha = 0.085f)
+    } else SpotifyCard
+}
+
+@Composable
+fun lgHighlightTint(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) {
+        lerp(lg.resolvedAccent, Color(0xFF0D1729), 0.74f).copy(alpha = 0.82f)
+    } else Color(0xFF1A3A2E)
+}
+
+@Composable
+fun lgCanvasBg(): Color {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) lg.canvasBottomColor else SpotifyBlack
+}
+
+@Composable
+fun lgPlayOrbBrush(): Brush {
+    val lg = LocalLiquidGlass.current
+    return if (lg.isActive) {
+        Brush.linearGradient(
+            listOf(
+                lerp(lg.resolvedAccent, Color.White, 0.25f),
+                lg.resolvedAccent,
+                lg.resolvedSecondary
+            )
+        )
+    } else {
+        Brush.linearGradient(listOf(SpotifyGreen, SpotifyGreen))
+    }
+}
+
+fun liquidGlassSheetContainerColor(lg: LiquidGlassRuntimeState): Color {
+    return if (lg.isActive) {
+        lerp(Color(0xFF0D1424), lg.resolvedAccent, 0.04f)
+            .copy(alpha = (0.95f - lg.glassTransparency * 0.06f).coerceIn(0.88f, 0.96f))
+    } else {
+        SpotifyDarkSurface
+    }
+}
+
 /**
  * Harmonizes EVERY Material 3 component (FilterChip, AssistChip, Switch, Slider, Button, TextField)
- * across the entire app when Liquid Glass mode is enabled — zero default purple chips!
+ * across the entire app when Liquid Glass mode is enabled.
  */
 @Composable
 fun LiquidGlassMaterialThemeOverride(
@@ -290,26 +399,31 @@ fun LiquidGlassMaterialThemeOverride(
         animationSpec = tween(320),
         label = "lg_m3_accent"
     )
+    val secondary by animateColorAsState(
+        targetValue = lg.resolvedSecondary,
+        animationSpec = tween(320),
+        label = "lg_m3_secondary"
+    )
     val onAccent = lg.onResolvedAccent
     val baseScheme = MaterialTheme.colorScheme
-    val glassScheme = remember(accent, onAccent, baseScheme) {
+    val glassScheme = remember(accent, secondary, onAccent, baseScheme) {
         baseScheme.copy(
             primary = accent,
             onPrimary = onAccent,
-            primaryContainer = lerp(accent, Color(0xFF0F1624), 0.72f),
+            primaryContainer = lerp(accent, Color(0xFF0B1426), 0.72f),
             onPrimaryContainer = Color.White,
-            secondary = accent,
-            onSecondary = onAccent,
-            secondaryContainer = lerp(accent, Color(0xFF101827), 0.70f),
+            secondary = secondary,
+            onSecondary = Color.White,
+            secondaryContainer = lerp(accent, Color(0xFF0E182D), 0.68f),
             onSecondaryContainer = Color.White,
-            tertiary = Color(0xFF9EE8FF),
-            onTertiary = Color(0xFF061018),
-            background = Color(0xFF070A11),
+            tertiary = Color(0xFF7CE8FF),
+            onTertiary = Color(0xFF05101A),
+            background = Color(0xFF050914),
             onBackground = Color.White,
-            surface = Color(0xFF111622),
+            surface = Color(0xFF0E1627),
             onSurface = Color.White,
-            surfaceVariant = Color(0xFF182030),
-            onSurfaceVariant = Color(0xFFB8C4D8),
+            surfaceVariant = Color(0xFF162238),
+            onSurfaceVariant = Color(0xFFB8C7E0),
             outline = Color.White.copy(alpha = 0.16f),
             outlineVariant = Color.White.copy(alpha = 0.08f)
         )
@@ -322,16 +436,8 @@ fun LiquidGlassMaterialThemeOverride(
     )
 }
 
-fun liquidGlassSheetContainerColor(lg: LiquidGlassRuntimeState): Color {
-    return if (lg.isActive) {
-        Color(0xFF101520).copy(alpha = (0.95f - lg.glassTransparency * 0.06f).coerceIn(0.88f, 0.95f))
-    } else {
-        SpotifyDarkSurface
-    }
-}
-
 // =====================================================================
-// 3. RICH ATMOSPHERIC GLASS BACKDROP (Luminous Depth Behind Translucent Cards)
+// 3. LIVING AURORA GLASS BACKDROP (Rich Atmospheric Light Field)
 // =====================================================================
 
 @Composable
@@ -348,24 +454,24 @@ fun LiquidGlassAmbientBackdrop(
         return
     }
 
-    val themeSeed = when (lg.colorTheme) {
-        LiquidGlassColorTheme.CRYSTAL_AQUA -> lerp(Color(0xFF1C7DC4), accentColor, 0.28f)
-        LiquidGlassColorTheme.PLATINUM_FROST -> lerp(Color(0xFF4C5F7A), accentColor, 0.22f)
-        LiquidGlassColorTheme.EMERALD_GLASS -> lerp(Color(0xFF179150), accentColor, 0.28f)
-        LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(accentColor, Color(0xFF3E6BFF), 0.22f)
+    val primarySeed = when (lg.colorTheme) {
+        LiquidGlassColorTheme.CRYSTAL_AQUA -> lerp(Color(0xFF1A9BFF), accentColor, 0.22f)
+        LiquidGlassColorTheme.PLATINUM_FROST -> lerp(Color(0xFF6B85AD), accentColor, 0.20f)
+        LiquidGlassColorTheme.EMERALD_GLASS -> lerp(Color(0xFF16B882), accentColor, 0.22f)
+        LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(accentColor, Color(0xFF42A8FF), 0.20f)
     }
-    val animatedAccent by animateColorAsState(
-        targetValue = themeSeed,
-        animationSpec = tween(750),
-        label = "lg_backdrop_accent"
-    )
+    val secondarySeed = lg.resolvedSecondary
+
+    val animPrimary by animateColorAsState(primarySeed, tween(780), label = "lg_aurora_p")
+    val animSecondary by animateColorAsState(secondarySeed, tween(780), label = "lg_aurora_s")
+
     val driftPhase = if (!lg.isLightweight && lg.ambientAuraEnabled) {
         val infinite = rememberInfiniteTransition(label = "lg_aura_drift")
         val p by infinite.animateFloat(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 24_000, easing = LinearEasing),
+                animation = tween(durationMillis = 20_000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "lg_aura_phase"
@@ -378,12 +484,11 @@ fun LiquidGlassAmbientBackdrop(
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        // Deep midnight slate canvas (rich enough for translucent glass cards to glow cleanly!)
         drawRect(
             brush = Brush.verticalGradient(
-                0f to Color(0xFF0C121D),
-                0.45f to Color(0xFF080C14),
-                1f to Color(0xFF05070D)
+                0f to lg.canvasTopColor,
+                0.48f to lerp(lg.canvasTopColor, lg.canvasBottomColor, 0.55f),
+                1f to lg.canvasBottomColor
             )
         )
 
@@ -391,77 +496,88 @@ fun LiquidGlassAmbientBackdrop(
 
         val tx = lg.tiltX.coerceIn(-1f, 1f)
         val ty = lg.tiltY.coerceIn(-1f, 1f)
-        val parallaxX = tx * (w * 0.065f)
-        val parallaxY = ty * (h * 0.035f)
-        val auraScale = (0.78f + lg.glassTransparency * 0.42f).coerceIn(0.68f, 1.15f)
+        val parallaxX = tx * (w * 0.08f)
+        val parallaxY = ty * (h * 0.045f)
+        val auraScale = (0.82f + lg.glassTransparency * 0.42f).coerceIn(0.72f, 1.20f)
 
-        // Upper atmospheric light bloom
+        // 1. Top-Start Aurora Glacier Bloom
         val orb1 = Offset(
-            x = w * (0.20f + 0.08f * cos(driftPhase)) + parallaxX,
-            y = h * (0.10f + 0.04f * sin(driftPhase)) + parallaxY
+            x = w * (0.18f + 0.10f * cos(driftPhase)) + parallaxX,
+            y = h * (0.09f + 0.045f * sin(driftPhase)) + parallaxY
         )
         drawCircle(
             brush = Brush.radialGradient(
-                0f to animatedAccent.copy(alpha = (0.38f * auraScale).coerceAtMost(0.46f)),
-                0.50f to animatedAccent.copy(alpha = 0.14f * auraScale),
+                0f to animPrimary.copy(alpha = (0.44f * auraScale).coerceAtMost(0.52f)),
+                0.48f to animPrimary.copy(alpha = 0.16f * auraScale),
                 1f to Color.Transparent,
                 center = orb1,
-                radius = w * 0.92f
+                radius = w * 0.96f
             ),
-            radius = w * 0.92f,
+            radius = w * 0.96f,
             center = orb1
         )
 
-        // Mid-right luminous sapphire-cyan wash
+        // 2. Mid-End Amethyst / Sapphire Nebula Ribbon
         val orb2 = Offset(
-            x = w * (0.86f - 0.06f * sin(driftPhase)) - parallaxX * 0.6f,
-            y = h * (0.46f + 0.05f * cos(driftPhase)) + parallaxY * 0.5f
+            x = w * (0.88f - 0.08f * sin(driftPhase)) - parallaxX * 0.7f,
+            y = h * (0.44f + 0.06f * cos(driftPhase)) + parallaxY * 0.55f
         )
-        val coolBloom = when (lg.colorTheme) {
-            LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF7B90B0)
-            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF22B89A)
-            else -> Color(0xFF2EA4FF)
-        }
         drawCircle(
             brush = Brush.radialGradient(
-                0f to coolBloom.copy(alpha = (0.22f * auraScale).coerceAtMost(0.28f)),
-                0.55f to coolBloom.copy(alpha = 0.08f * auraScale),
+                0f to animSecondary.copy(alpha = (0.30f * auraScale).coerceAtMost(0.38f)),
+                0.52f to animSecondary.copy(alpha = 0.10f * auraScale),
                 1f to Color.Transparent,
                 center = orb2,
-                radius = w * 0.85f
+                radius = w * 0.88f
             ),
-            radius = w * 0.85f,
+            radius = w * 0.88f,
             center = orb2
         )
 
-        // Lower horizon glow (gives real luminous color for the bottom liquid glass dock to refract!)
+        // 3. Lower Refractive Horizon Glow (illuminates the bottom Liquid Glass dock!)
         val orb3 = Offset(
-            x = w * (0.36f + 0.09f * sin(driftPhase + 1.4f)) + parallaxX * 0.7f,
-            y = h * (0.90f - 0.03f * cos(driftPhase + 1.0f)) - parallaxY * 0.5f
+            x = w * (0.38f + 0.11f * sin(driftPhase + 1.4f)) + parallaxX * 0.75f,
+            y = h * (0.88f - 0.035f * cos(driftPhase + 1.0f)) - parallaxY * 0.5f
         )
-        val lowerTint = lerp(Color(0xFF4F6BFF), animatedAccent, 0.45f)
+        val horizonColor = lerp(animPrimary, animSecondary, 0.50f)
         drawCircle(
             brush = Brush.radialGradient(
-                0f to lowerTint.copy(alpha = (0.28f * auraScale).coerceAtMost(0.36f)),
-                0.55f to Color(0xFF1D2652).copy(alpha = 0.10f * auraScale),
+                0f to horizonColor.copy(alpha = (0.34f * auraScale).coerceAtMost(0.42f)),
+                0.55f to animSecondary.copy(alpha = 0.10f * auraScale),
                 1f to Color.Transparent,
                 center = orb3,
-                radius = w * 0.92f
+                radius = w * 0.96f
             ),
-            radius = w * 0.92f,
+            radius = w * 0.96f,
             center = orb3
         )
     }
 }
 
 // =====================================================================
-// 4. SCROLL-SAFE FLUID LIQUID GLASS PRESS ANIMATION
-//    (Uses native InteractionSource -> ZERO false flash or squish while scrolling!)
+// 4. BESPOKE LIQUID GLASS ANIMATIONS (Replaces Classic Press & Transitions!)
 // =====================================================================
+
+/**
+ * Scroll-safe fluid Liquid Glass press interaction:
+ * - In Liquid Glass mode: elastic spring depression + luminous inner refraction sheen + tactile haptic!
+ * - In Classic mode: delegates identically to spotifyPressClickable.
+ */
+fun Modifier.lgPress(
+    cornerRadius: Dp = 18.dp,
+    pressedScale: Float = 0.958f,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+): Modifier = liquidGlassClickable(
+    cornerRadius = cornerRadius,
+    pressedScale = pressedScale,
+    enabled = enabled,
+    onClick = onClick
+)
 
 fun Modifier.liquidGlassClickable(
     cornerRadius: Dp = 18.dp,
-    pressedScale: Float = 0.968f,
+    pressedScale: Float = 0.958f,
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -476,12 +592,12 @@ fun Modifier.liquidGlassClickable(
 
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
+        animationSpec = spring(dampingRatio = 0.54f, stiffness = 460f),
         label = "lg_press_scale"
     )
     val pressSheen by animateFloatAsState(
         targetValue = if (isPressed) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isPressed) 80 else 220),
+        animationSpec = tween(durationMillis = if (isPressed) 75 else 240, easing = FastOutSlowInEasing),
         label = "lg_press_sheen"
     )
 
@@ -494,9 +610,19 @@ fun Modifier.liquidGlassClickable(
             drawContent()
             if (pressSheen > 0.01f && size.width > 2f && size.height > 2f) {
                 val crPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
+                val corner = CornerRadius(crPx, crPx)
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.09f * pressSheen),
-                    cornerRadius = CornerRadius(crPx, crPx)
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.16f * pressSheen),
+                        0.6f to lg.resolvedAccent.copy(alpha = 0.09f * pressSheen),
+                        1f to Color.Transparent
+                    ),
+                    cornerRadius = corner
+                )
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.34f * pressSheen),
+                    cornerRadius = corner,
+                    style = Stroke(width = 1.dp.toPx())
                 )
             }
         }
@@ -510,14 +636,41 @@ fun Modifier.liquidGlassClickable(
         }
 }
 
+/**
+ * Staggered fluid glass float-in entrance animation (ONLY active in Liquid Glass mode).
+ */
+fun Modifier.lgGlassEnter(staggerIndex: Int = 0): Modifier = composed {
+    val lg = LocalLiquidGlass.current
+    if (!lg.isActive || lg.isLightweight) return@composed this
+
+    val density = LocalDensity.current
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        val waitMs = (staggerIndex.coerceIn(0, 6) * 28L)
+        if (waitMs > 0L) delay(waitMs)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f)
+        )
+    }
+    this.graphicsLayer {
+        val p = progress.value
+        alpha = p.coerceIn(0f, 1f)
+        val sc = 0.962f + 0.038f * p
+        scaleX = sc
+        scaleY = sc
+        translationY = with(density) { (10.dp.toPx()) * (1f - p) }
+    }
+}
+
 // =====================================================================
-// 5. AIRY LUMINOUS TRANSLUCENT LIQUID GLASS SURFACES (ZERO GRAY BOXES!)
+// 5. SIGNATURE SPATIAL LIQUID GLASS SURFACES & ORBS
 // =====================================================================
 
 fun Modifier.liquidGlassCard(
     cornerRadius: Dp = 18.dp,
     tintColor: Color = Color.White,
-    tintStrength: Float = 0.07f,
+    tintStrength: Float = 0.08f,
     activeGlow: Boolean = false
 ): Modifier = composed {
     val lg = LocalLiquidGlass.current
@@ -540,26 +693,33 @@ fun Modifier.liquidGlassCard(
             val transp = lg.glassTransparency.coerceIn(0.25f, 0.85f)
             val gloss = lg.specularGlossIntensity.coerceIn(0.20f, 1.40f)
 
-            // Airy translucent luminous wash so the deep atmospheric aura shines smoothly THROUGH every card!
             val isNeutralTint = tintColor == Color.White || tintColor == Color(0xFF161A23) || tintColor == Color(0xFF141821)
-            val topWashAlpha = (0.115f - transp * 0.035f).coerceIn(0.065f, 0.13f)
-            val botWashAlpha = (0.055f - transp * 0.015f).coerceIn(0.032f, 0.07f)
+            val topWashAlpha = (0.135f - transp * 0.042f).coerceIn(0.075f, 0.145f)
+            val botWashAlpha = (0.055f - transp * 0.015f).coerceIn(0.030f, 0.075f)
 
             if (isNeutralTint) {
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = topWashAlpha),
-                        0.55f to Color(0xFFDCEBFF).copy(alpha = (topWashAlpha + botWashAlpha) * 0.45f),
-                        1f to Color.White.copy(alpha = botWashAlpha)
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = topWashAlpha),
+                            lerp(Color(0xFFC8E4FF), lg.resolvedAccent, 0.18f).copy(alpha = (topWashAlpha + botWashAlpha) * 0.42f),
+                            Color(0xFF0A1224).copy(alpha = (0.28f - transp * 0.10f).coerceIn(0.14f, 0.28f))
+                        ),
+                        start = Offset(w * (0.25f + tx * 0.30f), 0f),
+                        end = Offset(w * (0.75f - tx * 0.30f), h)
                     ),
                     cornerRadius = corner
                 )
             } else {
-                val safeStrength = tintStrength.coerceIn(0.12f, 0.55f)
+                val safeStrength = tintStrength.coerceIn(0.14f, 0.62f)
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        0f to lerp(tintColor, Color.White, 0.16f).copy(alpha = (safeStrength * 0.52f).coerceIn(0.12f, 0.36f)),
-                        1f to tintColor.copy(alpha = (safeStrength * 0.34f).coerceIn(0.08f, 0.26f))
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            lerp(tintColor, Color.White, 0.22f).copy(alpha = (safeStrength * 0.56f).coerceIn(0.14f, 0.42f)),
+                            tintColor.copy(alpha = (safeStrength * 0.36f).coerceIn(0.10f, 0.30f))
+                        ),
+                        start = Offset(w * (0.3f + tx * 0.25f), 0f),
+                        end = Offset(w * (0.7f - tx * 0.25f), h)
                     ),
                     cornerRadius = corner
                 )
@@ -568,11 +728,11 @@ fun Modifier.liquidGlassCard(
             if (activeGlow) {
                 drawRoundRect(
                     brush = Brush.radialGradient(
-                        0f to lg.resolvedAccent.copy(alpha = 0.24f),
-                        0.72f to lg.resolvedAccent.copy(alpha = 0.05f),
+                        0f to lg.resolvedAccent.copy(alpha = 0.28f),
+                        0.68f to lg.resolvedSecondary.copy(alpha = 0.08f),
                         1f to Color.Transparent,
-                        center = Offset(w * (0.5f + tx * 0.22f), h * 0.20f),
-                        radius = maxOf(w, h) * 0.82f
+                        center = Offset(w * (0.5f + tx * 0.25f), h * 0.18f),
+                        radius = maxOf(w, h) * 0.85f
                     ),
                     cornerRadius = corner
                 )
@@ -580,31 +740,31 @@ fun Modifier.liquidGlassCard(
 
             drawContent()
 
-            // Whisper-thin directional top-catch glass specular edge (0.6dp — never looks like a harsh border!)
-            val inset = 0.35.dp.toPx()
-            val topEdgeAlpha = (0.19f * gloss).coerceIn(0.09f, 0.30f)
-            val botEdgeAlpha = (0.04f * gloss).coerceIn(0.015f, 0.08f)
+            // Crisp directional top-catch glass specular rim
+            val inset = 0.4.dp.toPx()
+            val topEdgeAlpha = (0.24f * gloss).coerceIn(0.11f, 0.36f)
+            val botEdgeAlpha = (0.06f * gloss).coerceIn(0.02f, 0.11f)
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
                         Color.White.copy(alpha = topEdgeAlpha),
-                        Color.White.copy(alpha = topEdgeAlpha * 0.18f),
+                        lg.resolvedAccent.copy(alpha = topEdgeAlpha * 0.30f),
                         Color.White.copy(alpha = botEdgeAlpha)
                     ),
-                    start = Offset(w * (0.5f + tx * 0.42f), 0f),
-                    end = Offset(w * (0.5f - tx * 0.42f), h * (1f - ty * 0.12f))
+                    start = Offset(w * (0.5f + tx * 0.45f), 0f),
+                    end = Offset(w * (0.5f - tx * 0.45f), h * (1f - ty * 0.12f))
                 ),
                 topLeft = Offset(inset, inset),
                 size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
                 cornerRadius = corner,
-                style = Stroke(width = 0.60.dp.toPx())
+                style = Stroke(width = 0.70.dp.toPx())
             )
         }
 }
 
 fun Modifier.liquidGlassSurface(
     cornerRadius: Dp = 20.dp,
-    tintColor: Color = Color(0xFF182030),
+    tintColor: Color = Color(0xFF142036),
     tintStrength: Float = 0.28f,
     rimBoost: Float = 1.0f,
     activeGlow: Boolean = false
@@ -637,14 +797,13 @@ fun Modifier.liquidGlassSurface(
             val gloss = (lg.specularGlossIntensity * rimBoost).coerceIn(0.20f, 1.35f)
             val glint = (lg.opticalGlintIntensity * rimBoost).coerceIn(0f, 1.30f)
 
-            // Clean translucent crystal body with airy luminous sheen
-            val bodyBaseAlpha = ((0.56f - transp * 0.30f) + tintStrength * 0.22f).coerceIn(0.20f, 0.68f)
+            val bodyBaseAlpha = ((0.58f - transp * 0.30f) + tintStrength * 0.22f).coerceIn(0.22f, 0.72f)
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        lerp(tintColor, Color.White, 0.18f).copy(alpha = (bodyBaseAlpha + 0.08f).coerceAtMost(0.76f)),
+                        lerp(tintColor, Color.White, 0.20f).copy(alpha = (bodyBaseAlpha + 0.08f).coerceAtMost(0.78f)),
                         tintColor.copy(alpha = bodyBaseAlpha),
-                        lerp(tintColor, Color(0xFF070A12), 0.25f).copy(alpha = (bodyBaseAlpha + 0.04f).coerceAtMost(0.76f))
+                        lerp(tintColor, Color(0xFF060B16), 0.28f).copy(alpha = (bodyBaseAlpha + 0.05f).coerceAtMost(0.78f))
                     ),
                     start = Offset(w * (0.5f + lDirX * 0.40f), 0f),
                     end = Offset(w * (0.5f - lDirX * 0.40f), h)
@@ -656,7 +815,7 @@ fun Modifier.liquidGlassSurface(
                 val causticX = (w * (0.5f - lDirX * 0.30f)).coerceIn(0f, w)
                 val causticY = (h * (0.5f - lDirY * 0.28f)).coerceIn(0f, h)
                 val poolColor = if (activeGlow) lg.resolvedAccent else Color(0xFFB4EAFF)
-                val poolAlpha = if (activeGlow) 0.22f else (0.055f * glint).coerceAtMost(0.09f)
+                val poolAlpha = if (activeGlow) 0.26f else (0.06f * glint).coerceAtMost(0.10f)
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         0f to poolColor.copy(alpha = poolAlpha),
@@ -674,13 +833,13 @@ fun Modifier.liquidGlassSurface(
             val inset = 0.45.dp.toPx()
             val strokeTopLeft = Offset(inset, inset)
             val strokeSize = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f))
-            val rimAlpha = (0.24f * gloss).coerceIn(0.10f, 0.38f)
+            val rimAlpha = (0.28f * gloss).coerceIn(0.12f, 0.44f)
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
                         Color.White.copy(alpha = rimAlpha),
-                        Color.White.copy(alpha = rimAlpha * 0.16f),
-                        Color(0xFFC8EFFF).copy(alpha = rimAlpha * 0.40f)
+                        Color.White.copy(alpha = rimAlpha * 0.18f),
+                        lg.resolvedAccent.copy(alpha = rimAlpha * 0.55f)
                     ),
                     start = Offset(w * (0.5f + lDirX * 0.48f), h * (0.5f + lDirY * 0.50f)),
                     end = Offset(w * (0.5f - lDirX * 0.48f), h * (0.5f - lDirY * 0.50f))
@@ -688,7 +847,7 @@ fun Modifier.liquidGlassSurface(
                 topLeft = strokeTopLeft,
                 size = strokeSize,
                 cornerRadius = corner,
-                style = Stroke(width = 0.75.dp.toPx())
+                style = Stroke(width = 0.80.dp.toPx())
             )
 
             if (!lg.isLightweight && glint > 0.10f) {
@@ -697,8 +856,8 @@ fun Modifier.liquidGlassSurface(
                 val hotRadius = (minOf(w, h) * 0.88f).coerceIn(22.dp.toPx(), 105.dp.toPx())
                 drawRoundRect(
                     brush = Brush.radialGradient(
-                        0f to Color.White.copy(alpha = (0.46f * glint).coerceAtMost(0.65f)),
-                        0.42f to Color(0xFFE4F8FF).copy(alpha = (0.14f * glint).coerceAtMost(0.22f)),
+                        0f to Color.White.copy(alpha = (0.50f * glint).coerceAtMost(0.70f)),
+                        0.42f to Color(0xFFE4F8FF).copy(alpha = (0.16f * glint).coerceAtMost(0.24f)),
                         1f to Color.Transparent,
                         center = Offset(hotX, hotY),
                         radius = hotRadius
@@ -706,7 +865,7 @@ fun Modifier.liquidGlassSurface(
                     topLeft = strokeTopLeft,
                     size = strokeSize,
                     cornerRadius = corner,
-                    style = Stroke(width = 0.90.dp.toPx())
+                    style = Stroke(width = 0.95.dp.toPx())
                 )
             }
         }
@@ -724,9 +883,9 @@ fun Modifier.liquidGlassPill(
     if (selected) {
         this.liquidGlassSurface(
             cornerRadius = cornerRadius,
-            tintColor = lerp(effAccent, Color(0xFF142234), 0.34f),
-            tintStrength = 0.65f,
-            rimBoost = 1.08f,
+            tintColor = lerp(effAccent, Color(0xFF101D34), 0.28f),
+            tintStrength = 0.72f,
+            rimBoost = 1.15f,
             activeGlow = true
         )
     } else {
@@ -758,21 +917,21 @@ fun Modifier.liquidGlassTopBevel(
 
         drawRoundRect(
             brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = (0.26f * gloss).coerceAtMost(0.42f)),
-                0.08f to Color(0xFFA8EEFF).copy(alpha = (0.09f * gloss).coerceAtMost(0.16f)),
-                0.18f to Color.Transparent
+                0f to Color.White.copy(alpha = (0.30f * gloss).coerceAtMost(0.46f)),
+                0.08f to lg.resolvedAccent.copy(alpha = (0.14f * gloss).coerceAtMost(0.22f)),
+                0.20f to Color.Transparent
             ),
             topLeft = Offset(inset, inset),
             size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
             cornerRadius = corner,
-            style = Stroke(width = 0.90.dp.toPx())
+            style = Stroke(width = 0.95.dp.toPx())
         )
         if (!lg.isLightweight) {
             val hotX = (w * (0.5f + tx * 0.36f)).coerceIn(24.dp.toPx(), (w - 24.dp.toPx()).coerceAtLeast(24.dp.toPx()))
             drawRoundRect(
                 brush = Brush.radialGradient(
-                    0f to Color.White.copy(alpha = (0.48f * gloss).coerceAtMost(0.68f)),
-                    0.45f to Color(0xFFD8F6FF).copy(alpha = 0.14f),
+                    0f to Color.White.copy(alpha = (0.54f * gloss).coerceAtMost(0.74f)),
+                    0.45f to Color(0xFFD8F6FF).copy(alpha = 0.16f),
                     1f to Color.Transparent,
                     center = Offset(hotX, 1.5.dp.toPx()),
                     radius = w * 0.28f
@@ -780,8 +939,83 @@ fun Modifier.liquidGlassTopBevel(
                 topLeft = Offset(inset, inset),
                 size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
                 cornerRadius = corner,
-                style = Stroke(width = 1.05.dp.toPx())
+                style = Stroke(width = 1.1.dp.toPx())
             )
+        }
+    }
+}
+
+/**
+ * Signature luminous crystal Play Orb used across PlaylistDetail, ArtistPage & NowPlaying in Liquid Glass mode.
+ */
+@Composable
+fun LiquidGlassPlayOrb(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 56.dp,
+    iconSize: Dp = 32.dp,
+    isBusy: Boolean = false
+) {
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val secondary = lgSecondary()
+    val onAccent = lgOnAccent()
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    lerp(accent, Color.White, 0.26f),
+                                    accent,
+                                    secondary
+                                )
+                            )
+                        )
+                        .drawWithContent {
+                            drawContent()
+                            val r = this.size.minDimension / 2f
+                            drawCircle(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = 0.45f),
+                                    0.45f to Color.Transparent,
+                                    1f to Color.Transparent
+                                ),
+                                radius = r
+                            )
+                            drawCircle(
+                                brush = Brush.linearGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.72f),
+                                        Color.White.copy(alpha = 0.14f),
+                                        accent.copy(alpha = 0.45f)
+                                    )
+                                ),
+                                radius = r - 0.75.dp.toPx(),
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                        }
+                        .lgPress(cornerRadius = 50.dp, pressedScale = 0.89f, onClick = onClick)
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(SpotifyGreen)
+                        .spotifyPressClickable(pressedScale = 0.90f, onClick = onClick)
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isBusy) {
+            CircularProgressIndicator(color = onAccent, strokeWidth = 2.6.dp, modifier = Modifier.size(iconSize * 0.75f))
+        } else {
+            Icon(icon, contentDescription, tint = onAccent, modifier = Modifier.size(iconSize))
         }
     }
 }
@@ -803,7 +1037,7 @@ fun LiquidGlassCircleButton(
                 if (lg.isActive) {
                     Modifier
                         .liquidGlassCard(cornerRadius = 50.dp)
-                        .liquidGlassClickable(cornerRadius = 50.dp, pressedScale = 0.92f, onClick = onClick)
+                        .lgPress(cornerRadius = 50.dp, pressedScale = 0.90f, onClick = onClick)
                 } else {
                     Modifier
                         .clip(CircleShape)
@@ -817,8 +1051,8 @@ fun LiquidGlassCircleButton(
 }
 
 // =====================================================================
-// 6. SILKY BUG-FREE SLIDING LIQUID GLASS SEGMENTED PILL BAR
-//    (RTL & LTR Safe, Auto-Scrolls to Active Pill, Zero Race Conditions!)
+// 6. HIGH-CONTRAST FLUID SLIDING LIQUID GLASS SEGMENTED PILL BAR
+//    (Crystal-clear active lens visible at frame 0, RTL & LTR safe!)
 // =====================================================================
 
 @Composable
@@ -833,7 +1067,7 @@ fun <T> LiquidGlassSegmentedBar(
     val haptic = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
     var viewportWidthPx by remember { mutableIntStateOf(0) }
-    val itemBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() } // index -> (leftX, width)
+    val itemBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
 
     val selectedIndex = items.indexOf(selectedItem).coerceAtLeast(0)
     val targetBounds = itemBounds[selectedIndex]
@@ -846,44 +1080,43 @@ fun <T> LiquidGlassSegmentedBar(
         }
     }
 
-    // Smooth auto-scroll so partially hidden pills glide cleanly into view when selected
     LaunchedEffect(selectedIndex, targetBounds, viewportWidthPx) {
         val (bx, bw) = targetBounds ?: return@LaunchedEffect
         if (viewportWidthPx > 0) {
             val desiredScroll = (bx + bw / 2f - viewportWidthPx / 2f)
                 .roundToInt()
                 .coerceIn(0, scrollState.maxValue)
-            if (abs(scrollState.value - desiredScroll) > 12) {
-                scrollState.animateScrollTo(desiredScroll, tween(260))
+            if (abs(scrollState.value - desiredScroll) > 10) {
+                scrollState.animateScrollTo(desiredScroll, tween(250))
             }
         }
     }
 
     val animLeft by animateFloatAsState(
         targetValue = targetBounds?.first ?: 0f,
-        animationSpec = if (!hasSnappedInitial) tween(0) else spring(dampingRatio = 0.78f, stiffness = 460f),
+        animationSpec = if (!hasSnappedInitial) tween(0) else spring(dampingRatio = 0.74f, stiffness = 440f),
         label = "lg_seg_left"
     )
     val animWidth by animateFloatAsState(
         targetValue = targetBounds?.second ?: 0f,
-        animationSpec = if (!hasSnappedInitial) tween(0) else spring(dampingRatio = 0.80f, stiffness = 460f),
+        animationSpec = if (!hasSnappedInitial) tween(0) else spring(dampingRatio = 0.76f, stiffness = 440f),
         label = "lg_seg_width"
     )
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.065f))
+            .background(Color.White.copy(alpha = 0.08f))
             .drawWithContent {
                 drawContent()
                 val cr = CornerRadius(size.height / 2f, size.height / 2f)
                 drawRoundRect(
                     brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.16f),
-                        1f to Color.White.copy(alpha = 0.05f)
+                        0f to Color.White.copy(alpha = 0.22f),
+                        1f to Color.White.copy(alpha = 0.06f)
                     ),
                     cornerRadius = cr,
-                    style = Stroke(width = 0.6.dp.toPx())
+                    style = Stroke(width = 0.7.dp.toPx())
                 )
             }
             .onSizeChanged { viewportWidthPx = it.width }
@@ -891,7 +1124,7 @@ fun <T> LiquidGlassSegmentedBar(
             .padding(3.dp)
     ) {
         Box(modifier = Modifier.wrapContentWidth()) {
-            // Sliding luminous liquid glass droplet behind the active tab
+            // Unmistakably luminous frosted-crystal active droplet behind the selected tab!
             if (hasBounds && animWidth > 4f) {
                 Canvas(modifier = Modifier.matchParentSize()) {
                     val h = size.height
@@ -900,31 +1133,48 @@ fun <T> LiquidGlassSegmentedBar(
                     val cr = CornerRadius(h / 2f, h / 2f)
                     val tx = lg.tiltX.coerceIn(-1f, 1f)
                     val accent = lg.resolvedAccent
+                    val secondary = lg.resolvedSecondary
 
                     drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0f to lerp(accent, Color.White, 0.35f).copy(alpha = 0.34f),
-                            0.55f to accent.copy(alpha = 0.22f),
-                            1f to accent.copy(alpha = 0.14f)
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                lerp(accent, Color.White, 0.28f).copy(alpha = 0.56f),
+                                accent.copy(alpha = 0.42f),
+                                secondary.copy(alpha = 0.36f)
+                            ),
+                            start = Offset(left, 0f),
+                            end = Offset(left + w, h)
                         ),
                         topLeft = Offset(left, 0f),
                         size = Size(w, h),
                         cornerRadius = cr
                     )
+                    // Bright top inner specular reflection arc
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.28f),
+                            0.48f to Color.Transparent,
+                            1f to Color.Transparent
+                        ),
+                        topLeft = Offset(left, 0f),
+                        size = Size(w, h),
+                        cornerRadius = cr
+                    )
+                    // Razor-clean luminous Fresnel rim
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.52f),
-                                accent.copy(alpha = 0.30f),
-                                Color.White.copy(alpha = 0.12f)
+                                Color.White.copy(alpha = 0.80f),
+                                accent.copy(alpha = 0.48f),
+                                Color.White.copy(alpha = 0.22f)
                             ),
                             start = Offset(left + w * (0.5f + tx * 0.42f), 0f),
                             end = Offset(left + w * (0.5f - tx * 0.42f), h)
                         ),
-                        topLeft = Offset(left + 0.45.dp.toPx(), 0.45.dp.toPx()),
-                        size = Size((w - 0.9.dp.toPx()).coerceAtLeast(1f), (h - 0.9.dp.toPx()).coerceAtLeast(1f)),
+                        topLeft = Offset(left + 0.5.dp.toPx(), 0.5.dp.toPx()),
+                        size = Size((w - 1.dp.toPx()).coerceAtLeast(1f), (h - 1.dp.toPx()).coerceAtLeast(1f)),
                         cornerRadius = cr,
-                        style = Stroke(width = 0.85.dp.toPx())
+                        style = Stroke(width = 1.dp.toPx())
                     )
                 }
             }
@@ -936,7 +1186,7 @@ fun <T> LiquidGlassSegmentedBar(
                 items.forEachIndexed { idx, item ->
                     val isSelected = idx == selectedIndex
                     val textColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.66f),
+                        targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.68f),
                         animationSpec = tween(180),
                         label = "lg_seg_txt"
                     )
@@ -960,13 +1210,13 @@ fun <T> LiquidGlassSegmentedBar(
                                 runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                                 onSelect(item)
                             }
-                            .padding(horizontal = 13.dp, vertical = 6.5.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = labelFor(item),
                             color = textColor,
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
                             maxLines = 1
                         )
@@ -1000,7 +1250,7 @@ fun LiquidGlassDesignSettingsPage(
     val isGlassOn = lgPrefs.designMode == AppDesignMode.LIQUID_GLASS
     val supportsAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val previewTabs = remember(isEn) {
-        if (isEn) listOf("Crystal", "Motion", "Optics") else listOf("קריסטל", "תנועה", "אופטיקה")
+        if (isEn) listOf("Aurora", "Motion", "Optics") else listOf("אורורה", "תנועה", "אופטיקה")
     }
     var selectedPreviewTab by remember { mutableStateOf(previewTabs.first()) }
 
@@ -1018,7 +1268,7 @@ fun LiquidGlassDesignSettingsPage(
         previewState.glassTransparency = lgPrefs.glassTransparency
         previewState.ambientAuraEnabled = lgPrefs.ambientAuraBackdropEnabled
     }
-    val activeUiAccent = if (lgRuntime.isActive) lgRuntime.resolvedAccent else SpotifyGreen
+    val activeUiAccent = lgAccent()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1029,16 +1279,18 @@ fun LiquidGlassDesignSettingsPage(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(212.dp)
                     .clip(RoundedCornerShape(24.dp))
+                    .lgGlassEnter(0)
             ) {
                 LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val tx = previewState.tiltX
                     val accent = previewState.resolvedAccent
+                    val sec = previewState.resolvedSecondary
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0f to accent.copy(alpha = 0.55f),
+                            0f to accent.copy(alpha = 0.58f),
                             1f to Color.Transparent,
                             center = Offset(size.width * (0.24f + tx * 0.14f), size.height * 0.34f),
                             radius = size.height * 0.72f
@@ -1048,7 +1300,7 @@ fun LiquidGlassDesignSettingsPage(
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0f to Color(0xFF5B6BFF).copy(alpha = 0.42f),
+                            0f to sec.copy(alpha = 0.48f),
                             1f to Color.Transparent,
                             center = Offset(size.width * (0.78f - tx * 0.14f), size.height * 0.72f),
                             radius = size.height * 0.68f
@@ -1106,23 +1358,23 @@ fun LiquidGlassDesignSettingsPage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidGlassSurface(
-                                cornerRadius = 18.dp,
-                                tintColor = Color(0xFF161E2E),
+                                cornerRadius = 20.dp,
+                                tintColor = Color(0xFF132038),
                                 tintStrength = 0.36f,
-                                rimBoost = 1.05f,
+                                rimBoost = 1.08f,
                                 activeGlow = true
                             )
-                            .liquidGlassClickable(cornerRadius = 18.dp) { }
+                            .lgPress(cornerRadius = 20.dp) { }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(11.dp))
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(previewState.resolvedAccent, Color(0xFF3A7BD5), Color(0xFF7B5CFF))
+                                        listOf(previewState.resolvedAccent, previewState.resolvedSecondary)
                                     )
                                 ),
                             contentAlignment = Alignment.Center
@@ -1140,22 +1392,20 @@ fun LiquidGlassDesignSettingsPage(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = str.t("שקיפות צלולה • השתקפות • עיוות עדשה", "Luminous Glass • Reflection • Lens Refraction"),
+                                text = str.t("פלטת Aurora • זכוכית מרחפת • אנימציות נוזליות", "Aurora Palette • Floating Glass • Fluid Motion"),
                                 color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.92f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = Color(0xFF0A0D12), modifier = Modifier.size(20.dp))
-                        }
+                        LiquidGlassPlayOrb(
+                            icon = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            onClick = {},
+                            size = 36.dp,
+                            iconSize = 20.dp
+                        )
                     }
                 }
             }
@@ -1163,7 +1413,7 @@ fun LiquidGlassDesignSettingsPage(
 
         // 2. Main Design Mode Selector Card (Classic vs Liquid Glass)
         val cardMod = if (lgRuntime.isActive) {
-            Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp)
+            Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(1)
         } else {
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
         }
@@ -1179,8 +1429,8 @@ fun LiquidGlassDesignSettingsPage(
             }
             Text(
                 str.t(
-                    "בחר בין העיצוב הרגיל לבין מצב הזכוכית הנוזלית — ממשק שקוף, פלטת צבעים אחידה ואנימציות חלקות.",
-                    "Switch between Classic mode and full Liquid Glass mode — luminous translucent surfaces, unified palette & fluid motion."
+                    "בחר בין העיצוב הרגיל לבין מצב הזכוכית הנוזלית — עם פלטת צבעים ייחודית, כרטיסי קריסטל ואנימציות מותאמות בכל מסך.",
+                    "Switch between Classic mode and full Liquid Glass mode — bespoke Aurora palette, crystal frames & fluid physics everywhere."
                 ),
                 color = SpotifySubtle,
                 fontSize = 12.sp,
@@ -1195,9 +1445,9 @@ fun LiquidGlassDesignSettingsPage(
                         .then(
                             if (lgRuntime.isActive) {
                                 Modifier.liquidGlassCard(
-                                    cornerRadius = 15.dp,
+                                    cornerRadius = 16.dp,
                                     tintColor = if (sel) activeUiAccent else Color.White,
-                                    tintStrength = if (sel) 0.34f else 0.06f,
+                                    tintStrength = if (sel) 0.36f else 0.06f,
                                     activeGlow = sel
                                 )
                             } else {
@@ -1206,7 +1456,7 @@ fun LiquidGlassDesignSettingsPage(
                                     .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
                             }
                         )
-                        .liquidGlassClickable(cornerRadius = 15.dp) {
+                        .lgPress(cornerRadius = 16.dp) {
                             LiquidGlassDesignStore.update(context) { it.copy(designMode = mode) }
                             if (mode == AppDesignMode.LIQUID_GLASS) {
                                 SonifyUsabilityStore.update(context) { it.copy(bottomNavBarStyle = BottomNavBarStyle.LIQUID_GLASS) }
@@ -1247,7 +1497,7 @@ fun LiquidGlassDesignSettingsPage(
 
         // 3. Matching Color Palette Selector Card
         val paletteCardMod = if (lgRuntime.isActive) {
-            Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp)
+            Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(2)
         } else {
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
         }
@@ -1270,7 +1520,7 @@ fun LiquidGlassDesignSettingsPage(
                                 if (lgRuntime.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = Color(theme.swatchHex))
                                 else Modifier.clip(RoundedCornerShape(50)).background(if (sel) Color(0xFF1E3242) else SpotifyCard)
                             )
-                            .liquidGlassClickable(cornerRadius = 50.dp) {
+                            .lgPress(cornerRadius = 50.dp) {
                                 LiquidGlassDesignStore.update(context) { it.copy(colorTheme = theme) }
                             }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1279,9 +1529,11 @@ fun LiquidGlassDesignSettingsPage(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(13.dp)
+                                .size(14.dp)
                                 .clip(CircleShape)
-                                .background(Color(theme.swatchHex))
+                                .background(
+                                    Brush.linearGradient(listOf(Color(theme.swatchHex), Color(theme.secondaryHex)))
+                                )
                         )
                         Text(
                             text = theme.label(isEn),
@@ -1296,7 +1548,7 @@ fun LiquidGlassDesignSettingsPage(
 
         // 4. One-Tap Glass Presets & Optical Engine Tuning
         val tuningMod = if (lgRuntime.isActive) {
-            Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp)
+            Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(3)
         } else {
             Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
         }
@@ -1446,7 +1698,7 @@ private fun LiquidGlassToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF070A0F), checkedTrackColor = accentColor)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = accentColor)
         )
     }
 }
