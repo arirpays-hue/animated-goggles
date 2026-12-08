@@ -68,6 +68,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -1068,6 +1071,42 @@ private fun SpotifyMelodyRowItem(
     }
 }
 
+/**
+ * True alpha-mask vertical edge fade using Offscreen compositing + DstIn.
+ * Fades scrolling lyric lines smoothly to transparent with ZERO colored overlay seams
+ * over translucent Liquid Glass or solid Classic cards!
+ */
+private fun Modifier.fadingVerticalEdges(
+    topFade: Dp = 0.dp,
+    bottomFade: Dp = 0.dp
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val h = size.height
+        if (h <= 2f) return@drawWithContent
+        val topFrac = (topFade.toPx() / h).coerceIn(0f, 0.35f)
+        val botFrac = (bottomFade.toPx() / h).coerceIn(0f, 0.35f)
+        val stops = buildList {
+            if (topFrac > 0.001f) {
+                add(0f to Color.Transparent)
+                add(topFrac to Color.Black)
+            } else {
+                add(0f to Color.Black)
+            }
+            if (botFrac > 0.001f) {
+                add((1f - botFrac).coerceAtLeast(topFrac) to Color.Black)
+                add(1f to Color.Transparent)
+            } else {
+                add(1f to Color.Black)
+            }
+        }
+        drawRect(
+            brush = Brush.verticalGradient(colorStops = stops.toTypedArray()),
+            blendMode = BlendMode.DstIn
+        )
+    }
+
 @Composable
 private fun SpotifyAnimatedLyricLine(
     line: LyricLine,
@@ -1133,7 +1172,7 @@ private fun SpotifyAnimatedLyricLine(
                     translationY = nudgeY
                 }
                 .clickable(onClick = onClick)
-                .padding(vertical = if (isPodcastTranscript) 8.dp else 7.dp)
+                .padding(top = if (isPodcastTranscript) 8.dp else 7.dp, bottom = if (isPodcastTranscript) 8.dp else 7.dp, end = 8.dp)
         ) {
             if (isPodcastTranscript) {
                 Text(
@@ -2721,7 +2760,12 @@ fun NowPlayingScreen(
                             Text(str.t("אין תמלול אוטומטי זמין לפרק זה.", "No transcript available for this episode."), color = contrastPalette.pastLine, fontSize = 13.5.sp)
                         } else {
                             Box(modifier = Modifier.fillMaxWidth().height(235.dp)) {
-                                LazyColumn(state = inlinePodState, userScrollEnabled = false, contentPadding = PaddingValues(top = 6.dp, bottom = 100.dp), modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = inlinePodState,
+                                    userScrollEnabled = false,
+                                    contentPadding = PaddingValues(top = 6.dp, bottom = 100.dp),
+                                    modifier = Modifier.fillMaxSize().fadingVerticalEdges(topFade = 8.dp, bottomFade = 36.dp)
+                                ) {
                                     itemsIndexed(lyricDisplayRows, key = { _, r -> "pt_${r.keyId}" }) { idx, row ->
                                         if (row is LyricDisplayRow.TextLine) {
                                             SpotifyAnimatedLyricLine(
@@ -2739,7 +2783,6 @@ fun NowPlayingScreen(
                                         }
                                     }
                                 }
-                                Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(36.dp).background(Brush.verticalGradient(listOf(Color.Transparent, contrastPalette.cardBackground))))
                             }
                         }
                     }
@@ -3061,7 +3104,7 @@ fun NowPlayingScreen(
                                         state = inlineLyricsState,
                                         userScrollEnabled = false,
                                         contentPadding = PaddingValues(top = 10.dp, bottom = 115.dp),
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier.fillMaxSize().fadingVerticalEdges(topFade = 20.dp, bottomFade = 36.dp)
                                     ) {
                                         itemsIndexed(lyricDisplayRows, key = { _, row -> "in_${row.keyId}" }) { idx, row ->
                                             val isCurrent = playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
@@ -3072,8 +3115,6 @@ fun NowPlayingScreen(
                                             }
                                         }
                                     }
-                                    Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(20.dp).background(Brush.verticalGradient(listOf(contrastPalette.cardBackground, Color.Transparent))))
-                                    Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(34.dp).background(Brush.verticalGradient(listOf(Color.Transparent, contrastPalette.cardBackground))))
                                 }
                             }
                         }
@@ -4790,7 +4831,11 @@ fun NowPlayingScreen(
                         }
                     }
                     Box(modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)) {
-                        LazyColumn(state = lyricsListState, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(top = 18.dp, bottom = 180.dp)) {
+                        LazyColumn(
+                            state = lyricsListState,
+                            modifier = Modifier.fillMaxWidth().fadingVerticalEdges(topFade = 22.dp, bottomFade = 42.dp),
+                            contentPadding = PaddingValues(top = 18.dp, bottom = 180.dp)
+                        ) {
                             itemsIndexed(filteredFullRows, key = { _, row -> "fl_${row.keyId}" }) { idx, row ->
                                 val isCurrent = trimmedFilter.isBlank() && playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
                                 val isPast = trimmedFilter.isBlank() && playbackStarted && idx < activeRowIdx
@@ -4800,8 +4845,6 @@ fun NowPlayingScreen(
                                 }
                             }
                         }
-                        Box(modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(22.dp).background(Brush.verticalGradient(listOf(contrastPalette.cardBackground, Color.Transparent))))
-                        Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(42.dp).background(Brush.verticalGradient(listOf(Color.Transparent, contrastPalette.cardBackground))))
                     }
                 }
             }
