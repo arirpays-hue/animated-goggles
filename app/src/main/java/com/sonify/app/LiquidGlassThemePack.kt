@@ -5,10 +5,10 @@ package com.sonify.app
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -17,11 +17,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -45,9 +43,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,10 +58,10 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -80,8 +79,8 @@ enum class AppDesignMode(val labelHe: String, val labelEn: String, val descHe: S
     LIQUID_GLASS(
         labelHe = "זכוכית נוזלית (Liquid Glass)",
         labelEn = "Liquid Glass",
-        descHe = "ממשק זכוכית צף וחי עם טשטוש אופטי, עיוות עדשה, הברקה ואנימציות נוזליות",
-        descEn = "Floating frosted glass UI with real backdrop blur, lens refraction, sheen & fluid animations"
+        descHe = "ממשק זכוכית שקוף ונקי עם השתקפות שפה, עיוות אופטי, הברקה ואנימציות חלקות",
+        descEn = "Clean luminous glass UI with rim reflection, optical sheen, cohesive palette & fluid motion"
     );
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
@@ -112,7 +111,7 @@ data class LiquidGlassDesignPrefs(
     val refractionIntensity: Float = 0.95f,
     val specularGlossIntensity: Float = 0.90f,
     val opticalGlintIntensity: Float = 0.85f,
-    val glassTransparency: Float = 0.54f,
+    val glassTransparency: Float = 0.56f,
     val tiltReactivityEnabled: Boolean = true,
     val ambientAuraBackdropEnabled: Boolean = true,
     val autoLightOnWeakDevice: Boolean = true
@@ -143,7 +142,7 @@ object LiquidGlassDesignStore {
                 refractionIntensity = p.getFloat("refraction_intensity", 0.95f).coerceIn(0.25f, 1.40f),
                 specularGlossIntensity = p.getFloat("specular_gloss", 0.90f).coerceIn(0.20f, 1.40f),
                 opticalGlintIntensity = p.getFloat("optical_glint", 0.85f).coerceIn(0f, 1.35f),
-                glassTransparency = p.getFloat("glass_transparency", 0.54f).coerceIn(0.25f, 0.85f),
+                glassTransparency = p.getFloat("glass_transparency", 0.56f).coerceIn(0.25f, 0.85f),
                 tiltReactivityEnabled = p.getBoolean("tilt_reactivity", true),
                 ambientAuraBackdropEnabled = p.getBoolean("ambient_aura", true),
                 autoLightOnWeakDevice = p.getBoolean("auto_light_weak", true)
@@ -180,7 +179,7 @@ object LiquidGlassDesignStore {
                     refractionIntensity = 1.05f,
                     specularGlossIntensity = 1.00f,
                     opticalGlintIntensity = 0.92f,
-                    glassTransparency = 0.64f,
+                    glassTransparency = 0.66f,
                     tiltReactivityEnabled = true,
                     ambientAuraBackdropEnabled = true
                 )
@@ -200,7 +199,7 @@ object LiquidGlassDesignStore {
                     refractionIntensity = 1.32f,
                     specularGlossIntensity = 1.22f,
                     opticalGlintIntensity = 1.15f,
-                    glassTransparency = 0.62f,
+                    glassTransparency = 0.64f,
                     tiltReactivityEnabled = true,
                     ambientAuraBackdropEnabled = true
                 )
@@ -231,7 +230,7 @@ object LiquidGlassDesignStore {
 }
 
 // =====================================================================
-// 2. LIVE RUNTIME OPTICAL STATE & COHESIVE PALETTE
+// 2. LIVE RUNTIME OPTICAL STATE & MATERIAL 3 PALETTE OVERRIDE
 // =====================================================================
 
 class LiquidGlassRuntimeState {
@@ -244,7 +243,7 @@ class LiquidGlassRuntimeState {
     var refractionIntensity by mutableFloatStateOf(0.95f)
     var specularGlossIntensity by mutableFloatStateOf(0.90f)
     var opticalGlintIntensity by mutableFloatStateOf(0.85f)
-    var glassTransparency by mutableFloatStateOf(0.54f)
+    var glassTransparency by mutableFloatStateOf(0.56f)
     var ambientAuraEnabled by mutableStateOf(true)
 
     val resolvedAccent: Color
@@ -256,10 +255,9 @@ class LiquidGlassRuntimeState {
                 LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFFEAF2FA)
                 LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF30D158)
                 LiquidGlassColorTheme.DYNAMIC_ALBUM -> {
-                    // Lift dark album colors so they always look luminous & legible on dark glass
                     val lum = 0.299f * accentColor.red + 0.587f * accentColor.green + 0.114f * accentColor.blue
-                    if (lum < 0.42f) lerp(accentColor, Color(0xFF9BE7FF), 0.58f)
-                    else lerp(accentColor, Color.White, 0.20f)
+                    if (lum < 0.44f) lerp(accentColor, Color(0xFF9DE8FF), 0.60f)
+                    else lerp(accentColor, Color.White, 0.22f)
                 }
             }
         }
@@ -268,22 +266,72 @@ class LiquidGlassRuntimeState {
         get() {
             val c = resolvedAccent
             val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
-            return if (lum > 0.54f) Color(0xFF070A0F) else Color.White
+            return if (lum > 0.52f) Color(0xFF070A0F) else Color.White
         }
 }
 
 val LocalLiquidGlass = staticCompositionLocalOf { LiquidGlassRuntimeState() }
 
+/**
+ * Harmonizes EVERY Material 3 component (FilterChip, AssistChip, Switch, Slider, Button, TextField)
+ * across the entire app when Liquid Glass mode is enabled — zero default purple chips!
+ */
+@Composable
+fun LiquidGlassMaterialThemeOverride(
+    lg: LiquidGlassRuntimeState,
+    content: @Composable () -> Unit
+) {
+    if (!lg.isActive) {
+        content()
+        return
+    }
+    val accent by animateColorAsState(
+        targetValue = lg.resolvedAccent,
+        animationSpec = tween(320),
+        label = "lg_m3_accent"
+    )
+    val onAccent = lg.onResolvedAccent
+    val baseScheme = MaterialTheme.colorScheme
+    val glassScheme = remember(accent, onAccent, baseScheme) {
+        baseScheme.copy(
+            primary = accent,
+            onPrimary = onAccent,
+            primaryContainer = lerp(accent, Color(0xFF0F1624), 0.72f),
+            onPrimaryContainer = Color.White,
+            secondary = accent,
+            onSecondary = onAccent,
+            secondaryContainer = lerp(accent, Color(0xFF101827), 0.70f),
+            onSecondaryContainer = Color.White,
+            tertiary = Color(0xFF9EE8FF),
+            onTertiary = Color(0xFF061018),
+            background = Color(0xFF070A11),
+            onBackground = Color.White,
+            surface = Color(0xFF111622),
+            onSurface = Color.White,
+            surfaceVariant = Color(0xFF182030),
+            onSurfaceVariant = Color(0xFFB8C4D8),
+            outline = Color.White.copy(alpha = 0.16f),
+            outlineVariant = Color.White.copy(alpha = 0.08f)
+        )
+    }
+    MaterialTheme(
+        colorScheme = glassScheme,
+        typography = MaterialTheme.typography,
+        shapes = MaterialTheme.shapes,
+        content = content
+    )
+}
+
 fun liquidGlassSheetContainerColor(lg: LiquidGlassRuntimeState): Color {
     return if (lg.isActive) {
-        Color(0xFF11151E).copy(alpha = (0.95f - lg.glassTransparency * 0.08f).coerceIn(0.86f, 0.95f))
+        Color(0xFF101520).copy(alpha = (0.95f - lg.glassTransparency * 0.06f).coerceIn(0.88f, 0.95f))
     } else {
         SpotifyDarkSurface
     }
 }
 
 // =====================================================================
-// 3. LIVING AMBIENT LIGHT BACKDROP (Deep Atmospheric Color Blooms)
+// 3. RICH ATMOSPHERIC GLASS BACKDROP (Luminous Depth Behind Translucent Cards)
 // =====================================================================
 
 @Composable
@@ -301,14 +349,14 @@ fun LiquidGlassAmbientBackdrop(
     }
 
     val themeSeed = when (lg.colorTheme) {
-        LiquidGlassColorTheme.CRYSTAL_AQUA -> lerp(Color(0xFF1E78B8), accentColor, 0.35f)
-        LiquidGlassColorTheme.PLATINUM_FROST -> lerp(Color(0xFF425166), accentColor, 0.25f)
-        LiquidGlassColorTheme.EMERALD_GLASS -> lerp(Color(0xFF198A48), accentColor, 0.35f)
-        LiquidGlassColorTheme.DYNAMIC_ALBUM -> accentColor
+        LiquidGlassColorTheme.CRYSTAL_AQUA -> lerp(Color(0xFF1C7DC4), accentColor, 0.28f)
+        LiquidGlassColorTheme.PLATINUM_FROST -> lerp(Color(0xFF4C5F7A), accentColor, 0.22f)
+        LiquidGlassColorTheme.EMERALD_GLASS -> lerp(Color(0xFF179150), accentColor, 0.28f)
+        LiquidGlassColorTheme.DYNAMIC_ALBUM -> lerp(accentColor, Color(0xFF3E6BFF), 0.22f)
     }
     val animatedAccent by animateColorAsState(
         targetValue = themeSeed,
-        animationSpec = tween(800),
+        animationSpec = tween(750),
         label = "lg_backdrop_accent"
     )
     val driftPhase = if (!lg.isLightweight && lg.ambientAuraEnabled) {
@@ -317,7 +365,7 @@ fun LiquidGlassAmbientBackdrop(
             initialValue = 0f,
             targetValue = (2.0 * PI).toFloat(),
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 22_000, easing = LinearEasing),
+                animation = tween(durationMillis = 24_000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "lg_aura_phase"
@@ -330,11 +378,12 @@ fun LiquidGlassAmbientBackdrop(
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
+        // Deep midnight slate canvas (rich enough for translucent glass cards to glow cleanly!)
         drawRect(
             brush = Brush.verticalGradient(
-                0f to Color(0xFF090C12),
-                0.50f to Color(0xFF06080D),
-                1f to Color(0xFF04060A)
+                0f to Color(0xFF0C121D),
+                0.45f to Color(0xFF080C14),
+                1f to Color(0xFF05070D)
             )
         )
 
@@ -342,76 +391,77 @@ fun LiquidGlassAmbientBackdrop(
 
         val tx = lg.tiltX.coerceIn(-1f, 1f)
         val ty = lg.tiltY.coerceIn(-1f, 1f)
-        val parallaxX = tx * (w * 0.06f)
+        val parallaxX = tx * (w * 0.065f)
         val parallaxY = ty * (h * 0.035f)
-        val auraScale = (0.70f + lg.glassTransparency * 0.38f).coerceIn(0.58f, 1.05f)
+        val auraScale = (0.78f + lg.glassTransparency * 0.42f).coerceIn(0.68f, 1.15f)
 
-        // Upper-left atmospheric color cloud
+        // Upper atmospheric light bloom
         val orb1 = Offset(
-            x = w * (0.22f + 0.07f * cos(driftPhase)) + parallaxX,
-            y = h * (0.12f + 0.035f * sin(driftPhase)) + parallaxY
+            x = w * (0.20f + 0.08f * cos(driftPhase)) + parallaxX,
+            y = h * (0.10f + 0.04f * sin(driftPhase)) + parallaxY
         )
         drawCircle(
             brush = Brush.radialGradient(
-                0f to animatedAccent.copy(alpha = (0.30f * auraScale).coerceAtMost(0.38f)),
-                0.55f to animatedAccent.copy(alpha = 0.09f * auraScale),
+                0f to animatedAccent.copy(alpha = (0.38f * auraScale).coerceAtMost(0.46f)),
+                0.50f to animatedAccent.copy(alpha = 0.14f * auraScale),
                 1f to Color.Transparent,
                 center = orb1,
-                radius = w * 0.86f
+                radius = w * 0.92f
             ),
-            radius = w * 0.86f,
+            radius = w * 0.92f,
             center = orb1
         )
 
-        // Mid-right cool sapphire mist
+        // Mid-right luminous sapphire-cyan wash
         val orb2 = Offset(
-            x = w * (0.86f - 0.06f * sin(driftPhase)) - parallaxX * 0.65f,
-            y = h * (0.48f + 0.05f * cos(driftPhase)) + parallaxY * 0.55f
+            x = w * (0.86f - 0.06f * sin(driftPhase)) - parallaxX * 0.6f,
+            y = h * (0.46f + 0.05f * cos(driftPhase)) + parallaxY * 0.5f
         )
         val coolBloom = when (lg.colorTheme) {
-            LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF7B8FA8)
-            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF28B89A)
-            else -> Color(0xFF32A8FF)
+            LiquidGlassColorTheme.PLATINUM_FROST -> Color(0xFF7B90B0)
+            LiquidGlassColorTheme.EMERALD_GLASS -> Color(0xFF22B89A)
+            else -> Color(0xFF2EA4FF)
         }
         drawCircle(
             brush = Brush.radialGradient(
-                0f to coolBloom.copy(alpha = (0.16f * auraScale).coerceAtMost(0.24f)),
-                0.58f to coolBloom.copy(alpha = 0.05f * auraScale),
+                0f to coolBloom.copy(alpha = (0.22f * auraScale).coerceAtMost(0.28f)),
+                0.55f to coolBloom.copy(alpha = 0.08f * auraScale),
                 1f to Color.Transparent,
                 center = orb2,
-                radius = w * 0.78f
+                radius = w * 0.85f
             ),
-            radius = w * 0.78f,
+            radius = w * 0.85f,
             center = orb2
         )
 
-        // Lower indigo-prism horizon glow (feeds rich color right into the frosted mini-player & bottom dock!)
+        // Lower horizon glow (gives real luminous color for the bottom liquid glass dock to refract!)
         val orb3 = Offset(
-            x = w * (0.35f + 0.08f * sin(driftPhase + 1.5f)) + parallaxX * 0.75f,
-            y = h * (0.90f - 0.03f * cos(driftPhase + 1.1f)) - parallaxY * 0.6f
+            x = w * (0.36f + 0.09f * sin(driftPhase + 1.4f)) + parallaxX * 0.7f,
+            y = h * (0.90f - 0.03f * cos(driftPhase + 1.0f)) - parallaxY * 0.5f
         )
-        val lowerTint = lerp(Color(0xFF5B6BFF), animatedAccent, 0.42f)
+        val lowerTint = lerp(Color(0xFF4F6BFF), animatedAccent, 0.45f)
         drawCircle(
             brush = Brush.radialGradient(
-                0f to lowerTint.copy(alpha = (0.22f * auraScale).coerceAtMost(0.30f)),
-                0.58f to Color(0xFF1D2248).copy(alpha = 0.08f * auraScale),
+                0f to lowerTint.copy(alpha = (0.28f * auraScale).coerceAtMost(0.36f)),
+                0.55f to Color(0xFF1D2652).copy(alpha = 0.10f * auraScale),
                 1f to Color.Transparent,
                 center = orb3,
-                radius = w * 0.88f
+                radius = w * 0.92f
             ),
-            radius = w * 0.88f,
+            radius = w * 0.92f,
             center = orb3
         )
     }
 }
 
 // =====================================================================
-// 4. TACTILE LIQUID GLASS PRESS ANIMATION (Jelly Squish + Touch Light Bloom!)
+// 4. SCROLL-SAFE FLUID LIQUID GLASS PRESS ANIMATION
+//    (Uses native InteractionSource -> ZERO false flash or squish while scrolling!)
 // =====================================================================
 
 fun Modifier.liquidGlassClickable(
     cornerRadius: Dp = 18.dp,
-    pressedScale: Float = 0.955f,
+    pressedScale: Float = 0.968f,
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -420,94 +470,54 @@ fun Modifier.liquidGlassClickable(
         return@composed this.spotifyPressClickable(pressedScale = pressedScale, enabled = enabled, onClick = onClick)
     }
 
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val latestOnClick by rememberUpdatedState(onClick)
-    val scaleXAnim = remember { Animatable(1f) }
-    val scaleYAnim = remember { Animatable(1f) }
-    val flashAlphaAnim = remember { Animatable(0f) }
-    var touchPos by remember { mutableStateOf(Offset.Unspecified) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 520f),
+        label = "lg_press_scale"
+    )
+    val pressSheen by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isPressed) 80 else 220),
+        label = "lg_press_sheen"
+    )
 
     this
         .graphicsLayer {
-            scaleX = scaleXAnim.value
-            scaleY = scaleYAnim.value
+            scaleX = scale
+            scaleY = scale
         }
         .drawWithContent {
             drawContent()
-            val fa = flashAlphaAnim.value
-            if (fa > 0.008f && size.width > 2f && size.height > 2f) {
+            if (pressSheen > 0.01f && size.width > 2f && size.height > 2f) {
                 val crPx = cornerRadius.toPx().coerceAtMost(minOf(size.width, size.height) / 2f)
-                val origin = if (touchPos != Offset.Unspecified) touchPos else Offset(size.width / 2f, size.height / 2f)
-                val rad = maxOf(size.width, size.height) * (0.45f + (1f - fa) * 0.55f)
                 drawRoundRect(
-                    brush = Brush.radialGradient(
-                        0f to Color.White.copy(alpha = (0.34f * fa).coerceAtMost(0.40f)),
-                        0.55f to lg.resolvedAccent.copy(alpha = (0.14f * fa).coerceAtMost(0.20f)),
-                        1f to Color.Transparent,
-                        center = origin,
-                        radius = rad.coerceAtLeast(18f)
-                    ),
+                    color = Color.White.copy(alpha = 0.09f * pressSheen),
                     cornerRadius = CornerRadius(crPx, crPx)
                 )
             }
         }
-        .pointerInput(enabled) {
-            if (!enabled) return@pointerInput
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                touchPos = down.position
-                scope.launch {
-                    launch {
-                        scaleXAnim.animateTo(
-                            pressedScale + 0.015f,
-                            spring(dampingRatio = 0.65f, stiffness = 700f)
-                        )
-                    }
-                    launch {
-                        scaleYAnim.animateTo(
-                            pressedScale,
-                            spring(dampingRatio = 0.65f, stiffness = 700f)
-                        )
-                    }
-                    flashAlphaAnim.snapTo(0.85f)
-                }
-
-                val up = waitForUpOrCancellation()
-                scope.launch {
-                    launch {
-                        scaleXAnim.animateTo(
-                            1f,
-                            spring(dampingRatio = 0.44f, stiffness = 420f)
-                        )
-                    }
-                    launch {
-                        scaleYAnim.animateTo(
-                            1f,
-                            spring(dampingRatio = 0.44f, stiffness = 420f)
-                        )
-                    }
-                    flashAlphaAnim.animateTo(0f, tween(durationMillis = 280))
-                }
-                if (up != null && !up.isConsumed) {
-                    up.consume()
-                    runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                    latestOnClick()
-                }
-            }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled
+        ) {
+            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            onClick()
         }
 }
 
 // =====================================================================
-// 5. CLEAN 2-TIER OPTICAL LIQUID GLASS MODIFIERS (ZERO OUTLINE SPAM!)
-//    - Tier 1: liquidGlassCard -> Subtle smoked translucent panel + 0.6dp whisper hairline
-//    - Tier 2: liquidGlassSurface -> Floating chrome capsule with clean 1px Fresnel specular sheen
+// 5. AIRY LUMINOUS TRANSLUCENT LIQUID GLASS SURFACES (ZERO GRAY BOXES!)
 // =====================================================================
 
 fun Modifier.liquidGlassCard(
     cornerRadius: Dp = 18.dp,
-    tintColor: Color = Color(0xFF161A23),
-    tintStrength: Float = 0.25f,
+    tintColor: Color = Color.White,
+    tintStrength: Float = 0.07f,
     activeGlow: Boolean = false
 ): Modifier = composed {
     val lg = LocalLiquidGlass.current
@@ -530,25 +540,39 @@ fun Modifier.liquidGlassCard(
             val transp = lg.glassTransparency.coerceIn(0.25f, 0.85f)
             val gloss = lg.specularGlossIntensity.coerceIn(0.20f, 1.40f)
 
-            // Smooth, readable frosted smoked glass fill (NO harsh gray/white border soup!)
-            val baseAlpha = ((0.76f - transp * 0.34f) + tintStrength * 0.16f).coerceIn(0.42f, 0.84f)
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    0f to lerp(tintColor, Color.White, 0.08f).copy(alpha = (baseAlpha + 0.05f).coerceAtMost(0.88f)),
-                    0.5f to tintColor.copy(alpha = baseAlpha),
-                    1f to lerp(tintColor, Color(0xFF080A10), 0.30f).copy(alpha = (baseAlpha + 0.04f).coerceAtMost(0.88f))
-                ),
-                cornerRadius = corner
-            )
+            // Airy translucent luminous wash so the deep atmospheric aura shines smoothly THROUGH every card!
+            val isNeutralTint = tintColor == Color.White || tintColor == Color(0xFF161A23) || tintColor == Color(0xFF141821)
+            val topWashAlpha = (0.115f - transp * 0.035f).coerceIn(0.065f, 0.13f)
+            val botWashAlpha = (0.055f - transp * 0.015f).coerceIn(0.032f, 0.07f)
+
+            if (isNeutralTint) {
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = topWashAlpha),
+                        0.55f to Color(0xFFDCEBFF).copy(alpha = (topWashAlpha + botWashAlpha) * 0.45f),
+                        1f to Color.White.copy(alpha = botWashAlpha)
+                    ),
+                    cornerRadius = corner
+                )
+            } else {
+                val safeStrength = tintStrength.coerceIn(0.12f, 0.55f)
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to lerp(tintColor, Color.White, 0.16f).copy(alpha = (safeStrength * 0.52f).coerceIn(0.12f, 0.36f)),
+                        1f to tintColor.copy(alpha = (safeStrength * 0.34f).coerceIn(0.08f, 0.26f))
+                    ),
+                    cornerRadius = corner
+                )
+            }
 
             if (activeGlow) {
                 drawRoundRect(
                     brush = Brush.radialGradient(
-                        0f to lg.resolvedAccent.copy(alpha = 0.22f),
-                        0.7f to lg.resolvedAccent.copy(alpha = 0.05f),
+                        0f to lg.resolvedAccent.copy(alpha = 0.24f),
+                        0.72f to lg.resolvedAccent.copy(alpha = 0.05f),
                         1f to Color.Transparent,
-                        center = Offset(w * (0.5f + tx * 0.25f), h * 0.25f),
-                        radius = maxOf(w, h) * 0.78f
+                        center = Offset(w * (0.5f + tx * 0.22f), h * 0.20f),
+                        radius = maxOf(w, h) * 0.82f
                     ),
                     cornerRadius = corner
                 )
@@ -556,32 +580,32 @@ fun Modifier.liquidGlassCard(
 
             drawContent()
 
-            // Single ultra-refined 0.65dp hairline top-catch specular edge (clean, breathable!)
-            val inset = 0.4.dp.toPx()
-            val topAlpha = (0.16f * gloss).coerceIn(0.08f, 0.26f)
-            val botAlpha = (0.05f * gloss).coerceIn(0.02f, 0.10f)
+            // Whisper-thin directional top-catch glass specular edge (0.6dp — never looks like a harsh border!)
+            val inset = 0.35.dp.toPx()
+            val topEdgeAlpha = (0.19f * gloss).coerceIn(0.09f, 0.30f)
+            val botEdgeAlpha = (0.04f * gloss).coerceIn(0.015f, 0.08f)
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = topAlpha),
-                        Color.White.copy(alpha = topAlpha * 0.22f),
-                        Color.White.copy(alpha = botAlpha)
+                        Color.White.copy(alpha = topEdgeAlpha),
+                        Color.White.copy(alpha = topEdgeAlpha * 0.18f),
+                        Color.White.copy(alpha = botEdgeAlpha)
                     ),
-                    start = Offset(w * (0.5f + tx * 0.45f), 0f),
-                    end = Offset(w * (0.5f - tx * 0.45f), h * (1f - ty * 0.15f))
+                    start = Offset(w * (0.5f + tx * 0.42f), 0f),
+                    end = Offset(w * (0.5f - tx * 0.42f), h * (1f - ty * 0.12f))
                 ),
                 topLeft = Offset(inset, inset),
                 size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
                 cornerRadius = corner,
-                style = Stroke(width = 0.65.dp.toPx())
+                style = Stroke(width = 0.60.dp.toPx())
             )
         }
 }
 
 fun Modifier.liquidGlassSurface(
     cornerRadius: Dp = 20.dp,
-    tintColor: Color = Color(0xFF181D27),
-    tintStrength: Float = 0.34f,
+    tintColor: Color = Color(0xFF182030),
+    tintStrength: Float = 0.28f,
     rimBoost: Float = 1.0f,
     activeGlow: Boolean = false
 ): Modifier = composed {
@@ -603,41 +627,40 @@ fun Modifier.liquidGlassSurface(
             val corner = CornerRadius(crPx, crPx)
             val tx = lg.tiltX.coerceIn(-1f, 1f)
             val ty = lg.tiltY.coerceIn(-1f, 1f)
-            val rawLx = tx * 1.15f
-            val rawLy = ty * 0.90f - 0.62f
+            val rawLx = tx * 1.10f
+            val rawLy = ty * 0.85f - 0.65f
             val lLen = sqrt((rawLx * rawLx + rawLy * rawLy).toDouble()).toFloat().coerceAtLeast(0.001f)
             val lDirX = rawLx / lLen
             val lDirY = rawLy / lLen
 
             val transp = lg.glassTransparency.coerceIn(0.25f, 0.85f)
-            val gloss = (lg.specularGlossIntensity * rimBoost).coerceIn(0.20f, 1.40f)
-            val glint = (lg.opticalGlintIntensity * rimBoost).coerceIn(0f, 1.35f)
+            val gloss = (lg.specularGlossIntensity * rimBoost).coerceIn(0.20f, 1.35f)
+            val glint = (lg.opticalGlintIntensity * rimBoost).coerceIn(0f, 1.30f)
 
-            // 1. Clean high-legibility frosted crystal body
-            val bodyBaseAlpha = ((0.76f - transp * 0.34f) + tintStrength * 0.22f).coerceIn(0.40f, 0.86f)
+            // Clean translucent crystal body with airy luminous sheen
+            val bodyBaseAlpha = ((0.56f - transp * 0.30f) + tintStrength * 0.22f).coerceIn(0.20f, 0.68f)
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        lerp(tintColor, Color.White, 0.14f).copy(alpha = (bodyBaseAlpha + 0.08f).coerceAtMost(0.90f)),
+                        lerp(tintColor, Color.White, 0.18f).copy(alpha = (bodyBaseAlpha + 0.08f).coerceAtMost(0.76f)),
                         tintColor.copy(alpha = bodyBaseAlpha),
-                        lerp(tintColor, Color(0xFF07090F), 0.32f).copy(alpha = (bodyBaseAlpha + 0.06f).coerceAtMost(0.90f))
+                        lerp(tintColor, Color(0xFF070A12), 0.25f).copy(alpha = (bodyBaseAlpha + 0.04f).coerceAtMost(0.76f))
                     ),
-                    start = Offset(w * (0.5f + lDirX * 0.42f), 0f),
-                    end = Offset(w * (0.5f - lDirX * 0.42f), h)
+                    start = Offset(w * (0.5f + lDirX * 0.40f), 0f),
+                    end = Offset(w * (0.5f - lDirX * 0.40f), h)
                 ),
                 cornerRadius = corner
             )
 
-            // 2. Subtle internal luminous caustic pool (shifts gently with phone tilt)
-            if (!lg.isLightweight && (activeGlow || glint > 0.15f)) {
-                val causticX = (w * (0.5f - lDirX * 0.32f)).coerceIn(0f, w)
-                val causticY = (h * (0.5f - lDirY * 0.30f)).coerceIn(0f, h)
+            if (!lg.isLightweight && (activeGlow || glint > 0.20f)) {
+                val causticX = (w * (0.5f - lDirX * 0.30f)).coerceIn(0f, w)
+                val causticY = (h * (0.5f - lDirY * 0.28f)).coerceIn(0f, h)
                 val poolColor = if (activeGlow) lg.resolvedAccent else Color(0xFFB4EAFF)
-                val poolAlpha = if (activeGlow) 0.24f else (0.065f * glint).coerceAtMost(0.11f)
+                val poolAlpha = if (activeGlow) 0.22f else (0.055f * glint).coerceAtMost(0.09f)
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         0f to poolColor.copy(alpha = poolAlpha),
-                        0.65f to poolColor.copy(alpha = poolAlpha * 0.22f),
+                        0.68f to poolColor.copy(alpha = poolAlpha * 0.18f),
                         1f to Color.Transparent,
                         center = Offset(causticX, causticY),
                         radius = maxOf(w, h) * 0.72f
@@ -648,8 +671,7 @@ fun Modifier.liquidGlassSurface(
 
             drawContent()
 
-            // 3. Single razor-clean 0.85dp curved Fresnel rim + smooth tilt-following specular arc
-            val inset = 0.5.dp.toPx()
+            val inset = 0.45.dp.toPx()
             val strokeTopLeft = Offset(inset, inset)
             val strokeSize = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f))
             val rimAlpha = (0.24f * gloss).coerceIn(0.10f, 0.38f)
@@ -658,25 +680,25 @@ fun Modifier.liquidGlassSurface(
                     colors = listOf(
                         Color.White.copy(alpha = rimAlpha),
                         Color.White.copy(alpha = rimAlpha * 0.16f),
-                        Color(0xFFC8EFFF).copy(alpha = rimAlpha * 0.45f)
+                        Color(0xFFC8EFFF).copy(alpha = rimAlpha * 0.40f)
                     ),
-                    start = Offset(w * (0.5f + lDirX * 0.50f), h * (0.5f + lDirY * 0.52f)),
-                    end = Offset(w * (0.5f - lDirX * 0.50f), h * (0.5f - lDirY * 0.52f))
+                    start = Offset(w * (0.5f + lDirX * 0.48f), h * (0.5f + lDirY * 0.50f)),
+                    end = Offset(w * (0.5f - lDirX * 0.48f), h * (0.5f - lDirY * 0.50f))
                 ),
                 topLeft = strokeTopLeft,
                 size = strokeSize,
                 cornerRadius = corner,
-                style = Stroke(width = 0.80.dp.toPx())
+                style = Stroke(width = 0.75.dp.toPx())
             )
 
-            if (!lg.isLightweight && glint > 0.08f) {
+            if (!lg.isLightweight && glint > 0.10f) {
                 val hotX = (w * 0.5f + lDirX * (w * 0.46f)).coerceIn(0f, w)
                 val hotY = (h * 0.5f + lDirY * (h * 0.50f)).coerceIn(0f, h)
-                val hotRadius = (minOf(w, h) * 0.90f).coerceIn(24.dp.toPx(), 110.dp.toPx())
+                val hotRadius = (minOf(w, h) * 0.88f).coerceIn(22.dp.toPx(), 105.dp.toPx())
                 drawRoundRect(
                     brush = Brush.radialGradient(
-                        0f to Color.White.copy(alpha = (0.48f * glint).coerceAtMost(0.68f)),
-                        0.42f to Color(0xFFE4F8FF).copy(alpha = (0.16f * glint).coerceAtMost(0.24f)),
+                        0f to Color.White.copy(alpha = (0.46f * glint).coerceAtMost(0.65f)),
+                        0.42f to Color(0xFFE4F8FF).copy(alpha = (0.14f * glint).coerceAtMost(0.22f)),
                         1f to Color.Transparent,
                         center = Offset(hotX, hotY),
                         radius = hotRadius
@@ -684,7 +706,7 @@ fun Modifier.liquidGlassSurface(
                     topLeft = strokeTopLeft,
                     size = strokeSize,
                     cornerRadius = corner,
-                    style = Stroke(width = 0.95.dp.toPx())
+                    style = Stroke(width = 0.90.dp.toPx())
                 )
             }
         }
@@ -699,13 +721,22 @@ fun Modifier.liquidGlassPill(
     if (!lg.isActive) return@composed this
 
     val effAccent = accentColor ?: lg.resolvedAccent
-    this.liquidGlassSurface(
-        cornerRadius = cornerRadius,
-        tintColor = if (selected) lerp(effAccent, Color(0xFF15202E), 0.38f) else Color(0xFF1B202C),
-        tintStrength = if (selected) 0.72f else 0.28f,
-        rimBoost = if (selected) 1.12f else 0.86f,
-        activeGlow = selected
-    )
+    if (selected) {
+        this.liquidGlassSurface(
+            cornerRadius = cornerRadius,
+            tintColor = lerp(effAccent, Color(0xFF142234), 0.34f),
+            tintStrength = 0.65f,
+            rimBoost = 1.08f,
+            activeGlow = true
+        )
+    } else {
+        this.liquidGlassCard(
+            cornerRadius = cornerRadius,
+            tintColor = Color.White,
+            tintStrength = 0.08f,
+            activeGlow = false
+        )
+    }
 }
 
 fun Modifier.liquidGlassTopBevel(
@@ -727,20 +758,20 @@ fun Modifier.liquidGlassTopBevel(
 
         drawRoundRect(
             brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = (0.28f * gloss).coerceAtMost(0.46f)),
-                0.08f to Color(0xFFA8EEFF).copy(alpha = (0.10f * gloss).coerceAtMost(0.18f)),
+                0f to Color.White.copy(alpha = (0.26f * gloss).coerceAtMost(0.42f)),
+                0.08f to Color(0xFFA8EEFF).copy(alpha = (0.09f * gloss).coerceAtMost(0.16f)),
                 0.18f to Color.Transparent
             ),
             topLeft = Offset(inset, inset),
             size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
             cornerRadius = corner,
-            style = Stroke(width = 0.95.dp.toPx())
+            style = Stroke(width = 0.90.dp.toPx())
         )
         if (!lg.isLightweight) {
             val hotX = (w * (0.5f + tx * 0.36f)).coerceIn(24.dp.toPx(), (w - 24.dp.toPx()).coerceAtLeast(24.dp.toPx()))
             drawRoundRect(
                 brush = Brush.radialGradient(
-                    0f to Color.White.copy(alpha = (0.52f * gloss).coerceAtMost(0.72f)),
+                    0f to Color.White.copy(alpha = (0.48f * gloss).coerceAtMost(0.68f)),
                     0.45f to Color(0xFFD8F6FF).copy(alpha = 0.14f),
                     1f to Color.Transparent,
                     center = Offset(hotX, 1.5.dp.toPx()),
@@ -749,15 +780,45 @@ fun Modifier.liquidGlassTopBevel(
                 topLeft = Offset(inset, inset),
                 size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
                 cornerRadius = corner,
-                style = Stroke(width = 1.1.dp.toPx())
+                style = Stroke(width = 1.05.dp.toPx())
             )
         }
     }
 }
 
+@Composable
+fun LiquidGlassCircleButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    iconTint: Color = SpotifyWhite
+) {
+    val lg = LocalLiquidGlass.current
+    Box(
+        modifier = modifier
+            .size(size)
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 50.dp)
+                        .liquidGlassClickable(cornerRadius = 50.dp, pressedScale = 0.92f, onClick = onClick)
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onClick)
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription, tint = iconTint, modifier = Modifier.size(21.dp))
+    }
+}
+
 // =====================================================================
-// 6. ANIMATED SLIDING LIQUID GLASS SEGMENTED PILL BAR
-//    (Glides & stretches like a physical liquid droplet across filter tabs!)
+// 6. SILKY BUG-FREE SLIDING LIQUID GLASS SEGMENTED PILL BAR
+//    (RTL & LTR Safe, Auto-Scrolls to Active Pill, Zero Race Conditions!)
 // =====================================================================
 
 @Composable
@@ -770,71 +831,81 @@ fun <T> LiquidGlassSegmentedBar(
 ) {
     val lg = LocalLiquidGlass.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
     val itemBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() } // index -> (leftX, width)
 
     val selectedIndex = items.indexOf(selectedItem).coerceAtLeast(0)
-    val lensLeftAnim = remember { Animatable(0f) }
-    val lensWidthAnim = remember { Animatable(0f) }
-    val lensStretchAnim = remember { Animatable(1f) }
-    var initialized by remember { mutableStateOf(false) }
+    val targetBounds = itemBounds[selectedIndex]
+    val hasBounds = targetBounds != null && targetBounds.second > 2f
 
-    LaunchedEffect(selectedIndex, items.size, itemBounds[selectedIndex]) {
-        val bounds = itemBounds[selectedIndex] ?: return@LaunchedEffect
-        val (targetX, targetW) = bounds
-        if (!initialized) {
-            lensLeftAnim.snapTo(targetX)
-            lensWidthAnim.snapTo(targetW)
-            initialized = true
-        } else {
-            val dist = abs(targetX - lensLeftAnim.value)
-            val peakStretch = (1.06f + (dist / 600f).coerceAtMost(0.14f))
-            scope.launch {
-                launch {
-                    lensStretchAnim.animateTo(peakStretch, tween(85))
-                    lensStretchAnim.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 360f))
-                }
-                launch {
-                    lensLeftAnim.animateTo(
-                        targetValue = targetX,
-                        animationSpec = spring(dampingRatio = 0.66f, stiffness = 380f)
-                    )
-                }
-                launch {
-                    lensWidthAnim.animateTo(
-                        targetValue = targetW,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f)
-                    )
-                }
+    var hasSnappedInitial by remember { mutableStateOf(false) }
+    LaunchedEffect(hasBounds) {
+        if (hasBounds && !hasSnappedInitial) {
+            hasSnappedInitial = true
+        }
+    }
+
+    // Smooth auto-scroll so partially hidden pills glide cleanly into view when selected
+    LaunchedEffect(selectedIndex, targetBounds, viewportWidthPx) {
+        val (bx, bw) = targetBounds ?: return@LaunchedEffect
+        if (viewportWidthPx > 0) {
+            val desiredScroll = (bx + bw / 2f - viewportWidthPx / 2f)
+                .roundToInt()
+                .coerceIn(0, scrollState.maxValue)
+            if (abs(scrollState.value - desiredScroll) > 12) {
+                scrollState.animateScrollTo(desiredScroll, tween(260))
             }
         }
     }
 
+    val animLeft by animateFloatAsState(
+        targetValue = targetBounds?.first ?: 0f,
+        animationSpec = if (!hasSnappedInitial) tween(0) else spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "lg_seg_left"
+    )
+    val animWidth by animateFloatAsState(
+        targetValue = targetBounds?.second ?: 0f,
+        animationSpec = if (!hasSnappedInitial) tween(0) else spring(dampingRatio = 0.80f, stiffness = 460f),
+        label = "lg_seg_width"
+    )
+
     Box(
         modifier = modifier
-            .liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF151923), tintStrength = 0.22f, rimBoost = 0.85f)
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.065f))
+            .drawWithContent {
+                drawContent()
+                val cr = CornerRadius(size.height / 2f, size.height / 2f)
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.16f),
+                        1f to Color.White.copy(alpha = 0.05f)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = 0.6.dp.toPx())
+                )
+            }
+            .onSizeChanged { viewportWidthPx = it.width }
             .horizontalScroll(scrollState)
             .padding(3.dp)
     ) {
         Box(modifier = Modifier.wrapContentWidth()) {
-            // Sliding luminous liquid glass droplet behind the active tab label
-            if (initialized && lensWidthAnim.value > 4f) {
+            // Sliding luminous liquid glass droplet behind the active tab
+            if (hasBounds && animWidth > 4f) {
                 Canvas(modifier = Modifier.matchParentSize()) {
                     val h = size.height
-                    val stretch = lensStretchAnim.value.coerceIn(0.92f, 1.22f)
-                    val baseW = lensWidthAnim.value
-                    val w = baseW * stretch
-                    val left = (lensLeftAnim.value - (w - baseW) * 0.5f).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
+                    val w = animWidth.coerceIn(8f, size.width)
+                    val left = animLeft.coerceIn(0f, (size.width - w).coerceAtLeast(0f))
                     val cr = CornerRadius(h / 2f, h / 2f)
                     val tx = lg.tiltX.coerceIn(-1f, 1f)
-
                     val accent = lg.resolvedAccent
+
                     drawRoundRect(
                         brush = Brush.verticalGradient(
-                            0f to lerp(accent, Color.White, 0.30f).copy(alpha = 0.36f),
+                            0f to lerp(accent, Color.White, 0.35f).copy(alpha = 0.34f),
                             0.55f to accent.copy(alpha = 0.22f),
-                            1f to accent.copy(alpha = 0.16f)
+                            1f to accent.copy(alpha = 0.14f)
                         ),
                         topLeft = Offset(left, 0f),
                         size = Size(w, h),
@@ -843,17 +914,17 @@ fun <T> LiquidGlassSegmentedBar(
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.58f),
-                                accent.copy(alpha = 0.32f),
-                                Color.White.copy(alpha = 0.14f)
+                                Color.White.copy(alpha = 0.52f),
+                                accent.copy(alpha = 0.30f),
+                                Color.White.copy(alpha = 0.12f)
                             ),
-                            start = Offset(left + w * (0.5f + tx * 0.45f), 0f),
-                            end = Offset(left + w * (0.5f - tx * 0.45f), h)
+                            start = Offset(left + w * (0.5f + tx * 0.42f), 0f),
+                            end = Offset(left + w * (0.5f - tx * 0.42f), h)
                         ),
-                        topLeft = Offset(left + 0.5.dp.toPx(), 0.5.dp.toPx()),
-                        size = Size((w - 1.dp.toPx()).coerceAtLeast(1f), (h - 1.dp.toPx()).coerceAtLeast(1f)),
+                        topLeft = Offset(left + 0.45.dp.toPx(), 0.45.dp.toPx()),
+                        size = Size((w - 0.9.dp.toPx()).coerceAtLeast(1f), (h - 0.9.dp.toPx()).coerceAtLeast(1f)),
                         cornerRadius = cr,
-                        style = Stroke(width = 0.95.dp.toPx())
+                        style = Stroke(width = 0.85.dp.toPx())
                     )
                 }
             }
@@ -865,7 +936,7 @@ fun <T> LiquidGlassSegmentedBar(
                 items.forEachIndexed { idx, item ->
                     val isSelected = idx == selectedIndex
                     val textColor by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.68f),
+                        targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.66f),
                         animationSpec = tween(180),
                         label = "lg_seg_txt"
                     )
@@ -889,7 +960,7 @@ fun <T> LiquidGlassSegmentedBar(
                                 runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                                 onSelect(item)
                             }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                            .padding(horizontal = 13.dp, vertical = 6.5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -953,7 +1024,7 @@ fun LiquidGlassDesignSettingsPage(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Live Interactive Optical Preview (Tap tabs to feel sliding droplet & tap mini card for jelly flash!)
+        // 1. Live Interactive Optical Preview
         CompositionLocalProvider(LocalLiquidGlass provides previewState) {
             Box(
                 modifier = Modifier
@@ -977,7 +1048,7 @@ fun LiquidGlassDesignSettingsPage(
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0f to Color(0xFF6B5CFF).copy(alpha = 0.45f),
+                            0f to Color(0xFF5B6BFF).copy(alpha = 0.42f),
                             1f to Color.Transparent,
                             center = Offset(size.width * (0.78f - tx * 0.14f), size.height * 0.72f),
                             radius = size.height * 0.68f
@@ -1015,7 +1086,7 @@ fun LiquidGlassDesignSettingsPage(
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = if (supportsAgsl) "GPU Blur • 3D Tilt" else "3D Optical Glass",
+                                text = if (supportsAgsl) "AGSL GPU • 3D Tilt" else "3D Optical Glass",
                                 color = previewState.resolvedAccent,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
@@ -1023,7 +1094,6 @@ fun LiquidGlassDesignSettingsPage(
                         }
                     }
 
-                    // Live interactive sliding droplet demo right inside Settings!
                     LiquidGlassSegmentedBar(
                         items = previewTabs,
                         selectedItem = selectedPreviewTab,
@@ -1032,18 +1102,17 @@ fun LiquidGlassDesignSettingsPage(
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
 
-                    // Mini refractive glass player mockup (tap to test tactile liquid squish & flash!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidGlassSurface(
-                                cornerRadius = 20.dp,
-                                tintColor = Color(0xFF161C28),
+                                cornerRadius = 18.dp,
+                                tintColor = Color(0xFF161E2E),
                                 tintStrength = 0.36f,
                                 rimBoost = 1.05f,
                                 activeGlow = true
                             )
-                            .liquidGlassClickable(cornerRadius = 20.dp) { }
+                            .liquidGlassClickable(cornerRadius = 18.dp) { }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1071,7 +1140,7 @@ fun LiquidGlassDesignSettingsPage(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = str.t("טשטוש GPU • השתקפות • עיוות עדשה", "GPU Frosted Blur • Reflection • Lens Warp"),
+                                text = str.t("שקיפות צלולה • השתקפות • עיוות עדשה", "Luminous Glass • Reflection • Lens Refraction"),
                                 color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -1110,8 +1179,8 @@ fun LiquidGlassDesignSettingsPage(
             }
             Text(
                 str.t(
-                    "בחר בין העיצוב הרגיל לבין מצב הזכוכית הנוזלית — עם טשטוש זכוכית חלבית אמיתי, פלטת צבעים תואמת ואנימציות נוזליות.",
-                    "Switch between Classic mode and full Liquid Glass mode — real frosted backdrop blur, cohesive palette & fluid animations."
+                    "בחר בין העיצוב הרגיל לבין מצב הזכוכית הנוזלית — ממשק שקוף, פלטת צבעים אחידה ואנימציות חלקות.",
+                    "Switch between Classic mode and full Liquid Glass mode — luminous translucent surfaces, unified palette & fluid motion."
                 ),
                 color = SpotifySubtle,
                 fontSize = 12.sp,
@@ -1127,8 +1196,8 @@ fun LiquidGlassDesignSettingsPage(
                             if (lgRuntime.isActive) {
                                 Modifier.liquidGlassCard(
                                     cornerRadius = 15.dp,
-                                    tintColor = if (sel) lerp(activeUiAccent, Color(0xFF101620), 0.72f) else Color(0xFF141821),
-                                    tintStrength = if (sel) 0.55f else 0.18f,
+                                    tintColor = if (sel) activeUiAccent else Color.White,
+                                    tintStrength = if (sel) 0.34f else 0.06f,
                                     activeGlow = sel
                                 )
                             } else {
