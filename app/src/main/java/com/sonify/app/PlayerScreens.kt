@@ -810,7 +810,16 @@ fun FloatingMiniPlayer(
             }
         }
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(2.5.dp), color = SpotifyWhite, trackColor = SpotifyWhite.copy(alpha = 0.24f))
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = if (lgMini.isActive) {
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 3.dp).height(2.5.dp).clip(RoundedCornerShape(50))
+                } else {
+                    Modifier.fillMaxWidth().height(2.5.dp)
+                },
+                color = if (lgMini.isActive) lgMini.resolvedAccent else SpotifyWhite,
+                trackColor = SpotifyWhite.copy(alpha = 0.18f)
+            )
         }
         }
     }
@@ -1938,10 +1947,7 @@ fun NowPlayingScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.24f).padding(horizontal = 14.dp, vertical = 4.dp)
-                        else Modifier.padding(vertical = 2.dp)
-                    )
+                    .padding(vertical = 2.dp)
                     .pointerInput(Unit) {
                         var topDragStarted = false
                         var downAccum = 0f
