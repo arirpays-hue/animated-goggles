@@ -534,7 +534,7 @@ fun FocusPomodoroFloatingPill(
             Icon(
                 imageVector = if (focus.isBreakPhase) Icons.Rounded.Spa else Icons.Rounded.Timer,
                 contentDescription = null,
-                tint = SpotifyGreen,
+                tint = lgAccent(),
                 modifier = Modifier.size(15.dp)
             )
             Text(
@@ -550,7 +550,7 @@ fun FocusPomodoroFloatingPill(
             Icon(
                 imageVector = if (focus.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                 contentDescription = "Pause/Resume",
-                tint = SpotifyGreen,
+                tint = lgAccent(),
                 modifier = Modifier.size(16.dp).clickable { SonifyFocusPomodoroManager.togglePause() }
             )
             Icon(
@@ -606,7 +606,7 @@ fun QuickCommandHubSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Bolt, null, tint = lgAccent(), modifier = Modifier.size(22.dp))
                     Text(str.t("מרכז פקודות מהיר", "Quick Command Hub"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Text(
@@ -622,7 +622,7 @@ fun QuickCommandHubSheet(
                     text = state.sleepMinutesLeft?.let { str.t("טיימר שינה פעיל: נותרו $it דק׳", "Sleep Timer Active: ${it}m left") }
                         ?: if (state.sleepEndOfTrack) str.t("טיימר שינה: בסיום השיר", "Sleep Timer: End of track")
                         else str.t("טיימר שינה מהיר:", "Quick Sleep Timer:"),
-                    color = SpotifyGreen,
+                    color = lgAccent(),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -733,7 +733,7 @@ fun QuickCommandHubSheet(
                 items(QuickProfileMode.entries) { mode ->
                     AssistChip(
                         onClick = { applyQuickUsageProfile(context, mode, vm); onDismiss() },
-                        leadingIcon = { Icon(mode.icon, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(mode.icon, null, tint = lgAccent(), modifier = Modifier.size(16.dp)) },
                         label = { Text(mode.label(isEn), fontSize = 12.sp) }
                     )
                 }
@@ -777,7 +777,7 @@ private fun QuickHubTile(
     onClick: () -> Unit
 ) {
     val lg = LocalLiquidGlass.current
-    val tileAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
+    val tileAccent = if (lg.isActive) lg.resolvedAccent else lgAccent()
     Row(
         modifier = modifier
             .then(
@@ -793,7 +793,7 @@ private fun QuickHubTile(
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (active) Color(0xFF1A3A2E) else SpotifyCard)
+                        .background(if (active) lgHighlightTint() else lgCardBg())
                         .clickable(onClick = onClick)
                 }
             )
@@ -849,7 +849,7 @@ fun FocusPomodoroSheet(
 
             if (focus.active) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = if (focus.isBreakPhase) Color(0xFF1E3264) else Color(0xFF1A3A2E)),
+                    colors = CardDefaults.cardColors(containerColor = if (focus.isBreakPhase) Color(0xFF1E3264) else lgHighlightTint()),
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -859,7 +859,7 @@ fun FocusPomodoroSheet(
                     ) {
                         Text(
                             if (focus.isBreakPhase) str.t("זמן הפסקה", "Break Time") else str.t("זמן פוקוס", "Focus Session"),
-                            color = SpotifyGreen,
+                            color = lgAccent(),
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -874,7 +874,7 @@ fun FocusPomodoroSheet(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = { SonifyFocusPomodoroManager.togglePause() },
-                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -911,7 +911,7 @@ fun FocusPomodoroSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .background(if (sel) lgAccent() else lgCardBg())
                                 .clickable { focusMin = f; breakMin = b }
                                 .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center
@@ -922,18 +922,18 @@ fun FocusPomodoroSheet(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(str.t("השהה מוזיקה אוטומטית בהפסקה", "Auto-pause music on break"), color = SpotifyWhite, fontSize = 13.5.sp)
-                    Switch(checked = pauseOnBreak, onCheckedChange = { pauseOnBreak = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                    Switch(checked = pauseOnBreak, onCheckedChange = { pauseOnBreak = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(str.t("המשך מוזיקה אוטומטית בסבב פוקוס", "Auto-resume music on focus"), color = SpotifyWhite, fontSize = 13.5.sp)
-                    Switch(checked = resumeOnFocus, onCheckedChange = { resumeOnFocus = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                    Switch(checked = resumeOnFocus, onCheckedChange = { resumeOnFocus = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                 }
                 Button(
                     onClick = {
                         SonifyFocusPomodoroManager.start(focusMin, breakMin, pauseOnBreak, resumeOnFocus, vm)
                         onDismiss()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
@@ -972,11 +972,11 @@ fun UsabilityAndQuickToolsSettingsCard(
     }
 
     val lg = LocalLiquidGlass.current
-    val uiAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
+    val uiAccent = if (lg.isActive) lg.resolvedAccent else lgAccent()
     Card(
         modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
         shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
-        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else lgSurfaceBg())
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -1001,13 +1001,13 @@ fun UsabilityAndQuickToolsSettingsCard(
                 items(QuickProfileMode.entries) { mode ->
                     AssistChip(
                         onClick = { applyQuickUsageProfile(context, mode, vm) },
-                        leadingIcon = { Icon(mode.icon, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(mode.icon, null, tint = lgAccent(), modifier = Modifier.size(16.dp)) },
                         label = { Text(mode.label(isEn), fontSize = 12.sp) }
                     )
                 }
             }
 
-            HorizontalDivider(color = SpotifyCard)
+            HorizontalDivider(color = lgCardBg())
 
             // Startup Tab Choice
             Text(str.t("מסך פתיחה בהפעלת האפליקציה:", "Startup Screen on App Launch:"), color = SpotifyWhite, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
@@ -1044,7 +1044,7 @@ fun UsabilityAndQuickToolsSettingsCard(
                 }
             }
 
-            HorizontalDivider(color = SpotifyCard)
+            HorizontalDivider(color = lgCardBg())
 
             // Bottom Navigation Bar Style Selector (Liquid Glass vs Regular/Classic)
             Text(
@@ -1080,7 +1080,7 @@ fun UsabilityAndQuickToolsSettingsCard(
                             Icon(
                                 if (styleOpt == BottomNavBarStyle.LIQUID_GLASS) Icons.Rounded.AutoAwesome else Icons.Rounded.ViewAgenda,
                                 null,
-                                tint = if (prefs.bottomNavBarStyle == styleOpt) SpotifyGreen else SpotifySubtle,
+                                tint = if (prefs.bottomNavBarStyle == styleOpt) lgAccent() else SpotifySubtle,
                                 modifier = Modifier.size(16.dp)
                             )
                         },
@@ -1089,7 +1089,7 @@ fun UsabilityAndQuickToolsSettingsCard(
                 }
             }
 
-            HorizontalDivider(color = SpotifyCard)
+            HorizontalDivider(color = lgCardBg())
 
             // Core Usability Toggles
             UsabilitySwitchRow(
@@ -1137,13 +1137,13 @@ fun UsabilityAndQuickToolsSettingsCard(
             // Night Eye-Comfort Dimmer Slider
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(str.t("עמעום לילה למסך הנגן", "Night Screen Dimmer (Now Playing)"), color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("${(prefs.nightLyricsDimAlpha * 100).toInt()}%", color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("${(prefs.nightLyricsDimAlpha * 100).toInt()}%", color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             Slider(
                 value = prefs.nightLyricsDimAlpha,
                 onValueChange = { v -> SonifyUsabilityStore.update(context) { it.copy(nightLyricsDimAlpha = v) } },
                 valueRange = 0f..0.45f,
-                colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen)
+                colors = SliderDefaults.colors(thumbColor = lgAccent(), activeTrackColor = lgAccent())
             )
 
             // Action Buttons for Quick Hub & Pomodoro Timer
@@ -1151,16 +1151,16 @@ fun UsabilityAndQuickToolsSettingsCard(
                 OutlinedButton(
                     onClick = { SonifyQuickOverlaysBridge.openQuickHub() },
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                    border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.7f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Bolt, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(str.t("פקודות מהירות", "Quick Hub"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(
                     onClick = { SonifyQuickOverlaysBridge.openFocusTimer() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -1197,7 +1197,7 @@ private fun UsabilitySwitchRow(
             if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor, fontSize = 11.sp)
         }
         val lgSw = LocalLiquidGlass.current
-        val swAccent = if (lgSw.isActive) lgSw.resolvedAccent else SpotifyGreen
+        val swAccent = if (lgSw.isActive) lgSw.resolvedAccent else lgAccent()
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
