@@ -2,7 +2,10 @@
 
 package com.sonify.app
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -83,7 +86,8 @@ data class SonifyUsabilityPrefs(
     val swipeUpMiniPlayerToExpand: Boolean = true,
     val hapticControlsEnabled: Boolean = true,
     val autoStartPlaybackOnAppLaunch: Boolean = false,
-    val nightLyricsDimAlpha: Float = 0f
+    val nightLyricsDimAlpha: Float = 0f,
+    val miniPlayerMorphAnimationEnabled: Boolean = true
 )
 
 object SonifyUsabilityStore {
@@ -117,7 +121,8 @@ object SonifyUsabilityStore {
                 swipeUpMiniPlayerToExpand = p.getBoolean("swipe_up_mini", true),
                 hapticControlsEnabled = p.getBoolean("haptic_controls", true),
                 autoStartPlaybackOnAppLaunch = p.getBoolean("auto_start_launch", false),
-                nightLyricsDimAlpha = p.getFloat("night_dim_alpha", 0f).coerceIn(0f, 0.45f)
+                nightLyricsDimAlpha = p.getFloat("night_dim_alpha", 0f).coerceIn(0f, 0.45f),
+                miniPlayerMorphAnimationEnabled = p.getBoolean("mini_player_morph_anim", true)
             )
             _prefs.value = loadedPrefs
             loaded = true
@@ -141,6 +146,7 @@ object SonifyUsabilityStore {
             .putBoolean("haptic_controls", next.hapticControlsEnabled)
             .putBoolean("auto_start_launch", next.autoStartPlaybackOnAppLaunch)
             .putFloat("night_dim_alpha", next.nightLyricsDimAlpha.coerceIn(0f, 0.45f))
+            .putBoolean("mini_player_morph_anim", next.miniPlayerMorphAnimationEnabled)
             .apply()
         return next
     }
@@ -183,6 +189,98 @@ object SonifyUsabilityStore {
     fun reloadFromDisk(context: Context) {
         loaded = false
         ensureLoaded(context)
+    }
+}
+
+data class MiniPlayerAnimStatus(
+    val effectiveEnabled: Boolean,
+    val isAutoDisabled: Boolean = false,
+    val reasonHe: String? = null,
+    val reasonEn: String? = null
+) {
+    fun reason(isEn: Boolean): String = (if (isEn) reasonEn else reasonHe).orEmpty()
+}
+
+/**
+ * Automatically protects weak/low-RAM/power-saving devices from frame drops during
+ * the continuous Mini-Player -> Now Playing Container Transform morph animation.
+ */
+object SonifyMiniPlayerAnimGuard {
+    @Volatile private var cachedHwWeak: Boolean? = null
+    @Volatile private var cachedRamGb: Float = 0f
+    @Volatile private var cachedCores: Int = 0
+
+    fun isHardwareWeakForMorph(context: Context): Boolean {
+        cachedHwWeak?.let { return it }
+        val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        runCatching { am?.getMemoryInfo(memInfo) }
+        val totalBytes = memInfo.totalMem
+        val totalGb = if (totalBytes > 0L) totalBytes.toFloat() / (1024f * 1024f * 1024f) else 6f
+        val cores = Runtime.getRuntime().availableProcessors()
+        val isLowRam = am?.isLowRamDevice == true
+        val weak = isLowRam || (totalBytes > 0L && totalGb < 3.4f) || cores <= 4
+        cachedRamGb = totalGb
+        cachedCores = cores
+        cachedHwWeak = weak
+        return weak
+    }
+
+    fun evaluate(
+        context: Context,
+        usabilityPrefs: SonifyUsabilityPrefs,
+        isLowEndTurboActive: Boolean,
+        performanceMode: PerformanceMotionMode
+    ): MiniPlayerAnimStatus {
+        if (!usabilityPrefs.miniPlayerMorphAnimationEnabled) {
+            return MiniPlayerAnimStatus(effectiveEnabled = false, isAutoDisabled = false)
+        }
+        val appCtx = context.applicationContext
+        val hwWeak = isHardwareWeakForMorph(appCtx)
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+        val sysAnimScale = runCatching {
+            Settings.Global.getFloat(appCtx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+
+        return when {
+            sysAnimScale == 0f -> MiniPlayerAnimStatus(
+                effectiveEnabled = false,
+                isAutoDisabled = true,
+                reasonHe = "אנימציות המערכת כבויות בהגדרות אנדרואיד",
+                reasonEn = "System animations are disabled in Android settings"
+            )
+            isLowEndTurboActive -> MiniPlayerAnimStatus(
+                effectiveEnabled = false,
+                isAutoDisabled = true,
+                reasonHe = "בוטל אוטומטית כי מצב טורבו למכשירים חלשים פעיל",
+                reasonEn = "Auto-disabled while Low-End Device Turbo is active"
+            )
+            performanceMode != PerformanceMotionMode.FULL_60FPS -> MiniPlayerAnimStatus(
+                effectiveEnabled = false,
+                isAutoDisabled = true,
+                reasonHe = "בוטל אוטומטית בפרופיל ביצועים קל / חסכוני",
+                reasonEn = "Auto-disabled in Lightweight / Battery motion profile"
+            )
+            hwWeak -> {
+                val ramPart = if (cachedRamGb > 0f) String.format(java.util.Locale.US, "%.1fGB RAM", cachedRamGb) else ""
+                val hwSpec = listOf(ramPart, "${cachedCores} Cores").filter { it.isNotBlank() }.joinToString(" • ")
+                MiniPlayerAnimStatus(
+                    effectiveEnabled = false,
+                    isAutoDisabled = true,
+                    reasonHe = "בוטל אוטומטית — מכשיר חלש מדי לאנימציה ($hwSpec)",
+                    reasonEn = "Auto-disabled — device hardware too weak ($hwSpec)"
+                )
+            }
+            powerSave -> MiniPlayerAnimStatus(
+                effectiveEnabled = false,
+                isAutoDisabled = true,
+                reasonHe = "בוטל אוטומטית במצב חיסכון בסוללה",
+                reasonEn = "Auto-disabled while Battery Saver is active"
+            )
+            else -> MiniPlayerAnimStatus(effectiveEnabled = true, isAutoDisabled = false)
+        }
     }
 }
 
@@ -811,7 +909,16 @@ fun UsabilityAndQuickToolsSettingsCard(
     val isEn = str.isEn
     val context = LocalContext.current
     val prefs by SonifyUsabilityStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SonifyUsabilityStore.ensureLoaded(context) }
+    val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        SonifyUsabilityStore.ensureLoaded(context)
+        LowEndDeviceTurboBooster.ensureLoaded(context)
+        SonifySmartPrefsStore.ensureLoaded(context)
+    }
+    val miniAnimStatus = remember(prefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        SonifyMiniPlayerAnimGuard.evaluate(context, prefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -888,6 +995,18 @@ fun UsabilityAndQuickToolsSettingsCard(
 
             // Core Usability Toggles
             UsabilitySwitchRow(
+                title = str.t("אנימציית הגדלת המיני-נגן", "Mini-Player Expand Morph Animation"),
+                subtitle = when {
+                    miniAnimStatus.isAutoDisabled -> miniAnimStatus.reason(isEn)
+                    !prefs.miniPlayerMorphAnimationEnabled -> str.t("כבוי • מעבר מיידי ללא אנימציה בין המיני-נגן למסך השיר", "Off • Instant zero-latency transition to Now Playing")
+                    else -> str.t("מורפינג חלק מהמיני-נגן למסך המוזיקה (מתבטל אוטומטית במכשיר חלש)", "Smooth morph from mini-player to full player (auto-off on weak devices)")
+                },
+                checked = prefs.miniPlayerMorphAnimationEnabled && !miniAnimStatus.isAutoDisabled,
+                enabled = !miniAnimStatus.isAutoDisabled,
+                subtitleColor = if (miniAnimStatus.isAutoDisabled) Color(0xFFFFC107) else SpotifySubtle
+            ) { on -> SonifyUsabilityStore.update(context) { it.copy(miniPlayerMorphAnimationEnabled = on) } }
+
+            UsabilitySwitchRow(
                 title = str.t("דילוג שירים בלחיצה ארוכה על כפתורי הווליום", "Long-Press Volume Keys to Skip Tracks"),
                 subtitle = str.t("לחיצה קצרה משנה ווליום • לחיצה ארוכה מדלגת הבא/הקודם", "Short press changes volume • Long press skips next/prev"),
                 checked = prefs.volumeLongPressSkipEnabled
@@ -961,6 +1080,8 @@ private fun UsabilitySwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
+    subtitleColor: Color = SpotifySubtle,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -969,12 +1090,18 @@ private fun UsabilitySwitchRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = SpotifyWhite, fontSize = 13.8.sp, fontWeight = FontWeight.SemiBold)
-            if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 11.sp)
+            Text(
+                title,
+                color = if (enabled) SpotifyWhite else SpotifyWhite.copy(alpha = 0.65f),
+                fontSize = 13.8.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor, fontSize = 11.sp)
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
         )
     }
