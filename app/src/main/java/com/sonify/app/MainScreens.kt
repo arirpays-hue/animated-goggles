@@ -707,9 +707,14 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
+        if (lg.isActive) {
+            LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
+        }
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
         item(key = "home_header") {
@@ -732,59 +737,70 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     items(HomeFilter.entries) { filter ->
                         val sel = state.homeFilter == filter
                         Box(
-                            modifier = Modifier.clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                            modifier = Modifier
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = SpotifyGreen)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .spotifyPressClickable { vm.setHomeFilter(filter) }
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 filter.label(isEn),
-                                color = if (sel) Color.Black else SpotifyWhite,
+                                color = if (sel && !lg.isActive) Color.Black else SpotifyWhite,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
-                IconButton(onClick = { showAudioAuraSheet = true }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.AutoAwesome, "Audio Aura", tint = SpotifyGreen, modifier = Modifier.size(20.dp))
-                }
-                IconButton(onClick = { showWhatsNewBellSheet = true }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.NotificationsNone, str.t("מה חדש", "What's New"), tint = SpotifyWhite, modifier = Modifier.size(21.dp))
-                }
-                IconButton(onClick = { vm.setShowHistorySheet(true) }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.History, str.listeningHistory, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
-                }
-                Box(contentAlignment = Alignment.TopEnd) {
-                    val totalUnreadChat = state.unreadChatCounts.values.sum()
-                    IconButton(onClick = { vm.setShowMessagesSheet(true) }, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.Rounded.ChatBubbleOutline,
-                            str.messagesAndFriends,
-                            tint = if (totalUnreadChat > 0) SpotifyGreen else SpotifyWhite,
-                            modifier = Modifier.size(20.dp)
-                        )
+                Row(
+                    modifier = Modifier.then(
+                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.28f).padding(horizontal = 4.dp, vertical = 2.dp)
+                        else Modifier
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { showAudioAuraSheet = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.AutoAwesome, "Audio Aura", tint = SpotifyGreen, modifier = Modifier.size(20.dp))
                     }
-                    if (totalUnreadChat > 0) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 2.dp, end = 2.dp)
-                                .size(15.dp)
-                                .clip(CircleShape)
-                                .background(SpotifyGreen),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (totalUnreadChat > 9) "9+" else "$totalUnreadChat",
-                                color = Color.Black,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black
+                    IconButton(onClick = { showWhatsNewBellSheet = true }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.NotificationsNone, str.t("מה חדש", "What's New"), tint = SpotifyWhite, modifier = Modifier.size(21.dp))
+                    }
+                    IconButton(onClick = { vm.setShowHistorySheet(true) }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.History, str.listeningHistory, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
+                    }
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        val totalUnreadChat = state.unreadChatCounts.values.sum()
+                        IconButton(onClick = { vm.setShowMessagesSheet(true) }, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Rounded.ChatBubbleOutline,
+                                str.messagesAndFriends,
+                                tint = if (totalUnreadChat > 0) SpotifyGreen else SpotifyWhite,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
+                        if (totalUnreadChat > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 2.dp, end = 2.dp)
+                                    .size(15.dp)
+                                    .clip(CircleShape)
+                                    .background(SpotifyGreen),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (totalUnreadChat > 9) "9+" else "$totalUnreadChat",
+                                    color = Color.Black,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                        }
                     }
-                }
-                IconButton(onClick = { vm.setShowSettings(true) }, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Settings, str.settings, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
+                    IconButton(onClick = { vm.setShowSettings(true) }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Settings, str.settings, tint = SpotifyWhite, modifier = Modifier.size(21.dp))
+                    }
                 }
             }
         }
@@ -792,9 +808,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         if (state.settings.offlineMode) {
             item(key = "home_offline_banner") {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2E25))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = Color(0xFF143D29), tintStrength = 0.45f, activeGlow = true) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF1A2E25))
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -928,8 +947,14 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         pair.forEach { tile ->
                             Row(
-                                modifier = Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(6.dp))
-                                    .background(SpotifyCard).spotifyPressClickable(pressedScale = 0.96f, onClick = tile.onTap),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(58.dp)
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 14.dp, tintStrength = 0.30f)
+                                        else Modifier.clip(RoundedCornerShape(6.dp)).background(SpotifyCard)
+                                    )
+                                    .spotifyPressClickable(pressedScale = 0.96f, onClick = tile.onTap),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (tile.playlistObj != null) {
@@ -997,9 +1022,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 state.daylistPlaylist?.let { dl ->
                     Card(
                         onClick = { vm.openPlaylist(dl) },
-                        modifier = Modifier.weight(1.35f).height(92.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(92.dp)
+                            .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintStrength = 0.28f) else Modifier),
+                        shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                     ) {
                         Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                             EnhancedPlaylistCoverArt(
@@ -1019,8 +1047,11 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 }
                 Card(
                     onClick = { vm.startAiDj() },
-                    modifier = Modifier.weight(1f).height(92.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(92.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = Color(0xFF157A58), tintStrength = 0.55f, activeGlow = true) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent)
                 ) {
                     Box(
@@ -1403,6 +1434,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
             }
         }
     }
+    }
 
     if (showAudioAuraSheet) {
         AudioAuraAndCapsuleSheet(
@@ -1540,8 +1572,13 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
+        if (lg.isActive) {
+            LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
+        }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
         item(key = "search_top") {
@@ -1556,7 +1593,11 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                         Icon(Icons.Rounded.QrCodeScanner, "Scan QR", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                     }
                     Box(
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
+                        modifier = Modifier
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = false)
+                                else Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
+                            )
                             .clickable { vm.setShowSettings(true); vm.setSettingsSection(SettingsSection.STREAM_QUALITY) }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
@@ -1576,24 +1617,30 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFFF2F2F2)).padding(horizontal = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF222836), tintStrength = 0.40f, rimBoost = 1.15f)
+                            else Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFFF2F2F2))
+                        )
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Search, null, tint = Color(0xFF181818), modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Search, null, tint = if (lg.isActive) SpotifyWhite else Color(0xFF181818), modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (state.searchQuery.isEmpty()) {
                             Text(
                                 if (state.settings.offlineMode) str.t("חפש בהורדות ובקבצי המכשיר...", "Search offline & device audio...") else str.searchPlaceholder,
-                                color = Color(0xFF5A5A5A), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                color = if (lg.isActive) SpotifyWhite.copy(alpha = 0.62f) else Color(0xFF5A5A5A), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                         }
                         BasicTextField(
                             value = state.searchQuery,
                             onValueChange = { vm.onSearchQueryChange(it) },
                             singleLine = true,
-                            textStyle = TextStyle(color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                            textStyle = TextStyle(color = if (lg.isActive) SpotifyWhite else Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Medium),
                             cursorBrush = SolidColor(SpotifyGreen),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); vm.performSearch() }),
@@ -1602,17 +1649,30 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                     if (state.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { vm.onSearchQueryChange(""); liveSuggestions = emptyList(); instantTracks = emptyList(); instantArtists = emptyList() }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.Close, "Clear", tint = Color(0xFF333333), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Close, "Clear", tint = if (lg.isActive) SpotifyWhite.copy(alpha = 0.8f) else Color(0xFF333333), modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-                Button(
-                    onClick = { focusManager.clearFocus(); vm.performSearch() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.height(48.dp)
-                ) { Text(str.go, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp) }
+                if (lg.isActive) {
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .liquidGlassPill(selected = true, accentColor = SpotifyGreen)
+                            .spotifyPressClickable { focusManager.clearFocus(); vm.performSearch() }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(str.go, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    }
+                } else {
+                    Button(
+                        onClick = { focusManager.clearFocus(); vm.performSearch() },
+                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) { Text(str.go, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp) }
+                }
             }
             Spacer(Modifier.height(10.dp))
         }
@@ -1623,15 +1683,18 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     items(SearchMode.entries) { mode ->
                         val sel = searchQuickFilter == "ALL" && state.searchMode == mode
                         Box(
-                            modifier = Modifier.clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                            modifier = Modifier
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = SpotifyGreen)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .spotifyPressClickable {
                                     searchQuickFilter = "ALL"
                                     vm.setSearchMode(mode, triggerSearch = state.hasSearched)
                                 }
                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                         ) {
-                            Text(mode.label(isEn), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Text(mode.label(isEn), color = if (sel && !lg.isActive) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     item(key = "qf_clips") {
@@ -2074,6 +2137,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             }
         }
     }
+    }
 
     if (showCreateCustomCategory) {
         CreateCustomCategorySheet(
@@ -2149,8 +2213,13 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
+        if (lg.isActive) {
+            LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
+        }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
         item(key = "artist_hero") {
@@ -2462,6 +2531,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 }
             }
         }
+    }
     }
 }
 
@@ -4016,8 +4086,13 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
         (state.likedTracks + state.recentTracks).distinctBy { it.id }.filter { it.isPodcast || it.isAudiobook }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
+        if (lg.isActive) {
+            LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
+        }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack).statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
         item(key = "lib_header") {
@@ -4041,7 +4116,13 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         Text(str.yourLibrary, color = SpotifyWhite, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
-                Row {
+                Row(
+                    modifier = Modifier.then(
+                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.28f).padding(horizontal = 4.dp)
+                        else Modifier
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(onClick = { showLibSearch = !showLibSearch }) { Icon(Icons.Rounded.Search, str.search, tint = SpotifyWhite) }
                     IconButton(onClick = { vm.toggleLibraryGrid() }) { Icon(if (state.libraryGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Layout", tint = SpotifyWhite) }
                     IconButton(onClick = { vm.setShowCreateSheet(true) }) { Icon(Icons.Rounded.Add, str.create, tint = SpotifyWhite) }
@@ -4117,8 +4198,16 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(visibleFilters) { f ->
                         val sel = state.libraryFilter == f
-                        Box(Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard).spotifyPressClickable { vm.setLibraryFilter(f) }.padding(horizontal = 13.dp, vertical = 7.dp)) {
-                            Text(f.label(isEn), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Box(
+                            Modifier
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = SpotifyGreen)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
+                                .spotifyPressClickable { vm.setLibraryFilter(f) }
+                                .padding(horizontal = 13.dp, vertical = 7.dp)
+                        ) {
+                            Text(f.label(isEn), color = if (sel && !lg.isActive) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -4444,9 +4533,10 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             }
         }
     }
+    }
 
     if (showSortSheet) {
-        ModalBottomSheet(onDismissRequest = { showSortSheet = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showSortSheet = false }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
                 Text(str.t("מיון ספרייה", "Sort Library"), fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
@@ -4536,8 +4626,14 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
 
 @Composable
 private fun LibrarySpecialRow(title: String, subtitle: String, bgHex: Long, icon: ImageVector, onClick: () -> Unit) {
+    val lg = LocalLiquidGlass.current
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 16.dp, tintStrength = 0.28f)
+                else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyDarkSurface)
+            )
             .spotifyPressClickable(pressedScale = 0.98f, onClick = onClick).padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -4584,11 +4680,15 @@ fun AiDjStudioOverlay(state: UiState, vm: AppViewModel) {
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { vm.setShowDjStudioSheet(false) },
         contentAlignment = Alignment.BottomCenter
     ) {
+        val lg = LocalLiquidGlass.current
         Surface(
-            modifier = Modifier.fillMaxWidth().imePadding()
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .then(if (lg.isActive) Modifier.liquidGlassTopBevel(24.dp) else Modifier)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            color = SpotifyDarkSurface
+            color = liquidGlassSheetContainerColor(lg)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding()
@@ -4723,8 +4823,9 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
     var showNicheMixFromCreate by remember { mutableStateOf(false) }
     var showBottleFromCreate by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = { vm.setShowCreateSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
+    val lg = LocalLiquidGlass.current
+    ModalBottomSheet(onDismissRequest = { vm.setShowCreateSheet(false) }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
+        Column(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassTopBevel(26.dp) else Modifier).verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
             if (tab != 0) {
                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { tab = 0 }, modifier = Modifier.size(32.dp)) {
@@ -5080,8 +5181,9 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
     var showCreditsSheet by remember(track.id) { mutableStateOf(false) }
     var localEditAction by remember(track.id) { mutableStateOf<LocalAudioEditAction?>(null) }
 
-    ModalBottomSheet(onDismissRequest = { vm.openTrackOptions(null) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
+    val lg = LocalLiquidGlass.current
+    ModalBottomSheet(onDismissRequest = { vm.openTrackOptions(null) }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
+        Column(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassTopBevel(26.dp) else Modifier).verticalScroll(rememberScrollState()).padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ArtworkImage(track.artworkUrl, track.title, Modifier.size(52.dp), trackId = track.id, targetSizePx = 160)
                 Spacer(Modifier.width(12.dp))
@@ -5342,8 +5444,24 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
 
 @Composable
 private fun OptionSheetRow(icon: ImageVector, label: String, tint: Color = SpotifyWhite, onClick: () -> Unit) {
+    val lg = LocalLiquidGlass.current
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 11.dp, horizontal = 4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .padding(vertical = 3.dp)
+                        .liquidGlassSurface(cornerRadius = 14.dp, tintStrength = 0.22f)
+                        .clickable(onClick = onClick)
+                        .padding(vertical = 11.dp, horizontal = 12.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onClick)
+                        .padding(vertical = 11.dp, horizontal = 4.dp)
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
