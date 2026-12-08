@@ -52,6 +52,7 @@ object SonifySettingsResetter {
         "com.sonify.app.SpotifyPremiumExtrasStore",
         "com.sonify.app.SonifyPlusExperiencesStore",
         "com.sonify.app.SonifyUsabilityStore",
+        "com.sonify.app.LiquidGlassDesignStore",
         "com.sonify.app.SonifyDailyToolsStore",
         "com.sonify.app.SonifySmartExtrasStore"
     )
@@ -109,6 +110,7 @@ object SonifySettingsResetter {
         }
         runCatching {
             SonifyUsabilityStore.resetToDefaults(appCtx)
+            LiquidGlassDesignStore.resetToDefaults(appCtx)
         }
         runCatching {
             DeviceAcousticScannerStore.updatePrefs(appCtx) { DeviceAcousticScannerPrefs() }
