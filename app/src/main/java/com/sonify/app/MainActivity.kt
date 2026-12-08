@@ -50,6 +50,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -77,6 +78,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -1174,21 +1176,24 @@ private fun SpotifyBottomNavBar(
     val navScope = rememberCoroutineScope()
 
     var dockWidthPx by remember { mutableFloatStateOf(0f) }
+    var dockHeightPx by remember { mutableFloatStateOf(0f) }
     var dockRootX by remember { mutableFloatStateOf(0f) }
     val itemCenterXs = remember { mutableStateMapOf<Int, Float>() }
 
-    // Apple Liquid Glass live physics state
+    // Apple Liquid Glass live physics + angle-aware distortion & sparkle state
     var isSlidingGlass by remember { mutableStateOf(false) }
     var hoveredIdx by remember { mutableIntStateOf(-1) }
     var prevSelectedIndex by remember { mutableIntStateOf(selectedIndex) }
     var sameTabPulseTick by remember { mutableIntStateOf(0) }
     var hasInitializedLens by remember { mutableStateOf(false) }
+    var touchNormX by remember { mutableFloatStateOf(0.5f) }
+    var touchNormY by remember { mutableFloatStateOf(0.5f) }
 
     val lensCenterXAnim = remember { Animatable(0f) }
     val lensLiftAnim = remember { Animatable(0f) }      // 0f = resting frosted pill, 1f = lifted liquid crystal droplet
     val lensStretchXAnim = remember { Animatable(1f) }  // Velocity-driven horizontal liquid elongation
     val lensSquashYAnim = remember { Animatable(1f) }   // Volume-preserving vertical compression
-    val lensDirAnim = remember { Animatable(0f) }       // -1f..+1f directional prismatic refraction shift
+    val lensDirAnim = remember { Animatable(0f) }       // -1f..+1f directional prismatic refraction & angle shimmer
     val lensVisibleAnim = remember { Animatable(if (selectedIndex >= 0) 1f else 0f) }
 
     var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -1228,7 +1233,7 @@ private fun SpotifyBottomNavBar(
         }
     }
 
-    // Smooth Liquid Glass glide on tap between tabs (with mid-flight liquid stretch & optical lift!)
+    // Smooth Liquid Glass glide on tap between tabs (with mid-flight liquid stretch, optical lift & angle gleam)
     LaunchedEffect(selectedIndex, navSpecs.size) {
         if (isSlidingGlass) {
             prevSelectedIndex = selectedIndex
@@ -1255,6 +1260,8 @@ private fun SpotifyBottomNavBar(
         val moveDir = if (dx >= 0f) 1f else -1f
         val spanSteps = if (prevSelectedIndex >= 0) abs(selectedIndex - prevSelectedIndex) else 1
         prevSelectedIndex = selectedIndex
+        touchNormX = (targetX / dockWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        touchNormY = 0.35f
 
         settleJob?.cancel()
         settleJob = navScope.launch {
@@ -1267,26 +1274,25 @@ private fun SpotifyBottomNavBar(
                 return@launch
             }
 
-            // Fluid Apple Liquid Glass glide: lift + stretch along travel axis, then jelly-settle!
-            val peakStretch = (1.12f + distFrac * 0.24f + spanSteps * 0.03f).coerceAtMost(1.36f)
-            val peakSquash = (1f / (1f + (peakStretch - 1f) * 0.45f)).coerceIn(0.86f, 1f)
+            val peakStretch = (1.14f + distFrac * 0.26f + spanSteps * 0.03f).coerceAtMost(1.38f)
+            val peakSquash = (1f / (1f + (peakStretch - 1f) * 0.46f)).coerceIn(0.85f, 1f)
 
             launch {
-                lensDirAnim.animateTo(moveDir, tween(90))
-                delay(150L)
+                lensDirAnim.animateTo(moveDir, tween(95))
+                delay(160L)
                 lensDirAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 320f))
             }
             launch {
-                lensLiftAnim.animateTo(0.82f, tween(105))
-                delay(75L)
+                lensLiftAnim.animateTo(0.88f, tween(110))
+                delay(80L)
                 lensLiftAnim.animateTo(0f, spring(dampingRatio = 0.66f, stiffness = 320f))
             }
             launch {
-                lensStretchXAnim.animateTo(peakStretch, tween(105))
+                lensStretchXAnim.animateTo(peakStretch, tween(110))
                 lensStretchXAnim.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 340f))
             }
             launch {
-                lensSquashYAnim.animateTo(peakSquash, tween(105))
+                lensSquashYAnim.animateTo(peakSquash, tween(110))
                 lensSquashYAnim.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 340f))
             }
             lensCenterXAnim.animateTo(
@@ -1302,39 +1308,57 @@ private fun SpotifyBottomNavBar(
         settleJob?.cancel()
         settleJob = navScope.launch {
             launch {
-                lensLiftAnim.animateTo(0.55f, tween(85))
+                lensLiftAnim.animateTo(0.62f, tween(85))
                 lensLiftAnim.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 340f))
             }
             launch {
-                lensStretchXAnim.animateTo(1.10f, tween(80))
+                lensStretchXAnim.animateTo(1.12f, tween(80))
                 lensStretchXAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 380f))
             }
-            lensSquashYAnim.animateTo(0.93f, tween(80))
+            lensSquashYAnim.animateTo(0.92f, tween(80))
             lensSquashYAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 380f))
         }
     }
 
-    // Floating Apple Liquid Glass Dock Container
+    // Floating Apple Liquid Glass Dock Container with Angle-Reactive Surface Sheen
+    val angleShiftFrac = (touchNormX - 0.5f) * 2f // -1f..+1f
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(50))
             .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF26262B).copy(alpha = 0.72f),
-                        Color(0xFF141417).copy(alpha = 0.86f)
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF2B2C32).copy(alpha = 0.78f),
+                        Color(0xFF17171B).copy(alpha = 0.86f),
+                        Color(0xFF111114).copy(alpha = 0.90f)
+                    ),
+                    start = Offset(
+                        x = dockWidthPx.coerceAtLeast(1f) * (0.5f - angleShiftFrac * 0.42f),
+                        y = 0f
+                    ),
+                    end = Offset(
+                        x = dockWidthPx.coerceAtLeast(1f) * (0.5f + angleShiftFrac * 0.42f),
+                        y = dockHeightPx.coerceAtLeast(1f)
                     )
                 )
             )
             .border(
-                width = 0.8.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.05f),
-                        Color.White.copy(alpha = 0.12f)
+                width = 0.85.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.28f),
+                        Color.White.copy(alpha = 0.06f),
+                        Color(0xFF8CEBFF).copy(alpha = 0.14f)
+                    ),
+                    start = Offset(
+                        x = dockWidthPx.coerceAtLeast(1f) * (0.25f + (touchNormX - 0.5f) * 0.5f),
+                        y = 0f
+                    ),
+                    end = Offset(
+                        x = dockWidthPx.coerceAtLeast(1f) * (0.75f + (touchNormX - 0.5f) * 0.5f),
+                        y = dockHeightPx.coerceAtLeast(1f)
                     )
                 ),
                 shape = RoundedCornerShape(50)
@@ -1342,6 +1366,7 @@ private fun SpotifyBottomNavBar(
             .onGloballyPositioned { coords ->
                 dockRootX = coords.positionInRoot().x
                 dockWidthPx = coords.size.width.toFloat().coerceAtLeast(1f)
+                dockHeightPx = coords.size.height.toFloat().coerceAtLeast(1f)
             }
             .pointerInput(navSpecs.size, lightweightNavAnim, isRtl) {
                 val slop = (viewConfiguration.touchSlop * 0.55f).coerceAtLeast(9f)
@@ -1349,6 +1374,8 @@ private fun SpotifyBottomNavBar(
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val startX = down.position.x.coerceIn(0f, dockWidthPx.coerceAtLeast(1f))
                     val startY = down.position.y
+                    touchNormX = (startX / dockWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    touchNormY = (startY / dockHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                     var lastX = startX
                     var lastNs = System.nanoTime()
                     var smoothedVelX = 0f
@@ -1365,7 +1392,8 @@ private fun SpotifyBottomNavBar(
                                 val specs = latestNavSpecs
                                 val count = specs.size
                                 val releaseX = change.position.x.coerceIn(0f, dockWidthPx.coerceAtLeast(1f))
-                                // Subtle momentum projection for flicks so fast short swipes feel effortless
+                                touchNormX = (releaseX / dockWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                touchNormY = (change.position.y / dockHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                                 val projectedX = (releaseX + smoothedVelX * 0.045f).coerceIn(0f, dockWidthPx.coerceAtLeast(1f))
                                 val targetIdx = nearestIndexForX(projectedX, count)
                                 val targetCenter = centerXFor(targetIdx, count)
@@ -1421,8 +1449,11 @@ private fun SpotifyBottomNavBar(
                         }
 
                         val curX = change.position.x.coerceIn(0f, dockWidthPx.coerceAtLeast(1f))
+                        val curY = change.position.y
+                        touchNormX = (curX / dockWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        touchNormY = (curY / dockHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                         val dxFromStart = curX - startX
-                        val dyFromStart = change.position.y - startY
+                        val dyFromStart = curY - startY
 
                         if (!activeSlide) {
                             if (abs(dxFromStart) > slop && abs(dxFromStart) >= abs(dyFromStart) * 0.80f) {
@@ -1470,7 +1501,6 @@ private fun SpotifyBottomNavBar(
                             val halfPill = (dockWidthPx / count.coerceAtLeast(1).toFloat()) * 0.46f
                             val minX = halfPill
                             val maxX = (dockWidthPx - halfPill).coerceAtLeast(halfPill)
-                            // Gentle rubber-band resistance at dock edges
                             val targetLensX = when {
                                 curX < minX -> minX - (minX - curX) * 0.18f
                                 curX > maxX -> maxX + (curX - maxX) * 0.18f
@@ -1487,8 +1517,8 @@ private fun SpotifyBottomNavBar(
                             }
 
                             val velNorm = (abs(smoothedVelX) / 2100f).coerceIn(0f, 1f)
-                            val targetStretchX = 1f + velNorm * 0.28f
-                            val targetSquashY = 1f / (1f + velNorm * 0.14f)
+                            val targetStretchX = 1f + velNorm * 0.30f
+                            val targetSquashY = 1f / (1f + velNorm * 0.15f)
                             val targetDir = (smoothedVelX / 1100f).coerceIn(-1f, 1f)
 
                             navScope.launch {
@@ -1510,40 +1540,46 @@ private fun SpotifyBottomNavBar(
         else if (selectedIndex in navSpecs.indices) centerXFor(selectedIndex, count)
         else -1000f
         val lift = lensLiftAnim.value.coerceIn(0f, 1.25f)
-        val stretchX = lensStretchXAnim.value.coerceIn(0.85f, 1.42f)
-        val squashY = lensSquashYAnim.value.coerceIn(0.80f, 1.20f)
+        val stretchX = lensStretchXAnim.value.coerceIn(0.85f, 1.44f)
+        val squashY = lensSquashYAnim.value.coerceIn(0.78f, 1.22f)
         val moveDir = lensDirAnim.value.coerceIn(-1f, 1f)
 
-        // LAYER 1 (Behind Icons): Apple Liquid Glass Refractive Droplet Body & Chromatic Bevel
+        // LAYER 1 (Behind Icons): Curved Liquid Bulge Distortion, Internal Caustic Waves & Prismatic Dispersion
         if (visAlpha > 0.01f && dockWidthPx > 1f) {
             Canvas(modifier = Modifier.matchParentSize()) {
                 val h = size.height
                 val slotW = size.width / count.toFloat()
-                val baseW = (slotW - 8.dp.toPx()).coerceIn(60.dp.toPx(), 106.dp.toPx())
+                val baseW = (slotW - 8.dp.toPx()).coerceIn(60.dp.toPx(), 108.dp.toPx())
                 val baseH = (h - 8.dp.toPx()).coerceAtLeast(38.dp.toPx())
 
-                val pillW = (baseW * (1f + 0.10f * lift) * stretchX).coerceAtMost(size.width - 4.dp.toPx())
-                val pillH = (baseH * (1f + 0.08f * lift) * squashY).coerceAtMost(h - 2.dp.toPx())
+                val pillW = (baseW * (1f + 0.11f * lift) * stretchX).coerceAtMost(size.width - 4.dp.toPx())
+                val pillH = (baseH * (1f + 0.09f * lift) * squashY).coerceAtMost(h - 2.dp.toPx())
                 val cx = liveCenterX.coerceIn(pillW / 2f + 2.dp.toPx(), (size.width - pillW / 2f - 2.dp.toPx()).coerceAtLeast(pillW / 2f))
                 val cy = h / 2f
                 val topLeft = Offset(cx - pillW / 2f, cy - pillH / 2f)
                 val pillSize = Size(pillW, pillH)
                 val corner = CornerRadius(pillH / 2f, pillH / 2f)
 
-                // Soft under-droplet lift shadow when inflated
+                // Angle-dependent light vector from touch position & directional tilt
+                val angleFactor = (moveDir * 0.7f + (touchNormX - 0.5f) * 1.1f).coerceIn(-1f, 1f)
+                val tiltAngleRad = angleFactor * 0.52f + (touchNormY - 0.5f) * 0.25f
+                val lightDx = sin(tiltAngleRad) * pillW * 0.36f
+                val lightDy = -cos(tiltAngleRad) * pillH * 0.32f
+
+                // Soft under-droplet lift shadow
                 if (!lightweightNavAnim && lift > 0.02f) {
                     drawRoundRect(
-                        color = Color.Black.copy(alpha = 0.34f * lift * visAlpha),
-                        topLeft = Offset(topLeft.x, topLeft.y + 3.dp.toPx() * lift),
+                        color = Color.Black.copy(alpha = 0.36f * lift * visAlpha),
+                        topLeft = Offset(topLeft.x - moveDir * 2.dp.toPx() * lift, topLeft.y + 3.5.dp.toPx() * lift),
                         size = pillSize,
                         cornerRadius = corner
                     )
                 }
 
-                // Translucent Liquid Glass body (clears and brightens into optical crystal when lifted!)
-                val topFillAlpha = (0.14f + 0.14f * lift) * visAlpha
-                val midFillAlpha = (0.07f + 0.05f * lift) * visAlpha
-                val botFillAlpha = (0.11f + 0.08f * lift) * visAlpha
+                // Translucent liquid crystal body with angle-steered radial light pocket
+                val topFillAlpha = (0.15f + 0.15f * lift) * visAlpha
+                val midFillAlpha = (0.07f + 0.06f * lift) * visAlpha
+                val botFillAlpha = (0.12f + 0.09f * lift) * visAlpha
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         0f to Color.White.copy(alpha = topFillAlpha),
@@ -1557,29 +1593,75 @@ private fun SpotifyBottomNavBar(
                     cornerRadius = corner
                 )
 
-                // Apple iOS 26 Chromatic Prismatic Edge Refraction (subtle cyan & violet dispersion on curved bevel)
-                if (!lightweightNavAnim && lift > 0.04f) {
-                    val prismAlpha = (0.42f * lift * visAlpha).coerceIn(0f, 0.45f)
-                    val dispShift = (1.35.dp.toPx() * (0.45f + 0.55f * abs(moveDir)))
-                    val sign = if (abs(moveDir) > 0.05f) (if (moveDir >= 0f) 1f else -1f) else 1f
-                    // Leading icy-cyan refracted edge
+                if (!lightweightNavAnim) {
+                    // Convex lens inner focal pocket that shifts with angle & swipe direction
+                    val focalCenter = Offset(
+                        x = (cx + lightDx * 0.55f).coerceIn(topLeft.x + 8.dp.toPx(), topLeft.x + pillW - 8.dp.toPx()),
+                        y = (cy + lightDy * 0.35f).coerceIn(topLeft.y + 6.dp.toPx(), topLeft.y + pillH - 6.dp.toPx())
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = (0.12f + 0.14f * lift) * visAlpha),
+                                Color(0xFF9DF2FF).copy(alpha = (0.04f + 0.06f * abs(angleFactor)) * visAlpha),
+                                Color.Transparent
+                            ),
+                            center = focalCenter,
+                            radius = pillW * 0.52f
+                        ),
+                        radius = pillW * 0.52f,
+                        center = focalCenter
+                    )
+
+                    // Curved liquid distortion wave across the inner glass thickness
+                    val warpAmp = (1.4.dp.toPx() + 2.4.dp.toPx() * lift + 1.8.dp.toPx() * abs(moveDir)) * visAlpha
+                    if (warpAmp > 0.25f) {
+                        val wavePath = Path().apply {
+                            val steps = 16
+                            for (sIdx in 0..steps) {
+                                val t = sIdx.toFloat() / steps.toFloat()
+                                val wx = topLeft.x + 8.dp.toPx() + (pillW - 16.dp.toPx()) * t
+                                val wy = cy + sin((t - 0.5f) * PI * 2.0 + angleFactor * 1.4).toFloat() * warpAmp
+                                if (sIdx == 0) moveTo(wx, wy) else lineTo(wx, wy)
+                            }
+                        }
+                        drawPath(
+                            path = wavePath,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFFC8A2FF).copy(alpha = 0.16f * visAlpha),
+                                    Color.White.copy(alpha = (0.18f + 0.16f * lift) * visAlpha),
+                                    Color(0xFF7CE8FF).copy(alpha = 0.20f * visAlpha)
+                                ),
+                                startX = topLeft.x,
+                                endX = topLeft.x + pillW
+                            ),
+                            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
+
+                // Chromatic Prismatic Edge Refraction (angle-weighted cyan & violet dispersion)
+                if (!lightweightNavAnim && (lift > 0.03f || abs(angleFactor) > 0.08f)) {
+                    val prismStrength = ((0.38f * lift) + (0.20f * abs(angleFactor))).coerceIn(0f, 0.48f) * visAlpha
+                    val dispShift = (1.1.dp.toPx() + 1.4.dp.toPx() * abs(angleFactor))
+                    val sign = if (abs(angleFactor) > 0.04f) (if (angleFactor >= 0f) 1f else -1f) else 1f
                     drawRoundRect(
                         brush = Brush.horizontalGradient(
-                            colors = if (sign >= 0f) listOf(Color.Transparent, Color(0xFF7CE8FF).copy(alpha = prismAlpha))
-                            else listOf(Color(0xFF7CE8FF).copy(alpha = prismAlpha), Color.Transparent),
+                            colors = if (sign >= 0f) listOf(Color.Transparent, Color(0xFF7CE8FF).copy(alpha = prismStrength))
+                            else listOf(Color(0xFF7CE8FF).copy(alpha = prismStrength), Color.Transparent),
                             startX = topLeft.x,
                             endX = topLeft.x + pillW
                         ),
                         topLeft = Offset(topLeft.x + sign * dispShift, topLeft.y),
                         size = pillSize,
                         cornerRadius = corner,
-                        style = Stroke(width = 1.25.dp.toPx())
+                        style = Stroke(width = 1.3.dp.toPx())
                     )
-                    // Trailing warm-violet refracted edge
                     drawRoundRect(
                         brush = Brush.horizontalGradient(
-                            colors = if (sign >= 0f) listOf(Color(0xFFC8A2FF).copy(alpha = prismAlpha * 0.85f), Color.Transparent)
-                            else listOf(Color.Transparent, Color(0xFFC8A2FF).copy(alpha = prismAlpha * 0.85f)),
+                            colors = if (sign >= 0f) listOf(Color(0xFFC8A2FF).copy(alpha = prismStrength * 0.88f), Color.Transparent)
+                            else listOf(Color.Transparent, Color(0xFFC8A2FF).copy(alpha = prismStrength * 0.88f)),
                             startX = topLeft.x,
                             endX = topLeft.x + pillW
                         ),
@@ -1592,7 +1674,7 @@ private fun SpotifyBottomNavBar(
             }
         }
 
-        // LAYER 2: 4 Navigation Icons with Real-Time Convex Glass Optical Magnification
+        // LAYER 2: 4 Navigation Icons with Convex Bulge Warping & Angle-Aware Micro-Deflection
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceAround,
@@ -1600,7 +1682,8 @@ private fun SpotifyBottomNavBar(
         ) {
             navSpecs.forEachIndexed { idx, spec ->
                 val iconCenter = centerXFor(idx, count)
-                val lensRadius = (dockWidthPx / count.toFloat()).coerceAtLeast(1f) * 0.78f
+                val lensRadius = (dockWidthPx / count.toFloat()).coerceAtLeast(1f) * 0.82f
+                val signedOffsetNorm = ((iconCenter - liveCenterX) / lensRadius.coerceAtLeast(1f)).coerceIn(-1.5f, 1.5f)
                 val dist = abs(iconCenter - liveCenterX)
                 val lensProximity = if (visAlpha > 0.02f && dist < lensRadius) {
                     ((1f + cos((dist / lensRadius) * PI).toFloat()) * 0.5f).coerceIn(0f, 1f) * visAlpha
@@ -1612,6 +1695,8 @@ private fun SpotifyBottomNavBar(
                     isUnderLens = isUnderLens,
                     lensProximity = lensProximity,
                     lensLift = lift,
+                    signedLensOffset = signedOffsetNorm,
+                    moveDir = moveDir,
                     isCreateAction = spec.isCreateAction,
                     lightweight = lightweightNavAnim,
                     navBarRootX = dockRootX,
@@ -1627,26 +1712,30 @@ private fun SpotifyBottomNavBar(
             }
         }
 
-        // LAYER 3 (Over Icons, Non-Interactive): Curved Liquid Glass Specular Glint & Meniscus Rim
+        // LAYER 3 (Over Icons, Non-Interactive): Angle-Responsive Meniscus Sheen & Specular Sparkle Glints
         if (visAlpha > 0.01f && dockWidthPx > 1f) {
             Canvas(modifier = Modifier.matchParentSize()) {
                 val h = size.height
                 val slotW = size.width / count.toFloat()
-                val baseW = (slotW - 8.dp.toPx()).coerceIn(60.dp.toPx(), 106.dp.toPx())
+                val baseW = (slotW - 8.dp.toPx()).coerceIn(60.dp.toPx(), 108.dp.toPx())
                 val baseH = (h - 8.dp.toPx()).coerceAtLeast(38.dp.toPx())
 
-                val pillW = (baseW * (1f + 0.10f * lift) * stretchX).coerceAtMost(size.width - 4.dp.toPx())
-                val pillH = (baseH * (1f + 0.08f * lift) * squashY).coerceAtMost(h - 2.dp.toPx())
+                val pillW = (baseW * (1f + 0.11f * lift) * stretchX).coerceAtMost(size.width - 4.dp.toPx())
+                val pillH = (baseH * (1f + 0.09f * lift) * squashY).coerceAtMost(h - 2.dp.toPx())
                 val cx = liveCenterX.coerceIn(pillW / 2f + 2.dp.toPx(), (size.width - pillW / 2f - 2.dp.toPx()).coerceAtLeast(pillW / 2f))
                 val cy = h / 2f
                 val topLeft = Offset(cx - pillW / 2f, cy - pillH / 2f)
                 val pillSize = Size(pillW, pillH)
                 val corner = CornerRadius(pillH / 2f, pillH / 2f)
 
-                // Crisp reflective glass rim (bright top meniscus, soft refracted bottom caustics)
-                val topRimAlpha = (0.26f + 0.38f * lift) * visAlpha
-                val midRimAlpha = (0.06f + 0.10f * lift) * visAlpha
-                val botRimAlpha = (0.14f + 0.24f * lift) * visAlpha
+                val angleFactor = (moveDir * 0.7f + (touchNormX - 0.5f) * 1.1f).coerceIn(-1f, 1f)
+                val glintShiftX = angleFactor * pillW * 0.22f
+                val glintCenterX = (cx + glintShiftX).coerceIn(topLeft.x + 10.dp.toPx(), topLeft.x + pillW - 10.dp.toPx())
+
+                // Reflective liquid glass rim
+                val topRimAlpha = (0.28f + 0.40f * lift) * visAlpha
+                val midRimAlpha = (0.07f + 0.11f * lift) * visAlpha
+                val botRimAlpha = (0.15f + 0.25f * lift) * visAlpha
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         0f to Color.White.copy(alpha = topRimAlpha),
@@ -1658,20 +1747,18 @@ private fun SpotifyBottomNavBar(
                     topLeft = topLeft,
                     size = pillSize,
                     cornerRadius = corner,
-                    style = Stroke(width = (0.95f + 0.45f * lift).dp.toPx())
+                    style = Stroke(width = (1.0f + 0.45f * lift).dp.toPx())
                 )
 
-                // Curved glossy top light reflection sliding dynamically across the liquid dome
                 if (!lightweightNavAnim) {
-                    val glintShiftX = moveDir * pillW * 0.14f
-                    val glintCenterX = cx + glintShiftX
+                    // Angle-steered top meniscus highlight
                     val glintHalfW = pillW * 0.34f
                     val topY = topLeft.y + 1.6.dp.toPx()
                     drawLine(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = (0.28f + 0.44f * lift) * visAlpha),
+                                Color.White.copy(alpha = (0.32f + 0.46f * lift) * visAlpha),
                                 Color.Transparent
                             ),
                             startX = glintCenterX - glintHalfW,
@@ -1679,11 +1766,73 @@ private fun SpotifyBottomNavBar(
                         ),
                         start = Offset(glintCenterX - glintHalfW, topY),
                         end = Offset(glintCenterX + glintHalfW, topY),
-                        strokeWidth = (1.3f + 0.8f * lift).dp.toPx(),
+                        strokeWidth = (1.35f + 0.85f * lift).dp.toPx(),
                         cap = StrokeCap.Round
                     )
 
-                    // Subtle lower refracted caustic reflection when lifted
+                    // Diagonal liquid specular streak sweeping across the glass dome by angle
+                    val streakStart = Offset(
+                        x = (glintCenterX - pillW * 0.14f).coerceIn(topLeft.x + 6.dp.toPx(), topLeft.x + pillW - 6.dp.toPx()),
+                        y = topLeft.y + 3.dp.toPx()
+                    )
+                    val streakEnd = Offset(
+                        x = (glintCenterX + pillW * 0.14f + angleFactor * 5.dp.toPx()).coerceIn(topLeft.x + 6.dp.toPx(), topLeft.x + pillW - 6.dp.toPx()),
+                        y = topLeft.y + pillH - 3.dp.toPx()
+                    )
+                    drawLine(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = (0.14f + 0.24f * lift) * visAlpha),
+                                Color.White.copy(alpha = (0.04f + 0.08f * lift) * visAlpha),
+                                Color.Transparent
+                            ),
+                            start = streakStart,
+                            end = streakEnd
+                        ),
+                        start = streakStart,
+                        end = streakEnd,
+                        strokeWidth = (2.2f + 1.4f * lift).dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+
+                    // Crisp 4-point angle-reactive sparkle glints on the glass surface
+                    val sparkleIntensity = ((0.22f + 0.65f * lift + 0.35f * abs(angleFactor)).coerceIn(0f, 1f)) * visAlpha
+                    if (sparkleIntensity > 0.04f) {
+                        val s1Pos = Offset(
+                            x = (glintCenterX - angleFactor * pillW * 0.10f).coerceIn(topLeft.x + 8.dp.toPx(), topLeft.x + pillW - 8.dp.toPx()),
+                            y = topLeft.y + pillH * (0.24f + (touchNormY - 0.5f) * 0.12f)
+                        )
+                        val r1 = (2.8.dp.toPx() + 2.4.dp.toPx() * lift) * (0.65f + 0.35f * abs(cos(angleFactor * 2.2)))
+                        drawLine(
+                            color = Color.White.copy(alpha = sparkleIntensity * 0.92f),
+                            start = Offset(s1Pos.x - r1, s1Pos.y),
+                            end = Offset(s1Pos.x + r1, s1Pos.y),
+                            strokeWidth = 1.25.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color.White.copy(alpha = sparkleIntensity * 0.92f),
+                            start = Offset(s1Pos.x, s1Pos.y - r1),
+                            end = Offset(s1Pos.x, s1Pos.y + r1),
+                            strokeWidth = 1.25.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+
+                        val s2Pos = Offset(
+                            x = (cx - glintShiftX * 0.75f).coerceIn(topLeft.x + 10.dp.toPx(), topLeft.x + pillW - 10.dp.toPx()),
+                            y = topLeft.y + pillH * 0.72f
+                        )
+                        val r2 = (1.8.dp.toPx() + 1.5.dp.toPx() * lift) * abs(sin(angleFactor * 2.6 + 0.7f))
+                        if (r2 > 0.5f) {
+                            drawCircle(
+                                color = Color(0xFFD8FBFF).copy(alpha = sparkleIntensity * 0.85f),
+                                radius = r2,
+                                center = s2Pos
+                            )
+                        }
+                    }
+
+                    // Lower refracted caustic reflection when lifted
                     if (lift > 0.05f) {
                         val botCenterX = cx - glintShiftX * 0.65f
                         val botHalfW = pillW * 0.26f
@@ -1716,6 +1865,8 @@ private fun NavItemBox(
     isUnderLens: Boolean,
     lensProximity: Float,
     lensLift: Float,
+    signedLensOffset: Float,
+    moveDir: Float,
     isCreateAction: Boolean,
     lightweight: Boolean,
     navBarRootX: Float,
@@ -1735,16 +1886,45 @@ private fun NavItemBox(
         label = "liquid_nav_tint"
     )
 
-    // Apple convex optical lens magnification directly under the Liquid Glass droplet
-    val targetOpticalScale = if (lightweight) {
+    // Non-linear convex glass bulge warp + angle-driven refraction deflection
+    val clampedLift = lensLift.coerceIn(0f, 1.25f)
+    val bulgeFactor = (lensProximity * lensProximity * (3f - 2f * lensProximity)).coerceIn(0f, 1f)
+    val targetScaleX = if (lightweight) {
         if (isUnderLens) 1.04f else 1f
     } else {
-        1f + (0.04f + 0.14f * lensLift.coerceIn(0f, 1f)) * lensProximity
+        1f + (0.045f + 0.16f * clampedLift) * bulgeFactor
     }
-    val opticalScale by animateFloatAsState(
-        targetValue = targetOpticalScale,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
-        label = "liquid_lens_mag"
+    val targetScaleY = if (lightweight) {
+        if (isUnderLens) 1.04f else 1f
+    } else {
+        1f + (0.03f + 0.11f * clampedLift) * bulgeFactor - (0.03f * abs(moveDir) * bulgeFactor)
+    }
+    val targetRefractX = if (lightweight) 0f else {
+        (-signedLensOffset * 3.8f * bulgeFactor + moveDir * 2.2f * bulgeFactor)
+    }
+    val targetWarpTilt = if (lightweight) 0f else {
+        (-signedLensOffset * 6.5f * bulgeFactor + moveDir * 4.5f * bulgeFactor)
+    }
+
+    val scaleXOpt by animateFloatAsState(
+        targetValue = targetScaleX,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 540f),
+        label = "liquid_warp_sx"
+    )
+    val scaleYOpt by animateFloatAsState(
+        targetValue = targetScaleY,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 540f),
+        label = "liquid_warp_sy"
+    )
+    val refractXDp by animateFloatAsState(
+        targetValue = targetRefractX,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 560f),
+        label = "liquid_refract_x"
+    )
+    val warpTiltDeg by animateFloatAsState(
+        targetValue = targetWarpTilt,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "liquid_warp_tilt"
     )
 
     Column(
@@ -1765,8 +1945,10 @@ private fun NavItemBox(
             modifier = Modifier
                 .size(26.dp)
                 .graphicsLayer {
-                    scaleX = opticalScale
-                    scaleY = opticalScale
+                    scaleX = scaleXOpt
+                    scaleY = scaleYOpt
+                    translationX = refractXDp.dp.toPx()
+                    rotationZ = warpTiltDeg
                 },
             contentAlignment = Alignment.Center
         ) {
