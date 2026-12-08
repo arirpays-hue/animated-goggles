@@ -31,6 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -396,7 +397,17 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
 
     val rootContext = LocalContext.current
     val usabilityPrefs by SonifyUsabilityStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SonifyUsabilityStore.ensureLoaded(rootContext) }
+    val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        SonifyUsabilityStore.ensureLoaded(rootContext)
+        LowEndDeviceTurboBooster.ensureLoaded(rootContext)
+        SonifySmartPrefsStore.ensureLoaded(rootContext)
+    }
+    val miniAnimStatus = remember(usabilityPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        SonifyMiniPlayerAnimGuard.evaluate(rootContext, usabilityPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
+    }
+    val miniMorphEnabled = miniAnimStatus.effectiveEnabled
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val atRootHome = state.samplesFeed == null &&
         !state.showDjStudioSheet &&
@@ -425,6 +436,7 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     val playerSheetProgress = remember { Animatable(if (state.showNowPlaying && hasTrack) 1f else 0f) }
     var isDraggingPlayerSheet by remember { mutableStateOf(false) }
     var dragTargetProgress by remember { mutableFloatStateOf(0f) }
+    var instantSwipeAccum by remember { mutableFloatStateOf(0f) }
     var rootWidthPx by remember { mutableFloatStateOf(1f) }
     var rootHeightPx by remember { mutableFloatStateOf(1f) }
     var bottomNavHeightPx by remember { mutableFloatStateOf(0f) }
@@ -437,22 +449,38 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
         fullCoverRelRect = null
     }
 
-    val showNowPlayingOverlay by remember(hasTrack, state.showNowPlaying) {
-        derivedStateOf { hasTrack && (state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f) }
+    val showNowPlayingOverlay by remember(hasTrack, state.showNowPlaying, miniMorphEnabled) {
+        derivedStateOf {
+            if (!miniMorphEnabled) hasTrack && state.showNowPlaying
+            else hasTrack && (state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f)
+        }
     }
-    val showBottomChrome by remember(state.showSettings, state.samplesFeed == null, state.showNowPlaying) {
-        derivedStateOf { !state.showSettings && state.samplesFeed == null && (!state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value < 0.998f) }
+    val showBottomChrome by remember(state.showSettings, state.samplesFeed == null, state.showNowPlaying, miniMorphEnabled) {
+        derivedStateOf {
+            if (!miniMorphEnabled) !state.showSettings && state.samplesFeed == null && !state.showNowPlaying
+            else !state.showSettings && state.samplesFeed == null && (!state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value < 0.998f)
+        }
     }
-    val showMorphingPlayerHost by remember(hasTrack, state.showSettings, state.samplesFeed == null, state.showNowPlaying) {
-        derivedStateOf { hasTrack && state.samplesFeed == null && (!state.showSettings || state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f) }
+    val showMorphingPlayerHost by remember(hasTrack, state.showSettings, state.samplesFeed == null, state.showNowPlaying, miniMorphEnabled) {
+        derivedStateOf {
+            if (!miniMorphEnabled) hasTrack && state.samplesFeed == null && (!state.showSettings || state.showNowPlaying)
+            else hasTrack && state.samplesFeed == null && (!state.showSettings || state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.002f)
+        }
     }
-    val suppressMiniVideo by remember(state.showNowPlaying) {
-        derivedStateOf { state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.005f }
+    val suppressMiniVideo by remember(state.showNowPlaying, miniMorphEnabled) {
+        derivedStateOf {
+            if (!miniMorphEnabled) state.showNowPlaying
+            else state.showNowPlaying || isDraggingPlayerSheet || playerSheetProgress.value > 0.005f
+        }
     }
 
-    LaunchedEffect(state.showNowPlaying, hasTrack) {
-        if (!isDraggingPlayerSheet) {
-            val target = if (state.showNowPlaying && hasTrack) 1f else 0f
+    LaunchedEffect(state.showNowPlaying, hasTrack, miniMorphEnabled) {
+        val target = if (state.showNowPlaying && hasTrack) 1f else 0f
+        if (!miniMorphEnabled) {
+            isDraggingPlayerSheet = false
+            instantSwipeAccum = 0f
+            playerSheetProgress.snapTo(target)
+        } else if (!isDraggingPlayerSheet) {
             if (kotlin.math.abs(playerSheetProgress.value - target) > 0.001f) {
                 playerSheetProgress.animateTo(
                     targetValue = target,
@@ -474,12 +502,20 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 
     fun onPlayerDragStart() {
+        if (!miniMorphEnabled) {
+            instantSwipeAccum = 0f
+            return
+        }
         dragTargetProgress = playerSheetProgress.value
         isDraggingPlayerSheet = true
         sheetScope.launch { playerSheetProgress.stop() }
     }
 
     fun onPlayerDragDelta(deltaY: Float) {
+        if (!miniMorphEnabled) {
+            instantSwipeAccum += deltaY
+            return
+        }
         val travel = currentTravelPx()
         dragTargetProgress = (dragTargetProgress - (deltaY / travel)).coerceIn(0f, 1f)
         val snapVal = dragTargetProgress
@@ -487,6 +523,18 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 
     fun onPlayerDragEnd(velocityY: Float, startedExpanded: Boolean) {
+        if (!miniMorphEnabled) {
+            val shouldExpand = if (startedExpanded) {
+                !(velocityY > 440f || instantSwipeAccum > 62f)
+            } else {
+                velocityY < -440f || instantSwipeAccum < -46f
+            }
+            instantSwipeAccum = 0f
+            if (shouldExpand != state.showNowPlaying) {
+                vm.setShowNowPlaying(shouldExpand)
+            }
+            return
+        }
         val cur = dragTargetProgress
         val shouldExpand = if (startedExpanded) {
             !(velocityY > 440f || cur < 0.78f)
@@ -512,6 +560,10 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 
     fun onPlayerDragCancel(startedExpanded: Boolean) {
+        if (!miniMorphEnabled) {
+            instantSwipeAccum = 0f
+            return
+        }
         val target = if (startedExpanded) 1f else 0f
         isDraggingPlayerSheet = false
         sheetScope.launch {
@@ -554,11 +606,13 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                            if (p > 0.001f) {
-                                val sc = 1f - (0.05f * p)
-                                scaleX = sc
-                                scaleY = sc
+                            if (miniMorphEnabled) {
+                                val p = playerSheetProgress.value.coerceIn(0f, 1f)
+                                if (p > 0.001f) {
+                                    val sc = 1f - (0.05f * p)
+                                    scaleX = sc
+                                    scaleY = sc
+                                }
                             }
                         }
                 ) {
@@ -599,7 +653,11 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                             )
                             .navigationBarsPadding()
                     ) {
-                        SpotifyBottomNavBar(state = state, vm = vm)
+                        SpotifyBottomNavBar(
+                            state = state,
+                            vm = vm,
+                            lightweightNavAnim = turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS
+                        )
                     }
                 }
 
@@ -620,8 +678,9 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
                 // seamless gradient color & GPU-accelerated Hero Artwork) INTO full-screen NowPlayingScreen!
                 if (showMorphingPlayerHost) {
                     val curTrack = state.currentTrack
-                    val p = playerSheetProgress.value.coerceIn(0f, 1f)
-                    val isMorphingNow = p > 0.004f && p < 0.996f
+                    val p = if (miniMorphEnabled) playerSheetProgress.value.coerceIn(0f, 1f)
+                    else if (state.showNowPlaying) 1f else 0f
+                    val isMorphingNow = miniMorphEnabled && p > 0.004f && p < 0.996f
                     val useHeroArtworkMorph = isMorphingNow &&
                         curTrack != null &&
                         !state.isVideoMode &&
@@ -987,8 +1046,19 @@ fun SonifyRootApp(state: UiState, vm: AppViewModel, showLaunchSplash: Boolean = 
     }
 }
 
+private enum class BottomNavAnimStyle {
+    HOME_BOUNCE,
+    SEARCH_TILT,
+    LIBRARY_SWAY,
+    CREATE_SPIN
+}
+
 @Composable
-private fun SpotifyBottomNavBar(state: UiState, vm: AppViewModel) {
+private fun SpotifyBottomNavBar(
+    state: UiState,
+    vm: AppViewModel,
+    lightweightNavAnim: Boolean = false
+) {
     val str = state.strings
     val isTopLevel = state.openedPlaylist == null &&
         state.openedArtist == null &&
@@ -1003,18 +1073,24 @@ private fun SpotifyBottomNavBar(state: UiState, vm: AppViewModel) {
         NavItemBox(
             label = str.home,
             selected = isTopLevel && state.selectedTab == MainTab.HOME,
+            animStyle = BottomNavAnimStyle.HOME_BOUNCE,
+            lightweight = lightweightNavAnim,
             onClick = { vm.selectTab(MainTab.HOME) }
         ) { sel, tint -> SpotifyNavHomeIcon(sel, tint, size = 23.dp) }
 
         NavItemBox(
             label = str.search,
             selected = isTopLevel && state.selectedTab == MainTab.SEARCH,
+            animStyle = BottomNavAnimStyle.SEARCH_TILT,
+            lightweight = lightweightNavAnim,
             onClick = { vm.selectTab(MainTab.SEARCH) }
         ) { sel, tint -> SpotifyNavSearchIcon(sel, tint, size = 23.dp) }
 
         NavItemBox(
             label = str.yourLibrary,
             selected = isTopLevel && state.selectedTab == MainTab.LIBRARY,
+            animStyle = BottomNavAnimStyle.LIBRARY_SWAY,
+            lightweight = lightweightNavAnim,
             onClick = { vm.selectTab(MainTab.LIBRARY) }
         ) { sel, tint -> SpotifyNavLibraryIcon(sel, tint, size = 23.dp) }
 
@@ -1022,6 +1098,8 @@ private fun SpotifyBottomNavBar(state: UiState, vm: AppViewModel) {
             NavItemBox(
                 label = str.create,
                 selected = state.showCreateSheet,
+                animStyle = BottomNavAnimStyle.CREATE_SPIN,
+                lightweight = lightweightNavAnim,
                 onClick = { vm.setShowCreateSheet(true) }
             ) { _, tint -> SpotifyNavCreateIcon(tint, size = 23.dp) }
         }
@@ -1032,16 +1110,157 @@ private fun SpotifyBottomNavBar(state: UiState, vm: AppViewModel) {
 private fun NavItemBox(
     label: String,
     selected: Boolean,
+    animStyle: BottomNavAnimStyle,
+    lightweight: Boolean,
     onClick: () -> Unit,
     icon: @Composable (Boolean, Color) -> Unit
 ) {
-    val tint = if (selected) SpotifyWhite else SpotifySubtle
+    val tint by animateColorAsState(
+        targetValue = if (selected) SpotifyWhite else SpotifySubtle,
+        animationSpec = tween(durationMillis = if (lightweight) 90 else 180),
+        label = "nav_tint"
+    )
+    val density = LocalDensity.current
+    var clickBurst by remember { mutableIntStateOf(0) }
+    val scaleXAnim = remember { Animatable(1f) }
+    val scaleYAnim = remember { Animatable(1f) }
+    val offsetYAnim = remember { Animatable(0f) }
+    val rotationAnim = remember { Animatable(0f) }
+    val glowAlphaAnim = remember { Animatable(0f) }
+
+    LaunchedEffect(clickBurst) {
+        if (clickBurst == 0) return@LaunchedEffect
+        val liftPx = with(density) { 4.5.dp.toPx() }
+        launch {
+            glowAlphaAnim.snapTo(if (lightweight) 0.14f else 0.22f)
+            glowAlphaAnim.animateTo(0f, animationSpec = tween(durationMillis = if (lightweight) 160 else 280))
+        }
+        when (animStyle) {
+            BottomNavAnimStyle.HOME_BOUNCE -> {
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.14f)
+                    scaleYAnim.snapTo(1.14f)
+                    launch { scaleXAnim.animateTo(1f, tween(150)) }
+                    scaleYAnim.animateTo(1f, tween(150))
+                } else {
+                    launch { scaleXAnim.animateTo(1.12f, tween(55)) }
+                    launch { scaleYAnim.animateTo(0.86f, tween(55)) }
+                    offsetYAnim.animateTo(liftPx * 0.3f, tween(55))
+                    launch { scaleXAnim.animateTo(1.16f, tween(95)) }
+                    launch { scaleYAnim.animateTo(1.16f, tween(95)) }
+                    offsetYAnim.animateTo(-liftPx, tween(95))
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f)) }
+                    launch { scaleYAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f)) }
+                    offsetYAnim.animateTo(0f, spring(dampingRatio = 0.50f, stiffness = 480f))
+                }
+            }
+            BottomNavAnimStyle.SEARCH_TILT -> {
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.14f)
+                    scaleYAnim.snapTo(1.14f)
+                    rotationAnim.snapTo(-14f)
+                    launch { scaleXAnim.animateTo(1f, tween(160)) }
+                    launch { scaleYAnim.animateTo(1f, tween(160)) }
+                    rotationAnim.animateTo(0f, tween(160))
+                } else {
+                    launch { scaleXAnim.animateTo(1.20f, tween(85)) }
+                    launch { scaleYAnim.animateTo(1.20f, tween(85)) }
+                    rotationAnim.animateTo(-18f, tween(85))
+                    rotationAnim.animateTo(10f, tween(95))
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 500f)) }
+                    launch { scaleYAnim.animateTo(1f, spring(dampingRatio = 0.50f, stiffness = 500f)) }
+                    rotationAnim.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 460f))
+                }
+            }
+            BottomNavAnimStyle.LIBRARY_SWAY -> {
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.14f)
+                    scaleYAnim.snapTo(1.10f)
+                    rotationAnim.snapTo(10f)
+                    launch { scaleXAnim.animateTo(1f, tween(160)) }
+                    launch { scaleYAnim.animateTo(1f, tween(160)) }
+                    rotationAnim.animateTo(0f, tween(160))
+                } else {
+                    launch { scaleXAnim.animateTo(1.18f, tween(85)) }
+                    launch { scaleYAnim.animateTo(1.10f, tween(85)) }
+                    launch { offsetYAnim.animateTo(-liftPx * 0.78f, tween(85)) }
+                    rotationAnim.animateTo(11f, tween(85))
+                    rotationAnim.animateTo(-5f, tween(90))
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 500f)) }
+                    launch { scaleYAnim.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 500f)) }
+                    launch { offsetYAnim.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 480f)) }
+                    rotationAnim.animateTo(0f, spring(dampingRatio = 0.46f, stiffness = 460f))
+                }
+            }
+            BottomNavAnimStyle.CREATE_SPIN -> {
+                rotationAnim.snapTo(0f)
+                if (lightweight) {
+                    scaleXAnim.snapTo(1.18f)
+                    scaleYAnim.snapTo(1.18f)
+                    launch { scaleXAnim.animateTo(1f, tween(170)) }
+                    launch { scaleYAnim.animateTo(1f, tween(170)) }
+                    rotationAnim.animateTo(90f, tween(180))
+                    rotationAnim.snapTo(0f)
+                } else {
+                    launch { scaleXAnim.animateTo(1.24f, tween(90)) }
+                    launch { scaleYAnim.animateTo(1.24f, tween(90)) }
+                    launch {
+                        rotationAnim.animateTo(90f, spring(dampingRatio = 0.62f, stiffness = 420f))
+                        rotationAnim.snapTo(0f)
+                    }
+                    delay(85L)
+                    launch { scaleXAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f)) }
+                    scaleYAnim.animateTo(1f, spring(dampingRatio = 0.46f, stiffness = 520f))
+                }
+            }
+        }
+    }
+
+    val glowColor = if (animStyle == BottomNavAnimStyle.CREATE_SPIN) SpotifyGreen else SpotifyWhite
     Column(
-        modifier = Modifier.spotifyPressClickable(pressedScale = 0.90f, onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier
+            .spotifyPressClickable(pressedScale = 0.90f) {
+                clickBurst++
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        icon(selected, tint)
-        Spacer(Modifier.height(4.dp))
-        Text(label, color = tint, fontSize = 10.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+        Box(
+            modifier = Modifier.size(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (glowAlphaAnim.value > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .graphicsLayer {
+                            alpha = glowAlphaAnim.value
+                            val gSc = 0.85f + (1f - glowAlphaAnim.value / 0.22f).coerceIn(0f, 1f) * 0.45f
+                            scaleX = gSc
+                            scaleY = gSc
+                        }
+                        .clip(CircleShape)
+                        .background(glowColor)
+                )
+            }
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = scaleXAnim.value
+                    scaleY = scaleYAnim.value
+                    translationY = offsetYAnim.value
+                    rotationZ = rotationAnim.value
+                }
+            ) {
+                icon(selected, tint)
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            label,
+            color = tint,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
