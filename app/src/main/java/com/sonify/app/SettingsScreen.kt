@@ -9,6 +9,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -80,6 +84,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     val s = state.settings
     val context = LocalContext.current
     val lgRuntime = LocalLiquidGlass.current
+    val uiAccent = if (lgRuntime.isActive) lgRuntime.resolvedAccent else SpotifyGreen
+    val onUiAccent = if (lgRuntime.isActive) lgRuntime.onResolvedAccent else Color.Black
     val lgDesignPrefs by LiquidGlassDesignStore.prefs.collectAsState()
     LaunchedEffect(Unit) { LiquidGlassDesignStore.ensureLoaded(context) }
     val adaptiveAudioState by vm.audioEngine.adaptiveAudioState.collectAsState()
@@ -427,31 +433,24 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (lgRuntime.isActive) {
-                        Modifier
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.28f)
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    } else {
-                        Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
-                    }
-                ),
+                .padding(horizontal = if (lgRuntime.isActive) 14.dp else 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                when {
-                    extraPage != LocalExtraSettingsPage.NONE -> {
-                        extraPage = LocalExtraSettingsPage.NONE
-                        vm.setSettingsSection(SettingsSection.ROOT)
+            LiquidGlassCircleButton(
+                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                contentDescription = str.back,
+                onClick = {
+                    when {
+                        extraPage != LocalExtraSettingsPage.NONE -> {
+                            extraPage = LocalExtraSettingsPage.NONE
+                            vm.setSettingsSection(SettingsSection.ROOT)
+                        }
+                        state.settingsSection != SettingsSection.ROOT -> vm.setSettingsSection(SettingsSection.ROOT)
+                        else -> vm.setShowSettings(false)
                     }
-                    state.settingsSection != SettingsSection.ROOT -> vm.setSettingsSection(SettingsSection.ROOT)
-                    else -> vm.setShowSettings(false)
                 }
-            }) {
-                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
-            }
-            Spacer(Modifier.width(6.dp))
+            )
+            Spacer(Modifier.width(if (lgRuntime.isActive) 12.dp else 6.dp))
             Text(
                 text = when {
                     extraPage == LocalExtraSettingsPage.LIQUID_GLASS_MODE -> str.t("מצב עיצוב • זכוכית נוזלית", "Design Mode • Liquid Glass")
@@ -479,26 +478,47 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             if (isInsideSubPage) {
                 Box(
                     modifier = Modifier
-                        .padding(end = 6.dp)
+                        .padding(end = 4.dp)
                         .then(
-                            if (lgRuntime.isActive) Modifier.liquidGlassPill(selected = true, accentColor = SpotifyGreen)
-                            else Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen.copy(alpha = 0.18f))
+                            if (lgRuntime.isActive) {
+                                Modifier
+                                    .liquidGlassPill(selected = true)
+                                    .liquidGlassClickable(cornerRadius = 50.dp) {
+                                        extraPage = LocalExtraSettingsPage.NONE
+                                        vm.setSettingsSection(SettingsSection.ROOT)
+                                    }
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(SpotifyGreen.copy(alpha = 0.18f))
+                                    .clickable {
+                                        extraPage = LocalExtraSettingsPage.NONE
+                                        vm.setSettingsSection(SettingsSection.ROOT)
+                                    }
+                            }
                         )
-                        .clickable {
-                            extraPage = LocalExtraSettingsPage.NONE
-                            vm.setSettingsSection(SettingsSection.ROOT)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
-                    Text(str.t("סיום", "Done"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                    Text(str.t("סיום", "Done"), color = if (lgRuntime.isActive) Color.White else SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                 }
             }
         }
 
+        val pageKey = if (extraPage != LocalExtraSettingsPage.NONE) "EXTRA_${extraPage.name}" else "SEC_${state.settingsSection.name}"
+        AnimatedContent(
+            targetState = pageKey,
+            transitionSpec = {
+                val enteringSub = targetState != "SEC_ROOT"
+                val dir = (if (isEn) 1 else -1) * (if (enteringSub) 1 else -1)
+                (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { it / 12 * dir })
+                    .togetherWith(fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 16 * dir })
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            label = "settings_page_transition"
+        ) { _ ->
         Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(settingsScrollState)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 32.dp),
@@ -671,7 +691,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Icon(
                                 if (settingsSearch.isNotBlank() || showAiPromptExamples) Icons.Rounded.AutoAwesome else Icons.Rounded.Search,
                                 null,
-                                tint = if (settingsSearch.isNotBlank() || showAiPromptExamples) SpotifyGreen else SpotifySubtle
+                                tint = if (settingsSearch.isNotBlank() || showAiPromptExamples) uiAccent else SpotifySubtle
                             )
                         },
                         trailingIcon = {
@@ -699,7 +719,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                         modifier = Modifier
                                             .padding(end = 6.dp)
                                             .clip(RoundedCornerShape(50))
-                                            .background(if (showAiPromptExamples) SpotifyGreen else Color(0xFF1A3A2E))
+                                            .background(if (showAiPromptExamples) uiAccent else uiAccent.copy(alpha = 0.16f))
                                             .clickable { showAiPromptExamples = !showAiPromptExamples }
                                             .padding(horizontal = 9.dp, vertical = 5.dp)
                                     ) {
@@ -707,12 +727,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                             Icon(
                                                 Icons.Rounded.AutoAwesome,
                                                 null,
-                                                tint = if (showAiPromptExamples) Color.Black else SpotifyGreen,
+                                                tint = if (showAiPromptExamples) onUiAccent else uiAccent,
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Text(
                                                 "AI",
-                                                color = if (showAiPromptExamples) Color.Black else SpotifyGreen,
+                                                color = if (showAiPromptExamples) onUiAccent else uiAccent,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Black
                                             )
@@ -2107,6 +2127,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 }
             }
         }
+        }
 
         // Pinned bottom finish/navigation bar for Features / Audio / EQ menus (never get stuck!)
         val isFeaturesOrAudio = extraPage == LocalExtraSettingsPage.FEATURES || state.settingsSection == SettingsSection.PLAYBACK_AUDIO
@@ -2131,7 +2152,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 extraPage = LocalExtraSettingsPage.NONE
                                 vm.setSettingsSection(SettingsSection.ROOT)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = uiAccent, contentColor = onUiAccent),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1.15f).height(44.dp)
                         ) {
@@ -2155,13 +2176,13 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 }
                             },
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
+                            border = BorderStroke(1.dp, uiAccent.copy(alpha = 0.55f)),
                             modifier = Modifier.weight(0.85f).height(44.dp)
                         ) {
                             Icon(
                                 if (isFeaturesOrAudio) Icons.Rounded.AutoAwesome else deviceAudioSpec.icon,
                                 null,
-                                tint = SpotifyGreen,
+                                tint = uiAccent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(5.dp))
