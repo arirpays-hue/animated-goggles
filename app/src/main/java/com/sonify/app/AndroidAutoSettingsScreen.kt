@@ -57,13 +57,20 @@ fun AndroidAutoAndIntegrationsSettingsContent(
         vm.audioEngine.forceRefreshMediaSessionState()
     }
 
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val secondary = lgSecondary()
+    val onAccent = lgOnAccent()
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
         // 1. Live Android Auto & Car Dashboard Status Banner + Visual Preview
         Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+            shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -78,12 +85,12 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(SpotifyGreen, Color(0xFF0D73EC))
+                                        if (lg.isActive) listOf(accent, secondary) else listOf(SpotifyGreen, Color(0xFF0D73EC))
                                     )
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.DirectionsCar, null, tint = Color.Black, modifier = Modifier.size(24.dp))
+                            Icon(Icons.Rounded.DirectionsCar, null, tint = onAccent, modifier = Modifier.size(24.dp))
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
@@ -108,7 +115,7 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                     Switch(
                         checked = prefs.enabled,
                         onCheckedChange = { enabled -> updateAa { it.copy(enabled = enabled) } },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                     )
                 }
 
@@ -118,9 +125,16 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF0E1418))
-                        .border(1.dp, SpotifyGreen.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassSurface(
+                                cornerRadius = 14.dp,
+                                tintColor = Color(0xFF0B1426),
+                                tintStrength = 0.45f
+                            ) else Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0E1418))
+                                .border(1.dp, SpotifyGreen.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        )
                         .padding(12.dp)
                 ) {
                     Row(
@@ -186,7 +200,7 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onOpenQuickDriveDeck,
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -282,8 +296,20 @@ fun AndroidAutoAndIntegrationsSettingsContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                        .then(
+                            if (lg.isActive) {
+                                Modifier.liquidGlassCard(
+                                    cornerRadius = 14.dp,
+                                    tintColor = if (sel) accent else Color.White,
+                                    tintStrength = if (sel) 0.34f else 0.06f,
+                                    activeGlow = sel
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                            }
+                        )
                         .clickable { updateAa { it.copy(carAudioProfile = prof) } }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -486,11 +512,14 @@ private fun IntegrationAppTile(
     onToggle: (Boolean) -> Unit,
     onActionClick: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(SpotifyCard)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp)
+                else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard)
+            )
             .padding(12.dp)
     ) {
         Row(
@@ -528,7 +557,7 @@ private fun IntegrationAppTile(
             Switch(
                 checked = enabled,
                 onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -550,10 +579,13 @@ private fun IntegrationAppTile(
 
 @Composable
 private fun AaSectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(title, color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
@@ -577,7 +609,7 @@ private fun AaSwitchRow(title: String, subtitle: String, checked: Boolean, onChe
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
