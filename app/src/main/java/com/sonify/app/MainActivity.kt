@@ -61,10 +61,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -699,22 +697,29 @@ fun SonifyRootApp(
                 LiquidGlassTiltSensorEffect(
                     enabled = tiltSensorNeeded,
                     glassState = liquidGlassState,
-                    runtimeState = if (allElementsTiltLive) lgRuntimeState else null
+                    runtimeState = if (allElementsTiltLive) lgRuntimeState else null,
+                    sensitivity = lgDesignPrefs.dockTiltSensitivity
                 )
 
-                // Zero-recomposition gentle optical shimmer phase for live glass reflections & rim sparkles
-                val dockShimmerLive = appInForeground && isLiquidGlassNav && showBottomChrome && !lightweightNav
-                LaunchedEffect(dockShimmerLive) {
+                // Zero-recomposition gentle optical light-sweep phase (fully paused when shimmer speed = 0%)
+                val dockShimmerSpeed = lgDesignPrefs.dockShimmerSpeed.coerceIn(0f, 1.60f)
+                val dockShimmerLive = appInForeground &&
+                    isLiquidGlassNav &&
+                    showBottomChrome &&
+                    !lightweightNav &&
+                    dockShimmerSpeed > 0.01f
+                LaunchedEffect(dockShimmerLive, dockShimmerSpeed) {
                     if (!dockShimmerLive) {
                         liquidGlassState.shimmerPhase = 0f
                         return@LaunchedEffect
                     }
+                    val periodSec = (7.2f / dockShimmerSpeed.coerceAtLeast(0.10f))
                     var startNs = 0L
                     while (true) {
                         withFrameNanos { frameNs ->
                             if (startNs == 0L) startNs = frameNs
                             val elapsedSec = (frameNs - startNs) / 1_000_000_000f
-                            liquidGlassState.shimmerPhase = (elapsedSec / 7.2f) % 1f
+                            liquidGlassState.shimmerPhase = (elapsedSec / periodSec) % 1f
                         }
                     }
                 }
@@ -777,15 +782,22 @@ fun SonifyRootApp(
                                             "extra",
                                             liquidGlassState.moveDir,
                                             liquidGlassState.dockCornerPx,
-                                            lgDesignPrefs.refractionIntensity,
-                                            lgDesignPrefs.specularGlossIntensity
+                                            lgDesignPrefs.dockRefractionIntensity,
+                                            lgDesignPrefs.dockReflectionIntensity
                                         )
                                         liquidGlassShader.setFloatUniform(
                                             "optical",
-                                            lgDesignPrefs.opticalGlintIntensity,
-                                            lgDesignPrefs.glassTransparency,
+                                            lgDesignPrefs.dockRimBrightness,
+                                            lgDesignPrefs.dockTransparency,
                                             liquidGlassState.shimmerPhase,
-                                            if (isFullLiquidGlassMode) 1f else 0f
+                                            lgDesignPrefs.dockBlurStrength
+                                        )
+                                        liquidGlassShader.setFloatUniform(
+                                            "optics2",
+                                            lgDesignPrefs.dockChromaticDispersion,
+                                            lgDesignPrefs.dockLensMagnification,
+                                            lgDesignPrefs.dockBevelThickness,
+                                            lgDesignPrefs.dockElevationShadow
                                         )
                                         val dockAccent = lgRuntimeState.resolvedAccent
                                         liquidGlassShader.setFloatUniform(
@@ -793,7 +805,7 @@ fun SonifyRootApp(
                                             dockAccent.red,
                                             dockAccent.green,
                                             dockAccent.blue,
-                                            0.55f
+                                            if (isFullLiquidGlassMode) 1f else 0f
                                         )
                                         AndroidRenderEffect
                                             .createRuntimeShaderEffect(liquidGlassShader, "content")
@@ -899,9 +911,7 @@ fun SonifyRootApp(
                             hasAgslBackdrop = isAgslGlassActive,
                             lightweightNavAnim = lightweightNav,
                             hapticEnabled = usabilityPrefs.hapticControlsEnabled,
-                            glintIntensity = lgDesignPrefs.opticalGlintIntensity,
-                            glossIntensity = lgDesignPrefs.specularGlossIntensity,
-                            glassTransparency = lgDesignPrefs.glassTransparency
+                            dockPrefs = lgDesignPrefs
                         )
                     }
                 }
@@ -1359,6 +1369,7 @@ uniform float4 lensRect;
 uniform float4 params;
 uniform float4 extra;
 uniform float4 optical;
+uniform float4 optics2;
 uniform float4 accentRgb;
 
 float sdRoundBox(float2 p, float2 b, float r) {
@@ -1367,7 +1378,7 @@ float sdRoundBox(float2 p, float2 b, float r) {
 }
 
 float2 calcNormal(float2 p, float2 b, float r) {
-    float eps = 1.5;
+    float eps = 1.4;
     float dx = sdRoundBox(p + float2(eps, 0.0), b, r) - sdRoundBox(p - float2(eps, 0.0), b, r);
     float dy = sdRoundBox(p + float2(0.0, eps), b, r) - sdRoundBox(p - float2(0.0, eps), b, r);
     float2 g = float2(dx, dy);
@@ -1380,8 +1391,38 @@ float4 sampleClamped(float2 uv) {
     return float4(content.eval(safeUv));
 }
 
-float4 sampleSoft(float2 uv, float radius) {
-    if (radius < 0.45) {
+// Smooth 2-ring 17-tap Gaussian optical blur (eliminates harsh double-vision ghosting over text!)
+float4 sampleOpticalBlur(float2 uv, float radius) {
+    if (radius < 0.40) {
+        return sampleClamped(uv);
+    }
+    float4 c = sampleClamped(uv) * 0.16;
+    float r1 = radius * 0.48;
+    float d1 = r1 * 0.7071;
+    c += sampleClamped(uv + float2( r1,  0.0)) * 0.065;
+    c += sampleClamped(uv + float2(-r1,  0.0)) * 0.065;
+    c += sampleClamped(uv + float2( 0.0,  r1)) * 0.065;
+    c += sampleClamped(uv + float2( 0.0, -r1)) * 0.065;
+    c += sampleClamped(uv + float2( d1,  d1)) * 0.065;
+    c += sampleClamped(uv + float2(-d1,  d1)) * 0.065;
+    c += sampleClamped(uv + float2( d1, -d1)) * 0.065;
+    c += sampleClamped(uv + float2(-d1, -d1)) * 0.065;
+
+    float d2 = radius * 0.7071;
+    c += sampleClamped(uv + float2( radius,  0.0)) * 0.04;
+    c += sampleClamped(uv + float2(-radius,  0.0)) * 0.04;
+    c += sampleClamped(uv + float2( 0.0,  radius)) * 0.04;
+    c += sampleClamped(uv + float2( 0.0, -radius)) * 0.04;
+    c += sampleClamped(uv + float2( d2,  d2)) * 0.04;
+    c += sampleClamped(uv + float2(-d2,  d2)) * 0.04;
+    c += sampleClamped(uv + float2( d2, -d2)) * 0.04;
+    c += sampleClamped(uv + float2(-d2, -d2)) * 0.04;
+    return c;
+}
+
+// Lightweight 9-tap soft sample for crisp chromatic fringe channels
+float4 sampleSoftFast(float2 uv, float radius) {
+    if (radius < 0.40) {
         return sampleClamped(uv);
     }
     float4 c = sampleClamped(uv) * 0.24;
@@ -1397,15 +1438,16 @@ float4 sampleSoft(float2 uv, float radius) {
     return c;
 }
 
-// Virtual studio skybox reflection so curved glass reflects a real horizon + overhead softbox
+// Physically-inspired studio softbox + curved horizon reflection map
 float3 sampleStudioEnv(float3 reflDir, float3 prismTint, float phaseRad) {
-    float sky = smoothstep(-0.18, 0.78, -reflDir.y);
-    float softbox = exp(-pow((reflDir.y + 0.62) * 3.4, 2.0)) * (0.65 + 0.35 * cos(reflDir.x * 2.6 - phaseRad));
-    float sideFill = exp(-pow((reflDir.x - 0.55) * 2.8, 2.0)) * smoothstep(-0.3, 0.5, -reflDir.y);
-    float3 col = mix(float3(0.04, 0.06, 0.10), float3(0.76, 0.88, 1.0), sky * 0.45);
-    col += float3(1.0, 1.0, 1.0) * (softbox * 0.62);
-    col += prismTint * (sideFill * 0.34);
-    return col;
+    float horizon = smoothstep(-0.22, 0.76, -reflDir.y);
+    float primarySoftbox = exp(-pow((reflDir.y + 0.64) * 3.6, 2.0)) * (0.72 + 0.28 * cos(reflDir.x * 2.4 - phaseRad));
+    float upperStrip = exp(-pow((reflDir.y + 0.32) * 5.2, 2.0)) * smoothstep(-0.6, 0.8, reflDir.x * cos(phaseRad) + 0.4);
+    float lowerBounce = exp(-pow((reflDir.y - 0.56) * 3.4, 2.0));
+    float3 env = mix(float3(0.03, 0.045, 0.075), float3(0.74, 0.87, 1.0), horizon * 0.42);
+    env += float3(1.0, 1.0, 1.0) * (primarySoftbox * 0.62 + upperStrip * 0.24);
+    env += prismTint * (lowerBounce * 0.34);
+    return env;
 }
 
 half4 main(float2 fragCoord) {
@@ -1423,11 +1465,11 @@ half4 main(float2 fragCoord) {
     bool hasLens = (lensRect.z > 2.0 && lensRect.w > 2.0);
     float2 lensCenter = lensRect.xy;
     float2 lensHalf = max(lensRect.zw, float2(1.0, 1.0));
-    float lensR = min(lensHalf.x, lensHalf.y);
+    float lensR = min(dockR, min(lensHalf.x, lensHalf.y));
     float2 pLens = fragCoord - lensCenter;
     float dLens = hasLens ? sdRoundBox(pLens, lensHalf, lensR) : 1000.0;
 
-    if (dDock > 16.0 && dLens > 6.0) {
+    if (dDock > 22.0 && dLens > 8.0) {
         return content.eval(fragCoord);
     }
 
@@ -1436,163 +1478,200 @@ half4 main(float2 fragCoord) {
     float tiltX = params.y;
     float tiltY = params.z;
     float moveDir = extra.x;
-    float refrScale = clamp(extra.z, 0.25, 1.45);
-    float glossScale = clamp(extra.w, 0.20, 1.45);
-    float glintScale = clamp(optical.x, 0.10, 1.50);
-    float transparency = clamp(optical.y, 0.25, 1.00);
+
+    // Live 14-slider optical controls
+    float refrScale = clamp(extra.z, 0.15, 1.70);
+    float reflScale = clamp(extra.w, 0.0, 1.70);
+    float rimScale = clamp(optical.x, 0.05, 1.70);
+    float transparency = clamp(optical.y, 0.15, 0.98);
     float phaseRad = optical.z * 6.2831853;
+    float blurStrength = clamp(optical.w, 0.0, 1.50);
+
+    float chromaScale = clamp(optics2.x, 0.0, 1.70);
+    float lensMagScale = clamp(optics2.y, 0.0, 1.60);
+    float bevelScale = clamp(optics2.z, 0.40, 1.70);
+    float shadowScale = clamp(optics2.w, 0.0, 1.60);
     float3 themeAccent = clamp(accentRgb.rgb, float3(0.0), float3(1.0));
 
-    // Gently breathing ambient light + physical gravity tilt + swipe momentum
-    float driftX = sin(phaseRad) * 0.24;
-    float driftY = cos(phaseRad * 0.5) * 0.10;
-    float3 L = normalize(float3(tiltX * 1.65 + moveDir * 0.55 + driftX, tiltY * 1.45 - 0.62 + driftY, 0.86));
+    // Dynamic 3D light vector driven by physical wrist tilt + swipe velocity + smooth light sweep
+    float driftX = sin(phaseRad) * 0.22;
+    float driftY = cos(phaseRad * 0.5) * 0.08;
+    float3 L = normalize(float3(tiltX * 1.55 + moveDir * 0.52 + driftX, tiltY * 1.35 - 0.64 + driftY, 0.88));
     float3 V = float3(0.0, 0.0, 1.0);
     float3 H = normalize(L + V);
-    float3 Lopp = normalize(float3(-L.x * 0.92, -L.y * 0.85, 0.72));
+    float3 Lopp = normalize(float3(-L.x * 0.90, -L.y * 0.84, 0.74));
     float3 Hopp = normalize(Lopp + V);
 
     float4 outCol = orig;
 
-    // 0. Floating Glass Elevation Contact Shadow + Subtle Transmitted Caustic Glow Below Dock
-    if (dDock > 0.0 && dDock < 16.0) {
-        float shadowDist = sdRoundBox(pDock - float2(tiltX * 3.5, 4.5), dockHalf * float2(0.985, 0.96), dockR);
-        float shadowAmt = exp(-max(shadowDist, 0.0) * 0.24) * 0.44 * dockAlpha;
-        float lowerBias = smoothstep(-dockHalf.y * 0.35, dockHalf.y * 0.85, pDock.y);
-        float3 shadowed = outCol.rgb * (1.0 - shadowAmt * (0.45 + 0.55 * lowerBias));
-        // Subtle transmitted light caustic right beneath the lower glass lip
-        float causticLeak = exp(-max(dDock, 0.0) * 0.42) * lowerBias * 0.08 * glossScale * dockAlpha;
-        shadowed += mix(float3(0.75, 0.92, 1.0), themeAccent, 0.42) * causticLeak;
+    // 0. Realistic Floating Glass Elevation Shadow + Transmitted Lower Caustic Glow
+    if (dDock > 0.0 && dDock < 22.0 && shadowScale > 0.01) {
+        float2 shadowOff = float2(tiltX * 4.0, 5.5);
+        float shadowDist = sdRoundBox(pDock - shadowOff, dockHalf * float2(0.985, 0.95), dockR);
+        float shadowAmt = exp(-max(shadowDist, 0.0) * 0.19) * 0.46 * shadowScale * dockAlpha;
+        float lowerBias = smoothstep(-dockHalf.y * 0.25, dockHalf.y * 0.85, pDock.y);
+        float3 shadowed = outCol.rgb * (1.0 - clamp(shadowAmt * (0.42 + 0.58 * lowerBias), 0.0, 0.68));
+        // Delicate transmitted caustic light right under the bottom curved glass lip
+        float causticLeak = exp(-max(dDock, 0.0) * 0.36) * lowerBias * 0.095 * shadowScale * reflScale * dockAlpha;
+        shadowed += mix(float3(0.74, 0.92, 1.0), themeAccent, 0.40) * causticLeak;
         outCol = float4(clamp(shadowed, 0.0, 1.0), orig.a);
     }
 
-    float dockMask = 1.0 - smoothstep(-1.1, 1.1, dDock);
-    float lensMask = hasLens ? (1.0 - smoothstep(-1.1, 1.1, dLens)) : 0.0;
+    float dockMask = 1.0 - smoothstep(-1.0, 1.0, dDock);
+    float lensMask = hasLens ? (1.0 - smoothstep(-1.0, 1.0, dLens)) : 0.0;
 
     if (dockMask > 0.001) {
-        // 1. Curved Floating Sapphire-Glass Dock: Real Edge Refraction, Fresnel & Studio Reflections
-        float bevelW = min(dockHalf.y * 0.64, 30.0);
+        // 1. Thick Curved Optical Glass Dock: Snell Bevel Refraction + 17-Tap Creamy Blur + 3-Band Rim
+        float bevelW = min(dockHalf.y * 0.68, 28.0 * bevelScale);
         float edgeDepth = clamp((-dDock) / max(bevelW, 1.0), 0.0, 1.0);
-        float edgeCurve = pow(max(1.0 - edgeDepth, 0.0001), 2.05);
+        // True quarter-circle spherical bevel curvature
+        float sinT = clamp(1.0 - edgeDepth, 0.0, 1.0);
+        float cosT = sqrt(max(0.05, 1.0 - sinT * sinT));
+        float edgeCurve = sinT * sinT;
         float2 nDock = calcNormal(pDock, dockHalf, dockR);
 
+        // Snell's-law radial edge refraction + subtle wide-angle interior bend
         float2 dockUV = fragCoord
-            - nDock * (edgeCurve * 30.0 * refrScale)
-            - (pDock * 0.038 * refrScale * (1.0 - edgeCurve));
-        float dispDock = edgeCurve * (3.6 + 2.6 * abs(tiltX) + 1.4 * abs(moveDir)) * refrScale;
+            - nDock * (edgeCurve * 29.0 * refrScale * bevelScale)
+            - (pDock * 0.032 * refrScale * (1.0 - edgeCurve));
 
-        float blurDock = mix(4.6, 2.8, transparency);
-        float4 baseDock = sampleSoft(dockUV, blurDock);
-        float rDock = sampleSoft(dockUV + nDock * dispDock, blurDock * 0.72).r;
-        float bDock = sampleSoft(dockUV - nDock * dispDock, blurDock * 0.72).b;
-        float3 glassRGB = float3(rDock, baseDock.g, bDock);
+        // Creamy 17-tap Gaussian blur inside body, crisper right on the curved refractive lip
+        float centerBlur = (blurStrength * 9.5) * (1.0 - edgeCurve * 0.45);
+        float4 baseDock = sampleOpticalBlur(dockUV, centerBlur);
 
-        // Optical vibrancy & crystal clarity (controlled cleanly by transparency pref)
+        // Physical Cauchy RGB Chromatic Dispersion along the curved glass rim
+        float dispDock = edgeCurve * (3.2 + 2.4 * abs(tiltX) + 1.4 * abs(moveDir)) * refrScale * chromaScale;
+        float3 glassRGB = baseDock.rgb;
+        if (dispDock > 0.25) {
+            float fringeBlur = max(0.0, centerBlur * 0.55);
+            float rDock = sampleSoftFast(dockUV + nDock * (dispDock * 0.85), fringeBlur).r;
+            float bDock = sampleSoftFast(dockUV - nDock * (dispDock * 1.22), fringeBlur).b;
+            glassRGB = float3(rDock, baseDock.g, bDock);
+        }
+
+        // Optical vibrancy + Luminance-Adaptive Micro-Contrast (keeps white icons crisp over bright text!)
         float luma = dot(glassRGB, float3(0.299, 0.587, 0.114));
-        glassRGB = mix(float3(luma), glassRGB, 1.34);
-        float3 glassTint = mix(float3(0.055, 0.075, 0.115), themeAccent * 0.16, 0.24);
-        float tintMix = clamp(0.18 + (1.0 - transparency) * 0.34, 0.15, 0.45);
+        glassRGB = mix(float3(luma), glassRGB, 1.26);
+        float adaptiveDark = smoothstep(0.42, 0.90, luma) * 0.22;
+        float3 glassTint = mix(float3(0.045, 0.062, 0.095), themeAccent * 0.14, 0.20);
+        float tintMix = clamp(0.14 + (1.0 - transparency) * 0.44 + adaptiveDark, 0.12, 0.64);
         glassRGB = mix(glassRGB, glassTint, tintMix);
 
-        // True curved 3D glass normal (gentle dome across center + steep bevel at perimeter)
-        float2 dockDomeTilt = (pDock / max(dockHalf, float2(1.0, 1.0))) * float2(0.10, 0.24);
-        float2 dXy = nDock * (edgeCurve * 0.94) + dockDomeTilt * (1.0 - edgeCurve);
-        float dZ = sqrt(max(0.06, 1.0 - clamp(dot(dXy, dXy), 0.0, 0.94)));
+        // 3D Curved Surface Normal (gentle dome across interior + steep spherical bevel at edge)
+        float2 dockDomeTilt = (pDock / max(dockHalf, float2(1.0, 1.0))) * float2(0.09, 0.26);
+        float2 dXy = nDock * (sinT * 0.94) + dockDomeTilt * cosT;
+        float dZ = sqrt(max(0.05, 1.0 - clamp(dot(dXy, dXy), 0.0, 0.95)));
         float3 n3Dock = normalize(float3(dXy, dZ));
 
-        // Schlick Fresnel + Virtual Studio Reflection
-        float fresnel = pow(max(1.0 - n3Dock.z, 0.0001), 3.1);
+        // Schlick Fresnel + Virtual Studio Reflection (seamless across full height — zero harsh horizontal seams!)
+        float fresnel = 0.045 + 0.955 * pow(max(1.0 - n3Dock.z, 0.0001), 3.3);
         float3 reflDock = normalize(2.0 * n3Dock.z * n3Dock - V);
-        float3 prismA = mix(float3(0.68, 0.96, 1.0), themeAccent, 0.32);
+        float3 prismA = mix(float3(0.68, 0.95, 1.0), themeAccent, 0.28);
         float3 prismB = float3(0.92, 0.80, 1.0);
         float3 studioEnv = sampleStudioEnv(reflDock, mix(prismA, prismB, clamp(0.5 + 0.5 * tiltX, 0.0, 1.0)), phaseRad);
 
-        // Top curved meniscus reflection ribbon across the upper glass dome
-        float normY = pDock.y / max(dockHalf.y, 1.0);
-        float topSheen = smoothstep(0.12, -0.92, normY) * (1.0 - edgeCurve * 0.55);
-        float sweepWave = exp(-pow(((pDock.x / max(dockHalf.x, 1.0)) - (tiltX * 0.72 + driftX * 1.4 + moveDir * 0.45)) * 2.1, 2.0));
+        // Signature 3-Band Thick-Glass Optical Edge: Outer Bright Lip -> Dark Internal Refraction Band -> Inner Caustic Wall
+        float outerLip = exp(-abs(dDock) * (0.62 / bevelScale));
+        float darkBandCenter = 3.2 * bevelScale;
+        float darkBand = exp(-pow(((-dDock) - darkBandCenter) / max(1.6 * bevelScale, 0.6), 2.0));
+        float innerWallCenter = 6.2 * bevelScale;
+        float innerWall = exp(-pow(((-dDock) - innerWallCenter) / max(2.0 * bevelScale, 0.8), 2.0)) * 0.44;
+
+        glassRGB *= (1.0 - darkBand * 0.16 * bevelScale);
 
         float ndh = max(dot(n3Dock, H), 0.0001);
         float ndhOpp = max(dot(n3Dock, Hopp), 0.0001);
-        float outerRim = exp(-abs(dDock) * 0.52);
-        float innerWall = exp(-abs(dDock + 4.8) * 0.85) * 0.42;
+        float tightSpec = pow(ndh, 46.0);
+        float midSpec = pow(ndh, 14.0);
+        float broadSheen = pow(ndh, 5.0);
+        float oppBounce = pow(ndhOpp, 12.0);
 
-        float diamondGleam = pow(ndh, 48.0);
-        float crispSpec = pow(ndh, 16.0);
-        float softSheen = pow(ndh, 5.5);
-        float oppBounce = pow(ndhOpp, 14.0);
+        // Smooth continuous top-to-bottom dome reflection (zero hard halfway seam!)
+        float domeGlow = smoothstep(0.65, -0.95, pDock.y / max(dockHalf.y, 1.0)) * (1.0 - edgeCurve * 0.65);
+        float sweepX = exp(-pow(((pDock.x / max(dockHalf.x, 1.0)) - (tiltX * 0.72 + driftX * 1.5 + moveDir * 0.45)) * 1.9, 2.0));
 
-        // Layer physically-grounded reflections onto crystal body
-        glassRGB += studioEnv * ((0.14 + 0.42 * fresnel) * glossScale);
-        glassRGB += float3(1.0, 1.0, 1.0) * (topSheen * (0.065 + 0.11 * sweepWave) * glossScale);
-        glassRGB += float3(1.0, 1.0, 1.0) * (outerRim * (0.14 + 0.28 * crispSpec + 0.72 * diamondGleam * glintScale) * glossScale);
-        glassRGB += prismA * (outerRim * 0.30 * softSheen * glossScale);
-        glassRGB += prismB * ((outerRim * 0.32 + innerWall * 0.24) * oppBounce * glossScale);
-        glassRGB += float3(0.88, 0.96, 1.0) * (innerWall * (0.12 + 0.22 * crispSpec) * glossScale);
+        glassRGB += studioEnv * ((0.10 + 0.44 * fresnel) * reflScale);
+        glassRGB += float3(1.0, 1.0, 1.0) * (domeGlow * (0.045 + 0.085 * sweepX) * reflScale);
+        glassRGB += float3(1.0, 1.0, 1.0) * (outerLip * (0.14 + 0.28 * midSpec + 0.76 * tightSpec) * rimScale);
+        glassRGB += prismA * (outerLip * (0.24 * broadSheen * (0.45 + 0.55 * chromaScale)) * rimScale);
+        glassRGB += prismB * ((outerLip * 0.28 + innerWall * 0.30) * oppBounce * (0.40 + 0.60 * chromaScale) * rimScale);
+        glassRGB += float3(0.90, 0.96, 1.0) * (innerWall * (0.12 + 0.24 * midSpec) * rimScale);
 
         outCol = mix(outCol, float4(clamp(glassRGB, 0.0, 1.0), orig.a), dockMask * dockAlpha);
     }
 
     if (lensMask > 0.001) {
-        // 2. Active Liquid Glass Droplet: High-Index Convex Crystal Lens + Wet Meniscus + Caustics
-        float lBevelW = min(lensHalf.y * 0.82, 32.0);
+        // 2. Active Liquid Droplet: High-Index Convex Magnifying Water-Drop Lens
+        float lBevelW = min(lensHalf.y * 0.84, 30.0 * bevelScale);
         float lDepth = clamp((-dLens) / max(lBevelW, 1.0), 0.0, 1.0);
-        float lCurve = pow(max(1.0 - lDepth, 0.0001), 1.65);
+        float lSinT = clamp(1.0 - lDepth, 0.0, 1.0);
+        float lCosT = sqrt(max(0.05, 1.0 - lSinT * lSinT));
+        float lCurve = lSinT * lSinT;
         float2 nLens = calcNormal(pLens, lensHalf, lensR);
 
-        float magFactor = 0.20 + 0.18 * lift;
+        // True convex optical magnification controlled by dockLensMagnification!
+        float magFactor = (0.12 + 0.22 * lift) * lensMagScale;
         float2 domeUV = lensCenter + pLens * (1.0 - magFactor * lDepth);
-        float2 refractUV = domeUV - nLens * (lCurve * (28.0 + 28.0 * lift) * refrScale);
+        float2 refractUV = domeUV - nLens * (lCurve * (24.0 + 26.0 * lift) * refrScale * bevelScale);
 
-        float disp = (3.4 + 6.4 * lift + 2.8 * abs(tiltX)) * (0.30 + 0.70 * lCurve) * refrScale;
-        float blurR = max(0.0, 1.35 - 1.25 * lift);
-        float rCh = sampleSoft(refractUV + nLens * disp, blurR).r;
-        float gCh = sampleSoft(refractUV, blurR).g;
-        float bCh = sampleSoft(refractUV - nLens * disp, blurR).b;
-        float3 lensRGB = float3(rCh, gCh, bCh);
+        // Droplet is optically clearer than the frosted dock behind it (like a pure crystal lens!)
+        float dropletBlur = max(0.0, (blurStrength * 2.2) * (1.0 - 0.85 * lift));
+        float4 baseLens = sampleSoftFast(refractUV, dropletBlur);
 
-        // Crystal-clear droplet interior (much less milky grey at rest!)
+        float disp = (2.8 + 5.8 * lift + 2.4 * abs(tiltX)) * (0.25 + 0.75 * lCurve) * refrScale * chromaScale;
+        float3 lensRGB = baseLens.rgb;
+        if (disp > 0.25) {
+            float rCh = sampleSoftFast(refractUV + nLens * (disp * 0.85), dropletBlur * 0.6).r;
+            float bCh = sampleSoftFast(refractUV - nLens * (disp * 1.25), dropletBlur * 0.6).b;
+            lensRGB = float3(rCh, baseLens.g, bCh);
+        }
+
+        // Crisp droplet clarity + luminance protection so active icon stays bright & sharp
         float lumaL = dot(lensRGB, float3(0.299, 0.587, 0.114));
-        lensRGB = mix(float3(lumaL), lensRGB, 1.44);
-        float3 dropletTint = mix(float3(0.14, 0.19, 0.28), themeAccent * 0.34, 0.28);
-        lensRGB = mix(lensRGB, dropletTint, max(0.05, 0.13 - 0.07 * lift));
+        lensRGB = mix(float3(lumaL), lensRGB, 1.34);
+        float adaptL = smoothstep(0.48, 0.92, lumaL) * 0.18;
+        float3 dropletTint = mix(float3(0.11, 0.16, 0.24), themeAccent * 0.30, 0.24);
+        lensRGB = mix(lensRGB, dropletTint, clamp(0.10 + (1.0 - transparency) * 0.16 + adaptL - 0.06 * lift, 0.05, 0.38));
 
-        // 3D Spherical Meniscus Dome Normal
-        float2 domeTilt = (pLens / max(lensHalf, float2(1.0, 1.0))) * float2(0.32, 0.42);
-        float2 xyNorm = nLens * (lCurve * 0.94) + domeTilt * (1.0 - lCurve);
+        // 3D Spherical Meniscus Dome Normal (continuous across full droplet — zero horizontal cutoff!)
+        float2 domeTilt = (pLens / max(lensHalf, float2(1.0, 1.0))) * float2(0.30, 0.44);
+        float2 xyNorm = nLens * (lSinT * 0.94) + domeTilt * lCosT;
         float zNorm = sqrt(max(0.05, 1.0 - clamp(dot(xyNorm, xyNorm), 0.0, 0.95)));
         float3 n3Lens = normalize(float3(xyNorm, zNorm));
 
-        float lFresnel = pow(max(1.0 - n3Lens.z, 0.0001), 2.8);
+        float lFresnel = 0.05 + 0.95 * pow(max(1.0 - n3Lens.z, 0.0001), 2.9);
         float3 reflLens = normalize(2.0 * n3Lens.z * n3Lens - V);
-        float3 iceHighlight = mix(float3(0.72, 0.97, 1.0), themeAccent, 0.28);
+        float3 iceHighlight = mix(float3(0.72, 0.96, 1.0), themeAccent, 0.24);
         float3 pearlBounce = float3(0.95, 0.82, 1.0);
-        float3 lensEnv = sampleStudioEnv(reflLens, iceHighlight, phaseRad + 0.6);
+        float3 lensEnv = sampleStudioEnv(reflLens, iceHighlight, phaseRad + 0.55);
 
-        float lRim = exp(-abs(dLens) * 0.48);
-        float lInnerRim = exp(-abs(dLens + 4.2) * 0.90) * 0.45;
+        // 3-band droplet bevel: outer razor lip -> subtle dark thickness ring -> inner caustic wall
+        float lOuterLip = exp(-abs(dLens) * (0.56 / bevelScale));
+        float lDarkRing = exp(-pow(((-dLens) - 2.8 * bevelScale) / max(1.4 * bevelScale, 0.5), 2.0));
+        float lInnerWall = exp(-pow(((-dLens) - 5.2 * bevelScale) / max(1.8 * bevelScale, 0.7), 2.0)) * 0.48;
+        lensRGB *= (1.0 - lDarkRing * 0.14 * bevelScale);
+
         float ndhL = max(dot(n3Lens, H), 0.0001);
         float ndhLOpp = max(dot(n3Lens, Hopp), 0.0001);
 
-        float razorGlint = pow(ndhL, 54.0);
+        float razorGlint = pow(ndhL, 58.0);
         float crispArc = pow(ndhL, 16.0);
-        float broadGlow = pow(ndhL, 5.5);
-        float internalBounce = pow(ndhLOpp, 12.0);
+        float broadGlow = pow(ndhL, 5.2);
+        float internalBounce = pow(ndhLOpp, 11.0);
 
-        // Focused internal caustic pool opposite the light direction
+        // Focused internal caustic light pool on opposite side of droplet
         float2 causticPos = -L.xy * (lensHalf * 0.44);
-        float causticPool = exp(-length((pLens - causticPos) / max(lensHalf, float2(1.0, 1.0))) * 2.1);
+        float causticPool = exp(-length((pLens - causticPos) / max(lensHalf, float2(1.0, 1.0))) * 2.2);
 
-        // Wet curved overhead meniscus reflection inside the upper half of the droplet
-        float lensNormY = pLens.y / max(lensHalf.y, 1.0);
-        float wetMeniscus = smoothstep(-0.08, -0.82, lensNormY) * smoothstep(1.0, 0.25, abs(pLens.x / max(lensHalf.x, 1.0)));
+        // Continuous upper dome soft reflection
+        float smoothDome = smoothstep(0.55, -0.95, pLens.y / max(lensHalf.y, 1.0)) * (1.0 - lCurve * 0.55);
 
-        lensRGB += lensEnv * ((0.16 + 0.46 * lFresnel) * (0.88 + 0.26 * lift) * glossScale);
-        lensRGB += float3(1.0, 1.0, 1.0) * (wetMeniscus * (0.14 + 0.09 * lift) * glossScale);
-        lensRGB += float3(1.0, 1.0, 1.0) * (lRim * (0.18 + 0.36 * crispArc + 0.95 * razorGlint * glintScale) * (0.94 + 0.30 * lift) * glossScale);
-        lensRGB += iceHighlight * ((lRim * 0.36 + lInnerRim * 0.22) * broadGlow * (0.85 + 0.40 * lift));
-        lensRGB += pearlBounce * ((lRim * 0.42 + lInnerRim * 0.26) * internalBounce * (0.85 + 0.40 * lift));
-        lensRGB += mix(float3(0.95, 0.99, 1.0), themeAccent, 0.24) * (causticPool * (0.14 + 0.14 * lift) * glossScale);
+        lensRGB += lensEnv * ((0.14 + 0.48 * lFresnel) * (0.86 + 0.28 * lift) * reflScale);
+        lensRGB += float3(1.0, 1.0, 1.0) * (smoothDome * (0.08 + 0.07 * lift) * reflScale);
+        lensRGB += float3(1.0, 1.0, 1.0) * (lOuterLip * (0.16 + 0.34 * crispArc + 0.92 * razorGlint) * (0.92 + 0.28 * lift) * rimScale);
+        lensRGB += iceHighlight * ((lOuterLip * 0.30 + lInnerWall * 0.24) * broadGlow * (0.45 + 0.55 * chromaScale) * rimScale);
+        lensRGB += pearlBounce * ((lOuterLip * 0.36 + lInnerWall * 0.28) * internalBounce * (0.45 + 0.55 * chromaScale) * rimScale);
+        lensRGB += mix(float3(0.95, 0.99, 1.0), themeAccent, 0.22) * (causticPool * (0.12 + 0.14 * lift) * reflScale);
 
         outCol = mix(outCol, float4(clamp(lensRGB, 0.0, 1.0), orig.a), lensMask * dockAlpha);
     }
@@ -1604,9 +1683,11 @@ half4 main(float2 fragCoord) {
 private fun LiquidGlassTiltSensorEffect(
     enabled: Boolean,
     glassState: LiquidGlassDockState,
-    runtimeState: LiquidGlassRuntimeState? = null
+    runtimeState: LiquidGlassRuntimeState? = null,
+    sensitivity: Float = 1.10f
 ) {
     val context = LocalContext.current
+    val latestSensitivity by rememberUpdatedState(sensitivity.coerceIn(0.25f, 1.80f))
     DisposableEffect(context, enabled, runtimeState != null) {
         if (!enabled) {
             glassState.tiltX = 0f
@@ -1657,8 +1738,9 @@ private fun LiquidGlassTiltSensorEffect(
                     // Ultra-slow posture adaptation so any natural holding angle stays responsive
                     baseZ = baseZ * 0.996f + gz * 0.004f
                 }
-                val rawX = (orientedX / 2.5f).coerceIn(-1f, 1f)
-                val rawY = ((gz - baseZ) / 2.1f).coerceIn(-1f, 1f)
+                val sens = latestSensitivity
+                val rawX = ((orientedX / 2.8f) * sens).coerceIn(-1f, 1f)
+                val rawY = (((gz - baseZ) / 2.3f) * sens).coerceIn(-1f, 1f)
                 smoothX += (rawX - smoothX) * 0.26f
                 smoothY += (rawY - smoothY) * 0.26f
                 if (abs(smoothX - glassState.tiltX) > 0.003f || abs(smoothY - glassState.tiltY) > 0.003f) {
@@ -1690,10 +1772,17 @@ private fun SpotifyBottomNavBar(
     hasAgslBackdrop: Boolean = false,
     lightweightNavAnim: Boolean = false,
     hapticEnabled: Boolean = true,
-    glintIntensity: Float = 0.85f,
-    glossIntensity: Float = 0.90f,
-    glassTransparency: Float = 0.72f
+    dockPrefs: LiquidGlassDesignPrefs = LiquidGlassDesignPrefs()
 ) {
+    val bounceScale = dockPrefs.dockLensPhysicsBounce.coerceIn(0.30f, 1.50f)
+    val cornerRoundness = dockPrefs.dockCornerRoundness.coerceIn(0.45f, 1.00f)
+    val sideMarginDp = dockPrefs.dockHorizontalMarginDp.coerceIn(4f, 28f).dp
+    val lensMagScale = dockPrefs.dockLensMagnification.coerceIn(0f, 1.50f)
+    val glassTransparency = dockPrefs.dockTransparency.coerceIn(0.20f, 0.95f)
+    val reflIntensity = dockPrefs.dockReflectionIntensity.coerceIn(0f, 1.60f)
+    val rimBrightness = dockPrefs.dockRimBrightness.coerceIn(0.10f, 1.60f)
+    val bevelThick = dockPrefs.dockBevelThickness.coerceIn(0.45f, 1.60f)
+    val chromaDisp = dockPrefs.dockChromaticDispersion.coerceIn(0f, 1.60f)
     val str = state.strings
     val isTopLevel = state.openedPlaylist == null &&
         state.openedArtist == null &&
@@ -1873,8 +1962,8 @@ private fun SpotifyBottomNavBar(
                 return@launch
             }
 
-            val peakStretch = (1.16f + distFrac * 0.26f + spanSteps * 0.03f).coerceAtMost(1.42f)
-            val peakSquash = (1f / (1f + (peakStretch - 1f) * 0.45f)).coerceIn(0.84f, 1f)
+            val peakStretch = (1f + (0.16f + distFrac * 0.26f + spanSteps * 0.03f) * bounceScale).coerceAtMost(1.48f)
+            val peakSquash = (1f / (1f + (peakStretch - 1f) * 0.45f)).coerceIn(0.80f, 1f)
 
             launch {
                 lensDirAnim.animateTo(moveDir, tween(90))
@@ -1952,7 +2041,7 @@ private fun SpotifyBottomNavBar(
             glassState.dockTopPx = dockRootY
             glassState.dockRightPx = dockRootX + dockWidthPx
             glassState.dockBottomPx = dockRootY + dockHeightPx
-            glassState.dockCornerPx = dockHeightPx / 2f
+            glassState.dockCornerPx = (dockHeightPx / 2f) * cornerRoundness
             glassState.lensCenterXPx = dockRootX + cxLocal
             glassState.lensCenterYPx = dockRootY + dockHeightPx / 2f
             glassState.lensHalfWPx = pillW / 2f
@@ -1965,11 +2054,12 @@ private fun SpotifyBottomNavBar(
 
     // Floating Liquid Glass Dock Container:
     // On API 33+ (hasAgslBackdrop = true), background is transparent so the REAL GPU-refracted pixels shine straight through!
+    val clipPercent = (50f * cornerRoundness).roundToInt().coerceIn(22, 50)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(50))
+            .padding(horizontal = sideMarginDp, vertical = 4.dp)
+            .clip(RoundedCornerShape(clipPercent))
             .then(
                 if (hasAgslBackdrop) Modifier
                 else Modifier.background(
@@ -2130,8 +2220,8 @@ private fun SpotifyBottomNavBar(
                             }
 
                             val velNorm = (abs(smoothedVelX) / 2000f).coerceIn(0f, 1f)
-                            val targetStretchX = 1f + velNorm * 0.32f
-                            val targetSquashY = 1f / (1f + velNorm * 0.15f)
+                            val targetStretchX = (1f + velNorm * 0.32f * bounceScale).coerceAtMost(1.48f)
+                            val targetSquashY = (1f / (1f + velNorm * 0.15f * bounceScale)).coerceIn(0.80f, 1f)
                             val targetDir = (smoothedVelX / 1050f).coerceIn(-1f, 1f)
 
                             navScope.launch {
@@ -2217,6 +2307,7 @@ private fun SpotifyBottomNavBar(
                     lensLift = lift,
                     signedLensOffset = signedOffsetNorm,
                     moveDir = moveDir,
+                    lensMagScale = lensMagScale,
                     isCreateAction = spec.isCreateAction,
                     lightweight = lightweightNavAnim,
                     navBarRootX = dockRootX,
@@ -2232,13 +2323,12 @@ private fun SpotifyBottomNavBar(
             }
         }
 
-        // LAYER 3 (Over Icons, Non-Interactive): Multi-Layer Glass Thickness, Curved Meniscus Reflections & Optical Crystal Sparkles
+        // LAYER 3 (Over Icons, Non-Interactive): Pure Tangential Curved-Bevel Optical Specular & 3-Band Glass Rim
+        // Zero artificial '+' cross stickers and zero flat horizontal cutoffs — strictly flush along the curved bevel!
         if (dockWidthPx > 1f) {
             val lgTheme = LocalLiquidGlass.current
             val prismAccent = if (lgTheme.isActive) lgTheme.resolvedAccent else Color(0xFF7CE8FF)
             val prismSecondary = if (lgTheme.isActive) lgTheme.resolvedSecondary else Color(0xFFC8A2FF)
-            val effGloss = glossIntensity.coerceIn(0.25f, 1.45f)
-            val effGlint = glintIntensity.coerceIn(0.15f, 1.50f)
 
             Canvas(modifier = Modifier.matchParentSize()) {
                 val w = size.width
@@ -2247,53 +2337,52 @@ private fun SpotifyBottomNavBar(
                 val ty = (glassState?.tiltY ?: 0f).coerceIn(-1f, 1f)
                 val phase = (glassState?.shimmerPhase ?: 0f)
                 val phaseRad = phase * 2f * PI.toFloat()
-                val ambientDriftX = if (lightweightNavAnim) 0f else sin(phaseRad) * 0.28f
-                val ambientBreath = if (lightweightNavAnim) 1f else (0.76f + 0.24f * cos(phaseRad * 2f))
+                val ambientDriftX = if (lightweightNavAnim) 0f else sin(phaseRad) * 0.24f
 
                 val combinedAngleX = (tx * 0.92f + moveDir * 0.48f + ambientDriftX).coerceIn(-1f, 1f)
                 val combinedAngleY = (ty * 0.85f).coerceIn(-1f, 1f)
 
-                // Normalize 2D light direction so specular arcs & crystal sparkles hug the exact curved perimeter
                 val rawLx = combinedAngleX * 1.25f
-                val rawLy = combinedAngleY * 0.85f - 0.62f
+                val rawLy = combinedAngleY * 0.85f - 0.64f
                 val lNorm = kotlin.math.sqrt((rawLx * rawLx + rawLy * rawLy).toDouble()).toFloat().coerceAtLeast(0.001f)
                 val lDirX = rawLx / lNorm
                 val lDirY = rawLy / lNorm
 
                 // ------------------------------------------------------------------
-                // A. OUTER FLOATING DOCK: Double-Wall Sapphire Glass Bevel & Shimmer
+                // A. OUTER FLOATING DOCK: Flush 3-Band Thick-Glass Curved Bevel
                 // ------------------------------------------------------------------
-                val dockCorner = CornerRadius(h / 2f, h / 2f)
-                val dockInset = 0.6.dp.toPx()
+                val dockCornerPx = (h / 2f) * cornerRoundness
+                val dockCorner = CornerRadius(dockCornerPx, dockCornerPx)
+                val outerStrokeW = (0.95f * bevelThick).coerceIn(0.65f, 1.85f).dp.toPx()
+                val dockInset = outerStrokeW * 0.52f
                 val dockTopLeft = Offset(dockInset, dockInset)
                 val dockStrokeSize = Size((w - dockInset * 2f).coerceAtLeast(1f), (h - dockInset * 2f).coerceAtLeast(1f))
 
-                // A1. Subtle Top Curved Sky-Reflection Sheen gliding across the upper dome of the dock
-                if (!lightweightNavAnim) {
+                // A1. Smooth Full-Height Environmental Specular Gradient (seamless — never cuts horizontally across icons!)
+                if (!hasAgslBackdrop && !lightweightNavAnim && reflIntensity > 0.02f) {
                     val sheenCenterX = (w * (0.5f + combinedAngleX * 0.36f)).coerceIn(w * 0.14f, w * 0.86f)
                     drawRoundRect(
                         brush = Brush.radialGradient(
-                            0f to Color.White.copy(alpha = (0.14f * effGloss).coerceAtMost(0.22f)),
-                            0.55f to prismAccent.copy(alpha = (0.05f * effGloss).coerceAtMost(0.10f)),
+                            0f to Color.White.copy(alpha = (0.14f * reflIntensity).coerceAtMost(0.24f)),
+                            0.55f to prismAccent.copy(alpha = (0.045f * reflIntensity).coerceAtMost(0.10f)),
                             1f to Color.Transparent,
-                            center = Offset(sheenCenterX, h * 0.04f),
-                            radius = (w * 0.36f).coerceAtLeast(90.dp.toPx())
+                            center = Offset(sheenCenterX, -h * 0.18f),
+                            radius = (w * 0.42f).coerceAtLeast(110.dp.toPx())
                         ),
-                        topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                        size = Size((w - 2.dp.toPx()).coerceAtLeast(1f), (h * 0.54f).coerceAtLeast(1f)),
-                        cornerRadius = CornerRadius(h / 2f, h / 2f)
+                        size = size,
+                        cornerRadius = dockCorner
                     )
                 }
 
-                // A2. Outer High-Index Specular Glass Edge (360° Fresnel Rim)
-                val dockBaseAlpha = (if (hasAgslBackdrop) 0.34f else 0.56f) * effGloss
+                // A2. Outer High-Index Fresnel Rim (subtle when AGSL already renders pixel-accurate bevel)
+                val dockBaseAlpha = (if (hasAgslBackdrop) 0.24f else 0.50f) * rimBrightness
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = (dockBaseAlpha * 1.15f).coerceAtMost(0.82f)),
-                            prismAccent.copy(alpha = (dockBaseAlpha * 0.35f).coerceAtMost(0.32f)),
-                            Color.White.copy(alpha = (dockBaseAlpha * 0.16f).coerceAtMost(0.20f)),
-                            prismSecondary.copy(alpha = (dockBaseAlpha * 0.48f).coerceAtMost(0.42f))
+                            Color.White.copy(alpha = (dockBaseAlpha * 1.18f).coerceAtMost(0.84f)),
+                            prismAccent.copy(alpha = (dockBaseAlpha * (0.16f + 0.24f * chromaDisp)).coerceAtMost(0.36f)),
+                            Color.White.copy(alpha = (dockBaseAlpha * 0.14f).coerceAtMost(0.20f)),
+                            prismSecondary.copy(alpha = (dockBaseAlpha * (0.18f + 0.30f * chromaDisp)).coerceAtMost(0.42f))
                         ),
                         start = Offset(w * (0.5f + lDirX * 0.50f), h * (0.5f + lDirY * 0.58f)),
                         end = Offset(w * (0.5f - lDirX * 0.50f), h * (0.5f - lDirY * 0.58f))
@@ -2301,37 +2390,40 @@ private fun SpotifyBottomNavBar(
                     topLeft = dockTopLeft,
                     size = dockStrokeSize,
                     cornerRadius = dockCorner,
-                    style = Stroke(width = 1.05.dp.toPx())
+                    style = Stroke(width = outerStrokeW)
                 )
 
-                // A3. Recessed Inner Glass-Wall Thickness Rim (gives unmistakable 3D thick-glass depth!)
-                val innerInset = 2.6.dp.toPx()
-                val innerSize = Size((w - innerInset * 2f).coerceAtLeast(1f), (h - innerInset * 2f).coerceAtLeast(1f))
-                val innerCorner = CornerRadius((h / 2f - innerInset).coerceAtLeast(1f), (h / 2f - innerInset).coerceAtLeast(1f))
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = (0.20f * effGloss).coerceAtMost(0.30f)),
-                        0.45f to Color.Transparent,
-                        1f to prismAccent.copy(alpha = (0.14f * effGloss).coerceAtMost(0.22f)),
-                        startY = innerInset,
-                        endY = h - innerInset
-                    ),
-                    topLeft = Offset(innerInset, innerInset),
-                    size = innerSize,
-                    cornerRadius = innerCorner,
-                    style = Stroke(width = 0.65.dp.toPx())
-                )
+                // A3. Recessed Inner Glass-Wall Thickness Rim (3-band glass depth signature)
+                val innerInset = (2.4f * bevelThick).coerceIn(1.5f, 4.2f).dp.toPx()
+                if (w > innerInset * 4f && h > innerInset * 4f) {
+                    val innerSize = Size((w - innerInset * 2f).coerceAtLeast(1f), (h - innerInset * 2f).coerceAtLeast(1f))
+                    val innerCorner = CornerRadius((dockCornerPx - innerInset).coerceAtLeast(1f), (dockCornerPx - innerInset).coerceAtLeast(1f))
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = (0.16f * rimBrightness).coerceAtMost(0.28f)),
+                            0.42f to Color.Transparent,
+                            1f to prismAccent.copy(alpha = (0.11f * rimBrightness * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.22f)),
+                            startY = innerInset,
+                            endY = h - innerInset
+                        ),
+                        topLeft = Offset(innerInset, innerInset),
+                        size = innerSize,
+                        cornerRadius = innerCorner,
+                        style = Stroke(width = 0.6.dp.toPx())
+                    )
+                }
 
-                // A4. Traveling Curved Specular Arc + Pinpoint Crystal Sparkle on Outer Dock Rim
-                if (!lightweightNavAnim) {
-                    val dockHotX = (w * 0.5f + lDirX * (w * 0.42f)).coerceIn(h * 0.5f, (w - h * 0.5f).coerceAtLeast(h * 0.5f))
+                // A4. Pure Tangential Curved Specular Ribbon hugging strictly along the outer rounded glass edge
+                if (!lightweightNavAnim && rimBrightness > 0.05f) {
+                    val dockHotX = (w * 0.5f + lDirX * (w * 0.42f)).coerceIn(dockCornerPx, (w - dockCornerPx).coerceAtLeast(dockCornerPx))
                     val dockHotY = if (lDirY <= 0f) dockInset else (h - dockInset)
-                    val dockHotRadius = (w * 0.28f).coerceIn(66.dp.toPx(), 150.dp.toPx())
+                    val dockHotRadius = (w * 0.25f).coerceIn(62.dp.toPx(), 145.dp.toPx())
+                    // Wide silky specular ribbon along the rim
                     drawRoundRect(
                         brush = Brush.radialGradient(
-                            0f to Color.White.copy(alpha = (0.86f * effGloss).coerceAtMost(0.98f)),
-                            0.28f to Color(0xFFE4F8FF).copy(alpha = (0.42f * effGloss).coerceAtMost(0.62f)),
-                            0.68f to prismAccent.copy(alpha = (0.14f * effGloss).coerceAtMost(0.24f)),
+                            0f to Color.White.copy(alpha = (0.86f * rimBrightness).coerceAtMost(0.98f)),
+                            0.24f to Color(0xFFEAF9FF).copy(alpha = (0.40f * rimBrightness).coerceAtMost(0.62f)),
+                            0.62f to prismAccent.copy(alpha = (0.12f * rimBrightness * (0.35f + 0.65f * chromaDisp)).coerceAtMost(0.26f)),
                             1f to Color.Transparent,
                             center = Offset(dockHotX, dockHotY),
                             radius = dockHotRadius
@@ -2339,42 +2431,43 @@ private fun SpotifyBottomNavBar(
                         topLeft = dockTopLeft,
                         size = dockStrokeSize,
                         cornerRadius = dockCorner,
-                        style = Stroke(width = 1.45.dp.toPx())
+                        style = Stroke(width = (1.35f * bevelThick).coerceIn(0.95f, 2.3f).dp.toPx())
                     )
-
-                    // Opposite subtle chromatic rim reflection on bottom edge of dock
-                    val dockOppX = (w - dockHotX).coerceIn(h * 0.5f, (w - h * 0.5f).coerceAtLeast(h * 0.5f))
-                    val dockOppY = h - dockHotY
+                    // Tight razor-hot tangential edge glint right INSIDE the rim (never sticks out of the dock!)
                     drawRoundRect(
                         brush = Brush.radialGradient(
-                            0f to prismSecondary.copy(alpha = (0.42f * effGloss).coerceAtMost(0.58f)),
-                            0.45f to prismAccent.copy(alpha = (0.16f * effGloss).coerceAtMost(0.26f)),
+                            0f to Color.White.copy(alpha = (0.96f * rimBrightness).coerceAtMost(1f)),
+                            0.45f to Color.White.copy(alpha = (0.32f * rimBrightness).coerceAtMost(0.55f)),
                             1f to Color.Transparent,
-                            center = Offset(dockOppX, dockOppY),
-                            radius = (w * 0.24f).coerceIn(54.dp.toPx(), 125.dp.toPx())
+                            center = Offset(dockHotX, dockHotY),
+                            radius = (26.dp.toPx() * bevelThick).coerceIn(16.dp.toPx(), 42.dp.toPx())
                         ),
                         topLeft = dockTopLeft,
                         size = dockStrokeSize,
                         cornerRadius = dockCorner,
-                        style = Stroke(width = 1.2.dp.toPx())
+                        style = Stroke(width = (1.65f * bevelThick).coerceIn(1.1f, 2.6f).dp.toPx())
                     )
 
-                    // Subtle razor-fine diamond sparkle gliding along the outer dock top bevel
-                    val motionBoost = (abs(tx) * 0.35f + abs(moveDir) * 0.45f).coerceIn(0f, 0.55f)
-                    val dockSparkleAlpha = ((0.50f + motionBoost) * ambientBreath * effGlint).coerceIn(0f, 0.96f)
-                    if (dockSparkleAlpha > 0.08f) {
-                        drawOpticalCrystalSparkle(
-                            center = Offset(dockHotX, dockHotY),
-                            armLengthPx = (10.5.dp.toPx() + 4.dp.toPx() * motionBoost),
-                            intensity = dockSparkleAlpha,
-                            tint = Color(0xFFE6FAFF),
-                            tiltAngleRad = combinedAngleX * 0.22f
-                        )
-                    }
+                    // Opposite soft chromatic caustic reflection on lower bevel
+                    val dockOppX = (w - dockHotX).coerceIn(dockCornerPx, (w - dockCornerPx).coerceAtLeast(dockCornerPx))
+                    val dockOppY = h - dockHotY
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            0f to prismSecondary.copy(alpha = (0.36f * rimBrightness * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.58f)),
+                            0.48f to prismAccent.copy(alpha = (0.14f * rimBrightness * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.26f)),
+                            1f to Color.Transparent,
+                            center = Offset(dockOppX, dockOppY),
+                            radius = (w * 0.22f).coerceIn(50.dp.toPx(), 120.dp.toPx())
+                        ),
+                        topLeft = dockTopLeft,
+                        size = dockStrokeSize,
+                        cornerRadius = dockCorner,
+                        style = Stroke(width = (1.15f * bevelThick).coerceIn(0.8f, 2.0f).dp.toPx())
+                    )
                 }
 
                 // ------------------------------------------------------------------
-                // B. ACTIVE LIQUID GLASS DROPLET: Wet Meniscus, Prismatic Rim & Glints
+                // B. ACTIVE LIQUID GLASS DROPLET: Seamless Convex Edge & Caustic Arc
                 // ------------------------------------------------------------------
                 if (visAlpha > 0.01f) {
                     val slotW = w / count.toFloat()
@@ -2386,34 +2479,34 @@ private fun SpotifyBottomNavBar(
                     val cy = h / 2f
                     val topLeft = Offset(cx - pillW / 2f, cy - pillH / 2f)
                     val pillSize = Size(pillW, pillH)
-                    val corner = CornerRadius(pillH / 2f, pillH / 2f)
+                    val pillCornerPx = (pillH / 2f) * cornerRoundness
+                    val corner = CornerRadius(pillCornerPx, pillCornerPx)
 
-                    // B1. Curved Wet Top Meniscus Dome Reflection (gives genuine glossy 3D water-drop volume!)
-                    val meniscusInset = 2.dp.toPx()
-                    val meniscusW = (pillW - meniscusInset * 2f).coerceAtLeast(1f)
-                    val meniscusH = (pillH * 0.46f).coerceAtLeast(1f)
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = (0.28f + 0.14f * lift) * effGloss * visAlpha),
-                            0.55f to Color.White.copy(alpha = (0.08f + 0.06f * lift) * effGloss * visAlpha),
-                            1f to Color.Transparent,
-                            startY = topLeft.y + meniscusInset,
-                            endY = topLeft.y + meniscusInset + meniscusH
-                        ),
-                        topLeft = Offset(topLeft.x + meniscusInset, topLeft.y + meniscusInset),
-                        size = Size(meniscusW, meniscusH),
-                        cornerRadius = CornerRadius(meniscusH / 2f, meniscusH / 2f)
-                    )
+                    // B1. Seamless Full-Height Soft Upper Dome Reflection (ONLY when AGSL isn't active; zero horizontal seam!)
+                    if (!hasAgslBackdrop && reflIntensity > 0.02f) {
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = (0.20f + 0.10f * lift) * reflIntensity * visAlpha),
+                                0.42f to Color.White.copy(alpha = (0.04f + 0.03f * lift) * reflIntensity * visAlpha),
+                                1f to Color.Transparent,
+                                startY = topLeft.y,
+                                endY = topLeft.y + pillH
+                            ),
+                            topLeft = topLeft,
+                            size = pillSize,
+                            cornerRadius = corner
+                        )
+                    }
 
                     // B2. Delicate 360° Prismatic Crystal Rim around the curved droplet
-                    val rimBaseScale = (if (hasAgslBackdrop) 0.72f else 0.96f) * effGloss
+                    val rimBaseScale = (if (hasAgslBackdrop) 0.56f else 0.92f) * rimBrightness
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.White.copy(alpha = ((0.64f + 0.28f * lift) * rimBaseScale).coerceAtMost(0.96f) * visAlpha),
-                                prismAccent.copy(alpha = ((0.26f + 0.18f * lift) * rimBaseScale).coerceAtMost(0.55f) * visAlpha),
-                                Color.White.copy(alpha = ((0.10f + 0.08f * lift) * rimBaseScale).coerceAtMost(0.24f) * visAlpha),
-                                prismSecondary.copy(alpha = ((0.36f + 0.24f * lift) * rimBaseScale).coerceAtMost(0.66f) * visAlpha)
+                                prismAccent.copy(alpha = ((0.20f + 0.18f * lift) * rimBaseScale * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.55f) * visAlpha),
+                                Color.White.copy(alpha = ((0.08f + 0.08f * lift) * rimBaseScale).coerceAtMost(0.22f) * visAlpha),
+                                prismSecondary.copy(alpha = ((0.30f + 0.24f * lift) * rimBaseScale * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.64f) * visAlpha)
                             ),
                             start = Offset(cx + lDirX * pillW * 0.52f, cy + lDirY * pillH * 0.55f),
                             end = Offset(cx - lDirX * pillW * 0.52f, cy - lDirY * pillH * 0.55f)
@@ -2421,38 +2514,38 @@ private fun SpotifyBottomNavBar(
                         topLeft = topLeft,
                         size = pillSize,
                         cornerRadius = corner,
-                        style = Stroke(width = (1.15f + 0.40f * lift).dp.toPx())
+                        style = Stroke(width = ((1.05f + 0.35f * lift) * bevelThick).coerceIn(0.8f, 2.2f).dp.toPx())
                     )
 
-                    // B3. Inner Droplet Bevel Wall (subtle depth ring inside the convex droplet)
-                    val pInner = 2.2.dp.toPx()
+                    // B3. Inner Droplet Bevel Wall (subtle thick-lens depth ring)
+                    val pInner = (2.2f * bevelThick).coerceIn(1.4f, 3.6f).dp.toPx()
                     if (pillW > pInner * 4f && pillH > pInner * 4f) {
                         drawRoundRect(
                             brush = Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = (0.24f + 0.12f * lift) * effGloss * visAlpha),
-                                0.5f to Color.Transparent,
-                                1f to prismAccent.copy(alpha = (0.20f + 0.14f * lift) * effGloss * visAlpha),
+                                0f to Color.White.copy(alpha = (0.18f + 0.10f * lift) * rimBrightness * visAlpha),
+                                0.48f to Color.Transparent,
+                                1f to prismAccent.copy(alpha = (0.16f + 0.12f * lift) * rimBrightness * (0.4f + 0.6f * chromaDisp) * visAlpha),
                                 startY = topLeft.y + pInner,
                                 endY = topLeft.y + pillH - pInner
                             ),
                             topLeft = Offset(topLeft.x + pInner, topLeft.y + pInner),
                             size = Size(pillW - pInner * 2f, pillH - pInner * 2f),
-                            cornerRadius = CornerRadius((pillH / 2f - pInner).coerceAtLeast(1f), (pillH / 2f - pInner).coerceAtLeast(1f)),
-                            style = Stroke(width = 0.65.dp.toPx())
+                            cornerRadius = CornerRadius((pillCornerPx - pInner).coerceAtLeast(1f), (pillCornerPx - pInner).coerceAtLeast(1f)),
+                            style = Stroke(width = 0.6.dp.toPx())
                         )
                     }
 
-                    if (!lightweightNavAnim) {
-                        // B4. Primary Razor-Sharp Specular Arc hugging the droplet's top curved perimeter
+                    if (!lightweightNavAnim && rimBrightness > 0.05f) {
+                        // B4. Primary Razor-Sharp Curved Specular Ribbon hugging strictly along the droplet's top bevel
                         val hotOffsetX = (lDirX * (pillW * 0.34f)).coerceIn(-pillW * 0.36f, pillW * 0.36f)
                         val hotX = cx + hotOffsetX
                         val hotY = topLeft.y + 0.5.dp.toPx()
-                        val primaryRadius = (pillW * 0.50f).coerceAtLeast(28.dp.toPx())
+                        val primaryRadius = (pillW * 0.48f).coerceAtLeast(26.dp.toPx())
                         drawRoundRect(
                             brush = Brush.radialGradient(
-                                0f to Color.White.copy(alpha = ((0.92f + 0.08f * lift) * effGloss).coerceAtMost(1.0f) * visAlpha),
-                                0.30f to Color(0xFFE8FAFF).copy(alpha = ((0.48f + 0.24f * lift) * effGloss).coerceAtMost(0.78f) * visAlpha),
-                                0.68f to prismAccent.copy(alpha = ((0.16f + 0.14f * lift) * effGloss).coerceAtMost(0.36f) * visAlpha),
+                                0f to Color.White.copy(alpha = ((0.90f + 0.10f * lift) * rimBrightness).coerceAtMost(1.0f) * visAlpha),
+                                0.28f to Color(0xFFEAF9FF).copy(alpha = ((0.44f + 0.24f * lift) * rimBrightness).coerceAtMost(0.76f) * visAlpha),
+                                0.68f to prismAccent.copy(alpha = ((0.14f + 0.14f * lift) * rimBrightness * (0.35f + 0.65f * chromaDisp)).coerceAtMost(0.36f) * visAlpha),
                                 1f to Color.Transparent,
                                 center = Offset(hotX, hotY),
                                 radius = primaryRadius
@@ -2460,17 +2553,32 @@ private fun SpotifyBottomNavBar(
                             topLeft = topLeft,
                             size = pillSize,
                             cornerRadius = corner,
-                            style = Stroke(width = (1.55f + 0.60f * lift).dp.toPx())
+                            style = Stroke(width = ((1.45f + 0.50f * lift) * bevelThick).coerceIn(1.0f, 2.6f).dp.toPx())
+                        )
+
+                        // Tight white-hot curved rim crest right along the droplet edge (liquid mercury look, no cross spikes!)
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                0f to Color.White.copy(alpha = ((0.98f * rimBrightness).coerceAtMost(1.0f)) * visAlpha),
+                                0.50f to Color.White.copy(alpha = ((0.36f + 0.22f * lift) * rimBrightness).coerceAtMost(0.68f) * visAlpha),
+                                1f to Color.Transparent,
+                                center = Offset(hotX, hotY),
+                                radius = (18.dp.toPx() + 8.dp.toPx() * lift)
+                            ),
+                            topLeft = topLeft,
+                            size = pillSize,
+                            cornerRadius = corner,
+                            style = Stroke(width = ((1.75f + 0.55f * lift) * bevelThick).coerceIn(1.15f, 2.9f).dp.toPx())
                         )
 
                         // B5. Opposite Chromatic Caustic Bounce Reflection on Lower Curved Bevel
                         val oppX = cx - hotOffsetX
                         val oppY = topLeft.y + pillH - 0.5.dp.toPx()
-                        val oppRadius = (pillW * 0.46f).coerceAtLeast(24.dp.toPx())
+                        val oppRadius = (pillW * 0.44f).coerceAtLeast(22.dp.toPx())
                         drawRoundRect(
                             brush = Brush.radialGradient(
-                                0f to prismSecondary.copy(alpha = ((0.52f + 0.30f * lift) * effGloss).coerceAtMost(0.85f) * visAlpha),
-                                0.42f to prismAccent.copy(alpha = ((0.22f + 0.18f * lift) * effGloss).coerceAtMost(0.45f) * visAlpha),
+                                0f to prismSecondary.copy(alpha = ((0.48f + 0.28f * lift) * rimBrightness * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.84f) * visAlpha),
+                                0.44f to prismAccent.copy(alpha = ((0.20f + 0.16f * lift) * rimBrightness * (0.4f + 0.6f * chromaDisp)).coerceAtMost(0.44f) * visAlpha),
                                 1f to Color.Transparent,
                                 center = Offset(oppX, oppY),
                                 radius = oppRadius
@@ -2478,115 +2586,13 @@ private fun SpotifyBottomNavBar(
                             topLeft = topLeft,
                             size = pillSize,
                             cornerRadius = corner,
-                            style = Stroke(width = (1.30f + 0.45f * lift).dp.toPx())
+                            style = Stroke(width = ((1.25f + 0.42f * lift) * bevelThick).coerceIn(0.9f, 2.3f).dp.toPx())
                         )
-
-                        // B6. Optical Crystal Micro-Sparkles ("נצנוץ") on the droplet's specular peaks
-                        val sparkleBoost = (0.72f + 0.36f * lift + 0.28f * abs(tx) + 0.30f * abs(moveDir))
-                        val primarySparkleAlpha = (sparkleBoost * (0.80f + 0.20f * sin(phaseRad * 2f + 0.7f)) * effGlint * visAlpha).coerceIn(0f, 1f)
-                        if (primarySparkleAlpha > 0.08f) {
-                            drawOpticalCrystalSparkle(
-                                center = Offset(hotX, hotY),
-                                armLengthPx = (12.dp.toPx() + 6.dp.toPx() * lift),
-                                intensity = primarySparkleAlpha,
-                                tint = Color.White,
-                                tiltAngleRad = combinedAngleX * 0.28f
-                            )
-                        }
-                        val secondarySparkleAlpha = ((0.38f + 0.34f * lift + 0.22f * abs(tx)) * (0.72f + 0.28f * cos(phaseRad * 2f)) * effGlint * visAlpha).coerceIn(0f, 0.85f)
-                        if (secondarySparkleAlpha > 0.08f) {
-                            drawOpticalCrystalSparkle(
-                                center = Offset(oppX, oppY),
-                                armLengthPx = (8.5.dp.toPx() + 4.dp.toPx() * lift),
-                                intensity = secondarySparkleAlpha,
-                                tint = prismAccent,
-                                tiltAngleRad = -combinedAngleX * 0.24f
-                            )
-                        }
                     }
                 }
             }
         }
     }
-}
-
-/**
- * Draws a physically-inspired anamorphic crystal rim sparkle (pinpoint specular core + soft
- * radial halo + ultra-fine tapered horizontal/vertical diffraction spikes) — looks like real
- * polished glass catching overhead light without artificial cartoon stars.
- */
-private fun DrawScope.drawOpticalCrystalSparkle(
-    center: Offset,
-    armLengthPx: Float,
-    intensity: Float,
-    tint: Color,
-    tiltAngleRad: Float = 0f
-) {
-    val alpha = intensity.coerceIn(0f, 1f)
-    if (alpha <= 0.02f || armLengthPx <= 1f) return
-
-    // 1. Soft optical bloom halo
-    val haloRadius = armLengthPx * 0.85f
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to Color.White.copy(alpha = (0.72f * alpha).coerceAtMost(0.95f)),
-            0.35f to tint.copy(alpha = (0.34f * alpha).coerceAtMost(0.55f)),
-            1f to Color.Transparent,
-            center = center,
-            radius = haloRadius
-        ),
-        radius = haloRadius,
-        center = center
-    )
-
-    // 2. Primary anamorphic horizontal & vertical diffraction glints (tapered specular lines)
-    val cosA = cos(tiltAngleRad)
-    val sinA = sin(tiltAngleRad)
-    val hLen = armLengthPx * 1.18f
-    val vLen = armLengthPx * 0.68f
-    val hStart = Offset(center.x - cosA * hLen, center.y - sinA * hLen)
-    val hEnd = Offset(center.x + cosA * hLen, center.y + sinA * hLen)
-    val vStart = Offset(center.x + sinA * vLen, center.y - cosA * vLen)
-    val vEnd = Offset(center.x - sinA * vLen, center.y + cosA * vLen)
-
-    drawLine(
-        brush = Brush.linearGradient(
-            0f to Color.Transparent,
-            0.36f to tint.copy(alpha = 0.45f * alpha),
-            0.50f to Color.White.copy(alpha = 0.96f * alpha),
-            0.64f to tint.copy(alpha = 0.45f * alpha),
-            1f to Color.Transparent,
-            start = hStart,
-            end = hEnd
-        ),
-        start = hStart,
-        end = hEnd,
-        strokeWidth = 1.25.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-
-    drawLine(
-        brush = Brush.linearGradient(
-            0f to Color.Transparent,
-            0.35f to tint.copy(alpha = 0.35f * alpha),
-            0.50f to Color.White.copy(alpha = 0.88f * alpha),
-            0.65f to tint.copy(alpha = 0.35f * alpha),
-            1f to Color.Transparent,
-            start = vStart,
-            end = vEnd
-        ),
-        start = vStart,
-        end = vEnd,
-        strokeWidth = 1.05.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-
-    // 3. Crisp pinpoint diamond center
-    drawCircle(
-        color = Color.White.copy(alpha = (0.98f * alpha).coerceAtMost(1f)),
-        radius = 1.65.dp.toPx(),
-        center = center
-    )
 }
 
 @Composable
@@ -2597,6 +2603,7 @@ private fun NavItemBox(
     lensLift: Float,
     signedLensOffset: Float,
     moveDir: Float,
+    lensMagScale: Float = 0.85f,
     isCreateAction: Boolean,
     lightweight: Boolean,
     navBarRootX: Float,
@@ -2619,15 +2626,16 @@ private fun NavItemBox(
     // Non-linear convex glass bulge warp + radial lens deflection
     val clampedLift = lensLift.coerceIn(0f, 1.25f)
     val bulgeFactor = (lensProximity * lensProximity * (3f - 2f * lensProximity)).coerceIn(0f, 1f)
+    val magMult = lensMagScale.coerceIn(0f, 1.50f)
     val targetScaleX = if (lightweight) {
         if (isUnderLens) 1.04f else 1f
     } else {
-        1f + (0.05f + 0.18f * clampedLift) * bulgeFactor
+        1f + (0.05f + 0.18f * clampedLift) * bulgeFactor * magMult
     }
     val targetScaleY = if (lightweight) {
         if (isUnderLens) 1.04f else 1f
     } else {
-        1f + (0.035f + 0.13f * clampedLift) * bulgeFactor - (0.03f * abs(moveDir) * bulgeFactor)
+        1f + (0.035f + 0.13f * clampedLift) * bulgeFactor * magMult - (0.03f * abs(moveDir) * bulgeFactor)
     }
     val targetRefractX = if (lightweight) 0f else {
         (-signedLensOffset * 4.2f * bulgeFactor + moveDir * 2.4f * bulgeFactor)
