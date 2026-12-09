@@ -91,6 +91,22 @@ object PlayedEpisodesStore {
             .apply()
     }
 
+    fun markAllPlayed(context: Context, trackIds: Collection<String>): Int {
+        val clean = trackIds.filter { it.isNotBlank() }.toSet()
+        if (clean.isEmpty()) return 0
+        val cur = ensureLoaded(context)
+        val added = clean - cur
+        if (added.isEmpty()) return 0
+        val next = cur + added
+        _playedIds.value = next
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_IDS, next)
+            .apply()
+        return added.size
+    }
+
     fun toggle(context: Context, trackId: String): Boolean {
         if (trackId.isBlank()) return false
         val cur = ensureLoaded(context)
@@ -1662,6 +1678,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (savedNow) s.t("האלבום \"${album.name}\" נשמר בספרייה ✓", "Saved \"${album.name}\" to Library ✓")
             else s.t("האלבום \"${album.name}\" הוסר מהספרייה", "Removed \"${album.name}\" from Library")
         )
+    }
+
+    fun markAllPodcastEpisodesPlayed(tracks: List<Track>) {
+        val ids = tracks.filter { it.isPodcastOrAudiobook }.map { it.id }
+        val count = PlayedEpisodesStore.markAllPlayed(getApplication(), ids)
+        ids.forEach { clearPodcastProgressForTrack(it) }
+        val s = _uiState.value.strings
+        notifyStatus(
+            if (count > 0) s.t("$count פרקים סומנו כנשמעו ✓", "Marked $count episodes as played ✓")
+            else s.t("כל הפרקים כבר מסומנים כנשמעו", "All episodes are already marked played")
+        )
+    }
+
+    fun reverseUpcomingQueue() {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.queue.size <= 2 || st.currentIndex !in st.queue.indices) {
+            notifyStatus(s.t("אין מספיק שירים הבאים בתור להיפוך", "Not enough upcoming tracks to reverse"))
+            return
+        }
+        val prefix = st.queue.take(st.currentIndex + 1)
+        val upcoming = st.queue.drop(st.currentIndex + 1)
+        if (upcoming.size < 2) {
+            notifyStatus(s.t("אין מספיק שירים הבאים בתור להיפוך", "Not enough upcoming tracks to reverse"))
+            return
+        }
+        val newQueue = prefix + upcoming.reversed()
+        _uiState.update {
+            it.copy(
+                queue = newQueue,
+                statusMessage = s.t("סדר השירים הבאים בתור התהפך (${upcoming.size})", "Reversed ${upcoming.size} upcoming tracks")
+            )
+        }
+        audioEngine.updateMediaSessionQueue(newQueue, s.t("תור ההשמעה", "Up Next"))
+    }
+
+    fun stopAndClearPlayback() {
+        val st = _uiState.value
+        val s = st.strings
+        val cur = st.currentTrack
+        if (cur != null && cur.isPodcastOrAudiobook && st.positionMs > 0L) {
+            savePodcastProgress(cur.id, st.positionMs, forceDisk = true)
+        }
+        audioEngine.stopImmediately()
+        MediaPillBridge.stop(getApplication())
+        AbLoopManager.clear()
+        SmartSleepByTracksManager.clear()
+        _uiState.update {
+            it.copy(
+                queue = emptyList(),
+                currentIndex = -1,
+                currentTrack = null,
+                isPlaying = false,
+                isResolvingStream = false,
+                isPlayerBuffering = false,
+                isVideoMode = false,
+                showNowPlaying = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                lyrics = emptyList(),
+                nowPlayingExtras = null,
+                sleepMinutesLeft = null,
+                sleepEndOfTrack = false,
+                statusMessage = s.t("ההשמעה הופסקה והנגן נסגר", "Playback stopped & player dismissed")
+            )
+        }
     }
 
     fun shuffleUpcomingQueue() {
