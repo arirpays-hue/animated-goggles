@@ -187,7 +187,7 @@ fun ArtworkImage(
     val activeUrl = candidates.getOrNull(attemptIdx).orEmpty()
 
     if (activeUrl.isBlank()) {
-        Box(modifier = modifier.clip(RoundedCornerShape(8.dp)).background(SpotifyCard), contentAlignment = Alignment.Center) {
+        Box(modifier = modifier.clip(RoundedCornerShape(8.dp)).background(lgCardBg()), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.MusicNote, contentDescription, tint = SpotifySubtle, modifier = Modifier.size(26.dp))
         }
         return
@@ -205,13 +205,13 @@ fun ArtworkImage(
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
         modifier = modifier.clip(RoundedCornerShape(8.dp)),
-        loading = { Box(Modifier.fillMaxSize().background(SpotifyCard)) },
+        loading = { Box(Modifier.fillMaxSize().background(lgCardBg())) },
         error = {
             if (attemptIdx + 1 < candidates.size) {
                 LaunchedEffect(activeUrl) { attemptIdx++ }
-                Box(Modifier.fillMaxSize().background(SpotifyCard))
+                Box(Modifier.fillMaxSize().background(lgCardBg()))
             } else {
-                Box(Modifier.fillMaxSize().background(SpotifyCard), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().background(lgCardBg()), contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.MusicNote, null, tint = SpotifySubtle)
                 }
             }
@@ -245,7 +245,7 @@ fun ArtistPortraitCircle(
         )
     } else {
         Box(
-            modifier = Modifier.size(size).clip(CircleShape).background(SpotifyCard),
+            modifier = Modifier.size(size).clip(CircleShape).background(lgCardBg()),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -342,7 +342,7 @@ fun EnhancedPlaylistCoverArt(
                 val u = playlist.tracks.map { it.artworkUrl }.filter { it.isNotBlank() }.distinct()
                 List(4) { i -> u[i % u.size] }
             }
-            Column(modifier = modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)) {
+            Column(modifier = modifier.clip(RoundedCornerShape(10.dp)).background(lgCardBg())) {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     ArtworkImage(arts[0], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)), targetSizePx = 180)
                     ArtworkImage(arts[1], null, Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(0.dp)), targetSizePx = 180)
@@ -483,7 +483,7 @@ fun TrackRowItem(
                         .matchParentSize()
                         .background(
                             if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFF4A2525)
-                            else Color(0xFF173828)
+                            else lgHighlightTint()
                         )
                         .padding(horizontal = 18.dp),
                     contentAlignment = if (animatedSwipePx > 0f) Alignment.CenterStart else Alignment.CenterEnd
@@ -491,23 +491,41 @@ fun TrackRowItem(
                     Icon(
                         imageVector = activeAction.icon,
                         contentDescription = null,
-                        tint = if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFFFF8A80) else SpotifyGreen,
+                        tint = if (activeAction == TrackSwipeAction.SNOOZE_30D) Color(0xFFFF8A80) else lgAccent(),
                         modifier = Modifier.size(22.dp)
                     )
                 }
             }
         }
 
+    val lgRow = LocalLiquidGlass.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(swipeMod)
             .graphicsLayer { translationX = animatedSwipePx }
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (isBeingDragged) SpotifyCard else containerColor)
-            .alpha(if (isUnavailable) 0.42f else 1f)
-            .spotifyPressClickable(pressedScale = 0.985f, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .then(
+                if (lgRow.isActive) {
+                    Modifier
+                        .padding(vertical = 3.dp)
+                        .liquidGlassCard(
+                            cornerRadius = 16.dp,
+                            tintColor = if (isPlayingCurrent) lgAccent() else Color.White,
+                            tintStrength = if (isPlayingCurrent) 0.26f else 0.06f,
+                            activeGlow = isPlayingCurrent
+                        )
+                        .alpha(if (isUnavailable) 0.42f else 1f)
+                        .lgPress(cornerRadius = 16.dp, pressedScale = 0.975f, onClick = onClick)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isBeingDragged) lgCardBg() else containerColor)
+                        .alpha(if (isUnavailable) 0.42f else 1f)
+                        .lgPress(pressedScale = 0.985f, onClick = onClick)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isEditOrderMode) {
@@ -518,7 +536,7 @@ fun TrackRowItem(
                 Icon(
                     Icons.Rounded.DragHandle,
                     contentDescription = "Drag",
-                    tint = if (isBeingDragged) SpotifyGreen else SpotifySubtle,
+                    tint = if (isBeingDragged) lgAccent() else SpotifySubtle,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -526,7 +544,7 @@ fun TrackRowItem(
         } else if (indexNumber != null) {
             Box(modifier = Modifier.width(26.dp), contentAlignment = Alignment.Center) {
                 if (isPlayingCurrent) {
-                    SpotifyPlayingBars(isPlaying = isAudioPlaying, color = SpotifyGreen, size = 14.dp)
+                    SpotifyPlayingBars(isPlaying = isAudioPlaying, color = lgAccent(), size = 14.dp)
                 } else {
                     Text("$indexNumber", color = SpotifySubtle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -541,7 +559,7 @@ fun TrackRowItem(
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.55f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    SpotifyPlayingBars(isPlaying = isAudioPlaying, color = SpotifyGreen, size = 16.dp)
+                    SpotifyPlayingBars(isPlaying = isAudioPlaying, color = lgAccent(), size = 16.dp)
                 }
             }
         }
@@ -551,11 +569,11 @@ fun TrackRowItem(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (track.isSmartInjected) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp).padding(end = 4.dp))
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = lgAccent(), modifier = Modifier.size(13.dp).padding(end = 4.dp))
                 }
                 Text(
                     text = track.title,
-                    color = if (isPlayingCurrent) SpotifyGreen else SpotifyWhite,
+                    color = if (isPlayingCurrent) lgAccent() else SpotifyWhite,
                     fontSize = 14.5.sp,
                     fontWeight = if (isPlayingCurrent) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
@@ -566,7 +584,7 @@ fun TrackRowItem(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isOffline && !isLocal) {
                     Box(
-                        modifier = Modifier.padding(end = 5.dp).size(13.dp).clip(CircleShape).background(SpotifyGreen),
+                        modifier = Modifier.padding(end = 5.dp).size(13.dp).clip(CircleShape).background(lgAccent()),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.ArrowDownward, null, tint = Color.Black, modifier = Modifier.size(9.dp))
@@ -599,11 +617,11 @@ fun TrackRowItem(
             if (track.isSmartInjected && onKeepSmartClick != null) {
                 Box(
                     modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(50))
-                        .background(SpotifyGreen.copy(alpha = 0.18f))
+                        .background(lgAccent().copy(alpha = 0.18f))
                         .clickable { onKeepSmartClick() }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("+ שמור", color = SpotifyGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("+ שמור", color = lgAccent(), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -612,7 +630,7 @@ fun TrackRowItem(
                     Icon(
                         imageVector = SonifySmartPrefsStore.likeIconVector(isLiked, uxPrefs.likeIconStyle),
                         contentDescription = "Like",
-                        tint = if (isLiked) SpotifyGreen else SpotifySubtle,
+                        tint = if (isLiked) lgAccent() else SpotifySubtle,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -722,16 +740,28 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val uiAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
-                val onUiAccent = if (lg.isActive) lg.onResolvedAccent else Color.Black
+                val uiAccent = lgAccent()
+                val uiSecondary = lgSecondary()
+                val onUiAccent = lgOnAccent()
                 Box(
-                    modifier = Modifier.size(34.dp).clip(CircleShape).background(uiAccent)
-                        .liquidGlassClickable(cornerRadius = 50.dp) { vm.setShowStatsSheet(true) },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (lg.isActive) {
+                                Modifier
+                                    .background(Brush.linearGradient(listOf(uiAccent, uiSecondary)))
+                                    .border(1.dp, Color.White.copy(alpha = 0.52f), CircleShape)
+                            } else {
+                                Modifier.background(lgAccent())
+                            }
+                        )
+                        .lgPress(cornerRadius = 50.dp, pressedScale = 0.90f) { vm.setShowStatsSheet(true) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "S",
-                        color = onUiAccent, fontWeight = FontWeight.Black, fontSize = 15.sp
+                        color = if (lg.isActive) Color.White else onUiAccent, fontWeight = FontWeight.Black, fontSize = 15.sp
                     )
                 }
                 Spacer(Modifier.width(10.dp))
@@ -749,8 +779,8 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             val sel = state.homeFilter == filter
                             Box(
                                 modifier = Modifier.clip(RoundedCornerShape(50))
-                                    .background(if (sel) SpotifyGreen else SpotifyCard)
-                                    .spotifyPressClickable { vm.setHomeFilter(filter) }
+                                    .background(if (sel) lgAccent() else lgCardBg())
+                                    .lgPress { vm.setHomeFilter(filter) }
                                     .padding(horizontal = 14.dp, vertical = 7.dp)
                             ) {
                                 Text(
@@ -771,7 +801,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { showAudioAuraSheet = true }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.AutoAwesome, "Audio Aura", tint = if (lg.isActive) lg.resolvedAccent else SpotifyGreen, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.AutoAwesome, "Audio Aura", tint = if (lg.isActive) lg.resolvedAccent else lgAccent(), modifier = Modifier.size(20.dp))
                     }
                     IconButton(onClick = { showWhatsNewBellSheet = true }, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.NotificationsNone, str.t("מה חדש", "What's New"), tint = SpotifyWhite, modifier = Modifier.size(21.dp))
@@ -785,7 +815,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             Icon(
                                 Icons.Rounded.ChatBubbleOutline,
                                 str.messagesAndFriends,
-                                tint = if (totalUnreadChat > 0) SpotifyGreen else SpotifyWhite,
+                                tint = if (totalUnreadChat > 0) lgAccent() else SpotifyWhite,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -795,7 +825,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                     .padding(top = 2.dp, end = 2.dp)
                                     .size(15.dp)
                                     .clip(CircleShape)
-                                    .background(SpotifyGreen),
+                                    .background(lgAccent()),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -820,9 +850,9 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = Color(0xFF143D29), tintStrength = 0.45f, activeGlow = true) else Modifier),
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = lgAccent(), tintStrength = 0.45f, activeGlow = true) else Modifier),
                     shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
-                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF1A2E25))
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else lgHighlightTint())
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -830,7 +860,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.CloudOff, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.CloudOff, null, tint = lgAccent(), modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(str.t("מצב אופליין פעיל", "Offline Mode Active"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -838,7 +868,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             }
                         }
                         TextButton(onClick = { vm.updateSettings(state.settings.copy(offlineMode = false)) }) {
-                            Text(str.t("חזור לאונליין", "Go Online"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                            Text(str.t("חזור לאונליין", "Go Online"), color = lgAccent(), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -958,32 +988,38 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(58.dp)
+                                    .height(if (lg.isActive) 62.dp else 58.dp)
                                     .then(
                                         if (lg.isActive) {
                                             Modifier
-                                                .liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.22f)
-                                                .liquidGlassClickable(cornerRadius = 14.dp, pressedScale = 0.955f, onClick = tile.onTap)
+                                                .liquidGlassCard(cornerRadius = 18.dp)
+                                                .lgPress(cornerRadius = 18.dp, pressedScale = 0.95f, onClick = tile.onTap)
+                                                .padding(start = 5.dp, end = 4.dp)
                                         } else {
                                             Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(SpotifyCard)
-                                                .spotifyPressClickable(pressedScale = 0.96f, onClick = tile.onTap)
+                                                .background(lgCardBg())
+                                                .lgPress(pressedScale = 0.96f, onClick = tile.onTap)
                                         }
                                     ),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val tileArtMod = if (lg.isActive) {
+                                    Modifier.size(50.dp).clip(RoundedCornerShape(13.dp))
+                                } else {
+                                    Modifier.size(58.dp)
+                                }
                                 if (tile.playlistObj != null) {
                                     EnhancedPlaylistCoverArt(
                                         playlist = tile.playlistObj,
                                         useAiCovers = state.settings.aiUniqueCovers,
-                                        modifier = Modifier.size(58.dp),
+                                        modifier = tileArtMod,
                                         isCompactTile = true,
                                         coverRefreshKey = state.coverRefreshKey,
                                         settings = state.settings
                                     )
                                 } else {
-                                    ArtworkImage(tile.artworkUrl, tile.title, Modifier.size(58.dp), trackId = tile.trackId, targetSizePx = 160)
+                                    ArtworkImage(tile.artworkUrl, tile.title, tileArtMod, trackId = tile.trackId, targetSizePx = 160)
                                 }
                                 Column(
                                     modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1007,7 +1043,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                             LinearProgressIndicator(
                                                 progress = { prog },
                                                 modifier = Modifier.weight(1f).height(3.5.dp).clip(RoundedCornerShape(50)),
-                                                color = SpotifyGreen,
+                                                color = lgAccent(),
                                                 trackColor = Color.White.copy(alpha = 0.16f)
                                             )
                                             if (tile.progressLabel.isNotBlank()) {
@@ -1043,7 +1079,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             .height(92.dp)
                             .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintStrength = 0.22f) else Modifier),
                         shape = RoundedCornerShape(if (lg.isActive) 18.dp else 12.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else lgSurfaceBg())
                     ) {
                         Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                             EnhancedPlaylistCoverArt(
@@ -1055,7 +1091,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                                 settings = state.settings
                             )
                             Column(modifier = Modifier.padding(10.dp).weight(1f)) {
-                                Text("DAYLIST", color = if (lg.isActive) lg.resolvedAccent else SpotifyGreen, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("DAYLIST", color = if (lg.isActive) lg.resolvedAccent else lgAccent(), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                 Text(dl.name, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -1121,7 +1157,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         )
                     }
                     TextButton(onClick = { vm.playTrack(state.communityTasteTracks.first(), state.communityTasteTracks) }) {
-                        Text(str.t("הפעל הכל", "Play All"), color = if (lg.isActive) lg.resolvedAccent else SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Text(str.t("הפעל הכל", "Play All"), color = if (lg.isActive) lg.resolvedAccent else lgAccent(), fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1131,19 +1167,23 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 ) {
                     items(state.communityTasteTracks.filter { state.settings.allowExplicit || !it.isExplicit }.take(14), key = { "comm_${it.id}" }) { trk ->
                         Column(
-                            modifier = Modifier.width(136.dp).spotifyPressClickable {
-                                vm.playTrack(trk, state.communityTasteTracks)
-                            }
+                            modifier = Modifier
+                                .width(if (lg.isActive) 148.dp else 136.dp)
+                                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+                                .lgPress(cornerRadius = 20.dp) {
+                                    vm.playTrack(trk, state.communityTasteTracks)
+                                }
+                                .then(if (lg.isActive) Modifier.padding(8.dp) else Modifier)
                         ) {
-                            Box(modifier = Modifier.size(136.dp)) {
+                            Box(modifier = Modifier.size(if (lg.isActive) 132.dp else 136.dp).then(if (lg.isActive) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)) {
                                 ArtworkImage(trk.artworkUrl, trk.title, Modifier.fillMaxSize(), trackId = trk.id, targetSizePx = 240)
                                 if (state.currentTrack?.id == trk.id) {
                                     Box(
                                         modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(28.dp)
-                                            .clip(CircleShape).background(SpotifyGreen),
+                                            .clip(CircleShape).background(lgAccent()),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        SpotifyPlayingBars(isPlaying = state.isPlaying, color = Color.Black, size = 14.dp)
+                                        SpotifyPlayingBars(isPlaying = state.isPlaying, color = lgOnAccent(), size = 14.dp)
                                     }
                                 }
                             }
@@ -1180,9 +1220,13 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 ) {
                     items(state.communityTastePlaylists, key = { "commpl_${it.id}" }) { rp ->
                         Column(
-                            modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }
+                            modifier = Modifier
+                                .width(if (lg.isActive) 156.dp else 148.dp)
+                                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+                                .lgPress(cornerRadius = 20.dp) { vm.openRemotePlaylist(rp) }
+                                .then(if (lg.isActive) Modifier.padding(8.dp) else Modifier)
                         ) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(148.dp), targetSizePx = 260)
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(if (lg.isActive) 140.dp else 148.dp).then(if (lg.isActive) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier), targetSizePx = 260)
                             Spacer(Modifier.height(6.dp))
                             Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1229,7 +1273,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         items(recentArtists, key = { "ra_${it.artist}" }) { trk ->
                             val realPhotoUrl = vm.getArtistPortraitFromState(trk.artist, state)
                             Column(
-                                modifier = Modifier.width(88.dp).spotifyPressClickable { vm.openArtistPage(trk.artist, realPhotoUrl) },
+                                modifier = Modifier.width(88.dp).lgPress { vm.openArtistPage(trk.artist, realPhotoUrl) },
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 ArtistPortraitCircle(
@@ -1257,7 +1301,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         if (state.isLoadingHome) {
             item(key = "home_loading") {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 11.dp)
+                    SpotifyMelodyDots(isPlaying = true, tint = lgAccent(), dotSize = 11.dp)
                 }
             }
         }
@@ -1269,11 +1313,17 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(combinedMadeForYou, key = { it.id }) { pl ->
-                        Column(modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openPlaylist(pl) }) {
+                        Column(
+                            modifier = Modifier
+                                .width(if (lg.isActive) 158.dp else 148.dp)
+                                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+                                .lgPress(cornerRadius = 20.dp) { vm.openPlaylist(pl) }
+                                .then(if (lg.isActive) Modifier.padding(8.dp) else Modifier)
+                        ) {
                             EnhancedPlaylistCoverArt(
                                 playlist = pl,
                                 useAiCovers = state.settings.aiUniqueCovers,
-                                modifier = Modifier.size(148.dp),
+                                modifier = Modifier.size(if (lg.isActive) 142.dp else 148.dp).then(if (lg.isActive) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier),
                                 coverRefreshKey = state.coverRefreshKey,
                                 settings = state.settings
                             )
@@ -1295,13 +1345,19 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(str.readyYtPlaylists, color = SpotifyWhite, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("YouTube Music", color = SpotifyGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("YouTube Music", color = lgAccent(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(state.readyYoutubePlaylists, key = { it.id }) { rp ->
-                        Column(modifier = Modifier.width(146.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
-                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(146.dp), targetSizePx = 260)
+                        Column(
+                            modifier = Modifier
+                                .width(if (lg.isActive) 156.dp else 146.dp)
+                                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+                                .lgPress(cornerRadius = 20.dp) { vm.openRemotePlaylist(rp) }
+                                .then(if (lg.isActive) Modifier.padding(8.dp) else Modifier)
+                        ) {
+                            ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(if (lg.isActive) 140.dp else 146.dp).then(if (lg.isActive) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier), targetSizePx = 260)
                             Spacer(Modifier.height(7.dp))
                             Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(rp.subtitle, color = SpotifySubtle, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1357,7 +1413,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 if (section.playlists.isNotEmpty()) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(section.playlists, key = { it.id }) { pl ->
-                            Column(modifier = Modifier.width(148.dp).spotifyPressClickable { vm.openPlaylist(pl) }) {
+                            Column(modifier = Modifier.width(148.dp).lgPress { vm.openPlaylist(pl) }) {
                                 EnhancedPlaylistCoverArt(
                                     playlist = pl,
                                     useAiCovers = state.settings.aiUniqueCovers,
@@ -1376,7 +1432,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 if (section.remotePlaylists.isNotEmpty()) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(section.remotePlaylists, key = { it.id }) { rp ->
-                            Column(modifier = Modifier.width(146.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
+                            Column(modifier = Modifier.width(146.dp).lgPress { vm.openRemotePlaylist(rp) }) {
                                 ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(146.dp), targetSizePx = 260)
                                 Spacer(Modifier.height(6.dp))
                                 Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1421,15 +1477,15 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 ) {
                     if (state.settings.infiniteAiHome) {
                         if (state.isLoadingMoreHome) {
-                            SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 9.dp)
+                            SpotifyMelodyDots(isPlaying = true, tint = lgAccent(), dotSize = 9.dp)
                             Text(str.infiniteFeedLoading, color = SpotifySubtle, fontSize = 12.sp)
                         } else {
                             OutlinedButton(
                                 onClick = { vm.loadMoreHomeContent() },
                                 shape = RoundedCornerShape(50),
-                                border = BorderStroke(1.dp, SpotifyCard)
+                                border = BorderStroke(1.dp, lgCardBg())
                             ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(str.t("טען עוד המלצות AI", "Load more AI picks"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
@@ -1440,7 +1496,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(SpotifyCard.copy(alpha = 0.72f))
+                                .background(lgCardBg().copy(alpha = 0.72f))
                                 .clickable(enabled = !state.isLoadingHome) {
                                     vm.refreshHomeContent(forceRefresh = true)
                                     vm.notifyStatus(str.t("מרענן את המסך הראשי...", "Refreshing Home Screen..."))
@@ -1449,7 +1505,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Rounded.Refresh, null, tint = lgAccent(), modifier = Modifier.size(14.dp))
                             Text(
                                 text = str.t("נשמר $updatedTxt • לחץ לרענון", "Saved $updatedTxt • Tap to refresh"),
                                 color = SpotifySubtle,
@@ -1624,14 +1680,14 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                         modifier = Modifier
                             .then(
                                 if (lg.isActive) Modifier.liquidGlassPill(selected = false)
-                                else Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
+                                else Modifier.clip(RoundedCornerShape(50)).background(lgCardBg())
                             )
                             .clickable { vm.setShowSettings(true); vm.setSettingsSection(SettingsSection.STREAM_QUALITY) }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
                             if (state.settings.offlineMode) str.t("אופליין", "Offline") else state.settings.streamSource.label(isEn).substringBefore(" ("),
-                            color = if (lg.isActive) lg.resolvedAccent else SpotifyGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                            color = if (lg.isActive) lg.resolvedAccent else lgAccent(), fontSize = 11.sp, fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -1669,7 +1725,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             onValueChange = { vm.onSearchQueryChange(it) },
                             singleLine = true,
                             textStyle = TextStyle(color = if (lg.isActive) SpotifyWhite else Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                            cursorBrush = SolidColor(SpotifyGreen),
+                            cursorBrush = SolidColor(lgAccent()),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); vm.performSearch() }),
                             modifier = Modifier.fillMaxWidth()
@@ -1695,7 +1751,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 } else {
                     Button(
                         onClick = { focusManager.clearFocus(); vm.performSearch() },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         modifier = Modifier.height(48.dp)
@@ -1714,7 +1770,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier
                                 .then(
                                     if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
-                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) lgAccent() else lgCardBg())
                                 )
                                 .liquidGlassClickable(cornerRadius = 50.dp) {
                                     searchQuickFilter = "ALL"
@@ -1731,7 +1787,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier
                                 .then(
                                     if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
-                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) lgAccent() else lgCardBg())
                                 )
                                 .liquidGlassClickable(cornerRadius = 50.dp) {
                                     searchQuickFilter = if (sel) "ALL" else "CLIPS"
@@ -1752,7 +1808,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier
                                 .then(
                                     if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
-                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) lgAccent() else lgCardBg())
                                 )
                                 .liquidGlassClickable(cornerRadius = 50.dp) {
                                     searchQuickFilter = if (sel) "ALL" else "LYRICS"
@@ -1776,7 +1832,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                         modifier = Modifier
                             .then(
                                 if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
-                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) lgAccent() else lgCardBg())
                             )
                             .liquidGlassClickable(cornerRadius = 50.dp) {
                                 searchQuickFilter = if (sel) "ALL" else "LOCAL"
@@ -1794,7 +1850,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             if (isFetchingLive && liveSuggestions.isEmpty() && instantTracks.isEmpty() && instantArtists.isEmpty()) {
                 item(key = "live_loading") {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(str.t("מחפש אמנים, הצעות ושירים...", "Finding artists, suggestions & songs..."), color = SpotifySubtle, fontSize = 13.sp)
                     }
@@ -1842,7 +1898,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
 
             if (instantTracks.isNotEmpty()) {
                 item(key = "live_songs_header") {
-                    Text(str.t("תוצאות תואמות עכשיו", "Instant Matches"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    Text(str.t("תוצאות תואמות עכשיו", "Instant Matches"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 }
                 items(instantTracks.filter { state.settings.allowExplicit || !it.isExplicit }, key = { "live_${it.id}" }) { track ->
                     Box(modifier = Modifier.padding(horizontal = 8.dp)) {
@@ -1894,14 +1950,14 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
 
             item(key = "see_all_live") {
                 TextButton(onClick = { focusManager.clearFocus(); vm.performSearch() }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    Text(str.t("הצג את כל התוצאות והאמנים עבור \"${state.searchQuery.trim()}\"", "See all results & artists for \"${state.searchQuery.trim()}\""), color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                    Text(str.t("הצג את כל התוצאות והאמנים עבור \"${state.searchQuery.trim()}\"", "See all results & artists for \"${state.searchQuery.trim()}\""), color = lgAccent(), fontWeight = FontWeight.Bold)
                 }
             }
         } else if (state.hasSearched) {
             if (state.isSearching) {
                 item(key = "searching_loader") {
                     Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                        SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 11.dp)
+                        SpotifyMelodyDots(isPlaying = true, tint = lgAccent(), dotSize = 11.dp)
                     }
                 }
             } else if (state.searchMode == SearchMode.PLAYLISTS && !state.settings.offlineMode) {
@@ -1910,7 +1966,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 } else {
                     items(state.searchPlaylists, key = { "pl_${it.id}" }) { rp ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().spotifyPressClickable(pressedScale = 0.98f) { vm.openRemotePlaylist(rp) }
+                            modifier = Modifier.fillMaxWidth().lgPress(pressedScale = 0.98f) { vm.openRemotePlaylist(rp) }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1945,11 +2001,11 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(str.t("פלייליסטים תואמים מיוטיוב", "Matching YouTube Playlists"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text(str.t("הכל", "See all"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { vm.setSearchMode(SearchMode.PLAYLISTS, triggerSearch = true) })
+                            Text(str.t("הכל", "See all"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { vm.setSearchMode(SearchMode.PLAYLISTS, triggerSearch = true) })
                         }
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(state.searchPlaylists.take(8), key = { "srp_${it.id}" }) { rp ->
-                                Column(modifier = Modifier.width(126.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
+                                Column(modifier = Modifier.width(126.dp).lgPress { vm.openRemotePlaylist(rp) }) {
                                     ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(126.dp), targetSizePx = 240)
                                     Spacer(Modifier.height(5.dp))
                                     Text(rp.title, color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2025,7 +2081,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(state.searchHistory, key = { "hist_$it" }) { h ->
                             Row(
-                                modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
+                                modifier = Modifier.clip(RoundedCornerShape(50)).background(lgCardBg())
                                     .clickable { vm.performSearch(h) }.padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2044,10 +2100,10 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     Card(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        colors = CardDefaults.cardColors(containerColor = lgSurfaceBg())
                     ) {
                         Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Rounded.CloudOff, null, tint = SpotifyGreen, modifier = Modifier.size(34.dp))
+                            Icon(Icons.Rounded.CloudOff, null, tint = lgAccent(), modifier = Modifier.size(34.dp))
                             Spacer(Modifier.height(8.dp))
                             Text(str.t("חיפוש במצב אופליין", "Offline Search"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Spacer(Modifier.height(4.dp))
@@ -2086,12 +2142,12 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 17.sp
                         )
-                        val addCatAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
+                        val addCatAccent = if (lg.isActive) lg.resolvedAccent else lgAccent()
                         Row(
                             modifier = Modifier
                                 .then(
                                     if (lg.isActive) Modifier.liquidGlassPill(selected = true)
-                                    else Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen.copy(alpha = 0.18f))
+                                    else Modifier.clip(RoundedCornerShape(50)).background(lgAccent().copy(alpha = 0.18f))
                                 )
                                 .liquidGlassClickable(cornerRadius = 50.dp) { showCreateCustomCategory = true }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -2129,21 +2185,21 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(SpotifyDarkSurface)
+                                .background(lgSurfaceBg())
                                 .clickable { showCreateCustomCategory = true }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
-                                modifier = Modifier.size(38.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f)),
+                                modifier = Modifier.size(38.dp).clip(CircleShape).background(lgAccent().copy(alpha = 0.2f)),
                                 contentAlignment = Alignment.Center
-                            ) { Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp)) }
+                            ) { Icon(Icons.Rounded.AutoAwesome, null, tint = lgAccent(), modifier = Modifier.size(20.dp)) }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(str.t("צור מסך קטגוריה משלך עם AI", "Design Your Own AI Category Hub"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(str.t("תאר ל-AI בדיוק אילו אמנים, אווירה ומדפים לכלול", "Tell the AI exact artists, mood & shelves to include"), color = SpotifySubtle, fontSize = 11.5.sp)
                             }
-                            Icon(Icons.Rounded.AddCircleOutline, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.AddCircleOutline, null, tint = lgAccent(), modifier = Modifier.size(22.dp))
                         }
                     }
                 }
@@ -2309,17 +2365,17 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     OutlinedButton(
                         onClick = { vm.toggleFollowArtist(displayName) },
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.2.dp, if (isFollowed) SpotifyGreen else SpotifyWhite.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.2.dp, if (isFollowed) lgAccent() else SpotifyWhite.copy(alpha = 0.65f)),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                         modifier = Modifier.height(36.dp)
                     ) {
-                        Text(if (isFollowed) str.following else str.follow, color = if (isFollowed) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Text(if (isFollowed) str.following else str.follow, color = if (isFollowed) lgAccent() else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                     }
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName concerts tickets")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Event, str.concerts, tint = SpotifySubtle)
                     }
                     IconButton(onClick = { showArtistSearch = !showArtistSearch; if (!showArtistSearch) artistFilterQuery = "" }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Search, str.t("חפש אצל האמן", "Search Artist"), tint = if (showArtistSearch) SpotifyGreen else SpotifySubtle)
+                        Icon(Icons.Rounded.Search, str.t("חפש אצל האמן", "Search Artist"), tint = if (showArtistSearch) lgAccent() else SpotifySubtle)
                     }
                     IconButton(
                         onClick = {
@@ -2338,15 +2394,15 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     IconButton(onClick = { if (tracks.isNotEmpty()) vm.playTrack(tracks.random(), tracks.shuffled()) }) {
-                        Icon(Icons.Rounded.Shuffle, str.shuffle, tint = if (state.shuffleEnabled) SpotifyGreen else SpotifySubtle, modifier = Modifier.size(26.dp))
+                        Icon(Icons.Rounded.Shuffle, str.shuffle, tint = if (state.shuffleEnabled) lgAccent() else SpotifySubtle, modifier = Modifier.size(26.dp))
                     }
-                    Box(
-                        modifier = Modifier.size(54.dp).clip(CircleShape).background(SpotifyGreen)
-                            .spotifyPressClickable(pressedScale = 0.90f) { if (tracks.isNotEmpty()) vm.playTrack(tracks.first(), tracks) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, str.playAll, tint = Color.Black, modifier = Modifier.size(34.dp))
-                    }
+                    LiquidGlassPlayOrb(
+                        icon = Icons.Rounded.PlayArrow,
+                        contentDescription = str.playAll,
+                        size = 56.dp,
+                        iconSize = 34.dp,
+                        onClick = { if (tracks.isNotEmpty()) vm.playTrack(tracks.first(), tracks) }
+                    )
                 }
             }
         }
@@ -2354,7 +2410,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
         if (artist.isLoading && tracks.isEmpty()) {
             item(key = "artist_loading") {
                 Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                    SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 11.dp)
+                    SpotifyMelodyDots(isPlaying = true, tint = lgAccent(), dotSize = 11.dp)
                 }
             }
         }
@@ -2366,15 +2422,15 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
-                        .clip(RoundedCornerShape(12.dp)).background(SpotifyDarkSurface)
-                        .spotifyPressClickable { vm.openArtistRelease(latest, displayName) }
+                        .clip(RoundedCornerShape(12.dp)).background(lgSurfaceBg())
+                        .lgPress { vm.openArtistRelease(latest, displayName) }
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ArtworkImage(latest.artworkUrl, latest.title, Modifier.size(72.dp), targetSizePx = 180)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Box(Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyGreen).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        Box(Modifier.clip(RoundedCornerShape(4.dp)).background(lgAccent()).padding(horizontal = 6.dp, vertical = 2.dp)) {
                             Text(str.t("חדש", "NEW"), color = Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Black)
                         }
                         Spacer(Modifier.height(4.dp))
@@ -2392,7 +2448,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     value = artistFilterQuery,
                     onValueChange = { artistFilterQuery = it },
                     placeholder = { Text(str.t("חפש שירים של $displayName...", "Filter songs by $displayName..."), fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = lgAccent(), modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (artistFilterQuery.isNotEmpty()) {
                             IconButton(onClick = { artistFilterQuery = "" }) {
@@ -2454,7 +2510,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(artistAlbums, key = { "alb_${it.id}" }) { alb ->
-                        Column(modifier = Modifier.width(142.dp).spotifyPressClickable { vm.openArtistRelease(alb, displayName) }) {
+                        Column(modifier = Modifier.width(142.dp).lgPress { vm.openArtistRelease(alb, displayName) }) {
                             ArtworkImage(alb.artworkUrl, alb.title, Modifier.size(142.dp), targetSizePx = 260)
                             Spacer(Modifier.height(6.dp))
                             Text(alb.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2473,7 +2529,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(artistSingles, key = { "sng_${it.id}" }) { sng ->
-                        Column(modifier = Modifier.width(136.dp).spotifyPressClickable { vm.openArtistRelease(sng, displayName) }) {
+                        Column(modifier = Modifier.width(136.dp).lgPress { vm.openArtistRelease(sng, displayName) }) {
                             ArtworkImage(sng.artworkUrl, sng.title, Modifier.size(136.dp), targetSizePx = 240)
                             Spacer(Modifier.height(6.dp))
                             Text(sng.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2492,7 +2548,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 Spacer(Modifier.height(10.dp))
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(artistFeatPls, key = { "afp_${it.id}" }) { rp ->
-                        Column(modifier = Modifier.width(136.dp).spotifyPressClickable { vm.openRemotePlaylist(rp) }) {
+                        Column(modifier = Modifier.width(136.dp).lgPress { vm.openRemotePlaylist(rp) }) {
                             ArtworkImage(rp.artworkUrl, rp.title, Modifier.size(136.dp), targetSizePx = 240)
                             Spacer(Modifier.height(6.dp))
                             Text(rp.title, color = SpotifyWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2517,7 +2573,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     items(artistSimilar, key = { "sim_${it.name}" }) { sa ->
                         val resolvedSimPhoto = vm.getArtistPortraitFromState(sa.name, state).ifBlank { sa.artworkUrl }
                         Column(
-                            modifier = Modifier.width(106.dp).spotifyPressClickable { vm.openArtistPage(sa.name, resolvedSimPhoto, sa.browseId) },
+                            modifier = Modifier.width(106.dp).lgPress { vm.openArtistPage(sa.name, resolvedSimPhoto, sa.browseId) },
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             ArtistPortraitCircle(
@@ -2547,7 +2603,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                         .animateContentSize()
                         .clickable { expandArtistBio = !expandArtistBio },
                     shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    colors = CardDefaults.cardColors(containerColor = lgSurfaceBg())
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
@@ -2562,7 +2618,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = if (expandArtistBio) str.t("הצג פחות", "Show less") else str.t("קרא עוד...", "Read more..."),
-                                color = SpotifyGreen,
+                                color = lgAccent(),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -2911,23 +2967,25 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { vm.openPlaylist(null) }) {
-                    Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
-                }
+                LiquidGlassCircleButton(
+                    icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                    contentDescription = str.back,
+                    onClick = { vm.openPlaylist(null) }
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (editOrderMode) {
                         TextButton(onClick = { plDragFromIdx = null; plDragItemKey = null; plDragTargetIdx = -1; plIsSettling = false; editOrderMode = false }) {
-                            Text(str.t("סיום עריכה", "Done"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                            Text(str.t("סיום עריכה", "Done"), color = lgAccent(), fontWeight = FontWeight.Bold)
                         }
                     }
                     if (multiSelectMode) {
                         TextButton(onClick = { multiSelectMode = false; selectedTrackIds = emptySet() }) {
-                            Text(str.t("סיום בחירה", "Done"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                            Text(str.t("סיום בחירה", "Done"), color = lgAccent(), fontWeight = FontWeight.Bold)
                         }
                     }
                     if (isUserOwned && !editOrderMode && !multiSelectMode) {
                         IconButton(onClick = { showAddSongsSheet = true }) {
-                            Icon(Icons.Rounded.Add, str.t("הוסף שירים", "Add Songs"), tint = SpotifyGreen)
+                            Icon(Icons.Rounded.Add, str.t("הוסף שירים", "Add Songs"), tint = lgAccent())
                         }
                     }
                     if (!isLocalPlaylist && BlendTasteCodec.canSharePlaylist(playlist)) {
@@ -2945,7 +3003,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             }
                         }
                         IconButton(onClick = { vm.saveRemotePlaylistToLibrary(playlist) }) {
-                            Icon(Icons.Rounded.BookmarkAdd, "Save", tint = SpotifyGreen)
+                            Icon(Icons.Rounded.BookmarkAdd, "Save", tint = lgAccent())
                         }
                     } else if (isUserOwned) {
                         IconButton(onClick = { showFolderPickerInSheet = false; showPlOptions = true }) {
@@ -2958,11 +3016,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     } else if (isLocalPlaylist) {
                         if (localAudioEditMode) {
                             TextButton(onClick = { localAudioEditMode = false; selectedLocalTrackIds = emptySet() }) {
-                                Text(str.t("סיום", "Done"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold)
+                                Text(str.t("סיום", "Done"), color = lgAccent(), fontWeight = FontWeight.ExtraBold)
                             }
                         } else if (playlist.tracks.isNotEmpty()) {
                             IconButton(onClick = { localAudioEditMode = true; selectedLocalTrackIds = emptySet() }) {
-                                Icon(Icons.Rounded.Checklist, str.t("עריכת קבצים", "Edit Files"), tint = SpotifyGreen)
+                                Icon(Icons.Rounded.Checklist, str.t("עריכת קבצים", "Edit Files"), tint = lgAccent())
                             }
                         }
                         Box {
@@ -2972,7 +3030,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             DropdownMenu(
                                 expanded = showLocalTopMenu,
                                 onDismissRequest = { showLocalTopMenu = false },
-                                containerColor = SpotifyDarkSurface
+                                containerColor = lgSurfaceBg()
                             ) {
                                 DropdownMenuItem(
                                     text = {
@@ -2982,7 +3040,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                             color = SpotifyWhite
                                         )
                                     },
-                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = lgAccent(), modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         showLocalTopMenu = false
                                         localAudioEditMode = !localAudioEditMode
@@ -3009,8 +3067,18 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         item(key = "pl_header_art") {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
-                    modifier = Modifier.size(204.dp)
-                        .then(if (isUserOwned) Modifier.spotifyPressClickable { showProCoverStudio = true } else Modifier)
+                    modifier = Modifier
+                        .size(if (lgPl.isActive) 216.dp else 204.dp)
+                        .then(
+                            if (lgPl.isActive) {
+                                Modifier
+                                    .liquidGlassSurface(cornerRadius = 24.dp, tintColor = lgAccent(), tintStrength = 0.22f, activeGlow = true)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .lgGlassEnter(0)
+                            } else Modifier
+                        )
+                        .then(if (isUserOwned) Modifier.lgPress(cornerRadius = 22.dp) { showProCoverStudio = true } else Modifier)
                 ) {
                     EnhancedPlaylistCoverArt(
                         playlist = playlist,
@@ -3025,7 +3093,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 .size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.72f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Edit, "Edit Cover", tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Edit, "Edit Cover", tint = lgAccent(), modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -3041,14 +3109,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(SpotifyGreen.copy(alpha = 0.14f))
+                            .background(lgAccent().copy(alpha = 0.14f))
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (activePlWarm.isRunning) {
                             CircularProgressIndicator(
-                                color = SpotifyGreen,
+                                color = lgAccent(),
                                 strokeWidth = 1.6.dp,
                                 modifier = Modifier.size(11.dp)
                             )
@@ -3057,18 +3125,18 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                     "מכין הזרמה מהירה לפלייליסט (${activePlWarm.readyCount}/${activePlWarm.totalCount})",
                                     "Pre-streaming playlist (${activePlWarm.readyCount}/${activePlWarm.totalCount})"
                                 ),
-                                color = SpotifyGreen,
+                                color = lgAccent(),
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         } else {
-                            Icon(Icons.Rounded.Bolt, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Rounded.Bolt, null, tint = lgAccent(), modifier = Modifier.size(13.dp))
                             Text(
                                 text = str.t(
                                     "פלייליסט מוכן להזרמה מיידית (${activePlWarm.readyCount}/${activePlWarm.totalCount})",
                                     "Playlist ready for instant play (${activePlWarm.readyCount}/${activePlWarm.totalCount})"
                                 ),
-                                color = SpotifyGreen,
+                                color = lgAccent(),
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -3099,13 +3167,13 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(SpotifyCard)
+                            .background(lgCardBg())
                             .clickable { vm.downloadEntirePlaylist(playlist) }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Rounded.DownloadForOffline, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.DownloadForOffline, null, tint = lgAccent(), modifier = Modifier.size(14.dp))
                         Text(
                             str.t("הורד חסרים עכשיו ($missingOfflineCount)", "Download Missing Now ($missingOfflineCount)"),
                             color = SpotifyWhite,
@@ -3133,7 +3201,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         if (playlist.description.length > 85) {
                             Text(
                                 text = if (expandPlDesc) str.t("הצג פחות", "Show less") else str.t("קרא עוד", "Read more"),
-                                color = SpotifyGreen,
+                                color = lgAccent(),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 2.dp)
@@ -3143,7 +3211,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 }
                 if (editOrderMode) {
                     Spacer(Modifier.height(6.dp))
-                    Text(str.t("החזק את הכפתור ≡ בצד השיר והחלק למעלה או למטה", "Hold ≡ on any song and drag up or down"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(str.t("החזק את הכפתור ≡ בצד השיר והחלק למעלה או למטה", "Hold ≡ on any song and drag up or down"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 if (isUserOwned && !editOrderMode && (playlist.isPinned || playlist.isCollaborative || playlist.isMixedMode || playlist.excludeFromTaste)) {
                     Spacer(Modifier.height(8.dp))
@@ -3161,8 +3229,15 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             item(key = "pl_search_box") {
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(42.dp)
-                        .clip(RoundedCornerShape(8.dp)).background(SpotifyCard).padding(horizontal = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(if (lgPl.isActive) 46.dp else 42.dp)
+                        .then(
+                            if (lgPl.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintStrength = 0.24f)
+                            else Modifier.clip(RoundedCornerShape(8.dp)).background(lgCardBg())
+                        )
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Rounded.Search, null, tint = SpotifySubtle, modifier = Modifier.size(18.dp))
@@ -3172,7 +3247,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         BasicTextField(
                             value = searchInPl, onValueChange = { searchInPl = it }, singleLine = true,
                             textStyle = TextStyle(color = SpotifyWhite, fontSize = 14.sp),
-                            cursorBrush = SolidColor(SpotifyGreen), modifier = Modifier.fillMaxWidth()
+                            cursorBrush = SolidColor(lgAccent()), modifier = Modifier.fillMaxWidth()
                         )
                     }
                     if (searchInPl.isNotEmpty()) {
@@ -3185,7 +3260,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             modifier = Modifier
                                 .padding(start = 6.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (inPlaylistSort != PlaylistSortOption.CUSTOM) SpotifyGreen.copy(alpha = 0.22f) else SpotifyDarkSurface)
+                                .background(if (inPlaylistSort != PlaylistSortOption.CUSTOM) lgAccent().copy(alpha = 0.22f) else lgSurfaceBg())
                                 .clickable { showInPlaylistSortMenu = true }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -3193,13 +3268,13 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             Icon(
                                 Icons.Rounded.Sort,
                                 null,
-                                tint = if (inPlaylistSort != PlaylistSortOption.CUSTOM) SpotifyGreen else SpotifySubtle,
+                                tint = if (inPlaylistSort != PlaylistSortOption.CUSTOM) lgAccent() else SpotifySubtle,
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
                                 text = if (inPlaylistSort == PlaylistSortOption.CUSTOM) str.t("מיין", "Sort") else inPlaylistSort.label(isEn).substringBefore(" ("),
-                                color = if (inPlaylistSort != PlaylistSortOption.CUSTOM) SpotifyGreen else SpotifyWhite,
+                                color = if (inPlaylistSort != PlaylistSortOption.CUSTOM) lgAccent() else SpotifyWhite,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
@@ -3208,14 +3283,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         DropdownMenu(
                             expanded = showInPlaylistSortMenu,
                             onDismissRequest = { showInPlaylistSortMenu = false },
-                            containerColor = SpotifyDarkSurface
+                            containerColor = lgSurfaceBg()
                         ) {
                             PlaylistSortOption.entries.forEach { opt ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
                                             opt.label(isEn),
-                                            color = if (inPlaylistSort == opt) SpotifyGreen else SpotifyWhite,
+                                            color = if (inPlaylistSort == opt) lgAccent() else SpotifyWhite,
                                             fontWeight = if (inPlaylistSort == opt) FontWeight.ExtraBold else FontWeight.Normal
                                         )
                                     },
@@ -3252,12 +3327,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (isLocalPlaylist) {
                             Box(
-                                modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
-                                    .spotifyPressClickable { vm.openLocalFilesPlaylist() }
+                                modifier = Modifier.clip(RoundedCornerShape(50)).background(lgCardBg())
+                                    .lgPress { vm.openLocalFilesPlaylist() }
                                     .padding(horizontal = 13.dp, vertical = 8.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Refresh, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(5.dp))
                                     Text(str.t("סרוק מכשיר מחדש", "Rescan Device"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
@@ -3269,24 +3344,24 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                         .background(
                                             when {
                                                 isBulkDownloadingThis -> Color(0xFF422020)
-                                                allDownloaded -> SpotifyGreen.copy(alpha = 0.2f)
-                                                else -> SpotifyCard
+                                                allDownloaded -> lgAccent().copy(alpha = 0.2f)
+                                                else -> lgCardBg()
                                             }
                                         )
-                                        .spotifyPressClickable { vm.downloadEntirePlaylist(playlist) }
+                                        .lgPress { vm.downloadEntirePlaylist(playlist) }
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         when {
                                             isBulkDownloadingThis -> {
-                                                CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                                CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text("${state.bulkDownloadDone}/${state.bulkDownloadTotal} • ${str.cancel}", color = Color(0xFFFF8A80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                             }
                                             allDownloaded -> {
-                                                Icon(Icons.Rounded.DownloadDone, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.DownloadDone, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(5.dp))
-                                                Text(str.t("הכל באופליין", "Downloaded"), color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(str.t("הכל באופליין", "Downloaded"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                             }
                                             else -> {
                                                 Icon(Icons.Rounded.DownloadForOffline, null, tint = SpotifyWhite, modifier = Modifier.size(16.dp))
@@ -3300,12 +3375,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
 
                             if (isLikedPlaylist) {
                                 Box(
-                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
-                                        .spotifyPressClickable { showExportLikedDialog = true }
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(lgCardBg())
+                                        .lgPress { showExportLikedDialog = true }
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.PlaylistAdd, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.PlaylistAdd, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
                                         Text(str.t("ייצא לפלייליסט", "Export"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -3313,15 +3388,15 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             } else if (!isAlbum && !playlist.isPodcastPlaylist && !playlist.isAudiobookPlaylist && !state.settings.offlineMode) {
                                 Box(
                                     modifier = Modifier.clip(RoundedCornerShape(50))
-                                        .background(if (isSmartOn) SpotifyGreen else SpotifyCard)
-                                        .spotifyPressClickable(enabled = !state.isLoadingSmartPlaylist) { vm.toggleSmartShuffleForPlaylist(playlist) }
+                                        .background(if (isSmartOn) lgAccent() else lgCardBg())
+                                        .lgPress(enabled = !state.isLoadingSmartPlaylist) { vm.toggleSmartShuffleForPlaylist(playlist) }
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (state.isLoadingSmartPlaylist) {
-                                            CircularProgressIndicator(color = if (isSmartOn) Color.Black else SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                            CircularProgressIndicator(color = if (isSmartOn) Color.Black else lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                                         } else {
-                                            Icon(Icons.Rounded.AutoAwesome, null, tint = if (isSmartOn) Color.Black else SpotifyGreen, modifier = Modifier.size(15.dp))
+                                            Icon(Icons.Rounded.AutoAwesome, null, tint = if (isSmartOn) Color.Black else lgAccent(), modifier = Modifier.size(15.dp))
                                         }
                                         Spacer(Modifier.width(5.dp))
                                         Text(str.t("ערבוב חכם", "Smart Shuffle"), color = if (isSmartOn) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -3339,15 +3414,17 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         }) {
                             Icon(Icons.Rounded.Shuffle, str.shuffle, tint = SpotifySubtle, modifier = Modifier.size(24.dp))
                         }
-                        Box(
-                            modifier = Modifier.size(52.dp).clip(CircleShape).background(SpotifyGreen)
-                                .spotifyPressClickable(pressedScale = 0.90f) {
-                                    val playableList = visibleByOffline.filter { isTrackPlayableNow(it, state) }
-                                    if (playableList.isNotEmpty()) vm.playTrack(playableList.first(), playableList, sourcePlaylist = playlist)
-                                    else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.first(), playlist.tracks, sourcePlaylist = playlist)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) { Icon(Icons.Rounded.PlayArrow, str.playAll, tint = Color.Black, modifier = Modifier.size(32.dp)) }
+                        LiquidGlassPlayOrb(
+                            icon = Icons.Rounded.PlayArrow,
+                            contentDescription = str.playAll,
+                            size = 56.dp,
+                            iconSize = 32.dp,
+                            onClick = {
+                                val playableList = visibleByOffline.filter { isTrackPlayableNow(it, state) }
+                                if (playableList.isNotEmpty()) vm.playTrack(playableList.first(), playableList, sourcePlaylist = playlist)
+                                else if (playlist.tracks.isNotEmpty()) vm.playTrack(playlist.tracks.first(), playlist.tracks, sourcePlaylist = playlist)
+                            }
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -3357,7 +3434,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         if (state.isLoadingPlaylist) {
             item(key = "pl_loading") {
                 Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
-                    SpotifyMelodyDots(isPlaying = true, tint = SpotifyGreen, dotSize = 11.dp)
+                    SpotifyMelodyDots(isPlaying = true, tint = lgAccent(), dotSize = 11.dp)
                 }
             }
         } else if (playlist.tracks.isEmpty()) {
@@ -3376,14 +3453,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     )
                     if (isLocalPlaylist) {
                         Spacer(Modifier.height(14.dp))
-                        Button(onClick = { vm.openLocalFilesPlaylist() }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50)) {
+                        Button(onClick = { vm.openLocalFilesPlaylist() }, colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()), shape = RoundedCornerShape(50)) {
                             Text(str.t("סרוק מכשיר עכשיו", "Scan Device Now"), fontWeight = FontWeight.Bold)
                         }
                     } else if (isAlbum && !state.settings.offlineMode) {
                         Spacer(Modifier.height(14.dp))
                         Button(
                             onClick = { vm.retryLoadOpenedAlbumOrPlaylist(playlist) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50)
                         ) {
                             Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
@@ -3395,11 +3472,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                         Text(str.t("חפש שירים להוסיף או תן ל-AI למלא אותו בשבילך.", "Search songs to add or let AI fill it for you."), color = SpotifySubtle, fontSize = 13.sp)
                         Spacer(Modifier.height(16.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { if (isUserOwned) showAddSongsSheet = true else { vm.openPlaylist(null); vm.selectTab(MainTab.SEARCH) } }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50)) {
+                            Button(onClick = { if (isUserOwned) showAddSongsSheet = true else { vm.openPlaylist(null); vm.selectTab(MainTab.SEARCH) } }, colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()), shape = RoundedCornerShape(50)) {
                                 Text(str.t("הוסף שירים", "Add Songs"), fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(onClick = { vm.loadMoreTracksForPlaylist(playlist) }, shape = RoundedCornerShape(50)) {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(5.dp))
                                 Text(str.t("מלא עם AI", "Fill with AI"), color = SpotifyWhite, fontWeight = FontWeight.Bold)
                             }
@@ -3547,7 +3624,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSel) Color(0xFF183024) else Color.Transparent)
+                                    .background(if (isSel) lgHighlightTint() else Color.Transparent)
                                     .clickable {
                                         selectedTrackIds = if (isSel) selectedTrackIds - track.id else selectedTrackIds + track.id
                                     }
@@ -3557,12 +3634,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                 Checkbox(
                                     checked = isSel,
                                     onCheckedChange = { on -> selectedTrackIds = if (on) selectedTrackIds + track.id else selectedTrackIds - track.id },
-                                    colors = CheckboxDefaults.colors(checkedColor = SpotifyGreen)
+                                    colors = CheckboxDefaults.colors(checkedColor = lgAccent())
                                 )
                                 ArtworkImage(track.artworkUrl, track.title, Modifier.size(46.dp), trackId = track.id, targetSizePx = 140)
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(track.title, color = if (isSel) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.title, color = if (isSel) lgAccent() else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(track.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -3634,8 +3711,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     }
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         OutlinedButton(onClick = { vm.loadMoreTracksForPlaylist(playlist) }, enabled = !state.isExpandingPlaylist, shape = RoundedCornerShape(50)) {
-                            if (state.isExpandingPlaylist) CircularProgressIndicator(color = SpotifyGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                            else Icon(Icons.Rounded.Add, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                            if (state.isExpandingPlaylist) CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            else Icon(Icons.Rounded.Add, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(moreLabel, color = SpotifyWhite, fontWeight = FontWeight.Bold)
                         }
@@ -3661,8 +3738,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     shadowElevation = 18f
                 }
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF233229))
-                .border(1.dp, SpotifyGreen.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                .background(if (lgPl.isActive) lgHighlightTint() else Color(0xFF233229))
+                .border(1.dp, lgAccent().copy(alpha = 0.72f), RoundedCornerShape(12.dp))
         ) {
             TrackRowItem(
                 track = floatingPlTrack,
@@ -3791,14 +3868,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
 
     // Complete Liked Songs Options Sheet
     if (showLikedOptions && isLikedPlaylist) {
-        ModalBottomSheet(onDismissRequest = { showLikedOptions = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showLikedOptions = false }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Text(str.likedSongs, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
                 Text("${playlist.tracks.size} ${str.songs}", color = SpotifySubtle, fontSize = 12.sp)
-                HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 12.dp))
-                OptionSheetRow(Icons.Rounded.PlaylistAdd, str.t("ייצוא לפלייליסט חדש", "Export to New Playlist"), tint = SpotifyGreen) { showLikedOptions = false; showExportLikedDialog = true }
+                HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 12.dp))
+                OptionSheetRow(Icons.Rounded.PlaylistAdd, str.t("ייצוא לפלייליסט חדש", "Export to New Playlist"), tint = lgAccent()) { showLikedOptions = false; showExportLikedDialog = true }
                 if (playlist.tracks.isNotEmpty()) {
-                    OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = SpotifyGreen) { showLikedOptions = false; showEatThisPlaylistGame = true }
+                    OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = lgAccent()) { showLikedOptions = false; showEatThisPlaylistGame = true }
                 }
                 OptionSheetRow(Icons.Rounded.AccessTime, str.t("מיין לפי תאריך הוספה (חדש לישן)", "Sort: Recently Added")) { showLikedOptions = false; vm.sortLikedSongs("recent") }
                 OptionSheetRow(Icons.Rounded.History, str.t("מיין לפי ותק (ישן לחדש)", "Sort: Oldest First")) { showLikedOptions = false; vm.sortLikedSongs("oldest") }
@@ -3815,7 +3892,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     }
                     val likedDlTint = when {
                         isBulkDownloadingThis -> Color(0xFFFF8A80)
-                        allDownloaded -> SpotifyGreen
+                        allDownloaded -> lgAccent()
                         else -> SpotifyWhite
                     }
                     OptionSheetRow(likedDlIcon, likedDlLabel, tint = likedDlTint) { showLikedOptions = false; vm.downloadEntirePlaylist(playlist) }
@@ -3830,7 +3907,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             }, str.t("שתף", "Share")))
                         }
                     }
-                    HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 8.dp))
                     OptionSheetRow(Icons.Rounded.DeleteSweep, str.t("נקה את כל השירים שאהבת", "Clear All Liked Songs"), tint = Color(0xFFFF6B6B)) { showLikedOptions = false; showClearLikedConfirm = true }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -3841,12 +3918,12 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     if (showExportLikedDialog) {
         AlertDialog(
             onDismissRequest = { showExportLikedDialog = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSurfaceBg(),
             title = { Text(str.t("ייצוא השירים שאהבת לפלייליסט", "Export Liked Songs to Playlist"), color = SpotifyWhite) },
             text = { OutlinedTextField(value = exportLikedName, onValueChange = { exportLikedName = it }, label = { Text(str.t("שם הפלייליסט החדש", "New Playlist Name")) }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = { vm.exportLikedSongsToPlaylist(exportLikedName); showExportLikedDialog = false }) {
-                    Text(str.t("ייצא", "Export"), color = SpotifyGreen, fontWeight = FontWeight.Bold)
+                    Text(str.t("ייצא", "Export"), color = lgAccent(), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = { TextButton(onClick = { showExportLikedDialog = false }) { Text(str.cancel, color = SpotifySubtle) } }
@@ -3856,7 +3933,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     if (showClearLikedConfirm) {
         AlertDialog(
             onDismissRequest = { showClearLikedConfirm = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSurfaceBg(),
             title = { Text(str.t("ניקוי השירים שאהבת", "Clear Liked Songs?"), color = SpotifyWhite) },
             text = { Text(str.t("פעולה זו תסיר את כל השירים מרשימת האהובים. ניתן לייצא לפלייליסט קודם.", "This removes all songs from Liked Songs. You can export to a playlist first."), color = SpotifySubtle) },
             confirmButton = { TextButton(onClick = { vm.clearAllLikedSongs(); showClearLikedConfirm = false }) { Text(str.t("נקה הכל", "Clear All"), color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) } },
@@ -3865,7 +3942,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     }
 
     if (showPlOptions && isUserOwned) {
-        ModalBottomSheet(onDismissRequest = { showPlOptions = false }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+        ModalBottomSheet(onDismissRequest = { showPlOptions = false }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Text(playlist.name, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(Modifier.height(12.dp))
@@ -3873,19 +3950,19 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 if (showFolderPickerInSheet) {
                     Text(str.t("בחר תיקייה לפלייליסט:", "Assign to folder:"), color = SpotifySubtle, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
-                    OptionSheetRow(Icons.Rounded.FolderOff, str.t("ללא תיקייה (ראשי)", "No Folder (Root)"), tint = if (playlist.folderId == null) SpotifyGreen else SpotifyWhite) { vm.assignPlaylistToFolder(playlist.id, null); showPlOptions = false }
+                    OptionSheetRow(Icons.Rounded.FolderOff, str.t("ללא תיקייה (ראשי)", "No Folder (Root)"), tint = if (playlist.folderId == null) lgAccent() else SpotifyWhite) { vm.assignPlaylistToFolder(playlist.id, null); showPlOptions = false }
                     state.folders.forEach { f ->
-                        OptionSheetRow(folderIconFor(f.iconKey), f.name, tint = if (playlist.folderId == f.id) SpotifyGreen else Color(f.colorHex)) { vm.assignPlaylistToFolder(playlist.id, f.id); showPlOptions = false }
+                        OptionSheetRow(folderIconFor(f.iconKey), f.name, tint = if (playlist.folderId == f.id) lgAccent() else Color(f.colorHex)) { vm.assignPlaylistToFolder(playlist.id, f.id); showPlOptions = false }
                     }
                     if (state.folders.isEmpty()) {
                         Text(str.t("עדיין אין תיקיות בספרייה", "No folders in Library yet"), color = SpotifyMuted, fontSize = 12.5.sp, modifier = Modifier.padding(vertical = 6.dp))
                     }
-                    OptionSheetRow(Icons.Rounded.CreateNewFolder, str.t("+ צור תיקייה חדשה", "+ Create New Folder"), tint = SpotifyGreen) {
+                    OptionSheetRow(Icons.Rounded.CreateNewFolder, str.t("+ צור תיקייה חדשה", "+ Create New Folder"), tint = lgAccent()) {
                         showPlOptions = false
                         vm.setShowCreateSheet(true)
                     }
                 } else {
-                    OptionSheetRow(Icons.Rounded.Add, str.t("הוסף שירים לפלייליסט", "Add Songs to Playlist"), tint = SpotifyGreen) { showPlOptions = false; showAddSongsSheet = true }
+                    OptionSheetRow(Icons.Rounded.Add, str.t("הוסף שירים לפלייליסט", "Add Songs to Playlist"), tint = lgAccent()) { showPlOptions = false; showAddSongsSheet = true }
                     OptionSheetRow(Icons.Rounded.Edit, str.t("ערוך שם ותיאור פלייליסט", "Edit Name & Description")) { showPlOptions = false; showEditDetailsDialog = true }
                     if (playlist.tracks.isNotEmpty()) {
                         OptionSheetRow(Icons.Rounded.Checklist, str.t("בחירה מרובה של שירים", "Multi-Select Tracks")) {
@@ -3919,14 +3996,14 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.ContentCopy, str.t("שכפל פלייליסט", "Duplicate Playlist")) { showPlOptions = false; vm.duplicatePlaylist(playlist) }
                     OptionSheetRow(Icons.Rounded.CallMerge, str.t("מזג שירים מפלייליסט אחר", "Merge From Another Playlist")) { showPlOptions = false; showMergePlaylistSheet = true }
                     OptionSheetRow(Icons.Rounded.DragHandle, str.t("סדר שירים בגרירה / מחיקה", "Drag-Reorder / Remove Tracks")) { showPlOptions = false; multiSelectMode = false; editOrderMode = !editOrderMode }
-                    OptionSheetRow(Icons.Rounded.FilterNone, str.t("נקה כפילויות ומיון חכם לפלייליסט", "Remove Duplicates & Smart Sort"), tint = SpotifyGreen) { showPlOptions = false; showSmartToolsSheet = true }
+                    OptionSheetRow(Icons.Rounded.FilterNone, str.t("נקה כפילויות ומיון חכם לפלייליסט", "Remove Duplicates & Smart Sort"), tint = lgAccent()) { showPlOptions = false; showSmartToolsSheet = true }
                     if (playlist.tracks.isNotEmpty()) {
-                        OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = SpotifyGreen) { showPlOptions = false; showEatThisPlaylistGame = true }
+                        OptionSheetRow(Icons.Rounded.SportsEsports, str.t("אכול את הפלייליסט! (משחק סנייק)", "Eat This Playlist! (Snake Game)"), tint = lgAccent()) { showPlOptions = false; showEatThisPlaylistGame = true }
                     }
-                    OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("סטודיו עטיפות Pro (22 סגנונות + העלאת תמונה)", "Cover Studio Pro (22 Styles + Photo Upload)"), tint = SpotifyGreen) { showPlOptions = false; showProCoverStudio = true }
+                    OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("סטודיו עטיפות Pro (22 סגנונות + העלאת תמונה)", "Cover Studio Pro (22 Styles + Photo Upload)"), tint = lgAccent()) { showPlOptions = false; showProCoverStudio = true }
                     OptionSheetRow(Icons.Rounded.Palette, str.t("עורך עטיפות AI קלאסי", "Classic AI Cover Studio")) { showPlOptions = false; vm.setEditingCoverPlaylist(playlist.id) }
                     OptionSheetRow(Icons.Rounded.Folder, str.t("העבר לתיקייה", "Move to Folder")) { showFolderPickerInSheet = true }
-                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה (ללא הגבלה)", "Share Direct App Link (Unlimited)"), tint = SpotifyGreen) {
+                    OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה (ללא הגבלה)", "Share Direct App Link (Unlimited)"), tint = lgAccent()) {
                         showPlOptions = false
                         vm.sharePlaylistExternallyUnlimited(playlist) { link, shareBody ->
                             clipboard.setText(AnnotatedString(link))
@@ -3948,7 +4025,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.Groups, if (playlist.isCollaborative) str.t("כבה מצב שיתופי", "Disable Collaborative") else str.t("הפעל מצב שיתופי", "Enable Collaborative")) { showPlOptions = false; vm.togglePlaylistFlag(playlist.id, "collab") }
                     OptionSheetRow(Icons.Rounded.GraphicEq, if (playlist.isMixedMode) str.t("כבה מעברי Mix", "Disable Mix Mode") else str.t("הפעל מעברי Mix", "Enable Mix Mode")) { showPlOptions = false; vm.togglePlaylistFlag(playlist.id, "mix") }
                     OptionSheetRow(Icons.Rounded.Block, if (playlist.excludeFromTaste) str.t("כלול בפרופיל הטעם", "Include in Taste Profile") else str.t("החרג מפרופיל הטעם", "Exclude from Taste Profile")) { showPlOptions = false; vm.togglePlaylistFlag(playlist.id, "taste") }
-                    HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 8.dp))
+                    HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 8.dp))
                     OptionSheetRow(Icons.Rounded.Delete, str.t("מחק פלייליסט", "Delete Playlist"), tint = Color(0xFFFF6B6B)) { showPlOptions = false; vm.deletePlaylist(playlist.id) }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -4045,8 +4122,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
 
 @Composable
 private fun MiniBadge(text: String) {
-    Box(Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard).padding(horizontal = 9.dp, vertical = 3.dp)) {
-        Text(text, color = SpotifyGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    Box(Modifier.clip(RoundedCornerShape(50)).background(lgCardBg()).padding(horizontal = 9.dp, vertical = 3.dp)) {
+        Text(text, color = lgAccent(), fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -4159,10 +4236,20 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         Spacer(Modifier.width(6.dp))
                         Text(activeFolder.name, color = SpotifyWhite, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else {
-                        val libUiAccent = if (lg.isActive) lg.resolvedAccent else SpotifyGreen
-                        val libOnUiAccent = if (lg.isActive) lg.onResolvedAccent else Color.Black
-                        Box(Modifier.size(32.dp).clip(CircleShape).background(libUiAccent).liquidGlassClickable(cornerRadius = 50.dp) { vm.setShowStatsSheet(true) }, contentAlignment = Alignment.Center) {
-                            Text(state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "S", color = libOnUiAccent, fontWeight = FontWeight.Black)
+                        val libUiAccent = lgAccent()
+                        val libUiSec = lgSecondary()
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (lg.isActive) Modifier.background(Brush.linearGradient(listOf(libUiAccent, libUiSec))).border(1.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+                                    else Modifier.background(lgAccent())
+                                )
+                                .lgPress(cornerRadius = 50.dp) { vm.setShowStatsSheet(true) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "S", color = if (lg.isActive) Color.White else Color.Black, fontWeight = FontWeight.Black)
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(str.yourLibrary, color = SpotifyWhite, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
@@ -4262,8 +4349,8 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                             Box(
                                 Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (sel) SpotifyGreen else SpotifyCard)
-                                    .spotifyPressClickable { vm.setLibraryFilter(f) }
+                                    .background(if (sel) lgAccent() else lgCardBg())
+                                    .lgPress { vm.setLibraryFilter(f) }
                                     .padding(horizontal = 13.dp, vertical = 7.dp)
                             ) {
                                 Text(f.label(isEn), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -4291,11 +4378,11 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 }
                 if (state.deletedPlaylists.isNotEmpty()) {
                     Row(
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(lgCardBg())
                             .clickable { vm.setShowRecoverSheet(true) }.padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Restore, null, tint = SpotifyGreen, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Restore, null, tint = lgAccent(), modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("${str.t("שחזור", "Recover")} (${state.deletedPlaylists.size})", color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
@@ -4335,8 +4422,8 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                 } else {
                                     Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(SpotifyDarkSurface)
-                                        .spotifyPressClickable(pressedScale = 0.98f) { showDeviceVideosHub = true }
+                                        .background(lgSurfaceBg())
+                                        .lgPress(pressedScale = 0.98f) { showDeviceVideosHub = true }
                                 }
                             )
                             .padding(8.dp),
@@ -4358,7 +4445,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                             DropdownMenu(
                                 expanded = showVideoCardMenu,
                                 onDismissRequest = { showVideoCardMenu = false },
-                                containerColor = SpotifyDarkSurface
+                                containerColor = lgSurfaceBg()
                             ) {
                                 DropdownMenuItem(
                                     text = { Text(str.t("מסך סרטים ווידאו (קולנוע)", "Movies & Video Cinema"), color = SpotifyWhite) },
@@ -4366,8 +4453,8 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                     onClick = { showVideoCardMenu = false; showDeviceVideosHub = true }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(str.t("עריכה וניהול קבצי וידאו", "Manage & Edit Video Files"), color = SpotifyGreen, fontWeight = FontWeight.Bold) },
-                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp)) },
+                                    text = { Text(str.t("עריכה וניהול קבצי וידאו", "Manage & Edit Video Files"), color = lgAccent(), fontWeight = FontWeight.Bold) },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = lgAccent(), modifier = Modifier.size(18.dp)) },
                                     onClick = { showVideoCardMenu = false; showVideoFileEditorScreen = true }
                                 )
                                 DropdownMenuItem(
@@ -4407,7 +4494,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     )
                     Text(
                         str.t("+ תיקייה חדשה", "+ New Folder"),
-                        color = SpotifyGreen,
+                        color = lgAccent(),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.clickable {
@@ -4456,7 +4543,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             } else {
                 items(libraryAlbums, key = { "libalb_${it.key}" }) { (albumName, albumTracks) ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().spotifyPressClickable {
+                        modifier = Modifier.fillMaxWidth().lgPress {
                             vm.openPlaylist(Playlist("alb_lib_$albumName", albumName, albumTracks.first().artist, coverUrl = albumTracks.first().artworkUrl, tracks = albumTracks, isRemote = true))
                         }.padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -4508,7 +4595,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(followedList, key = { "fa_$it" }) { artName ->
                         val realPhotoUrl = vm.getArtistPortraitFromState(artName, state)
-                        Column(modifier = Modifier.width(86.dp).spotifyPressClickable { vm.openArtistPage(artName, realPhotoUrl) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(modifier = Modifier.width(86.dp).lgPress { vm.openArtistPage(artName, realPhotoUrl) }, horizontalAlignment = Alignment.CenterHorizontally) {
                             ArtistPortraitCircle(
                                 artistName = artName,
                                 portraitUrl = realPhotoUrl,
@@ -4537,7 +4624,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { managePlaylistsFolder = activeFolder },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50)
                         ) {
                             Icon(Icons.Rounded.PlaylistAdd, null, modifier = Modifier.size(17.dp))
@@ -4548,7 +4635,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                             onClick = { showCreateSubFolderForId = activeFolder.id },
                             shape = RoundedCornerShape(50)
                         ) {
-                            Icon(Icons.Rounded.CreateNewFolder, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.CreateNewFolder, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(str.t("תת-תיקייה", "Sub-Folder"), color = SpotifyWhite, fontSize = 12.5.sp)
                         }
@@ -4562,7 +4649,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 items(sortedPlaylists.chunked(2), key = { "grid_${it.first().id}" }) { row ->
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { pl ->
-                            Column(modifier = Modifier.weight(1f).spotifyPressClickable { vm.openPlaylist(pl) }) {
+                            Column(modifier = Modifier.weight(1f).lgPress { vm.openPlaylist(pl) }) {
                                 EnhancedPlaylistCoverArt(
                                     playlist = pl,
                                     useAiCovers = state.settings.aiUniqueCovers,
@@ -4581,7 +4668,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             } else {
                 items(sortedPlaylists, key = { "libpl_${it.id}" }) { pl ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().spotifyPressClickable(pressedScale = 0.98f) { vm.openPlaylist(pl) }
+                        modifier = Modifier.fillMaxWidth().lgPress(pressedScale = 0.98f) { vm.openPlaylist(pl) }
                             .padding(horizontal = 16.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -4596,7 +4683,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (pl.isPinned) Icon(Icons.Rounded.PushPin, null, tint = SpotifyGreen, modifier = Modifier.size(13.dp).padding(end = 4.dp))
+                                if (pl.isPinned) Icon(Icons.Rounded.PushPin, null, tint = lgAccent(), modifier = Modifier.size(13.dp).padding(end = 4.dp))
                                 Text(pl.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Text("${pl.creator} • ${pl.countLabel(str)}", color = SpotifySubtle, fontSize = 12.sp)
@@ -4620,8 +4707,8 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(sortOpt.label(isEn), color = if (sel) SpotifyGreen else SpotifyWhite, fontSize = 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
-                        if (sel) Icon(Icons.Rounded.Check, null, tint = SpotifyGreen)
+                        Text(sortOpt.label(isEn), color = if (sel) lgAccent() else SpotifyWhite, fontSize = 15.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
+                        if (sel) Icon(Icons.Rounded.Check, null, tint = lgAccent())
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -4711,8 +4798,8 @@ private fun LibrarySpecialRow(title: String, subtitle: String, bgHex: Long, icon
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(SpotifyDarkSurface)
-                        .spotifyPressClickable(pressedScale = 0.98f, onClick = onClick)
+                        .background(lgSurfaceBg())
+                        .lgPress(pressedScale = 0.98f, onClick = onClick)
                 }
             )
             .padding(8.dp),
@@ -4781,8 +4868,8 @@ fun AiDjStudioOverlay(state: UiState, vm: AppViewModel) {
 
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.GraphicEq, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(lgAccent().copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.GraphicEq, null, tint = lgAccent(), modifier = Modifier.size(22.dp))
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
@@ -4804,7 +4891,7 @@ fun AiDjStudioOverlay(state: UiState, vm: AppViewModel) {
                             val sel = selectedPresetIdx == idx && customStyleInput.isBlank()
                             Box(
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) SpotifyGreen else SpotifyCard)
+                                    .background(if (sel) lgAccent() else lgCardBg())
                                     .clickable { selectedPresetIdx = idx; customStyleInput = "" }
                                     .padding(horizontal = 8.dp, vertical = 10.dp),
                                 contentAlignment = Alignment.Center
@@ -4825,22 +4912,22 @@ fun AiDjStudioOverlay(state: UiState, vm: AppViewModel) {
                 )
 
                 Spacer(Modifier.height(14.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(12.dp)) {
+                Card(colors = CardDefaults.cardColors(containerColor = lgCardBg()), shape = RoundedCornerShape(12.dp)) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(str.t("קריינות AI בפתיחת ה-DJ", "AI Voice Intro at Start"), color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(str.t("הצגת הסט והשיר הראשון בקול", "Introduces your set out loud"), color = SpotifySubtle, fontSize = 11.sp)
                             }
-                            Switch(checked = speakAtStart, onCheckedChange = { speakAtStart = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                            Switch(checked = speakAtStart, onCheckedChange = { speakAtStart = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                         }
-                        HorizontalDivider(color = SpotifyDarkSurface)
+                        HorizontalDivider(color = lgSurfaceBg())
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(str.t("קריינות AI בין שירים", "AI Voice Between Tracks"), color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(str.t("מכריז על השיר הבא ומעברי אווירה", "Announces next song & vibe switches"), color = SpotifySubtle, fontSize = 11.sp)
                             }
-                            Switch(checked = speakBetweenTracks, onCheckedChange = { speakBetweenTracks = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                            Switch(checked = speakBetweenTracks, onCheckedChange = { speakBetweenTracks = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                         }
                     }
                 }
@@ -4853,7 +4940,7 @@ fun AiDjStudioOverlay(state: UiState, vm: AppViewModel) {
                         val finalPrompt = customStyleInput.trim().ifBlank { presetQuery }
                         vm.launchAiDj(AiDjConfig(finalStyleName, finalPrompt, speakAtStart, speakBetweenTracks))
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.fillMaxWidth().height(48.dp)
                 ) {
@@ -4968,14 +5055,14 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(str.t("פלייליסט ציבורי", "Public Playlist"), color = SpotifyWhite, fontSize = 14.sp)
-                        Switch(checked = plPublic, onCheckedChange = { plPublic = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Switch(checked = plPublic, onCheckedChange = { plPublic = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(str.t("פלייליסט שיתופי", "Collaborative Playlist"), color = SpotifyWhite, fontSize = 14.sp)
                             Text(str.t("ניתן לשתף בקישור ישיר או QR", "Shareable via direct link or QR"), color = SpotifySubtle, fontSize = 11.sp)
                         }
-                        Switch(checked = plCollab, onCheckedChange = { plCollab = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Switch(checked = plCollab, onCheckedChange = { plCollab = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                     }
 
                     if (state.likedTracks.isNotEmpty()) {
@@ -5023,19 +5110,19 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                             val chosenTracks = state.likedTracks.filter { it.id in plSeedLikedIds }
                             vm.createPlaylist(plName, initialTracks = chosenTracks, isCollaborative = plCollab, description = plDesc, isPublic = plPublic, coverBgHex = plBgHex, coverMode = plCoverMode, folderId = plTargetFolderId)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(str.create, fontWeight = FontWeight.ExtraBold) }
                 }
                 2 -> {
-                    Text(str.aiStudioTitle, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyGreen)
+                    Text(str.aiStudioTitle, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = lgAccent())
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = aiPrompt, onValueChange = { aiPrompt = it }, label = { Text(str.t("תאר סגנון, אווירה, אמן או פעילות...", "Describe vibe, genre, artist or activity...")) }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(10.dp))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SpotifyCard).padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(lgCardBg()).padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -5043,13 +5130,13 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                             Text(str.t("ה-AI יבחר את מספר השירים", "Let AI Choose Track Count"), color = SpotifyWhite, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                             Text(str.t("מתאים אוטומטית את אורך הפלייליסט לפעילות ולאווירה", "Automatically matches length to your vibe"), color = SpotifySubtle, fontSize = 11.sp)
                         }
-                        Switch(checked = aiAutoCount, onCheckedChange = { aiAutoCount = it }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Switch(checked = aiAutoCount, onCheckedChange = { aiAutoCount = it }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                     }
 
                     if (!aiAutoCount) {
                         Spacer(Modifier.height(8.dp))
                         Text("${str.t("מספר שירים ידני:", "Manual track count:")} $aiCount", color = SpotifySubtle, fontSize = 12.sp)
-                        Slider(value = aiCount.toFloat(), onValueChange = { aiCount = it.toInt() }, valueRange = 10f..50f, colors = SliderDefaults.colors(thumbColor = SpotifyGreen, activeTrackColor = SpotifyGreen))
+                        Slider(value = aiCount.toFloat(), onValueChange = { aiCount = it.toInt() }, valueRange = 10f..50f, colors = SliderDefaults.colors(thumbColor = lgAccent(), activeTrackColor = lgAccent()))
                     }
 
                     Spacer(Modifier.height(8.dp))
@@ -5065,7 +5152,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = { vm.createAiPlaylist(AiPlaylistConfig(aiPrompt, aiCount, aiAutoCount, aiLang, aiEnergy, aiEra)) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(str.t("בנה פלייליסט עכשיו", "Generate Playlist"), fontWeight = FontWeight.ExtraBold) }
@@ -5074,11 +5161,11 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     val myTasteCode = remember { vm.buildMyBlendTasteCode() }
                     val myBlendLink = remember(myTasteCode) { SonifyShareLinks.blendUrl(myTasteCode) }
                     val isPastedCode = friendCodeOrName.trim().contains("sonify:blend:", true) || friendCodeOrName.trim().contains("/blend/", true)
-                    Text(str.t("Blend עם חבר (ללא חשבון ענן)", "Friend Blend (Zero Cloud Accounts)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyGreen)
+                    Text(str.t("Blend עם חבר (ללא חשבון ענן)", "Friend Blend (Zero Cloud Accounts)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = lgAccent())
                     Spacer(Modifier.height(6.dp))
                     Text(str.t("שלח קישור Blend לחבר — לחיצה עליו תפתח אצלו מיד את Sonify ותמזג את הטעם שלכם.", "Send your Blend link — tapping it launches Sonify directly and merges your tastes."), color = SpotifySubtle, fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(12.dp)) {
+                    Card(colors = CardDefaults.cardColors(containerColor = lgCardBg()), shape = RoundedCornerShape(12.dp)) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(str.t("1. שלח לחבר את קישור הטעם שלך:", "1. Send your Blend link to a friend:"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Spacer(Modifier.height(8.dp))
@@ -5092,7 +5179,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                                         putExtra(Intent.EXTRA_TEXT, "בוא ניצור Blend ב-Sonify! לחץ על הקישור:\n$myBlendLink")
                                     }, "Blend"))
                                 }, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Rounded.Share, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text(str.t("שתף", "Share"), color = SpotifyWhite, fontSize = 12.sp)
+                                    Icon(Icons.Rounded.Share, null, tint = lgAccent(), modifier = Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text(str.t("שתף", "Share"), color = SpotifyWhite, fontSize = 12.sp)
                                 }
                                 IconButton(onClick = { vm.setShowCreateSheet(false); vm.setShowCodeFor("Blend" to myBlendLink) }) {
                                     Icon(Icons.Rounded.QrCode2, "QR", tint = SpotifyWhite)
@@ -5116,7 +5203,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = { vm.createBlendFromFriendCode(friendCodeOrName, friendManualArtists) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(str.t("צור Blend מותאם עכשיו", "Build Custom Blend"), fontWeight = FontWeight.ExtraBold) }
@@ -5186,29 +5273,29 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                             )
                         },
                         enabled = folderNameInput.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(str.t("צור תיקייה", "Create Folder"), fontWeight = FontWeight.ExtraBold) }
                 }
                 5 -> {
-                    Text(str.t("Jam חי — האזנה משותפת ללא חשבון", "Live Jam — Shared Listening (No Cloud Account)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyGreen)
+                    Text(str.t("Jam חי — האזנה משותפת ללא חשבון", "Live Jam — Shared Listening (No Cloud Account)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = lgAccent())
                     Spacer(Modifier.height(6.dp))
                     Text(str.t("פתח חדר משותף ושלח קישור ישיר או QR לחברים — השיר, ההשהיה והזמן יסתנכרנו בזמן אמת.", "Start a room and share a direct link or QR — track, play/pause & timeline sync in real time."), color = SpotifySubtle, fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
-                    Button(onClick = { vm.startJamSession() }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { vm.startJamSession() }, colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()), shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
                         Text(str.startJam, fontWeight = FontWeight.ExtraBold)
                     }
-                    HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 14.dp))
+                    HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 14.dp))
                     Text(str.t("או הצטרף לחדר קיים של חבר:", "Or join a friend's room:"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = jamJoinInput, onValueChange = { jamJoinInput = it }, placeholder = { Text(str.joinJam) }, singleLine = true, modifier = Modifier.weight(1f))
-                        Button(onClick = { vm.joinJamByCode(jamJoinInput) }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyCard)) { Text(str.t("הצטרף", "Join"), color = SpotifyWhite, fontWeight = FontWeight.Bold) }
+                        Button(onClick = { vm.joinJamByCode(jamJoinInput) }, colors = ButtonDefaults.buttonColors(containerColor = lgCardBg())) { Text(str.t("הצטרף", "Join"), color = SpotifyWhite, fontWeight = FontWeight.Bold) }
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = { vm.setShowCreateSheet(false); vm.setShowCodeFor(str.t("סרוק QR של Jam", "Scan Jam QR") to "") }, shape = RoundedCornerShape(50), modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.QrCodeScanner, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.QrCodeScanner, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(str.t("סרוק קוד QR להצטרפות", "Scan QR Code to Join"), color = SpotifyWhite)
                     }
@@ -5273,7 +5360,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     Text(track.artist, color = SpotifySubtle, fontSize = 13.sp, maxLines = 1)
                 }
             }
-            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = SpotifyCard)
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = lgCardBg())
 
             when (subMode) {
                 1 -> {
@@ -5284,12 +5371,12 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                             modifier = Modifier.fillMaxWidth().clickable { selectedIds = if (checked) selectedIds - pl.id else selectedIds + pl.id }.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(checked = checked, onCheckedChange = { selectedIds = if (it) selectedIds + pl.id else selectedIds - pl.id }, colors = CheckboxDefaults.colors(checkedColor = SpotifyGreen))
+                            Checkbox(checked = checked, onCheckedChange = { selectedIds = if (it) selectedIds + pl.id else selectedIds - pl.id }, colors = CheckboxDefaults.colors(checkedColor = lgAccent()))
                             Text(pl.name, color = SpotifyWhite, fontSize = 14.sp)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.syncTrackPlaylists(selectedIds, track) }, colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black), modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { vm.syncTrackPlaylists(selectedIds, track) }, colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()), modifier = Modifier.fillMaxWidth()) {
                         Text(str.save, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -5306,7 +5393,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         OptionSheetRow(
                             icon = if (fr.roomCode.isNotBlank()) Icons.Rounded.Send else Icons.Rounded.BookmarkBorder,
                             label = displayLabel,
-                            tint = if (fr.roomCode.isNotBlank()) SpotifyGreen else SpotifyWhite
+                            tint = if (fr.roomCode.isNotBlank()) lgAccent() else SpotifyWhite
                         ) {
                             val sec = if (state.currentTrack?.id == track.id) (state.positionMs / 1000).toInt() else null
                             vm.sendMessage(text = str.t("שמע את השיר הזה!", "Check out this song!"), sharedTrack = track, timestampSec = sec, friendThread = fr.name)
@@ -5315,7 +5402,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     }
                     if (state.friends.isEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        OptionSheetRow(Icons.Rounded.PersonAdd, str.t("פתח חדר צ'אט חי חדש עם חבר", "Open New Live Chat Room"), tint = SpotifyGreen) {
+                        OptionSheetRow(Icons.Rounded.PersonAdd, str.t("פתח חדר צ'אט חי חדש עם חבר", "Open New Live Chat Room"), tint = lgAccent()) {
                             vm.openTrackOptions(null)
                             vm.setShowMessagesSheet(true)
                         }
@@ -5336,7 +5423,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         Icons.Rounded.PushPin,
                         if (isQuickPinned) str.t("הסר מגישה מהירה (Quick Hub)", "Unpin from Quick Hub")
                         else str.t("הצמד לגישה מהירה (Quick Hub)", "Pin to Quick Hub"),
-                        tint = if (isQuickPinned) SpotifyGreen else SpotifyWhite
+                        tint = if (isQuickPinned) lgAccent() else SpotifyWhite
                     ) {
                         val nowPinned = PinnedQuickTracksStore.togglePin(context, track)
                         vm.notifyStatus(
@@ -5404,7 +5491,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         }
                     }
                     if (isLocal) {
-                        OptionSheetRow(Icons.Rounded.Edit, str.t("שינוי שם קובץ אודיו", "Rename Audio File"), tint = SpotifyGreen) {
+                        OptionSheetRow(Icons.Rounded.Edit, str.t("שינוי שם קובץ אודיו", "Rename Audio File"), tint = lgAccent()) {
                             localEditAction = LocalAudioEditAction.RENAME
                         }
                         OptionSheetRow(Icons.Rounded.Share, str.t("שתף קובץ אודיו", "Share Audio File"), tint = SpotifyWhite) {
@@ -5454,7 +5541,7 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         if (state.currentTrack?.id == track.id && state.positionMs >= 5_000L) {
                             val stampSec = state.positionMs / 1000L
                             val stampFormatted = "%d:%02d".format(stampSec / 60L, stampSec % 60L)
-                            OptionSheetRow(Icons.Rounded.ScheduleSend, str.t("שתף מהשנייה הנוכחית ($stampFormatted)", "Share from Timestamp ($stampFormatted)"), tint = SpotifyGreen) {
+                            OptionSheetRow(Icons.Rounded.ScheduleSend, str.t("שתף מהשנייה הנוכחית ($stampFormatted)", "Share from Timestamp ($stampFormatted)"), tint = lgAccent()) {
                                 val link = SonifyShareLinks.trackUrl(track, state.positionMs)
                                 vm.openTrackOptions(null)
                                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
