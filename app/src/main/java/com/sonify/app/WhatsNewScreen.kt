@@ -816,12 +816,19 @@ fun WhatsNewCategoryScreen(
         filteredItems.filterNot { it.id in weekIds }
     }
 
+    val lg = LocalLiquidGlass.current
     val accent = Color(category.colorHex)
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lgCanvasBg())
+    ) {
+        LiquidGlassAmbientBackdrop(accentColor = accent)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpotifyBlack),
+            .background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 170.dp)
     ) {
         // 1. Spotify-Style Olive-Emerald Gradient Hero Header
@@ -831,9 +838,9 @@ fun WhatsNewCategoryScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            0f to accent.copy(alpha = 0.92f),
-                            0.62f to accent.copy(alpha = 0.34f),
-                            1f to SpotifyBlack
+                            0f to accent.copy(alpha = if (lg.isActive) 0.75f else 0.92f),
+                            0.62f to accent.copy(alpha = 0.28f),
+                            1f to if (lg.isActive) Color.Transparent else SpotifyBlack
                         )
                     )
                     .statusBarsPadding()
@@ -841,34 +848,60 @@ fun WhatsNewCategoryScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { vm.closeCategoryHub() },
-                            modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
-                        ) {
-                            Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            IconButton(
-                                onClick = { loadFeed(force = true) },
-                                modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
-                            ) {
-                                Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyWhite)
+                        if (lg.isActive) {
+                            LiquidGlassCircleButton(
+                                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                contentDescription = str.back,
+                                onClick = { vm.closeCategoryHub() }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh",
+                                    onClick = { loadFeed(force = true) }
+                                )
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Share,
+                                    contentDescription = "Share",
+                                    onClick = {
+                                        val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                        }, str.t("שתף", "Share")))
+                                    }
+                                )
                             }
+                        } else {
                             IconButton(
-                                onClick = {
-                                    val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
-                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
-                                    }, str.t("שתף", "Share")))
-                                },
+                                onClick = { vm.closeCategoryHub() },
                                 modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
                             ) {
-                                Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconButton(
+                                    onClick = { loadFeed(force = true) },
+                                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyWhite)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                        }, str.t("שתף", "Share")))
+                                    },
+                                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
+                                ) {
+                                    Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                }
                             }
                         }
                     }
@@ -922,14 +955,16 @@ fun WhatsNewCategoryScreen(
                     val sel = selectedFilter == filter
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
-                            .spotifyPressClickable { selectedFilter = filter }
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
+                            .lgPress(cornerRadius = 50.dp) { selectedFilter = filter }
                             .padding(horizontal = 15.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = filter.label(isEn),
-                            color = if (sel) Color.Black else SpotifyWhite,
+                            color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -941,9 +976,12 @@ fun WhatsNewCategoryScreen(
         if (state.settings.offlineMode) {
             item(key = "wn_offline") {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.CloudOff, null, tint = SpotifyGreen, modifier = Modifier.size(34.dp))
@@ -981,9 +1019,10 @@ fun WhatsNewCategoryScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, activeGlow = true) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -997,7 +1036,7 @@ fun WhatsNewCategoryScreen(
                                     ) {
                                         Text(
                                             text = if (heroDrop.kind == WhatsNewKind.ALBUM) str.t("אלבום חדש", "NEW ALBUM") else str.t("שחרור חם", "HOT DROP"),
-                                            color = Color.Black,
+                                            color = lgOnAccent(),
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Black
                                         )
@@ -1021,12 +1060,12 @@ fun WhatsNewCategoryScreen(
                             Button(
                                 onClick = { openOrPlayWhatsNewItem(heroDrop) },
                                 enabled = resolvingItemId != heroDrop.id,
-                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f).height(40.dp)
                             ) {
                                 if (resolvingItemId == heroDrop.id) {
-                                    CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    CircularProgressIndicator(color = lgOnAccent(), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                                 } else {
                                     Icon(
                                         if (heroDrop.kind == WhatsNewKind.ALBUM) Icons.Rounded.Album else Icons.Rounded.PlayArrow,
@@ -1252,6 +1291,7 @@ fun WhatsNewCategoryScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1266,6 +1306,7 @@ private fun WhatsNewReleaseCard(
     onOpenArtist: () -> Unit,
     onShare: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     val dateText = remember(item.releaseDateIso, item.releaseEpochMs, isEn) {
         formatRelativeReleaseDate(item.releaseDateIso, item.releaseEpochMs, item.hasVerifiedDate, isEn)
     }
@@ -1274,9 +1315,11 @@ private fun WhatsNewReleaseCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(SpotifyDarkSurface)
-            .spotifyPressClickable(pressedScale = 0.985f, onClick = onOpenCard)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+            )
+            .lgPress(cornerRadius = if (lg.isActive) 18.dp else 14.dp, pressedScale = 0.985f, onClick = onOpenCard)
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1365,21 +1408,25 @@ private fun WhatsNewReleaseCard(
                 }
             }
 
+            val playTint = if (lg.isActive) lgOnAccent() else Color.Black
             Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(SpotifyWhite)
-                    .spotifyPressClickable(pressedScale = 0.90f, onClick = onPlay),
+                    .then(
+                        if (lg.isActive) Modifier.background(lgPlayOrbBrush())
+                        else Modifier.background(SpotifyWhite)
+                    )
+                    .lgPress(cornerRadius = 50.dp, pressedScale = 0.90f, onClick = onPlay),
                 contentAlignment = Alignment.Center
             ) {
                 if (isResolving) {
-                    CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    CircularProgressIndicator(color = playTint, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 } else {
                     Icon(
                         imageVector = if (isCurrentPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                         contentDescription = "Play",
-                        tint = Color.Black,
+                        tint = playTint,
                         modifier = Modifier.size(24.dp)
                     )
                 }
