@@ -318,17 +318,19 @@ fun DiscoverSomethingNewShelf(
         ) {
             itemsIndexed(CategoryHubBlueprints.defaultDiscoverTags, key = { _, t -> t.id }) { idx, tag ->
                 val art = tag.fallbackArtworkUrl.ifBlank { fallbackArts.getOrNull(idx) ?: "" }
+                val lg = LocalLiquidGlass.current
                 Box(
                     modifier = Modifier
                         .width(124.dp)
                         .height(188.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp))
                         .background(
                             Brush.verticalGradient(
                                 listOf(Color(0xFF000000L or (tag.colorHex and 0x00FFFFFFL)), Color(0xFF141414))
                             )
                         )
-                        .spotifyPressClickable(pressedScale = 0.96f) {
+                        .then(if (lg.isActive) Modifier.liquidGlassTopBevel(18.dp) else Modifier)
+                        .lgPress(cornerRadius = if (lg.isActive) 18.dp else 14.dp, pressedScale = 0.96f) {
                             vm.openSamplesFeedForTag(tag.tagLabel, tag.query)
                         }
                 ) {
@@ -407,8 +409,11 @@ fun CategoryHubScreen(
         else -> Unit
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = accentColor)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
         // 1. Dynamic Hero Header
@@ -465,14 +470,16 @@ fun CategoryHubScreen(
                         val sel = hub.selectedSubFilterIndex < 0
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .clickable { vm.selectCategorySubFilter(-1) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 str.t("הכל", "All"),
-                                color = if (sel) Color.Black else SpotifyWhite,
+                                color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -482,14 +489,16 @@ fun CategoryHubScreen(
                         val sel = hub.selectedSubFilterIndex == idx
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .clickable { vm.selectCategorySubFilter(idx) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 sf.label(isEn),
-                                color = if (sel) Color.Black else SpotifyWhite,
+                                color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -503,9 +512,12 @@ fun CategoryHubScreen(
         if (state.settings.offlineMode && hub.shelves.isEmpty() && hub.gridShows.isEmpty() && hub.topTracks.isEmpty()) {
             item(key = "hub_offline") {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(22.dp),
@@ -691,6 +703,7 @@ fun CategoryHubScreen(
             }
         }
     }
+    }
 }
 
 // =====================================================================
@@ -816,7 +829,7 @@ private fun GradientTitleHubHeader(
             .height(172.dp)
             .background(
                 Brush.verticalGradient(
-                    listOf(accentColor.copy(alpha = 0.90f), accentColor.copy(alpha = 0.35f), SpotifyBlack)
+                    listOf(accentColor.copy(alpha = 0.85f), accentColor.copy(alpha = 0.28f), if (LocalLiquidGlass.current.isActive) Color.Transparent else SpotifyBlack)
                 )
             )
     ) {
@@ -842,7 +855,7 @@ private fun CleanDarkHubHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.22f), SpotifyBlack)))
+            .background(Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.24f), if (LocalLiquidGlass.current.isActive) Color.Transparent else SpotifyBlack)))
     ) {
         HubTopBarRow(isEn = isEn, onBack = onBack, onShare = onShare)
         Text(
@@ -861,22 +874,36 @@ private fun HubTopBarRow(
     onBack: () -> Unit,
     onShare: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Row(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
-        ) {
-            Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, "Back", tint = SpotifyWhite)
-        }
-        IconButton(
-            onClick = onShare,
-            modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
-        ) {
-            Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+        if (lg.isActive) {
+            LiquidGlassCircleButton(
+                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                contentDescription = "Back",
+                onClick = onBack
+            )
+            LiquidGlassCircleButton(
+                icon = Icons.Rounded.Share,
+                contentDescription = "Share",
+                onClick = onShare
+            )
+        } else {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
+            ) {
+                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, "Back", tint = SpotifyWhite)
+            }
+            IconButton(
+                onClick = onShare,
+                modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.42f))
+            ) {
+                Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }
