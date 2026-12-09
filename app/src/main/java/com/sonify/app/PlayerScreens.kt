@@ -4152,13 +4152,60 @@ fun NowPlayingScreen(
             contentColor = SpotifyWhite
         ) {
             var queueTab by remember { mutableIntStateOf(0) } // 0=Up Next, 1=Previously Played
-            Column(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassTopBevel(26.dp) else Modifier).padding(horizontal = 16.dp)) {
+            var showQueueSearch by remember { mutableStateOf(false) }
+            var queueSearchQuery by remember { mutableStateOf("") }
+            val remainingQueueMs = remember(localQueue, state.currentIndex, state.positionMs, state.durationMs) {
+                if (localQueue.isEmpty()) 0L
+                else {
+                    val startIdx = state.currentIndex.coerceIn(0, localQueue.lastIndex)
+                    val curDur = state.durationMs.coerceAtLeast(localQueue[startIdx].durationMs)
+                    val curRem = (curDur - state.positionMs).coerceAtLeast(0L)
+                    val afterRem = localQueue.drop(startIdx + 1).sumOf { it.durationMs.coerceAtLeast(0L) }
+                    curRem + afterRem
+                }
+            }
+            val remainingQueueText = remember(remainingQueueMs, str.isEn) {
+                val totalMin = (remainingQueueMs / 60_000L).coerceAtLeast(0L)
+                val hrs = totalMin / 60L
+                val mins = totalMin % 60L
+                when {
+                    remainingQueueMs <= 0L -> ""
+                    hrs > 0L -> if (str.isEn) "${hrs}h ${mins}m left" else "נותרו ${hrs} שע׳ ו-${mins} דק׳"
+                    mins > 0L -> if (str.isEn) "${mins}m left" else "נותרו ${mins} דק׳"
+                    else -> if (str.isEn) "<1m left" else "פחות מדקה"
+                }
+            }
+            val displayedQueueEntries = remember(keyedQueue, queueSearchQuery) {
+                val q = queueSearchQuery.trim().lowercase()
+                if (q.isBlank()) keyedQueue.mapIndexed { idx, pair -> Triple(idx, pair.first, pair.second) }
+                else keyedQueue.mapIndexedNotNull { idx, pair ->
+                    val trk = pair.second
+                    if (trk.title.lowercase().contains(q) || trk.artist.lowercase().contains(q)) {
+                        Triple(idx, pair.first, trk)
+                    } else null
+                }
+            }
+            val isQueueFiltered = queueSearchQuery.isNotBlank()
+
+            Column(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassTopBevel(26.dp) else Modifier).padding(horizontal = 16.dp).imePadding()) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (queueTab == 0) "${str.queue} (${localQueue.size})" else str.t("נוגנו קודם", "Previously Played"),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (queueTab == 0) "${str.queue} (${localQueue.size})" else str.t("נוגנו קודם", "Previously Played"),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (queueTab == 0 && remainingQueueText.isNotBlank()) {
+                            Text(
+                                text = remainingQueueText,
+                                color = lgAccent(),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     if (lg.isActive) {
                         LiquidGlassSegmentedBar(
                             items = listOf(0, 1),
@@ -4186,9 +4233,59 @@ fun NowPlayingScreen(
                     QueuePreviouslyPlayedList(state = state, vm = vm, onTrackPlayed = { showQueueSheet = false })
                     Spacer(Modifier.height(16.dp))
                 } else {
-                Text(str.t("גרור ≡ לסידור • החלק למחיקה", "Drag ≡ to reorder • Swipe to remove"), color = SpotifySubtle, fontSize = 11.sp)
+                Text(
+                    if (isQueueFiltered) str.t("מציג ${displayedQueueEntries.size} תוצאות בתור", "Showing ${displayedQueueEntries.size} matches in queue")
+                    else str.t("גרור ≡ לסידור • החלק למחיקה", "Drag ≡ to reorder • Swipe to remove"),
+                    color = SpotifySubtle,
+                    fontSize = 11.sp
+                )
                 Spacer(Modifier.height(6.dp))
                 LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                showQueueSearch = !showQueueSearch
+                                if (!showQueueSearch) queueSearchQuery = ""
+                            },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, if (showQueueSearch) lgAccent() else SpotifyCard),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, null, tint = if (showQueueSearch) lgAccent() else SpotifyWhite, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("חפש בתור", "Search"), color = if (showQueueSearch) lgAccent() else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (state.currentIndex in localQueue.indices) {
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    queueSearchQuery = ""
+                                    showQueueSearch = false
+                                    queueScope.launch {
+                                        runCatching { queueListState.animateScrollToItem(state.currentIndex.coerceIn(0, localQueue.lastIndex)) }
+                                    }
+                                },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.MyLocation, null, tint = lgAccent(), modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(str.t("לשיר הנוכחי", "Current"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = { vm.shuffleUpcomingQueue() },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Shuffle, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("ערבב הבאים", "Shuffle Next"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     item {
                         OutlinedButton(
                             onClick = { vm.applyEnergyFlowToQueue() },
@@ -4246,6 +4343,26 @@ fun NowPlayingScreen(
                         }
                     }
                 }
+                if (showQueueSearch) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = queueSearchQuery,
+                        onValueChange = { queueSearchQuery = it },
+                        placeholder = { Text(str.t("חפש שיר או אמן בתור...", "Search track or artist in queue..."), fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = lgAccent(), modifier = Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            if (queueSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { queueSearchQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 Spacer(Modifier.height(10.dp))
 
                 // Stationary outer Box intercepts drags starting on ≡ handle so coordinate space NEVER shifts
@@ -4259,10 +4376,10 @@ fun NowPlayingScreen(
                             listBoxWidthPx = it.width.toFloat().coerceAtLeast(1f)
                             listBoxHeightPx = it.height.toFloat().coerceAtLeast(1f)
                         }
-                        .pointerInput(isRtlLayout) {
+                        .pointerInput(isRtlLayout, isQueueFiltered) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                if (isSettlingDrop) return@awaitEachGesture
+                                if (isSettlingDrop || isQueueFiltered) return@awaitEachGesture
                                 val inHandleX = if (isRtlLayout) {
                                     down.position.x >= (listBoxWidthPx - handleZonePx)
                                 } else {
@@ -4365,7 +4482,18 @@ fun NowPlayingScreen(
                         userScrollEnabled = dragFromIdx == null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(keyedQueue, key = { _, pair -> pair.first }) { idx, (itemKey, item) ->
+                        if (displayedQueueEntries.isEmpty() && isQueueFiltered) {
+                            item(key = "q_search_empty") {
+                                Text(
+                                    text = str.t("לא נמצאו שירים תואמים בתור", "No matching tracks in queue"),
+                                    color = SpotifySubtle,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                        items(displayedQueueEntries, key = { (_, itemKey, _) -> itemKey }) { (idx, itemKey, item) ->
                             val activeFrom = dragFromIdx
                             val activeTo = dragTargetIdx
                             val isDraggedPlaceholder = dragItemKey != null && dragItemKey == itemKey
