@@ -97,15 +97,23 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
         }.take(6)
     }
 
-    ModalBottomSheet(onDismissRequest = { vm.setShowStatsSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val secondary = lgSecondary()
+    val onAccent = lgOnAccent()
+    ModalBottomSheet(onDismissRequest = { vm.setShowStatsSheet(false) }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Box(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF1E3264))))
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp))
+                    .background(
+                        if (lg.isActive) Brush.linearGradient(listOf(accent, secondary, Color(0xFF0E1B36)))
+                        else Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF1E3264)))
+                    )
+                    .then(if (lg.isActive) Modifier.liquidGlassTopBevel(20.dp) else Modifier)
                     .padding(18.dp)
             ) {
                 Column {
-                    Text("SONIFY WRAPPED", color = Color.Black, fontWeight = FontWeight.Black, fontSize = 11.sp, letterSpacing = 1.sp)
+                    Text("SONIFY WRAPPED", color = onAccent, fontWeight = FontWeight.Black, fontSize = 11.sp, letterSpacing = 1.sp)
                     Spacer(Modifier.height(6.dp))
                     Text("$totalMin ${str.t("דקות האזנה", "minutes listened")}", color = Color.White, fontWeight = FontWeight.Black, fontSize = 26.sp)
                     Spacer(Modifier.height(4.dp))
@@ -165,7 +173,7 @@ fun StatsWrappedSheet(state: UiState, vm: AppViewModel) {
                         type = "text/plain"; putExtra(Intent.EXTRA_TEXT, summary)
                     }, "Wrapped"))
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -198,7 +206,7 @@ fun ListeningHistorySheet(state: UiState, vm: AppViewModel) {
         else byType.filter { it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.album.lowercase().contains(q) }
     }
 
-    ModalBottomSheet(onDismissRequest = { vm.setShowHistorySheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = { vm.setShowHistorySheet(false) }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("${str.listeningHistory} (${state.recentTracks.size})", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -404,10 +412,13 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     }
     val chatSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
     ModalBottomSheet(
         onDismissRequest = { vm.setShowMessagesSheet(false) },
         sheetState = chatSheetState,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
@@ -426,8 +437,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(SpotifyCard)
+                            .then(if (lg.isActive) Modifier.liquidGlassPill(selected = false) else Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard))
                             .clickable {
                                 myNameInput = state.settings.jamUserDisplayName
                                 showEditMyNameDialog = true
@@ -517,7 +527,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             // Expandable Real-Time Multi-Transport Diagnostics & Live Ping Card
             if (isLiveRoomActive && showDiagnosticsPanel) {
                 Spacer(Modifier.height(8.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(12.dp)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                    shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
+                ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text(str.t("ערוצי תקשורת חיים (הצפנת AES-256 מקצה לקצה)", "Live Encrypted Mesh Transports (AES-256 E2EE)"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -590,7 +604,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                         Modifier
                                             .size(7.dp)
                                             .clip(CircleShape)
-                                            .background(if (peersHere.isNotEmpty() || (sel && diag.anyConnected)) SpotifyGreen else Color(0xFF66BB6A))
+                                            .background(if (peersHere.isNotEmpty() || (sel && diag.anyConnected)) accent else accent.copy(alpha = 0.55f))
                                     )
                                 }
                                 Text(fr.name, fontSize = 12.sp)
@@ -598,7 +612,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                     Box(
                                         modifier = Modifier.clip(CircleShape).background(SpotifyGreen).padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
-                                        Text("$unread", color = Color.Black, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                                        Text("$unread", color = onAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
                                     }
                                 }
                             }
@@ -613,8 +627,10 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF172C22))
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 12.dp, tintColor = accent, tintStrength = 0.28f)
+                            else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF172C22))
+                        )
                         .clickable {
                             vm.setShowMessagesSheet(false)
                             vm.selectTab(MainTab.SEARCH)
@@ -640,7 +656,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
             // Create / Join Cloudless Live Room Panel
             if (showAddRoomPanel) {
                 Spacer(Modifier.height(10.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+                ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(str.t("פתח חדר צ'אט חי מוצפן (ללא חשבון)", "Open Encrypted Live Chat Room (Zero Accounts)"), color = SpotifyGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -659,7 +679,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                         showAddRoomPanel = false
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent())
                             ) { Text(str.t("פתח", "Open"), fontWeight = FontWeight.Bold) }
                         }
                         HorizontalDivider(color = SpotifyDarkSurface)
@@ -740,7 +760,11 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                     "הצטרף לצ'אט המוזיקה החי שלי ב-Sonify!\nקוד חדר: $activeRoomCode\n(פתח צ'אט -> + -> הדבק קוד $activeRoomCode)\n$inviteLink"
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A2E25))
+                    modifier = Modifier.fillMaxWidth()
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 12.dp, tintColor = accent, tintStrength = 0.24f)
+                            else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A2E25))
+                        )
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -792,8 +816,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(SpotifyCard)
+                                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyCard))
                                 .padding(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -817,7 +840,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                             putExtra(Intent.EXTRA_TEXT, "הצטרף לצ'אט שלי ב-Sonify!\nקוד חדר: $activeRoomCode\n$inviteLink")
                                         }, "Invite"))
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                     shape = RoundedCornerShape(50),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                                     modifier = Modifier.height(34.dp)
@@ -829,7 +852,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             Text(str.t("כאן נשמרים פתקים, שירים וקישורים אישיים.\nלצ'אט חי עם חבר לחץ על הכפתור למטה:", "Personal notes & saved links live here.\nTo chat live with a friend, tap below:"), color = SpotifySubtle, fontSize = 12.5.sp, textAlign = TextAlign.Center)
                             Button(
                                 onClick = { showAddRoomPanel = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                 shape = RoundedCornerShape(50)
                             ) {
                                 Icon(Icons.Rounded.PersonAdd, null, modifier = Modifier.size(16.dp))
@@ -863,9 +886,24 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                         ) {
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = if (isMe) Color(0xFF1A3A2E) else SpotifyCard),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.widthIn(max = 304.dp)
+                                colors = CardDefaults.cardColors(
+                                    containerColor = when {
+                                        lg.isActive -> Color.Transparent
+                                        isMe -> Color(0xFF1A3A2E)
+                                        else -> SpotifyCard
+                                    }
+                                ),
+                                shape = RoundedCornerShape(if (lg.isActive) 16.dp else 14.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 304.dp)
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassCard(
+                                            cornerRadius = 16.dp,
+                                            tintColor = if (isMe) accent else Color.White,
+                                            tintStrength = if (isMe) 0.34f else 0.08f,
+                                            activeGlow = isMe
+                                        ) else Modifier
+                                    )
                             ) {
                                 Column(modifier = Modifier.padding(11.dp)) {
                                     // Top Row: Sender, Time, Honest 4-Stage Delivery Tick, Reply, React, Delete
@@ -1075,7 +1113,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                                                     if (isAlreadyInThisJam) vm.setShowDevicesSheet(true)
                                                     else vm.joinJamByCode(m.sharedJamCode)
                                                 },
-                                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                                 shape = RoundedCornerShape(50),
                                                 modifier = Modifier.weight(1f)
                                             ) {
@@ -1318,8 +1356,8 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
                 )
                 IconButton(
                     onClick = { submitTextMessage() },
-                    modifier = Modifier.size(46.dp).clip(CircleShape).background(SpotifyGreen)
-                ) { Icon(Icons.Rounded.Send, "Send", tint = Color.Black) }
+                    modifier = Modifier.size(46.dp).clip(CircleShape).background(accent)
+                ) { Icon(Icons.Rounded.Send, "Send", tint = onAccent) }
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -1328,7 +1366,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     if (showEditMyNameDialog) {
         AlertDialog(
             onDismissRequest = { showEditMyNameDialog = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("שם התצוגה שלך בצ'אט וב-Jam", "Your Chat & Jam Display Name"), color = SpotifyWhite) },
             text = {
                 OutlinedTextField(
@@ -1350,7 +1388,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     if (showRenameRoomDialog && activeFriendName != "כללי") {
         AlertDialog(
             onDismissRequest = { showRenameRoomDialog = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("שינוי שם חדר הצ'אט", "Rename Chat Room"), color = SpotifyWhite) },
             text = { OutlinedTextField(value = renameRoomInput, onValueChange = { renameRoomInput = it }, singleLine = true) },
             confirmButton = {
@@ -1365,7 +1403,7 @@ fun MessagesAndFriendsSheet(state: UiState, vm: AppViewModel) {
     if (showRemoveFriendConfirm && activeFriendName != "כללי") {
         AlertDialog(
             onDismissRequest = { showRemoveFriendConfirm = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("הסרת חדר צ'אט", "Remove Chat Room?"), color = SpotifyWhite) },
             text = { Text(str.t("להסיר את \"$activeFriendName\" מרשימת החברים?", "Remove \"$activeFriendName\" from your chat rooms?"), color = SpotifySubtle) },
             confirmButton = {
@@ -1387,6 +1425,7 @@ private fun ChatPlaylistPickerOverlay(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(140)) + slideInVertically(tween(170)) { it / 2 },
@@ -1394,11 +1433,14 @@ private fun ChatPlaylistPickerOverlay(
         modifier = modifier
     ) {
         Surface(
-            color = Color(0xF5181C1A),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.45f)),
-            shadowElevation = 8.dp,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+            color = if (lg.isActive) Color.Transparent else Color(0xF5181C1A),
+            shape = RoundedCornerShape(if (lg.isActive) 16.dp else 14.dp),
+            border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.45f)),
+            shadowElevation = if (lg.isActive) 0.dp else 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp)
+                .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 16.dp, tintColor = Color(0xFF0E1A30), tintStrength = 0.52f) else Modifier)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1448,11 +1490,14 @@ private fun ChatPreparingShareOverlay(
         exit = fadeOut(tween(120)),
         modifier = modifier
     ) {
+        val lg = LocalLiquidGlass.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xF01A3A2E))
+                .then(
+                    if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 14.dp, tintColor = lgAccent(), tintStrength = 0.36f, activeGlow = true)
+                    else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xF01A3A2E))
+                )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1473,7 +1518,7 @@ private fun TransportStatusPill(name: String, isUp: Boolean, detail: String, mod
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (isUp) Color(0xFF1A3A2E) else SpotifyDarkSurface)
+            .background(if (isUp) lgHighlightTint() else lgSurfaceBg())
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -1500,7 +1545,7 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
     var nameInput by remember { mutableStateOf("") }
     var rawInput by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = { vm.setShowImportSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = { vm.setShowImportSheet(false) }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding()) {
             Text(str.importPlaylist, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(6.dp))
@@ -1542,7 +1587,7 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
                 Button(
                     onClick = { vm.importPlaylist(nameInput, rawInput) },
                     enabled = rawInput.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1.3f)
                 ) { Text(str.t("ייבא עכשיו", "Import Now"), fontWeight = FontWeight.ExtraBold) }
@@ -1558,7 +1603,7 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
 @Composable
 fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
     val str = state.strings
-    ModalBottomSheet(onDismissRequest = { vm.setShowRecoverSheet(false) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = { vm.setShowRecoverSheet(false) }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Text(str.t("שחזור פלייליסטים שנמחקו", "Recover Deleted Playlists"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(10.dp))
@@ -1585,7 +1630,7 @@ fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
                         }
                         Button(
                             onClick = { vm.recoverDeletedPlaylist(rec) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50)
                         ) { Text(str.t("שחזר", "Restore"), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     }
@@ -1680,7 +1725,8 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
         scanLauncher.launch(opts)
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    val lg = LocalLiquidGlass.current
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1701,7 +1747,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
             if (scanMultiProgress != null) {
                 val (done, total) = scanMultiProgress
                 Spacer(Modifier.height(10.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A3A2E)), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Card(colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF1A3A2E)), shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp), modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintColor = lgAccent(), tintStrength = 0.30f, activeGlow = true) else Modifier)) {
                     Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             str.t("סריקת פלייליסט אופליין: נסרקו $done מתוך $total חלקים", "Offline Playlist Scan: $done / $total parts scanned"),
@@ -1719,7 +1765,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                         Spacer(Modifier.height(8.dp))
                         Button(
                             onClick = { launchCameraScan() },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -1760,7 +1806,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
 
             if (isPreparing && !useOfflineMultiQr) {
                 Box(
-                    modifier = Modifier.size(236.dp).clip(RoundedCornerShape(16.dp)).background(SpotifyCard),
+                    modifier = Modifier.size(236.dp).then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier.clip(RoundedCornerShape(16.dp)).background(SpotifyCard)),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
@@ -1865,7 +1911,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                                     type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "$title\n$linkForCopyShare")
                                 }, "Share"))
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -1918,7 +1964,7 @@ fun VisualCodeSheet(title: String, codeData: String, vm: AppViewModel, str: AppS
                             manualInput = ""
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent())
                 ) { Text(str.t("פתח", "Open"), fontWeight = FontWeight.Bold) }
             }
             Spacer(Modifier.height(18.dp))
@@ -1955,7 +2001,7 @@ fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) 
         "AUTO" to str.t("אוטומטי AI", "Auto AI")
     )
 
-    ModalBottomSheet(onDismissRequest = { vm.setEditingCoverPlaylist(null) }, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = { vm.setEditingCoverPlaylist(null) }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -2012,7 +2058,7 @@ fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) 
                             modifier = Modifier.size(38.dp).clip(CircleShape).background(if (sel) SpotifyGreen else SpotifyCard)
                                 .clickable { sticker = st },
                             contentAlignment = Alignment.Center
-                        ) { Text(if (st.isEmpty()) "—" else st, color = if (sel) Color.Black else SpotifyWhite, fontSize = 17.sp) }
+                        ) { Text(if (st.isEmpty()) "—" else st, color = if (sel) lgOnAccent() else SpotifyWhite, fontSize = 17.sp) }
                     }
                 }
             }
@@ -2020,7 +2066,7 @@ fun CoverArtCreatorSheet(playlist: Playlist, vm: AppViewModel, str: AppStrings) 
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = { vm.updatePlaylistCoverAdvanced(playlist.id, bgHex, customTitle, sticker, selectedMode, artistQuery) },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) { Text(str.save, fontWeight = FontWeight.ExtraBold) }
