@@ -499,7 +499,7 @@ fun LocalAudioTrackFileEditHost(
         LocalAudioEditAction.RENAME -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
-                containerColor = SpotifyDarkSurface,
+                containerColor = lgSheetBg(),
                 title = { Text(str.t("שינוי שם קובץ אודיו", "Rename Audio File"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -546,7 +546,7 @@ fun LocalAudioTrackFileEditHost(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent())
                     ) { Text(str.save, fontWeight = FontWeight.Bold) }
                 },
                 dismissButton = { TextButton(onClick = onDismiss) { Text(str.cancel, color = SpotifySubtle) } }
@@ -556,7 +556,7 @@ fun LocalAudioTrackFileEditHost(
         LocalAudioEditAction.DELETE -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
-                containerColor = SpotifyDarkSurface,
+                containerColor = lgSheetBg(),
                 title = { Text(str.t("מחיקת קובץ מהמכשיר", "Delete File from Device?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -603,7 +603,7 @@ fun LocalAudioTrackFileEditHost(
         LocalAudioEditAction.DETAILS -> {
             AlertDialog(
                 onDismissRequest = onDismiss,
-                containerColor = SpotifyDarkSurface,
+                containerColor = lgSheetBg(),
                 title = { Text(str.t("פרטי קובץ שמע", "Audio File Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -821,7 +821,7 @@ fun LocalMediaFileManagerSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
@@ -869,7 +869,7 @@ fun LocalMediaFileManagerSheet(
                 Spacer(Modifier.height(6.dp))
                 Box(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A3A2E)).padding(horizontal = 12.dp, vertical = 8.dp)
+                        .background(lgHighlightTint()).padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(msg, color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
@@ -995,7 +995,7 @@ fun LocalMediaFileManagerSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSel) Color(0xFF1A3A2E) else SpotifyCard)
+                                .background(if (isSel) lgHighlightTint() else SpotifyCard)
                                 .clickable {
                                     if (multiSelectMode) {
                                         selectedUris = if (isSel) selectedUris - item.uri else selectedUris + item.uri
@@ -1081,7 +1081,7 @@ fun LocalMediaFileManagerSheet(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("שינוי שם קובץ", "Rename File"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1109,7 +1109,7 @@ fun LocalMediaFileManagerSheet(
             confirmButton = {
                 Button(
                     onClick = { executeRename(target) },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent())
                 ) { Text(str.save, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(str.cancel, color = SpotifySubtle) } }
@@ -1122,7 +1122,7 @@ fun LocalMediaFileManagerSheet(
         val firstName = confirmDeleteTargets.first().displayName
         AlertDialog(
             onDismissRequest = { confirmDeleteTargets = emptyList() },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("מחיקה מאחסון המכשיר", "Delete from Device Storage?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
             text = {
                 Text(
@@ -1150,7 +1150,7 @@ fun LocalMediaFileManagerSheet(
     detailsTarget?.let { item ->
         AlertDialog(
             onDismissRequest = { detailsTarget = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("פרטי קובץ", "File Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1302,7 +1302,7 @@ private fun LocalVideoQuickPlayerWithEditDialog(
                             .clickable { if (exo.isPlaying) exo.pause() else exo.play() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = Color.Black, modifier = Modifier.size(32.dp))
+                        Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play/Pause", tint = lgOnAccent(), modifier = Modifier.size(32.dp))
                     }
                     IconButton(onClick = { exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(durMs)) }) {
                         Icon(Icons.Rounded.Forward10, "+10s", tint = SpotifyWhite, modifier = Modifier.size(30.dp))
@@ -1543,7 +1543,7 @@ fun LocalAudioInlineEditableRow(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Color(0xFF193528) else SpotifyDarkSurface)
+            .background(if (selected) lgHighlightTint() else SpotifyDarkSurface)
             .clickable(onClick = onToggleSelect)
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1619,14 +1619,16 @@ fun LocalAudioInlineSelectionBar(
         exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 2 },
         modifier = modifier
     ) {
+        val lg = LocalLiquidGlass.current
         Surface(
-            color = Color(0xF51A1F1D),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.35f)),
-            shadowElevation = 10.dp,
+            color = if (lg.isActive) Color.Transparent else Color(0xF51A1F1D),
+            shape = RoundedCornerShape(if (lg.isActive) 20.dp else 18.dp),
+            border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.35f)),
+            shadowElevation = if (lg.isActive) 0.dp else 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
+                .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintColor = Color(0xFF0E1A30), tintStrength = 0.56f) else Modifier)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1737,7 +1739,7 @@ fun LocalAudioBulkDeleteHost(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         title = { Text(str.t("מחיקה מאחסון המכשיר", "Delete from Device Storage?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
         text = {
             Text(
@@ -1956,7 +1958,12 @@ fun LocalVideoManagerFullScreenDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(SpotifyBlack)
+                .background(lgCanvasBg())
+        ) {
+            LiquidGlassAmbientBackdrop()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -2015,7 +2022,7 @@ fun LocalVideoManagerFullScreenDialog(
                 toastMsg?.let { msg ->
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A3A2E))
+                            .clip(RoundedCornerShape(10.dp)).background(lgHighlightTint())
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(msg, color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -2116,7 +2123,7 @@ fun LocalVideoManagerFullScreenDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (editMode && isSel) Color(0xFF193528) else SpotifyDarkSurface)
+                                    .background(if (editMode && isSel) lgHighlightTint() else SpotifyDarkSurface)
                                     .clickable {
                                         if (editMode) {
                                             selectedUris = if (isSel) selectedUris - item.uri else selectedUris + item.uri
@@ -2182,15 +2189,17 @@ fun LocalVideoManagerFullScreenDialog(
 
             // Sleek Floating Multi-Select Action Bar at Bottom when in Edit Mode
             if (editMode) {
+                val lgBar = LocalLiquidGlass.current
                 Surface(
-                    color = Color(0xF51A1F1D),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.35f)),
-                    shadowElevation = 12.dp,
+                    color = if (lgBar.isActive) Color.Transparent else Color(0xF51A1F1D),
+                    shape = RoundedCornerShape(if (lgBar.isActive) 20.dp else 18.dp),
+                    border = if (lgBar.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.35f)),
+                    shadowElevation = if (lgBar.isActive) 0.dp else 12.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .then(if (lgBar.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, tintColor = Color(0xFF0E1A30), tintStrength = 0.56f) else Modifier)
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2266,13 +2275,14 @@ fun LocalVideoManagerFullScreenDialog(
                 }
             }
         }
+        }
     }
 
     // Clean Spotify-Style 3-Dot Bottom Sheet for Single Video
     optionsItem?.let { item ->
         ModalBottomSheet(
             onDismissRequest = { optionsItem = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             contentColor = SpotifyWhite
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
@@ -2309,7 +2319,7 @@ fun LocalVideoManagerFullScreenDialog(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("שינוי שם סרטון", "Rename Video"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2328,7 +2338,7 @@ fun LocalVideoManagerFullScreenDialog(
             confirmButton = {
                 Button(
                     onClick = { executeRename(target) },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent())
                 ) { Text(str.save, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(str.cancel, color = SpotifySubtle) } }
@@ -2341,7 +2351,7 @@ fun LocalVideoManagerFullScreenDialog(
         val firstName = confirmDeleteTargets.first().displayName
         AlertDialog(
             onDismissRequest = { confirmDeleteTargets = emptyList() },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("מחיקה מאחסון המכשיר", "Delete from Device Storage?"), color = Color(0xFFFF8A80), fontWeight = FontWeight.ExtraBold) },
             text = {
                 Text(
@@ -2369,7 +2379,7 @@ fun LocalVideoManagerFullScreenDialog(
     detailsTarget?.let { item ->
         AlertDialog(
             onDismissRequest = { detailsTarget = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = { Text(str.t("פרטי קובץ וידאו", "Video File Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
