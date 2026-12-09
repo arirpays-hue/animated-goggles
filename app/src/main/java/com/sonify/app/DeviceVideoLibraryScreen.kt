@@ -1380,6 +1380,7 @@ fun DeviceVideoLibraryDialog(
             var hubH by remember { mutableIntStateOf(0) }
             val hubSafe = rememberDialogSafePadding(hubX, hubY, hubW, hubH, immersiveCinema = false)
 
+            val lg = LocalLiquidGlass.current
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1389,14 +1390,26 @@ fun DeviceVideoLibraryDialog(
                         hubX = loc[0]; hubY = loc[1]
                         hubW = coords.size.width; hubH = coords.size.height
                     }
-                    .background(SpotifyBlack)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(0xFF2B0E1D),
-                            0.22f to Color(0xFF121212),
-                            1f to SpotifyBlack
-                        )
+                    .background(lgCanvasBg())
+            ) {
+                if (lg.isActive) {
+                    LiquidGlassAmbientBackdrop(accentColor = Color(0xFF9C1F4D))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color(0xFF2B0E1D),
+                                    0.22f to Color(0xFF121212),
+                                    1f to SpotifyBlack
+                                )
+                            )
                     )
+                }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
                     .padding(start = hubSafe.start, end = hubSafe.end, top = hubSafe.top, bottom = hubSafe.bottom)
             ) {
                 LazyColumn(
@@ -1520,9 +1533,12 @@ fun DeviceVideoLibraryDialog(
                     if (!hasPerm && videos.isEmpty()) {
                         item(key = "vid_perm_card") {
                             Card(
-                                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                                shape = RoundedCornerShape(18.dp),
-                                colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp)
+                                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 22.dp) else Modifier),
+                                shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
+                                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                             ) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(22.dp),
@@ -1571,7 +1587,7 @@ fun DeviceVideoLibraryDialog(
                                     Spacer(Modifier.height(16.dp))
                                     Button(
                                         onClick = { requestVideoAccessNow() },
-                                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                         shape = RoundedCornerShape(50),
                                         modifier = Modifier.fillMaxWidth().height(46.dp)
                                     ) {
@@ -1620,8 +1636,10 @@ fun DeviceVideoLibraryDialog(
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp)
                                     .height(44.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(SpotifyCard)
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp)
+                                        else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+                                    )
                                     .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1658,12 +1676,15 @@ fun DeviceVideoLibraryDialog(
                                 item {
                                     val sel = selectedFolder == "__ALL__"
                                     Box(
-                                        modifier = Modifier.clip(RoundedCornerShape(50))
-                                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                                        modifier = Modifier
+                                            .then(
+                                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                            )
                                             .clickable { selectedFolder = "__ALL__" }
                                             .padding(horizontal = 14.dp, vertical = 7.dp)
                                     ) {
-                                        Text("${str.t("הכל", "All")} (${visibleVideos.size})", color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text("${str.t("הכל", "All")} (${visibleVideos.size})", color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                                 if (favoriteVideos.isNotEmpty()) {
@@ -1698,12 +1719,15 @@ fun DeviceVideoLibraryDialog(
                                 items(folders, key = { "vfld_$it" }) { folder ->
                                     val sel = selectedFolder == folder
                                     Box(
-                                        modifier = Modifier.clip(RoundedCornerShape(50))
-                                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                                        modifier = Modifier
+                                            .then(
+                                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                            )
                                             .clickable { selectedFolder = folder }
                                             .padding(horizontal = 13.dp, vertical = 7.dp)
                                     ) {
-                                        Text(folder, color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(folder, color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -2133,6 +2157,7 @@ fun DeviceVideoLibraryDialog(
                     }
                 }
             }
+            }
         }
     }
 
@@ -2160,7 +2185,7 @@ fun DeviceVideoLibraryDialog(
 
         ModalBottomSheet(
             onDismissRequest = { detailsVideo = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             contentColor = SpotifyWhite
         ) {
             Column(
@@ -2352,7 +2377,7 @@ private fun DeviceVideoSettingsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -2723,10 +2748,13 @@ private fun VideoSettingsSectionCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyCard)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(title, color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
@@ -2757,7 +2785,7 @@ private fun VideoSettingsSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
@@ -4242,7 +4270,7 @@ private fun DeviceMoviePlayerContent(
                                         Icon(
                                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             contentDescription = "Play/Pause",
-                                            tint = Color.Black,
+                                            tint = lgOnAccent(),
                                             modifier = Modifier.size(playSize * 0.58f)
                                         )
                                     }
@@ -4565,7 +4593,7 @@ private fun DeviceMoviePlayerContent(
     if (showQueueSheet) {
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             contentColor = SpotifyWhite
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp)) {
@@ -4587,7 +4615,7 @@ private fun DeviceMoviePlayerContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isCur) Color(0xFF1A3A2E) else SpotifyCard)
+                                .background(if (isCur) lgHighlightTint() else SpotifyCard)
                                 .clickable {
                                     DeviceVideoProgressStore.savePosition(context, currentVideo.id, moviePlayer.currentPosition, durationMs)
                                     currentIdx = idx
@@ -4634,7 +4662,7 @@ private fun VideoBookmarksSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -4669,7 +4697,7 @@ private fun VideoBookmarksSheet(
                         onAddBookmark(noteInput.trim().ifBlank { str.t("סצנה שמורה", "Saved Scene") })
                         noteInput = ""
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50)
                 ) {
                     Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(17.dp))
@@ -4730,7 +4758,7 @@ private fun EmbeddedTracksSelectorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -4763,7 +4791,7 @@ private fun EmbeddedTracksSelectorSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) Color(0xFF1A3A2E) else SpotifyCard)
+                                .background(if (selected) lgHighlightTint() else SpotifyCard)
                                 .clickable { onSelectTrack(group, tIdx) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -4806,7 +4834,7 @@ private fun EmbeddedTracksSelectorSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) Color(0xFF1A3A2E) else SpotifyCard)
+                                .background(if (selected) lgHighlightTint() else SpotifyCard)
                                 .clickable { onSelectTrack(group, tIdx) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -4864,7 +4892,7 @@ private fun CinemaProToolsSheet(
     val isEn = str.isEn
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -4948,7 +4976,7 @@ private fun CinemaProToolsSheet(
                     Switch(
                         checked = clearDialogueOn,
                         onCheckedChange = { onToggleClearDialogue() },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                     )
                 }
             }
@@ -4998,7 +5026,7 @@ private fun CinemaProToolsSheet(
                     Switch(
                         checked = repeatCurrentVideo,
                         onCheckedChange = { onToggleRepeat() },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                     )
                 }
             }
@@ -5047,7 +5075,7 @@ private fun CinemaProToolsSheet(
                     Button(
                         onClick = onTakeSnapshot,
                         enabled = !isCapturingSnapshot,
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1.25f)
                     ) {
