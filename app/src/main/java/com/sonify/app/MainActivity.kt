@@ -16,7 +16,9 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.Surface
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -445,10 +447,19 @@ fun SonifyRootApp(
     val isFullLiquidGlassMode = lgDesignPrefs.designMode == AppDesignMode.LIQUID_GLASS
     val isWeakForGlass = lgDesignPrefs.autoLightOnWeakDevice &&
         (turboPolicy.isLowEndActive || smartUx.performanceMode != PerformanceMotionMode.FULL_60FPS || SonifyMiniPlayerAnimGuard.isHardwareWeakForMorph(rootContext))
+    val allElementsTiltStatus = remember(lgDesignPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        LiquidGlassProcessorGuard.evaluateRuntime(rootContext, lgDesignPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
+    }
+    val allElementsTiltLive = isFullLiquidGlassMode && !isWeakForGlass && allElementsTiltStatus.effectiveActive
     val lgRuntimeState = remember { LiquidGlassRuntimeState() }
     SideEffect {
         lgRuntimeState.isActive = isFullLiquidGlassMode
         lgRuntimeState.isLightweight = isWeakForGlass
+        lgRuntimeState.allElementsTiltActive = allElementsTiltLive
+        if (!allElementsTiltLive) {
+            lgRuntimeState.tiltX = 0f
+            lgRuntimeState.tiltY = 0f
+        }
         lgRuntimeState.accentColor = Color(state.dynamicAccentColor)
         lgRuntimeState.colorTheme = lgDesignPrefs.colorTheme
         lgRuntimeState.refractionIntensity = lgDesignPrefs.refractionIntensity
@@ -675,15 +686,17 @@ fun SonifyRootApp(
                     showBottomChrome &&
                     !lightweightNav
 
-                // Live 60Hz Hardware Tilt / Gravity Sensor (drives angle-reactive refraction, rim light & gloss across ALL glass UI!)
+                // Hardware Tilt / Gravity Sensor:
+                // - Standard devices: active ONLY for the Liquid Glass bottom nav bar when visible.
+                // - Supported high-performance processors: also drives all Liquid Glass elements across the screen!
+                val bottomBarTiltLive = isLiquidGlassNav && showBottomChrome && lgDesignPrefs.tiltReactivityEnabled
                 val tiltSensorNeeded = appInForeground &&
                     !lightweightNav &&
-                    lgDesignPrefs.tiltReactivityEnabled &&
-                    (isFullLiquidGlassMode || (isLiquidGlassNav && showBottomChrome) || state.showSettings)
+                    (bottomBarTiltLive || allElementsTiltLive)
                 LiquidGlassTiltSensorEffect(
                     enabled = tiltSensorNeeded,
                     glassState = liquidGlassState,
-                    runtimeState = lgRuntimeState
+                    runtimeState = if (allElementsTiltLive) lgRuntimeState else null
                 )
 
                 Box(
@@ -1479,7 +1492,7 @@ private fun LiquidGlassTiltSensorEffect(
     runtimeState: LiquidGlassRuntimeState? = null
 ) {
     val context = LocalContext.current
-    DisposableEffect(context, enabled) {
+    DisposableEffect(context, enabled, runtimeState != null) {
         if (!enabled) {
             glassState.tiltX = 0f
             glassState.tiltY = 0f
@@ -1498,24 +1511,42 @@ private fun LiquidGlassTiltSensorEffect(
         var smoothY = glassState.tiltY
         var baseZ = Float.NaN
 
+        fun currentDisplayRotation(): Int {
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    context.display?.rotation ?: Surface.ROTATION_0
+                } else {
+                    @Suppress("DEPRECATION")
+                    (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                }
+            }.getOrDefault(Surface.ROTATION_0)
+        }
+
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val vals = event.values
                 if (vals.size < 3) return
-                val gx = vals[0]
+                val ax = vals[0]
+                val ay = vals[1]
                 val gz = vals[2]
+                // Remap gravity X axis to match actual screen orientation (Portrait / Landscape / Reverse)
+                val orientedX = when (currentDisplayRotation()) {
+                    Surface.ROTATION_90 -> -ay
+                    Surface.ROTATION_180 -> -ax
+                    Surface.ROTATION_270 -> ay
+                    else -> ax
+                }
                 if (baseZ.isNaN()) {
                     baseZ = gz
                 } else {
                     // Ultra-slow posture adaptation so any natural holding angle stays responsive
                     baseZ = baseZ * 0.996f + gz * 0.004f
                 }
-                // High sensitivity so a natural 15-25 degree wrist tilt sweeps specular light across the glass!
-                val rawX = (gx / 3.4f).coerceIn(-1f, 1f)
+                val rawX = (orientedX / 3.4f).coerceIn(-1f, 1f)
                 val rawY = ((gz - baseZ) / 3.0f).coerceIn(-1f, 1f)
                 smoothX += (rawX - smoothX) * 0.22f
                 smoothY += (rawY - smoothY) * 0.22f
-                if (abs(smoothX - glassState.tiltX) > 0.003f || abs(smoothY - glassState.tiltY) > 0.003f) {
+                if (abs(smoothX - glassState.tiltX) > 0.006f || abs(smoothY - glassState.tiltY) > 0.006f) {
                     glassState.tiltX = smoothX
                     glassState.tiltY = smoothY
                     runtimeState?.tiltX = smoothX
