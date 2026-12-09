@@ -402,10 +402,17 @@ fun UpcomingReleasesHubView(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lgCanvasBg())
+    ) {
+        LiquidGlassAmbientBackdrop(accentColor = Color(0xFF6A1B4D))
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpotifyBlack),
+            .background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 180.dp)
     ) {
         // Spotify-Exact Deep Plum Gradient Header
@@ -415,7 +422,11 @@ fun UpcomingReleasesHubView(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xFF3E132B), Color(0xFF1F0C18), SpotifyBlack)
+                            listOf(
+                                Color(0xFF3E132B).copy(alpha = if (lg.isActive) 0.78f else 1f),
+                                Color(0xFF1F0C18).copy(alpha = if (lg.isActive) 0.36f else 1f),
+                                if (lg.isActive) Color.Transparent else SpotifyBlack
+                            )
                         )
                     )
                     .statusBarsPadding()
@@ -427,22 +438,42 @@ fun UpcomingReleasesHubView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { vm.closeCategoryHub() }) {
-                            Icon(
-                                if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                        if (lg.isActive) {
+                            LiquidGlassCircleButton(
+                                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
                                 contentDescription = str.back,
-                                tint = SpotifyWhite
+                                onClick = { vm.closeCategoryHub() }
                             )
-                        }
-                        IconButton(onClick = {
-                            runCatching {
-                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
-                                }, str.t("שתף", "Share")))
+                            LiquidGlassCircleButton(
+                                icon = Icons.Rounded.Share,
+                                contentDescription = "Share",
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
+                                        }, str.t("שתף", "Share")))
+                                    }
+                                }
+                            )
+                        } else {
+                            IconButton(onClick = { vm.closeCategoryHub() }) {
+                                Icon(
+                                    if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                    contentDescription = str.back,
+                                    tint = SpotifyWhite
+                                )
                             }
-                        }) {
-                            Icon(Icons.Rounded.Share, contentDescription = "Share", tint = SpotifyWhite)
+                            IconButton(onClick = {
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("ריליסים שצפויים בקרוב", "Upcoming Releases")}")
+                                    }, str.t("שתף", "Share")))
+                                }
+                            }) {
+                                Icon(Icons.Rounded.Share, contentDescription = "Share", tint = SpotifyWhite)
+                            }
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -557,13 +588,14 @@ fun UpcomingReleasesHubView(
             }
         }
     }
+    }
 
     // Bottom sheet for More (⋮) on any upcoming release
     val menuRel = selectedMenuRelease
     if (menuRel != null) {
         ModalBottomSheet(
             onDismissRequest = { selectedMenuRelease = null },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             contentColor = SpotifyWhite
         ) {
             Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
@@ -656,17 +688,23 @@ private fun SpotifyUpcomingReleaseCard(
     onShare: () -> Unit,
     onMore: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Column(
         modifier = Modifier
-            .width(164.dp)
-            .spotifyPressClickable(onClick = onCardClick)
+            .width(if (lg.isActive) 172.dp else 164.dp)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp).padding(8.dp)
+                else Modifier
+            )
+            .lgPress(cornerRadius = if (lg.isActive) 18.dp else 10.dp, onClick = onCardClick)
     ) {
         ArtworkImage(
             url = item.artworkUrl,
             contentDescription = item.title,
             modifier = Modifier
-                .size(164.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(if (lg.isActive) 156.dp else 164.dp)
+                .clip(RoundedCornerShape(if (lg.isActive) 12.dp else 10.dp))
+                .then(if (lg.isActive) Modifier.liquidGlassTopBevel(12.dp) else Modifier)
         )
         Spacer(Modifier.height(8.dp))
         Text(
