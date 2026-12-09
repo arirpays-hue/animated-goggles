@@ -49,6 +49,131 @@ internal data class SampleReturnSnapshot(
 
 const val REDOWNLOAD_OFFLINE_PLAYLIST_ID = "redownload_all_offline_quality"
 
+/**
+ * Persistent store for marking Podcast & Audiobook episodes as Played / Unplayed.
+ */
+object PlayedEpisodesStore {
+    private const val PREF_NAME = "sonify_played_episodes_v1"
+    private const val KEY_IDS = "played_ids"
+
+    private val _playedIds = MutableStateFlow<Set<String>>(emptySet())
+    val playedIds: StateFlow<Set<String>> = _playedIds.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    fun ensureLoaded(context: Context): Set<String> {
+        if (loaded) return _playedIds.value
+        synchronized(this) {
+            if (loaded) return _playedIds.value
+            val saved = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_IDS, emptySet())
+                ?.toSet()
+                .orEmpty()
+            _playedIds.value = saved
+            loaded = true
+            return saved
+        }
+    }
+
+    fun isPlayed(trackId: String): Boolean = trackId in _playedIds.value
+
+    fun markPlayed(context: Context, trackId: String) {
+        if (trackId.isBlank()) return
+        val cur = ensureLoaded(context)
+        if (trackId in cur) return
+        val next = cur + trackId
+        _playedIds.value = next
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_IDS, next)
+            .apply()
+    }
+
+    fun toggle(context: Context, trackId: String): Boolean {
+        if (trackId.isBlank()) return false
+        val cur = ensureLoaded(context)
+        val nowPlayed = trackId !in cur
+        val next = if (nowPlayed) cur + trackId else cur - trackId
+        _playedIds.value = next
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_IDS, next)
+            .apply()
+        return nowPlayed
+    }
+}
+
+/**
+ * Persistent store for Saved / Bookmarked Albums inside the user's Library.
+ */
+object SavedAlbumsStore {
+    private const val PREF_NAME = "sonify_saved_albums_v1"
+    private const val KEY_ALBUMS = "saved_albums_json"
+
+    private val _albums = MutableStateFlow<List<Playlist>>(emptyList())
+    val albums: StateFlow<List<Playlist>> = _albums.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    fun ensureLoaded(context: Context): List<Playlist> {
+        if (loaded) return _albums.value
+        synchronized(this) {
+            if (loaded) return _albums.value
+            val raw = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_ALBUMS, "[]") ?: "[]"
+            val parsed = runCatching { AppStatePersistence.decodePlaylists(raw) }.getOrDefault(emptyList())
+            _albums.value = parsed
+            loaded = true
+            return parsed
+        }
+    }
+
+    private fun albumKey(id: String, name: String, creator: String): String {
+        val cleanName = name.trim().lowercase()
+        val cleanCreator = creator.trim().lowercase()
+        return if (cleanName.isNotBlank()) "${cleanName}__${cleanCreator}" else id.trim().lowercase()
+    }
+
+    fun isSaved(album: Playlist): Boolean {
+        val key = albumKey(album.id, album.name, album.creator)
+        return _albums.value.any {
+            it.id == album.id || albumKey(it.id, it.name, it.creator) == key
+        }
+    }
+
+    fun toggleSave(context: Context, album: Playlist): Boolean {
+        val cur = ensureLoaded(context)
+        val key = albumKey(album.id, album.name, album.creator)
+        val existingIdx = cur.indexOfFirst {
+            it.id == album.id || albumKey(it.id, it.name, it.creator) == key
+        }
+        val savedNow: Boolean
+        val updated = if (existingIdx >= 0) {
+            savedNow = false
+            cur.filterIndexed { i, _ -> i != existingIdx }
+        } else {
+            savedNow = true
+            val normalized = album.copy(
+                isRemote = true,
+                aiStyleTag = "ALBUM",
+                coverUrl = album.coverUrl.ifBlank { album.tracks.firstOrNull()?.artworkUrl.orEmpty() }
+            )
+            (listOf(normalized) + cur).take(80)
+        }
+        _albums.value = updated
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ALBUMS, AppStatePersistence.encodePlaylists(updated))
+            .apply()
+        return savedNow
+    }
+}
+
 data class UiState(
     val selectedTab: MainTab = MainTab.HOME,
     val showSettings: Boolean = false,
@@ -348,6 +473,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyDailyGoalTracker.ensureLoaded(getApplication())
         PinnedQuickTracksStore.ensureLoaded(getApplication())
         SonifySmartExtrasStore.ensureLoaded(getApplication())
+        PlayedEpisodesStore.ensureLoaded(getApplication())
+        SavedAlbumsStore.ensureLoaded(getApplication())
         SonifyUnlimitedPlaylistRelay.attachAppContext(getApplication())
         ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
@@ -554,10 +681,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (track != null && track.isPodcastOrAudiobook && prevState.samplesFeed == null && pos > 0L) {
-                if (effectiveDur > 60_000L && pos >= (effectiveDur * 95L) / 100L &&
-                    SpotifyPremiumExtrasStore.ensureLoaded(getApplication()).autoClearFinishedPodcastProgress
-                ) {
-                    clearPodcastProgressForTrack(track.id)
+                if (effectiveDur > 60_000L && pos >= (effectiveDur * 95L) / 100L) {
+                    PlayedEpisodesStore.markPlayed(getApplication(), track.id)
+                    if (SpotifyPremiumExtrasStore.ensureLoaded(getApplication()).autoClearFinishedPodcastProgress) {
+                        clearPodcastProgressForTrack(track.id)
+                    }
                 } else if ((now - lastPodProgressSaveMs) >= 4_000L) {
                     lastPodProgressSaveMs = now
                     savePodcastProgress(track.id, pos, forceDisk = true)
@@ -1513,6 +1641,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshHomeContent(forceRefresh = true)
         pushWidgetQuickTiles()
+    }
+
+    fun toggleEpisodePlayed(track: Track) {
+        val nowPlayed = PlayedEpisodesStore.toggle(getApplication(), track.id)
+        if (nowPlayed) {
+            clearPodcastProgressForTrack(track.id)
+        }
+        val s = _uiState.value.strings
+        notifyStatus(
+            if (nowPlayed) s.t("הפרק סומן כנשמע ✓", "Marked episode as played ✓")
+            else s.t("הפרק סומן כלא נשמע", "Marked episode as unplayed")
+        )
+    }
+
+    fun toggleSaveAlbum(album: Playlist) {
+        val savedNow = SavedAlbumsStore.toggleSave(getApplication(), album)
+        val s = _uiState.value.strings
+        notifyStatus(
+            if (savedNow) s.t("האלבום \"${album.name}\" נשמר בספרייה ✓", "Saved \"${album.name}\" to Library ✓")
+            else s.t("האלבום \"${album.name}\" הוסר מהספרייה", "Removed \"${album.name}\" from Library")
+        )
+    }
+
+    fun shuffleUpcomingQueue() {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.queue.size <= 2 || st.currentIndex !in st.queue.indices) {
+            notifyStatus(s.t("אין מספיק שירים הבאים בתור לערבוב", "Not enough upcoming tracks to shuffle"))
+            return
+        }
+        val prefix = st.queue.take(st.currentIndex + 1)
+        val upcoming = st.queue.drop(st.currentIndex + 1)
+        if (upcoming.size < 2) {
+            notifyStatus(s.t("אין מספיק שירים הבאים בתור לערבוב", "Not enough upcoming tracks to shuffle"))
+            return
+        }
+        val shuffledUpcoming = upcoming.shuffled()
+        val newQueue = prefix + shuffledUpcoming
+        _uiState.update {
+            it.copy(
+                queue = newQueue,
+                statusMessage = s.t("השירים הבאים בתור עורבבו (${shuffledUpcoming.size})", "Shuffled ${shuffledUpcoming.size} upcoming tracks")
+            )
+        }
+        audioEngine.updateMediaSessionQueue(newQueue, s.t("תור ההשמעה", "Up Next"))
     }
 
     fun spreadAndDedupeUpcomingQueue() {
