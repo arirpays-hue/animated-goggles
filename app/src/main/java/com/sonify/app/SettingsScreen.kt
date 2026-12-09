@@ -209,6 +209,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 targetKey = "ui_usability"
             ),
             SettingsSearchEntry(
+                titleHe = "התאמת כיוון ההשתקפות לפי כיוון המכשיר בסרגל התחתון (מכשירים תומכים)",
+                titleEn = "Bottom Bar Reflection Direction by Device Orientation (Supported Devices)",
+                keywords = "השתקפות כיוון מכשיר הטיה סיבוב גיירו חיישן סרגל תחתון זכוכית נוזלית reflection direction orientation tilt gyro sensor bottom bar liquid glass",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.ScreenRotation,
+                targetKey = "lg_top",
+                extraPage = LocalExtraSettingsPage.LIQUID_GLASS_MODE
+            ),
+            SettingsSearchEntry(
                 titleHe = "אנימציית הגדלת המיני-נגן (כיבוי ידני ואוטומטי במכשירים חלשים)",
                 titleEn = "Mini-Player Expand Morph Animation (Manual & Weak-Device Auto-Off)",
                 keywords = "אנימציה אנימציית מיני נגן הגדלת הגדלה משיכה ביטול לבטל כבה מכשיר חלש ביצועים מורפינג mini player expand morph animation disable turn off weak device",
