@@ -2,17 +2,16 @@
 
 package com.sonify.app
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
+import java.io.File
+import java.util.Locale
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -62,11 +61,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 // =====================================================================
@@ -117,9 +113,213 @@ data class LiquidGlassDesignPrefs(
     val opticalGlintIntensity: Float = 0.88f,
     val glassTransparency: Float = 0.58f,
     val tiltReactivityEnabled: Boolean = true,
+    val allElementsTiltReactivityEnabled: Boolean = true,
     val ambientAuraBackdropEnabled: Boolean = true,
     val autoLightOnWeakDevice: Boolean = true
 )
+
+data class LiquidGlassProcessorSupport(
+    val isSupported: Boolean,
+    val processorLabel: String,
+    val cores: Int,
+    val ramGb: Float,
+    val maxFreqGhz: Float,
+    val reasonHe: String,
+    val reasonEn: String
+) {
+    fun reason(isEn: Boolean): String = if (isEn) reasonEn else reasonHe
+}
+
+data class AllElementsTiltStatus(
+    val effectiveActive: Boolean,
+    val hardwareSupported: Boolean,
+    val runtimePausedReasonHe: String? = null,
+    val runtimePausedReasonEn: String? = null,
+    val hw: LiquidGlassProcessorSupport
+) {
+    fun runtimePausedReason(isEn: Boolean): String? = if (isEn) runtimePausedReasonEn else runtimePausedReasonHe
+}
+
+/**
+ * Hardware Processor / SoC Capability Guard for Full-Screen Tilt-Reactive Liquid Glass.
+ * Enables all-elements 3D tilt reactivity ONLY on devices with a capable high-performance SoC
+ * (Snapdragon 8-series / strong 7-series, Dimensity 8000/9000, Tensor, Exynos flagship/1480+, Kirin 9000+,
+ * or verified modern 8-core 64-bit >=2.55GHz / >=6GB RAM hardware).
+ */
+object LiquidGlassProcessorGuard {
+    @Volatile private var cachedHw: LiquidGlassProcessorSupport? = null
+
+    private val UNSUPPORTED_SOC_TOKENS = listOf(
+        "HELIO", "MT67", "MT65", "MT6833", "MT6835", "MT6853", "MT6855",
+        "SM4", "SM61", "SM62", "SM63", "SM64", "SDM4", "SDM6", "QCM",
+        "UNISOC", "SPREADTRUM", "UMS9", "SC98", "T606", "T610", "T612", "T616", "T618", "T620",
+        "S5E3830", "S5E8535", "S5E8825", "S5E8835",
+        "EXYNOS 850", "EXYNOS850", "EXYNOS 1280", "EXYNOS1280",
+        "EXYNOS 1330", "EXYNOS1330", "EXYNOS 1380", "EXYNOS1380"
+    )
+
+    private val SUPPORTED_SOC_TOKENS = listOf(
+        // Qualcomm Snapdragon 8-series, Elite & strong 7-series
+        "SM82", "SM83", "SM84", "SM85", "SM86", "SM87", "SM88", "SM89",
+        "SM7475", "SM7550", "SM7635", "SM7675", "SM77", "SM78",
+        "SNAPDRAGON 8", "8 ELITE", "8 GEN", "7+ GEN", "7 GEN 3", "7 GEN 4",
+        "KALAMA", "PINEAPPLE", "TARO", "LAHAINA", "KONA", "CLIFFS",
+        // MediaTek Dimensity 8000 & 9000 series
+        "MT689", "MT698", "MT699", "DIMENSITY 8", "DIMENSITY 9",
+        // Samsung Exynos Flagship & Upper-Mid (1480/1580/2100/2200/2400/2500/2600)
+        "S5E99", "S5E8845", "S5E8855", "S5E8865",
+        "EXYNOS 21", "EXYNOS21", "EXYNOS 22", "EXYNOS22",
+        "EXYNOS 24", "EXYNOS24", "EXYNOS 25", "EXYNOS25", "EXYNOS 26", "EXYNOS26",
+        "EXYNOS 1480", "EXYNOS1480", "EXYNOS 1580", "EXYNOS1580",
+        // Google Tensor
+        "TENSOR", "GS101", "GS201", "ZUMA", "MALIBU",
+        // HiSilicon Kirin Flagship
+        "KIRIN 9000", "KIRIN9000", "KIRIN 9010", "KIRIN 9020", "KIRIN 990"
+    )
+
+    private fun readMaxCpuFreqGhz(): Float {
+        var maxKhz = 0L
+        for (i in 0 until 12) {
+            val f = File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")
+            if (!f.exists()) continue
+            val khz = runCatching { f.readText().trim().toLongOrNull() ?: 0L }.getOrDefault(0L)
+            if (khz > maxKhz) maxKhz = khz
+        }
+        return if (maxKhz > 0L) maxKhz / 1_000_000f else 0f
+    }
+
+    fun inspectHardware(context: Context): LiquidGlassProcessorSupport {
+        cachedHw?.let { return it }
+        synchronized(this) {
+            cachedHw?.let { return it }
+            val appCtx = context.applicationContext
+            val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            runCatching { am?.getMemoryInfo(memInfo) }
+            val totalBytes = memInfo.totalMem
+            val ramGb = if (totalBytes > 0L) totalBytes.toFloat() / (1024f * 1024f * 1024f) else 0f
+            val isLowRam = am?.isLowRamDevice == true
+            val cores = Runtime.getRuntime().availableProcessors()
+            val is64Bit = Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
+            val maxFreqGhz = readMaxCpuFreqGhz()
+
+            val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Build.SOC_MODEL.orEmpty().trim()
+            } else ""
+            val socMfg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Build.SOC_MANUFACTURER.orEmpty().trim()
+            } else ""
+            val hwStr = Build.HARDWARE.orEmpty().trim()
+            val boardStr = Build.BOARD.orEmpty().trim()
+
+            val cleanSoc = socModel.takeIf { it.isNotBlank() && !it.equals("UNKNOWN", true) }.orEmpty()
+            val cleanMfg = socMfg.takeIf { it.isNotBlank() && !it.equals("UNKNOWN", true) }.orEmpty()
+            val processorLabel = when {
+                cleanSoc.isNotBlank() && cleanMfg.isNotBlank() && !cleanSoc.contains(cleanMfg, ignoreCase = true) ->
+                    "$cleanMfg $cleanSoc"
+                cleanSoc.isNotBlank() -> cleanSoc
+                hwStr.isNotBlank() -> hwStr
+                else -> boardStr.ifBlank { "CPU" }
+            }
+
+            val combined = "$cleanMfg $cleanSoc $hwStr $boardStr".uppercase(Locale.US)
+            val hitsUnsupported = UNSUPPORTED_SOC_TOKENS.any { tok -> combined.contains(tok) }
+            val hitsSupported = SUPPORTED_SOC_TOKENS.any { tok -> combined.contains(tok) }
+
+            val hardUnsupported = isLowRam ||
+                !is64Bit ||
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                cores < 6 ||
+                (totalBytes > 0L && ramGb < 5.1f)
+
+            val supported = when {
+                hardUnsupported -> false
+                hitsUnsupported -> false
+                hitsSupported -> true
+                else -> cores >= 8 && ramGb >= 5.3f && (
+                    maxFreqGhz >= 2.55f ||
+                        (maxFreqGhz <= 0f && ramGb >= 7.2f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    )
+            }
+
+            val specParts = buildList {
+                add(processorLabel)
+                if (maxFreqGhz >= 1.0f) add(String.format(Locale.US, "%.2fGHz", maxFreqGhz))
+                if (ramGb >= 1.0f) add(String.format(Locale.US, "%.1fGB RAM", ramGb))
+            }.joinToString(" • ")
+
+            val result = if (supported) {
+                LiquidGlassProcessorSupport(
+                    isSupported = true,
+                    processorLabel = processorLabel,
+                    cores = cores,
+                    ramGb = ramGb,
+                    maxFreqGhz = maxFreqGhz,
+                    reasonHe = "מעבד תומך זוהה ($specParts)",
+                    reasonEn = "Supported processor detected ($specParts)"
+                )
+            } else {
+                LiquidGlassProcessorSupport(
+                    isSupported = false,
+                    processorLabel = processorLabel,
+                    cores = cores,
+                    ramGb = ramGb,
+                    maxFreqGhz = maxFreqGhz,
+                    reasonHe = "מעבד לא תומך ($specParts) — מופעל בסרגל התחתון בלבד לחיסכון במשאבים",
+                    reasonEn = "Processor not supported ($specParts) — bottom bar only to save resources"
+                )
+            }
+            cachedHw = result
+            return result
+        }
+    }
+
+    fun evaluateRuntime(
+        context: Context,
+        prefs: LiquidGlassDesignPrefs,
+        isLowEndTurboActive: Boolean,
+        performanceMode: PerformanceMotionMode
+    ): AllElementsTiltStatus {
+        val hw = inspectHardware(context)
+        if (!hw.isSupported) {
+            return AllElementsTiltStatus(
+                effectiveActive = false,
+                hardwareSupported = false,
+                hw = hw
+            )
+        }
+        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+        return when {
+            isLowEndTurboActive -> AllElementsTiltStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית כי מצב טורבו למכשירים חלשים פעיל",
+                runtimePausedReasonEn = "Paused while Low-End Device Turbo is active",
+                hw = hw
+            )
+            performanceMode != PerformanceMotionMode.FULL_60FPS -> AllElementsTiltStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה בפרופיל ביצועים קל / חסכוני",
+                runtimePausedReasonEn = "Paused in Lightweight / Battery motion profile",
+                hw = hw
+            )
+            powerSave -> AllElementsTiltStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה אוטומטית במצב חיסכון בסוללה",
+                runtimePausedReasonEn = "Auto-paused while Battery Saver is active",
+                hw = hw
+            )
+            else -> AllElementsTiltStatus(
+                effectiveActive = prefs.tiltReactivityEnabled && prefs.allElementsTiltReactivityEnabled,
+                hardwareSupported = true,
+                hw = hw
+            )
+        }
+    }
+}
 
 object LiquidGlassDesignStore {
     private const val PREF_NAME = "sonify_liquid_glass_design_prefs"
@@ -148,6 +348,7 @@ object LiquidGlassDesignStore {
                 opticalGlintIntensity = p.getFloat("optical_glint", 0.88f).coerceIn(0f, 1.35f),
                 glassTransparency = p.getFloat("glass_transparency", 0.58f).coerceIn(0.25f, 0.85f),
                 tiltReactivityEnabled = p.getBoolean("tilt_reactivity", true),
+                allElementsTiltReactivityEnabled = p.getBoolean("all_elements_tilt_reactivity", true),
                 ambientAuraBackdropEnabled = p.getBoolean("ambient_aura", true),
                 autoLightOnWeakDevice = p.getBoolean("auto_light_weak", true)
             )
@@ -168,6 +369,7 @@ object LiquidGlassDesignStore {
             .putFloat("optical_glint", next.opticalGlintIntensity.coerceIn(0f, 1.35f))
             .putFloat("glass_transparency", next.glassTransparency.coerceIn(0.25f, 0.85f))
             .putBoolean("tilt_reactivity", next.tiltReactivityEnabled)
+            .putBoolean("all_elements_tilt_reactivity", next.allElementsTiltReactivityEnabled)
             .putBoolean("ambient_aura", next.ambientAuraBackdropEnabled)
             .putBoolean("auto_light_weak", next.autoLightOnWeakDevice)
             .apply()
@@ -214,6 +416,7 @@ object LiquidGlassDesignStore {
                     opticalGlintIntensity = 0.46f,
                     glassTransparency = 0.48f,
                     tiltReactivityEnabled = true,
+                    allElementsTiltReactivityEnabled = false,
                     ambientAuraBackdropEnabled = false
                 )
             }
@@ -285,6 +488,7 @@ object LiquidGlassGlobalPalette {
 class LiquidGlassRuntimeState {
     var isActive by mutableStateOf(false)
     var isLightweight by mutableStateOf(false)
+    var allElementsTiltActive by mutableStateOf(false)
     var tiltX by mutableFloatStateOf(0f)
     var tiltY by mutableFloatStateOf(0f)
     var accentColor by mutableStateOf(ClassicSpotifyGreen)
@@ -509,22 +713,6 @@ fun LiquidGlassAmbientBackdrop(
     val animPrimary by animateColorAsState(primarySeed, tween(780), label = "lg_aurora_p")
     val animSecondary by animateColorAsState(secondarySeed, tween(780), label = "lg_aurora_s")
 
-    val driftPhase = if (!lg.isLightweight && lg.ambientAuraEnabled) {
-        val infinite = rememberInfiniteTransition(label = "lg_aura_drift")
-        val p by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 20_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "lg_aura_phase"
-        )
-        p
-    } else {
-        0f
-    }
-
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
@@ -538,17 +726,12 @@ fun LiquidGlassAmbientBackdrop(
 
         if (!lg.ambientAuraEnabled) return@Canvas
 
-        val tx = lg.tiltX.coerceIn(-1f, 1f)
-        val ty = lg.tiltY.coerceIn(-1f, 1f)
-        val parallaxX = tx * (w * 0.08f)
-        val parallaxY = ty * (h * 0.045f)
         val auraScale = (0.82f + lg.glassTransparency * 0.42f).coerceIn(0.72f, 1.20f)
+        val parallaxX = if (lg.allElementsTiltActive) lg.tiltX.coerceIn(-1f, 1f) * (w * 0.08f) else 0f
+        val parallaxY = if (lg.allElementsTiltActive) lg.tiltY.coerceIn(-1f, 1f) * (h * 0.045f) else 0f
 
-        // 1. Top-Start Aurora Glacier Bloom
-        val orb1 = Offset(
-            x = w * (0.18f + 0.10f * cos(driftPhase)) + parallaxX,
-            y = h * (0.09f + 0.045f * sin(driftPhase)) + parallaxY
-        )
+        // 1. Top-Start Aurora Glacier Bloom (parallax ONLY on supported processors)
+        val orb1 = Offset(x = w * 0.24f + parallaxX, y = h * 0.11f + parallaxY)
         drawCircle(
             brush = Brush.radialGradient(
                 0f to animPrimary.copy(alpha = (0.44f * auraScale).coerceAtMost(0.52f)),
@@ -562,10 +745,7 @@ fun LiquidGlassAmbientBackdrop(
         )
 
         // 2. Mid-End Amethyst / Sapphire Nebula Ribbon
-        val orb2 = Offset(
-            x = w * (0.88f - 0.08f * sin(driftPhase)) - parallaxX * 0.7f,
-            y = h * (0.44f + 0.06f * cos(driftPhase)) + parallaxY * 0.55f
-        )
+        val orb2 = Offset(x = w * 0.86f - parallaxX * 0.7f, y = h * 0.47f + parallaxY * 0.55f)
         drawCircle(
             brush = Brush.radialGradient(
                 0f to animSecondary.copy(alpha = (0.30f * auraScale).coerceAtMost(0.38f)),
@@ -579,10 +759,7 @@ fun LiquidGlassAmbientBackdrop(
         )
 
         // 3. Lower Refractive Horizon Glow (illuminates the bottom Liquid Glass dock!)
-        val orb3 = Offset(
-            x = w * (0.38f + 0.11f * sin(driftPhase + 1.4f)) + parallaxX * 0.75f,
-            y = h * (0.88f - 0.035f * cos(driftPhase + 1.0f)) - parallaxY * 0.5f
-        )
+        val orb3 = Offset(x = w * 0.42f + parallaxX * 0.75f, y = h * 0.87f - parallaxY * 0.5f)
         val horizonColor = lerp(animPrimary, animSecondary, 0.50f)
         drawCircle(
             brush = Brush.radialGradient(
@@ -732,8 +909,8 @@ fun Modifier.liquidGlassCard(
             }
             val crPx = cornerRadius.toPx().coerceAtMost(minOf(w, h) / 2f)
             val corner = CornerRadius(crPx, crPx)
-            val tx = lg.tiltX.coerceIn(-1f, 1f)
-            val ty = lg.tiltY.coerceIn(-1f, 1f)
+            val tx = if (lg.allElementsTiltActive) lg.tiltX.coerceIn(-1f, 1f) else -0.22f
+            val ty = if (lg.allElementsTiltActive) lg.tiltY.coerceIn(-1f, 1f) else -0.15f
             val transp = lg.glassTransparency.coerceIn(0.25f, 0.85f)
             val gloss = lg.specularGlossIntensity.coerceIn(0.20f, 1.40f)
 
@@ -829,8 +1006,8 @@ fun Modifier.liquidGlassSurface(
 
             val crPx = cornerRadius.toPx().coerceAtMost(minOf(w, h) / 2f)
             val corner = CornerRadius(crPx, crPx)
-            val tx = lg.tiltX.coerceIn(-1f, 1f)
-            val ty = lg.tiltY.coerceIn(-1f, 1f)
+            val tx = if (lg.allElementsTiltActive) lg.tiltX.coerceIn(-1f, 1f) else -0.22f
+            val ty = if (lg.allElementsTiltActive) lg.tiltY.coerceIn(-1f, 1f) else -0.15f
             val rawLx = tx * 1.10f
             val rawLy = ty * 0.85f - 0.65f
             val lLen = sqrt((rawLx * rawLx + rawLy * rawLy).toDouble()).toFloat().coerceAtLeast(0.001f)
@@ -953,7 +1130,7 @@ fun Modifier.liquidGlassTopBevel(
         val w = size.width
         val h = size.height
         if (w <= 2f || h <= 2f) return@drawWithContent
-        val tx = lg.tiltX.coerceIn(-1f, 1f)
+        val tx = if (lg.allElementsTiltActive) lg.tiltX.coerceIn(-1f, 1f) else -0.18f
         val gloss = lg.specularGlossIntensity.coerceIn(0.25f, 1.40f)
         val crPx = cornerRadius.toPx().coerceAtMost(minOf(w, h) / 2f)
         val corner = CornerRadius(crPx, crPx)
@@ -1034,13 +1211,17 @@ fun LiquidGlassPlayOrb(
                                 ),
                                 radius = r
                             )
+                            val orbTx = if (lg.allElementsTiltActive) lg.tiltX.coerceIn(-1f, 1f) else -0.22f
+                            val orbTy = if (lg.allElementsTiltActive) lg.tiltY.coerceIn(-1f, 1f) else -0.20f
                             drawCircle(
                                 brush = Brush.linearGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.72f),
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.76f),
                                         Color.White.copy(alpha = 0.14f),
-                                        accent.copy(alpha = 0.45f)
-                                    )
+                                        accent.copy(alpha = 0.48f)
+                                    ),
+                                    start = Offset(this.size.width * (0.5f + orbTx * 0.48f), this.size.height * (0.5f + orbTy * 0.48f - 0.35f)),
+                                    end = Offset(this.size.width * (0.5f - orbTx * 0.48f), this.size.height * (0.5f - orbTy * 0.48f + 0.35f))
                                 ),
                                 radius = r - 0.75.dp.toPx(),
                                 style = Stroke(width = 1.2.dp.toPx())
@@ -1175,7 +1356,7 @@ fun <T> LiquidGlassSegmentedBar(
                     val w = animWidth.coerceIn(8f, size.width)
                     val left = animLeft.coerceIn(0f, (size.width - w).coerceAtLeast(0f))
                     val cr = CornerRadius(h / 2f, h / 2f)
-                    val tx = lg.tiltX.coerceIn(-1f, 1f)
+                    val tx = if (lg.allElementsTiltActive) lg.tiltX.coerceIn(-1f, 1f) else -0.22f
                     val accent = lg.resolvedAccent
                     val secondary = lg.resolvedSecondary
 
@@ -1286,9 +1467,14 @@ fun LiquidGlassDesignSettingsPage(
     val lgPrefs by LiquidGlassDesignStore.prefs.collectAsState()
     val lgRuntime = LocalLiquidGlass.current
     val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
     LaunchedEffect(Unit) {
         LiquidGlassDesignStore.ensureLoaded(context)
         LowEndDeviceTurboBooster.ensureLoaded(context)
+        SonifySmartPrefsStore.ensureLoaded(context)
+    }
+    val allElementsTiltStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        LiquidGlassProcessorGuard.evaluateRuntime(context, lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
     }
 
     val isGlassOn = lgPrefs.designMode == AppDesignMode.LIQUID_GLASS
@@ -1302,8 +1488,9 @@ fun LiquidGlassDesignSettingsPage(
     SideEffect {
         previewState.isActive = true
         previewState.isLightweight = false
-        previewState.tiltX = lgRuntime.tiltX
-        previewState.tiltY = lgRuntime.tiltY
+        previewState.allElementsTiltActive = allElementsTiltStatus.effectiveActive
+        previewState.tiltX = if (allElementsTiltStatus.effectiveActive) lgRuntime.tiltX else 0f
+        previewState.tiltY = if (allElementsTiltStatus.effectiveActive) lgRuntime.tiltY else 0f
         previewState.accentColor = Color(state.dynamicAccentColor)
         previewState.colorTheme = lgPrefs.colorTheme
         previewState.refractionIntensity = lgPrefs.refractionIntensity
@@ -1329,7 +1516,7 @@ fun LiquidGlassDesignSettingsPage(
             ) {
                 LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val tx = previewState.tiltX
+                    val tx = if (previewState.allElementsTiltActive) previewState.tiltX else 0.12f
                     val accent = previewState.resolvedAccent
                     val sec = previewState.resolvedSecondary
                     drawCircle(
@@ -1656,11 +1843,44 @@ fun LiquidGlassDesignSettingsPage(
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
             LiquidGlassToggleRow(
-                title = str.t("השתקפות והברקה לפי זווית הטלפון", "3D Tilt-Reactive Reflection & Sheen"),
-                subtitle = str.t("משתמש בחיישן ההטיה כדי להזיז את האור וההשתקפות בזמן אמת", "Uses device tilt sensor to sweep light & reflections live"),
+                title = str.t("הברקת הסרגל התחתון לפי תנועת המכשיר", "Bottom Bar Tilt-Reactive Gleam"),
+                subtitle = str.t("משתמש בחיישן ההטיה להברקת שפת הסרגל התחתון בזמן אמת", "Uses the motion sensor to sweep specular light across the bottom bar"),
                 checked = lgPrefs.tiltReactivityEnabled,
                 accentColor = activeUiAccent
             ) { on -> LiquidGlassDesignStore.update(context) { it.copy(tiltReactivityEnabled = on) } }
+
+            val allTiltCanToggle = allElementsTiltStatus.hardwareSupported &&
+                lgPrefs.tiltReactivityEnabled &&
+                allElementsTiltStatus.runtimePausedReason(isEn) == null
+            val allTiltSubtitle = when {
+                !allElementsTiltStatus.hardwareSupported -> allElementsTiltStatus.hw.reason(isEn)
+                !lgPrefs.tiltReactivityEnabled -> str.t(
+                    "הפעל קודם את חיישן התנועה למעלה • ${allElementsTiltStatus.hw.reasonHe}",
+                    "Enable bottom bar motion sensor above first • ${allElementsTiltStatus.hw.reasonEn}"
+                )
+                allElementsTiltStatus.runtimePausedReason(isEn) != null ->
+                    allElementsTiltStatus.runtimePausedReason(isEn).orEmpty()
+                else -> str.t(
+                    "כל הכרטיסים, הכפתורים והרקע מגיבים להטיית המסך • ${allElementsTiltStatus.hw.reasonHe}",
+                    "All glass cards, pills & aura react to screen tilt • ${allElementsTiltStatus.hw.reasonEn}"
+                )
+            }
+            LiquidGlassToggleRow(
+                title = str.t("התאמת כל האלמנטים לכיוון המסך (מעבד תומך בלבד)", "All Elements React to Screen Tilt (Supported CPU Only)"),
+                subtitle = allTiltSubtitle,
+                checked = allElementsTiltStatus.effectiveActive,
+                enabled = allTiltCanToggle,
+                subtitleColor = when {
+                    !allElementsTiltStatus.hardwareSupported -> Color(0xFFFFC107)
+                    allElementsTiltStatus.runtimePausedReason(isEn) != null -> Color(0xFFFFC107)
+                    else -> SpotifySubtle
+                },
+                accentColor = activeUiAccent
+            ) { on ->
+                if (allElementsTiltStatus.hardwareSupported) {
+                    LiquidGlassDesignStore.update(context) { it.copy(allElementsTiltReactivityEnabled = on) }
+                }
+            }
 
             LiquidGlassToggleRow(
                 title = str.t("רקע הילה דינמי מתחת לזכוכית", "Living Ambient Aura Behind Glass"),
@@ -1727,6 +1947,8 @@ private fun LiquidGlassToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
+    subtitleColor: Color = SpotifySubtle,
     accentColor: Color = ClassicSpotifyGreen,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -1736,12 +1958,18 @@ private fun LiquidGlassToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = SpotifyWhite, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 11.sp, lineHeight = 14.5.sp)
+            Text(
+                title,
+                color = if (enabled) SpotifyWhite else SpotifyWhite.copy(alpha = 0.58f),
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (subtitle.isNotBlank()) Text(subtitle, color = subtitleColor, fontSize = 11.sp, lineHeight = 14.5.sp)
         }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = accentColor)
         )
     }
