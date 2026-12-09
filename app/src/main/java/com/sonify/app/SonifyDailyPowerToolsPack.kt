@@ -485,6 +485,8 @@ fun StandbyDeskClockDialog(
 
     val driftX = if (prefs.standbyAntiBurnIn) listOf(0, 6, -6, 4, -4)[burnInShiftIdx].dp else 0.dp
     val driftY = if (prefs.standbyAntiBurnIn) listOf(0, 4, -4, -6, 6)[burnInShiftIdx].dp else 0.dp
+    val lg = LocalLiquidGlass.current
+    val onAccent = lgOnAccent()
     val track = state.currentTrack
     val progress = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
@@ -520,7 +522,7 @@ fun StandbyDeskClockDialog(
 
                 if (state.sleepMinutesLeft != null) {
                     Row(
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF1A3A2E)).padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(lgHighlightTint()).padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -568,8 +570,10 @@ fun StandbyDeskClockDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF101211))
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp, tintColor = Color(0xFF0A111F), tintStrength = 0.45f)
+                                else Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0xFF101211))
+                            )
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -603,21 +607,13 @@ fun StandbyDeskClockDialog(
                                 modifier = Modifier.size(52.dp).clip(CircleShape).background(Color(0xFF141414))
                             ) { Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(30.dp)) }
 
-                            Box(
-                                modifier = Modifier
-                                    .size(70.dp)
-                                    .clip(CircleShape)
-                                    .background(SpotifyGreen)
-                                    .clickable { vm.togglePlayPause() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    "Play/Pause",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(38.dp)
-                                )
-                            }
+                            LiquidGlassPlayOrb(
+                                icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                onClick = { vm.togglePlayPause() },
+                                size = 70.dp,
+                                iconSize = 38.dp
+                            )
 
                             IconButton(
                                 onClick = { vm.skipNext() },
@@ -648,7 +644,7 @@ fun StandbyDeskClockDialog(
                         ) {
                             Text(
                                 text = "${mins}m 🌙",
-                                color = if (active) Color.Black else SpotifySubtle,
+                                color = if (active) onAccent else SpotifySubtle,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -660,9 +656,13 @@ fun StandbyDeskClockDialog(
             // Optional Brightness Dim Controls at Bottom
             if (showDimSlider) {
                 Card(
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(18.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF151816))
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(18.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF151816))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -715,7 +715,8 @@ fun DailyGoalAndStreakSheet(
     val goalFrac = (snap.todayMinutes.toFloat() / prefs.dailyGoalMinutes.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
     val maxDayMin = (snap.last7Days.maxOfOrNull { it.minutes } ?: 1).coerceAtLeast(prefs.dailyGoalMinutes).coerceAtLeast(15)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    val lg = LocalLiquidGlass.current
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -726,14 +727,20 @@ fun DailyGoalAndStreakSheet(
                     Text(str.t("מעקב יומי חכם + איזון זמן האזנה", "Daily tracker + Digital Wellbeing cap"), color = SpotifySubtle, fontSize = 12.sp)
                 }
                 Box(
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF1A3A2E)).padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier
+                        .then(if (lg.isActive) Modifier.liquidGlassPill(selected = true) else Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF1A3A2E)))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text("🔥 ${snap.streakDays} ${str.t("ימים", "days")}", color = SpotifyGreen, fontWeight = FontWeight.Black, fontSize = 13.sp)
                 }
             }
 
             // Today's Progress Card
-            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                         Column {
@@ -768,7 +775,11 @@ fun DailyGoalAndStreakSheet(
 
             // 7-Day Bar Chart
             if (snap.last7Days.isNotEmpty()) {
-                Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+                Card(
+                modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+            ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(str.t("7 הימים האחרונים", "Last 7 Days"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                         Spacer(Modifier.height(12.dp))
@@ -823,7 +834,11 @@ fun DailyGoalAndStreakSheet(
             }
 
             // Digital Wellbeing Limit
-            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DailySwitchRow(
                         title = str.t("מגבלת האזנה יומית (רווחה דיגיטלית)", "Daily Listening Limit (Wellbeing)"),
@@ -897,7 +912,9 @@ fun TapTempoBpmSheet(
         label = "bpm_pad_scale"
     )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -912,8 +929,14 @@ fun TapTempoBpmSheet(
                 modifier = Modifier
                     .size(168.dp)
                     .graphicsLayer { scaleX = padScale; scaleY = padScale }
-                    .clip(CircleShape)
-                    .background(if (bpm != null) Color(0xFF1A3A2E) else SpotifyCard)
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassSurface(
+                            cornerRadius = 90.dp,
+                            tintColor = if (bpm != null) accent else Color(0xFF142036),
+                            tintStrength = if (bpm != null) 0.44f else 0.24f,
+                            activeGlow = bpm != null
+                        ) else Modifier.clip(CircleShape).background(if (bpm != null) Color(0xFF1A3A2E) else SpotifyCard)
+                    )
                     .clickable {
                         val now = System.currentTimeMillis()
                         val last = tapTimes.lastOrNull()
@@ -956,7 +979,7 @@ fun TapTempoBpmSheet(
                         vm.performSearch("$b bpm workout music")
                     },
                     enabled = bpm != null && !state.settings.offlineMode,
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1.3f)
                 ) {
@@ -987,6 +1010,7 @@ fun PinnedQuickTracksStrip(
     LaunchedEffect(Unit) { PinnedQuickTracksStore.ensureLoaded(context) }
 
     if (pinned.isEmpty()) return
+    val lg = LocalLiquidGlass.current
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -999,8 +1023,7 @@ fun PinnedQuickTracksStrip(
             items(pinned, key = { "pin_${it.id}" }) { trk ->
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SpotifyCard)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 12.dp) else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard))
                         .clickable {
                             onTrackPlayed()
                             vm.playTrack(trk, pinned)
@@ -1039,12 +1062,13 @@ fun HardwareBoostAndReverbSettingsCard(state: UiState, vm: AppViewModel) {
     val prefs by SonifyDailyToolsStore.prefs.collectAsState()
     LaunchedEffect(Unit) { SonifyDailyToolsStore.ensureLoaded(context) }
 
+    val lg = LocalLiquidGlass.current
     val dbBoost = (prefs.loudnessBoostPct * 0.09f)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1123,10 +1147,11 @@ fun DailyPowerToolsSettingsCard(state: UiState, vm: AppViewModel) {
         PinnedQuickTracksStore.ensureLoaded(context)
     }
 
+    val lg = LocalLiquidGlass.current
     Card(
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1145,7 +1170,7 @@ fun DailyPowerToolsSettingsCard(state: UiState, vm: AppViewModel) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { SonifyDailyOverlaysBridge.openStandbyClock() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
@@ -1227,7 +1252,7 @@ private fun DailySwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
