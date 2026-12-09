@@ -764,7 +764,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF15221B))
+                                .background(lgHighlightTint())
                                 .border(1.dp, lgAccent().copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -823,7 +823,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF162B21))
+                                    .background(lgHighlightTint())
                                     .border(1.dp, lgAccent().copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                                     .clickable { triggerAiSettingsSearch(q, forceCloud = true) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -850,7 +850,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF162B21))
+                                    .background(lgHighlightTint())
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -868,7 +868,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         // Rich Precision Results Card (0ms Instant Local OR Cloud AI)
                         activeAiRes?.let { aiRes ->
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF13221A)),
+                                colors = CardDefaults.cardColors(containerColor = lgHighlightTint()),
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.55f)),
                                 modifier = Modifier.fillMaxWidth()
@@ -1653,7 +1653,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                         .fillMaxWidth()
                                         .padding(top = 6.dp, bottom = 8.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xFF172D22))
+                                        .background(lgHighlightTint())
                                         .border(1.dp, lgAccent().copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                         .padding(12.dp)
                                 ) {
