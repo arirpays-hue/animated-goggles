@@ -64,6 +64,7 @@ fun SongSamplesScreen(
     val str = state.strings
     val isEn = str.isEn
     val context = LocalContext.current
+    val lg = LocalLiquidGlass.current
     var fillScreenVideo by remember { mutableStateOf(true) }
 
     val carouselState by SampleStylesCarouselManager.state.collectAsState()
@@ -224,7 +225,7 @@ fun SongSamplesScreen(
                         }
                         Button(
                             onClick = { vm.closeSamplesFeed() },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50)
                         ) { Text(str.back, fontWeight = FontWeight.Bold) }
                     }
@@ -425,8 +426,10 @@ fun SongSamplesScreen(
                                 val activeCodec = if (isTrackActive) state.resolvedStreams?.codecLabel.orEmpty() else ""
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.Black.copy(alpha = 0.62f))
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF0A1224), tintStrength = 0.56f)
+                                            else Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.62f))
+                                        )
                                         .clickable { showSampleSettingsSheet = true }
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
@@ -471,8 +474,10 @@ fun SongSamplesScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color.Black.copy(alpha = 0.56f))
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF0A1224), tintStrength = 0.52f)
+                                            else Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.56f))
+                                        )
                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -664,8 +669,10 @@ fun SongSamplesScreen(
                                     val isLtrChip = tag.none { c -> c in '\u0590'..'\u05FF' }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(Color.White.copy(alpha = 0.11f))
+                                            .then(
+                                                if (lg.isActive) Modifier.liquidGlassPill(selected = false)
+                                                else Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.11f))
+                                            )
                                             .clickable {
                                                 hasSwipedOnce = true
                                                 vm.openSamplesFeedForHashtag(tag)
@@ -707,8 +714,10 @@ fun SongSamplesScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = Color(0xFF0A1428), tintStrength = 0.56f)
+                                        else Modifier.clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.62f))
+                                    )
                                     .clickable { vm.playFullTrackFromSample(sampleTrack, tracks) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -762,8 +771,17 @@ fun SongSamplesScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { vm.closeSamplesFeed() }) {
-                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
+            if (lg.isActive) {
+                LiquidGlassCircleButton(
+                    icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                    contentDescription = str.back,
+                    onClick = { vm.closeSamplesFeed() },
+                    size = 38.dp
+                )
+            } else {
+                IconButton(onClick = { vm.closeSamplesFeed() }) {
+                    Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
+                }
             }
 
             Column(
@@ -826,7 +844,7 @@ fun SongSamplesScreen(
         if (showSampleSettingsSheet) {
             ModalBottomSheet(
                 onDismissRequest = { showSampleSettingsSheet = false },
-                containerColor = SpotifyBlack,
+                containerColor = lgSheetBg(),
                 contentColor = SpotifyWhite
             ) {
                 Column(
