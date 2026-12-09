@@ -296,7 +296,7 @@ fun FolderListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .spotifyPressClickable(pressedScale = 0.98f, onClick = onOpen)
+            .lgPress(cornerRadius = 14.dp, pressedScale = 0.975f, onClick = onOpen)
             .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -353,7 +353,7 @@ fun FolderGridCard(
         }
         allPlaylists.count { it.folderId in desc }
     }
-    Column(modifier = modifier.spotifyPressClickable(onClick = onOpen)) {
+    Column(modifier = modifier.lgPress(cornerRadius = 14.dp, onClick = onOpen)) {
         Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
             FolderCoverThumbnail(
                 folder = folder,
@@ -471,13 +471,24 @@ fun FolderHeroHeaderCard(
         pls.size to pls.flatMap { it.tracks }.distinctBy { it.id }
     }
     val durStr = remember(allTracks, isEn) { formatFolderTotalDuration(allTracks, isEn) }
+    val lg = LocalLiquidGlass.current
     val accent = Color(folder.colorHex)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        border = if (lg.isActive) null else BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassSurface(
+                    cornerRadius = 20.dp,
+                    tintColor = accent,
+                    tintStrength = 0.24f,
+                    activeGlow = true
+                ) else Modifier
+            )
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -512,7 +523,7 @@ fun FolderHeroHeaderCard(
                 Button(
                     onClick = onPlayAll,
                     enabled = allTracks.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f).height(38.dp)
@@ -566,7 +577,7 @@ fun FolderOptionsBottomSheet(
     val str = state.strings
     var showMoveParentPicker by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FolderCoverThumbnail(
@@ -681,7 +692,7 @@ fun FolderCreateOrEditSheet(
         )
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -694,9 +705,13 @@ fun FolderCreateOrEditSheet(
                 fontWeight = FontWeight.ExtraBold
             )
 
+            val lg = LocalLiquidGlass.current
             // Live Folder Preview Row
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SpotifyCard).padding(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard))
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -774,7 +789,7 @@ fun FolderCreateOrEditSheet(
                     onDismiss()
                 },
                 enabled = name.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
@@ -796,7 +811,7 @@ fun FolderManagePlaylistsSheet(
     var selectedIds by remember(folder.id, state.playlists) {
         mutableStateOf(state.playlists.filter { it.folderId == folder.id }.map { it.id }.toSet())
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
             Text(str.t("ניהול פלייליסטים ב-\"${folder.name}\"", "Manage Playlists in \"${folder.name}\""), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             Text(str.t("סמן אילו פלייליסטים יופיעו בתוך התיקייה (${selectedIds.size} נבחרו)", "Check playlists to include in this folder (${selectedIds.size} selected)"), color = SpotifySubtle, fontSize = 12.sp)
@@ -840,7 +855,7 @@ fun FolderManagePlaylistsSheet(
                     vm.batchAssignPlaylistsToFolder(selectedIds, folder.id)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
@@ -862,7 +877,7 @@ fun FolderDeleteConfirmDialog(
     var alsoDeletePlaylists by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         title = { Text(str.t("מחיקת התיקייה \"${folder.name}\"?", "Delete Folder \"${folder.name}\"?"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -926,7 +941,7 @@ fun FineSpeedTunerSheet(
         vm.updateSettings(state.settings.copy(playbackSpeed = snapped))
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1027,11 +1042,22 @@ fun ClipboardMusicLinkBanner(
         modifier = modifier
     ) {
         val link = detectedLink ?: return@AnimatedVisibility
+        val lg = LocalLiquidGlass.current
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xF515261D)),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xF515261D)),
+            shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
+            border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .then(
+                    if (lg.isActive) Modifier.liquidGlassSurface(
+                        cornerRadius = 18.dp,
+                        tintColor = lgAccent(),
+                        tintStrength = 0.34f,
+                        activeGlow = true
+                    ) else Modifier
+                )
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1140,10 +1166,11 @@ fun SmartExtrasAndFoldersSettingsCard(state: UiState, vm: AppViewModel) {
     val prefs by SonifySmartExtrasStore.prefs.collectAsState()
     LaunchedEffect(Unit) { SonifySmartExtrasStore.ensureLoaded(context) }
 
+    val lg = LocalLiquidGlass.current
     Card(
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1242,7 +1269,7 @@ private fun SmartExtraSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
