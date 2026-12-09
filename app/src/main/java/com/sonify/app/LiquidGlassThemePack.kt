@@ -152,7 +152,8 @@ data class LiquidGlassDesignPrefs(
     val dockCornerRoundness: Float = 1.00f,
     val dockHorizontalMarginDp: Float = 12f,
     val dockLensPhysicsBounce: Float = 1.00f,
-    val dockOrientationReflectionEnabled: Boolean = true
+    val dockOrientationReflectionEnabled: Boolean = true,
+    val dockRefractionTiltDirectionEnabled: Boolean = true
 )
 
 data class LiquidGlassProcessorSupport(
@@ -477,6 +478,75 @@ object LiquidGlassOrientationGuard {
             )
         }
     }
+
+    /**
+     * Hardware Capability Guard for Directional Underlying-Text Distortion (AGSL Refraction) by Device Orientation.
+     * Requires BOTH Android 13+ (API 33 RuntimeShader AGSL) AND an orientation/tilt sensor.
+     */
+    fun evaluateBottomBarRefractionTiltRuntime(
+        context: Context,
+        prefs: LiquidGlassDesignPrefs,
+        isLowEndTurboActive: Boolean,
+        performanceMode: PerformanceMotionMode
+    ): BottomBarOrientationStatus {
+        val sensorHw = inspectSensorHardware(context)
+        val hasAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        if (!hasAgsl) {
+            return BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = false,
+                hw = BottomBarOrientationSensorSupport(
+                    isSupported = false,
+                    has3DOrientation = sensorHw.has3DOrientation,
+                    sensorLabelHe = "דורש Android 13 ומעלה (AGSL GPU) לעיוות הכתב שמתחת",
+                    sensorLabelEn = "Requires Android 13+ (AGSL GPU) to refract text underneath"
+                )
+            )
+        }
+        if (!sensorHw.isSupported) {
+            return BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = false,
+                hw = sensorHw
+            )
+        }
+        val combinedHw = BottomBarOrientationSensorSupport(
+            isSupported = true,
+            has3DOrientation = sensorHw.has3DOrientation,
+            sensorLabelHe = "AGSL GPU + ${sensorHw.sensorLabelHe}",
+            sensorLabelEn = "AGSL GPU + ${sensorHw.sensorLabelEn}"
+        )
+        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
+        return when {
+            isLowEndTurboActive -> BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית כי מצב טורבו למכשירים חלשים פעיל",
+                runtimePausedReasonEn = "Temporarily paused while Low-End Turbo is active",
+                hw = combinedHw
+            )
+            performanceMode != PerformanceMotionMode.FULL_60FPS -> BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית במצב ביצועים מופחת (דורש 60FPS)",
+                runtimePausedReasonEn = "Temporarily paused in reduced motion mode (requires 60FPS)",
+                hw = combinedHw
+            )
+            powerSave -> BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית כי חיסכון סוללה פעיל במכשיר",
+                runtimePausedReasonEn = "Temporarily paused while Battery Saver is enabled",
+                hw = combinedHw
+            )
+            else -> BottomBarOrientationStatus(
+                effectiveActive = prefs.dockRefractionTiltDirectionEnabled,
+                hardwareSupported = true,
+                hw = combinedHw
+            )
+        }
+    }
 }
 
 object LiquidGlassDesignStore {
@@ -523,7 +593,8 @@ object LiquidGlassDesignStore {
                 dockCornerRoundness = p.getFloat("dock_corner_round", 1.00f).coerceIn(0.45f, 1.00f),
                 dockHorizontalMarginDp = p.getFloat("dock_margin_dp", 12f).coerceIn(4f, 28f),
                 dockLensPhysicsBounce = p.getFloat("dock_physics_bounce", 1.00f).coerceIn(0.30f, 1.50f),
-                dockOrientationReflectionEnabled = p.getBoolean("dock_orientation_reflection", p.getBoolean("tilt_reactivity", true))
+                dockOrientationReflectionEnabled = p.getBoolean("dock_orientation_reflection", p.getBoolean("tilt_reactivity", true)),
+                dockRefractionTiltDirectionEnabled = p.getBoolean("dock_refraction_tilt_dir", true)
             )
             _prefs.value = loadedPrefs
             loaded = true
@@ -560,6 +631,7 @@ object LiquidGlassDesignStore {
             .putFloat("dock_margin_dp", next.dockHorizontalMarginDp.coerceIn(4f, 28f))
             .putFloat("dock_physics_bounce", next.dockLensPhysicsBounce.coerceIn(0.30f, 1.50f))
             .putBoolean("dock_orientation_reflection", next.dockOrientationReflectionEnabled)
+            .putBoolean("dock_refraction_tilt_dir", next.dockRefractionTiltDirectionEnabled)
             .apply()
         return next
     }
@@ -1742,6 +1814,9 @@ fun LiquidGlassDesignSettingsPage(
     val bottomBarOrientStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
         LiquidGlassOrientationGuard.evaluateBottomBarRuntime(context, lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
     }
+    val bottomBarRefrTiltStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        LiquidGlassOrientationGuard.evaluateBottomBarRefractionTiltRuntime(context, lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
+    }
 
     val isGlassOn = lgPrefs.designMode == AppDesignMode.LIQUID_GLASS
     val supportsAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -2140,6 +2215,35 @@ fun LiquidGlassDesignSettingsPage(
                 }
             }
 
+            val dockRefrTiltCanToggle = bottomBarRefrTiltStatus.hardwareSupported &&
+                bottomBarRefrTiltStatus.runtimePausedReason(isEn) == null
+            val dockRefrTiltSubtitle = when {
+                !bottomBarRefrTiltStatus.hardwareSupported -> str.t(
+                    "לא נתמך במכשיר זה • ${bottomBarRefrTiltStatus.hw.sensorLabelHe}",
+                    "Not supported on this device • ${bottomBarRefrTiltStatus.hw.sensorLabelEn}"
+                )
+                bottomBarRefrTiltStatus.runtimePausedReason(isEn) != null ->
+                    bottomBarRefrTiltStatus.runtimePausedReason(isEn).orEmpty()
+                else -> str.t(
+                    "כיוון שבירת האור ועיוות הכתב שמתחת לסרגל התחתון נע לפי הטיית וכיוון המכשיר • ${bottomBarRefrTiltStatus.hw.sensorLabelHe}",
+                    "Underlying text refraction & distortion under the bottom bar bends with device orientation • ${bottomBarRefrTiltStatus.hw.sensorLabelEn}"
+                )
+            }
+            LiquidGlassToggleRow(
+                title = str.t("התאמת כיוון עיוות הכתב שמתחת לפי כיוון המכשיר (מכשירים תומכים)", "Underlying Text Distortion Direction by Device Orientation (Supported Devices)"),
+                subtitle = dockRefrTiltSubtitle,
+                checked = bottomBarRefrTiltStatus.effectiveActive,
+                enabled = dockRefrTiltCanToggle,
+                subtitleColor = if (!dockRefrTiltCanToggle) Color(0xFFFFC107) else SpotifySubtle,
+                accentColor = activeUiAccent
+            ) { on ->
+                if (bottomBarRefrTiltStatus.hardwareSupported) {
+                    LiquidGlassDesignStore.update(context) {
+                        it.copy(dockRefractionTiltDirectionEnabled = on)
+                    }
+                }
+            }
+
             val allTiltCanToggle = allElementsTiltStatus.hardwareSupported &&
                 lgPrefs.tiltReactivityEnabled &&
                 allElementsTiltStatus.runtimePausedReason(isEn) == null
@@ -2300,11 +2404,20 @@ fun BottomNavLiquidGlassSlidersCard(
             performanceMode = smartUx.performanceMode
         )
     }
+    val dockRefrTiltStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        LiquidGlassOrientationGuard.evaluateBottomBarRefractionTiltRuntime(
+            context = context,
+            prefs = lgPrefs,
+            isLowEndTurboActive = turboPolicy.isLowEndActive,
+            performanceMode = smartUx.performanceMode
+        )
+    }
+    val previewSensorActive = dockOrientStatus.effectiveActive || dockRefrTiltStatus.effectiveActive
     var previewOrientX by remember { mutableFloatStateOf(0f) }
     var previewOrientY by remember { mutableFloatStateOf(0f) }
     val latestPreviewSens by rememberUpdatedState(lgPrefs.dockTiltSensitivity.coerceIn(0.25f, 1.80f))
-    DisposableEffect(context, dockOrientStatus.effectiveActive) {
-        if (!dockOrientStatus.effectiveActive) {
+    DisposableEffect(context, previewSensorActive) {
+        if (!previewSensorActive) {
             previewOrientX = 0f
             previewOrientY = 0f
             return@DisposableEffect onDispose {}
@@ -2471,8 +2584,30 @@ fun BottomNavLiquidGlassSlidersCard(
                             modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Box(Modifier.width(34.dp).height(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.72f)))
-                            Box(Modifier.width(22.dp).height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.42f)))
+                            val mockBendShiftX = if (dockRefrTiltStatus.effectiveActive) (-previewOrientX * 7.5f * lgPrefs.dockRefractionIntensity).coerceIn(-12f, 12f) else 0f
+                            val mockBendShiftY = if (dockRefrTiltStatus.effectiveActive) (-previewOrientY * 4.5f * lgPrefs.dockRefractionIntensity).coerceIn(-7f, 7f) else 0f
+                            Box(
+                                Modifier
+                                    .width(34.dp)
+                                    .height(5.dp)
+                                    .graphicsLayer {
+                                        translationX = mockBendShiftX
+                                        translationY = mockBendShiftY
+                                    }
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.78f))
+                            )
+                            Box(
+                                Modifier
+                                    .width(22.dp)
+                                    .height(4.dp)
+                                    .graphicsLayer {
+                                        translationX = mockBendShiftX * 0.75f
+                                        translationY = mockBendShiftY * 0.75f
+                                    }
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.46f))
+                            )
                         }
                     }
                 }
@@ -2695,13 +2830,42 @@ fun BottomNavLiquidGlassSlidersCard(
 
         // GROUP 1: Optics, Blur & Refraction
         BottomNavSliderGroupHeader(
-            title = str.t("אופטיקה, טשטוש ושבירת אור (5)", "Optics, Frosted Blur & Refraction (5)"),
+            title = str.t("אופטיקה, טשטוש ועיוות הכתב (6)", "Optics, Blur & Text Distortion (6)"),
             expanded = showOpticsGroup,
             accentColor = activeUiAccent,
             onToggle = { showOpticsGroup = !showOpticsGroup }
         )
         AnimatedVisibility(visible = showOpticsGroup) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val inlineRefrCanToggle = dockRefrTiltStatus.hardwareSupported &&
+                    dockRefrTiltStatus.runtimePausedReason(isEn) == null
+                val inlineRefrSub = when {
+                    !dockRefrTiltStatus.hardwareSupported -> str.t(
+                        "לא נתמך במכשיר זה • ${dockRefrTiltStatus.hw.sensorLabelHe}",
+                        "Not supported on this device • ${dockRefrTiltStatus.hw.sensorLabelEn}"
+                    )
+                    dockRefrTiltStatus.runtimePausedReason(isEn) != null ->
+                        dockRefrTiltStatus.runtimePausedReason(isEn).orEmpty()
+                    else -> str.t(
+                        "מטה את כיוון עיוות הכתב ושבירת האור שמתחת לסרגל לפי כיוון המכשיר • ${dockRefrTiltStatus.hw.sensorLabelHe}",
+                        "Bends underlying text distortion direction with device orientation • ${dockRefrTiltStatus.hw.sensorLabelEn}"
+                    )
+                }
+                LiquidGlassToggleRow(
+                    title = str.t("התאמת כיוון עיוות הכתב שמתחת לפי כיוון המכשיר (מכשירים תומכים)", "Underlying Text Distortion Direction by Device Orientation (Supported Devices)"),
+                    subtitle = inlineRefrSub,
+                    checked = dockRefrTiltStatus.effectiveActive,
+                    enabled = inlineRefrCanToggle,
+                    subtitleColor = if (!inlineRefrCanToggle) Color(0xFFFFC107) else SpotifySubtle,
+                    accentColor = activeUiAccent
+                ) { on ->
+                    if (dockRefrTiltStatus.hardwareSupported) {
+                        LiquidGlassDesignStore.update(context) {
+                            it.copy(dockRefractionTiltDirectionEnabled = on)
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                 LiquidGlassSliderRow(
                     title = str.t("טשטוש אופטי של הרקע (Frosted Blur)", "Optical Background Blur"),
                     valueText = "${(lgPrefs.dockBlurStrength * 100f).roundToInt()}%",
