@@ -1089,6 +1089,50 @@ fun UsabilityAndQuickToolsSettingsCard(
                 }
             }
 
+            if (prefs.bottomNavBarStyle == BottomNavBarStyle.LIQUID_GLASS) {
+                var showDockSlidersInline by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(lgCardBg())
+                        .clickable { showDockSlidersInline = !showDockSlidersInline }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.Tune, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                str.t("מחוונים והתאמה מלאה לסרגל התחתון", "Bottom Bar Optical Sliders & Tuning"),
+                                color = SpotifyWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                str.t("טשטוש, שבירת אור, השתקפות, עובי, צל, פינות וגמישות", "Blur, refraction, reflections, thickness, shadow, corners & bounce"),
+                                color = SpotifySubtle,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (showDockSlidersInline) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = lgAccent()
+                    )
+                }
+                AnimatedVisibility(visible = showDockSlidersInline) {
+                    BottomNavLiquidGlassSlidersCard(
+                        state = state,
+                        vm = vm,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+
             HorizontalDivider(color = lgCardBg())
 
             // Core Usability Toggles
