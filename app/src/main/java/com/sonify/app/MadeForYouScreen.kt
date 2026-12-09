@@ -87,12 +87,15 @@ fun SpotifyMixCoverArt(
     cornerRadius: Dp = 8.dp
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val lg = LocalLiquidGlass.current
+    val effectiveCorner = if (lg.isActive) maxOf(cornerRadius, 14.dp) else cornerRadius
 
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(RoundedCornerShape(effectiveCorner))
             .background(Color(0xFF1A1A1A))
+            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(effectiveCorner) else Modifier)
     ) {
         when (style) {
             SpotifyMixCoverStyle.LOWER_BAR_MIX, SpotifyMixCoverStyle.DECADE_MIX -> {
@@ -858,27 +861,42 @@ fun MadeForYouHubView(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lgCanvasBg())
+    ) {
+        LiquidGlassAmbientBackdrop()
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SpotifyBlack)
+            .background(if (lg.isActive) Color.Transparent else SpotifyBlack)
     ) {
         // Spotify-style Top Bar: Back arrow, Centered "במיוחד בשבילכם", Share button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(SpotifyBlack)
+                .background(if (lg.isActive) Color.Transparent else SpotifyBlack)
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { vm.closeCategoryHub() }) {
-                Icon(
-                    if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+            if (lg.isActive) {
+                LiquidGlassCircleButton(
+                    icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
                     contentDescription = str.back,
-                    tint = SpotifyWhite
+                    onClick = { vm.closeCategoryHub() }
                 )
+            } else {
+                IconButton(onClick = { vm.closeCategoryHub() }) {
+                    Icon(
+                        if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                        contentDescription = str.back,
+                        tint = SpotifyWhite
+                    )
+                }
             }
             Text(
                 text = str.t("במיוחד בשבילכם", "Made For You"),
@@ -887,16 +905,30 @@ fun MadeForYouHubView(
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1
             )
-            IconButton(
-                onClick = {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("במיוחד בשבילכם", "Made For You")}")
+            if (lg.isActive) {
+                LiquidGlassCircleButton(
+                    icon = Icons.Rounded.Share,
+                    contentDescription = "Share",
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("במיוחד בשבילכם", "Made For You")}")
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(shareIntent, str.t("שתף", "Share"))) }
                     }
-                    runCatching { context.startActivity(Intent.createChooser(shareIntent, str.t("שתף", "Share"))) }
+                )
+            } else {
+                IconButton(
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("במיוחד בשבילכם", "Made For You")}")
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(shareIntent, str.t("שתף", "Share"))) }
+                    }
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = "Share", tint = SpotifyWhite)
                 }
-            ) {
-                Icon(Icons.Rounded.Share, contentDescription = "Share", tint = SpotifyWhite)
             }
         }
 
@@ -929,7 +961,7 @@ fun MadeForYouHubView(
                             Column(
                                 modifier = Modifier
                                     .width(156.dp)
-                                    .spotifyPressClickable { openMixCard(card) }
+                                    .lgPress(cornerRadius = if (lg.isActive) 14.dp else 8.dp) { openMixCard(card) }
                             ) {
                                 Box(modifier = Modifier.size(156.dp)) {
                                     SpotifyMixCoverArt(
@@ -968,5 +1000,6 @@ fun MadeForYouHubView(
                 }
             }
         }
+    }
     }
 }
