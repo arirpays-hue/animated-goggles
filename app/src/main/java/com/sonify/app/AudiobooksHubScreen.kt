@@ -221,10 +221,13 @@ fun AudiobooksHubScreen(
             .take(6)
     }
     val spotlightBook: Track? = activeBooks.firstOrNull()
+    val lg = LocalLiquidGlass.current
     val accent = Color(category.colorHex)
 
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = accent)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 170.dp)
     ) {
         // 1. Navy Literary Hero Header
@@ -234,9 +237,9 @@ fun AudiobooksHubScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            0f to accent.copy(alpha = 0.95f),
-                            0.65f to accent.copy(alpha = 0.35f),
-                            1f to SpotifyBlack
+                            0f to accent.copy(alpha = if (lg.isActive) 0.78f else 0.95f),
+                            0.65f to accent.copy(alpha = 0.30f),
+                            1f to if (lg.isActive) Color.Transparent else SpotifyBlack
                         )
                     )
                     .statusBarsPadding()
@@ -244,34 +247,60 @@ fun AudiobooksHubScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { vm.closeCategoryHub() },
-                            modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
-                        ) {
-                            Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            IconButton(
-                                onClick = { loadCategory(selectedCat, force = true) },
-                                modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
-                            ) {
-                                Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyWhite)
+                        if (lg.isActive) {
+                            LiquidGlassCircleButton(
+                                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                contentDescription = str.back,
+                                onClick = { vm.closeCategoryHub() }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh",
+                                    onClick = { loadCategory(selectedCat, force = true) }
+                                )
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Share,
+                                    contentDescription = "Share",
+                                    onClick = {
+                                        val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                        }, str.t("שתף", "Share")))
+                                    }
+                                )
                             }
+                        } else {
                             IconButton(
-                                onClick = {
-                                    val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
-                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
-                                    }, str.t("שתף", "Share")))
-                                },
+                                onClick = { vm.closeCategoryHub() },
                                 modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
                             ) {
-                                Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconButton(
+                                    onClick = { loadCategory(selectedCat, force = true) },
+                                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyWhite)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                        }, str.t("שתף", "Share")))
+                                    },
+                                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
+                                ) {
+                                    Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                }
                             }
                         }
                     }
@@ -319,14 +348,16 @@ fun AudiobooksHubScreen(
                     val sel = selectedCat == cat
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
-                            .spotifyPressClickable { selectedCat = cat }
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
+                            .lgPress(cornerRadius = 50.dp) { selectedCat = cat }
                             .padding(horizontal = 15.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = cat.label(isEn),
-                            color = if (sel) Color.Black else SpotifyWhite,
+                            color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -357,9 +388,11 @@ fun AudiobooksHubScreen(
                         Column(
                             modifier = Modifier
                                 .width(152.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SpotifyDarkSurface)
-                                .spotifyPressClickable { vm.playTrack(book, inProgressBooks, startAtMs = savedMs) }
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp)
+                                    else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyDarkSurface)
+                                )
+                                .lgPress(cornerRadius = if (lg.isActive) 16.dp else 12.dp) { vm.playTrack(book, inProgressBooks, startAtMs = savedMs) }
                                 .padding(10.dp)
                         ) {
                             ArtworkImage(book.artworkUrl, book.title, Modifier.fillMaxWidth().height(110.dp), trackId = book.id, targetSizePx = 220)
@@ -382,9 +415,12 @@ fun AudiobooksHubScreen(
         if (state.settings.offlineMode) {
             item(key = "ab_offline") {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.CloudOff, null, tint = SpotifyGreen, modifier = Modifier.size(34.dp))
@@ -419,9 +455,12 @@ fun AudiobooksHubScreen(
             item(key = "ab_spotlight") {
                 val savedMs = state.podcastProgressMap[spotlightBook.id] ?: 0L
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 20.dp, activeGlow = true) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -432,7 +471,7 @@ fun AudiobooksHubScreen(
                                     modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(SpotifyGreen)
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Text(str.t("ספר מומלץ", "FEATURED BOOK"), color = Color.Black, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                                    Text(str.t("ספר מומלץ", "FEATURED BOOK"), color = lgOnAccent(), fontSize = 9.5.sp, fontWeight = FontWeight.Black)
                                 }
                                 Spacer(Modifier.height(5.dp))
                                 Text(spotlightBook.title, color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -447,7 +486,7 @@ fun AudiobooksHubScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { vm.playTrack(spotlightBook, activeBooks, startAtMs = savedMs) },
-                                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f).height(40.dp)
                             ) {
@@ -499,9 +538,11 @@ fun AudiobooksHubScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 5.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SpotifyDarkSurface)
-                        .spotifyPressClickable(pressedScale = 0.985f) {
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                            else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+                        )
+                        .lgPress(cornerRadius = if (lg.isActive) 18.dp else 14.dp, pressedScale = 0.985f) {
                             vm.playTrack(book, activeBooks, startAtMs = savedMs)
                         }
                         .padding(12.dp)
@@ -590,6 +631,7 @@ fun AudiobooksHubScreen(
                 }
             }
         }
+    }
     }
 }
 
