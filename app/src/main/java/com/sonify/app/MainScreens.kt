@@ -4715,7 +4715,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArtworkImage(cover, alb.name, Modifier.size(56.dp), trackId = alb.tracks.firstOrNull()?.id, targetSizePx = 160)
+                            ArtworkImage(cover, alb.name, Modifier.size(56.dp), trackId = alb.tracks.firstOrNull()?.id.orEmpty(), targetSizePx = 160)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(alb.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
