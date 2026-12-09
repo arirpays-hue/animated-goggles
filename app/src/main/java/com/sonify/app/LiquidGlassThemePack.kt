@@ -5,7 +5,13 @@ package com.sonify.app
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.PowerManager
+import android.view.Surface
+import android.view.WindowManager
 import java.io.File
 import java.util.Locale
 import androidx.compose.animation.AnimatedVisibility
@@ -65,6 +71,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -143,7 +151,8 @@ data class LiquidGlassDesignPrefs(
     val dockTiltSensitivity: Float = 1.10f,
     val dockCornerRoundness: Float = 1.00f,
     val dockHorizontalMarginDp: Float = 12f,
-    val dockLensPhysicsBounce: Float = 1.00f
+    val dockLensPhysicsBounce: Float = 1.00f,
+    val dockOrientationReflectionEnabled: Boolean = true
 )
 
 data class LiquidGlassProcessorSupport(
@@ -349,6 +358,127 @@ object LiquidGlassProcessorGuard {
     }
 }
 
+data class BottomBarOrientationSensorSupport(
+    val isSupported: Boolean,
+    val has3DOrientation: Boolean,
+    val sensorLabelHe: String,
+    val sensorLabelEn: String
+) {
+    fun label(isEn: Boolean): String = if (isEn) sensorLabelEn else sensorLabelHe
+}
+
+data class BottomBarOrientationStatus(
+    val effectiveActive: Boolean,
+    val hardwareSupported: Boolean,
+    val runtimePausedReasonHe: String? = null,
+    val runtimePausedReasonEn: String? = null,
+    val hw: BottomBarOrientationSensorSupport
+) {
+    fun runtimePausedReason(isEn: Boolean): String? = if (isEn) runtimePausedReasonEn else runtimePausedReasonHe
+}
+
+/**
+ * Hardware Sensor Capability Guard for Bottom-Bar Orientation-Reactive Reflections.
+ * Detects 3D orientation sensors (Game Rotation Vector / Rotation Vector / Gyro) with automatic
+ * fallback to Gravity/Accelerometer, and cleanly disables the toggle on unsupported devices.
+ */
+object LiquidGlassOrientationGuard {
+    @Volatile private var cachedSensor: BottomBarOrientationSensorSupport? = null
+
+    fun inspectSensorHardware(context: Context): BottomBarOrientationSensorSupport {
+        cachedSensor?.let { return it }
+        synchronized(this) {
+            cachedSensor?.let { return it }
+            val sm = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val hasGameRot = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) != null
+            val hasRot = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null
+            val hasGravity = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY) != null
+            val hasAccel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
+
+            val support = when {
+                hasGameRot -> BottomBarOrientationSensorSupport(
+                    isSupported = true,
+                    has3DOrientation = true,
+                    sensorLabelHe = "חיישן כיוון 3D (Game Rotation Vector)",
+                    sensorLabelEn = "3D Orientation (Game Rotation Vector)"
+                )
+                hasRot -> BottomBarOrientationSensorSupport(
+                    isSupported = true,
+                    has3DOrientation = true,
+                    sensorLabelHe = "חיישן כיוון 3D (Rotation Vector / Gyro)",
+                    sensorLabelEn = "3D Orientation (Rotation Vector / Gyro)"
+                )
+                hasGravity -> BottomBarOrientationSensorSupport(
+                    isSupported = true,
+                    has3DOrientation = false,
+                    sensorLabelHe = "חיישן כבידה והטיה (Gravity Sensor)",
+                    sensorLabelEn = "Gravity Tilt Sensor"
+                )
+                hasAccel -> BottomBarOrientationSensorSupport(
+                    isSupported = true,
+                    has3DOrientation = false,
+                    sensorLabelHe = "חיישן הטיה (Accelerometer)",
+                    sensorLabelEn = "Accelerometer Tilt Sensor"
+                )
+                else -> BottomBarOrientationSensorSupport(
+                    isSupported = false,
+                    has3DOrientation = false,
+                    sensorLabelHe = "לא זוהה חיישן כיוון או הטיה במכשיר",
+                    sensorLabelEn = "No orientation or tilt sensor detected"
+                )
+            }
+            cachedSensor = support
+            return support
+        }
+    }
+
+    fun evaluateBottomBarRuntime(
+        context: Context,
+        prefs: LiquidGlassDesignPrefs,
+        isLowEndTurboActive: Boolean,
+        performanceMode: PerformanceMotionMode
+    ): BottomBarOrientationStatus {
+        val hw = inspectSensorHardware(context)
+        if (!hw.isSupported) {
+            return BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = false,
+                hw = hw
+            )
+        }
+        val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = pm?.isPowerSaveMode == true
+        return when {
+            isLowEndTurboActive -> BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית כי מצב טורבו למכשירים חלשים פעיל",
+                runtimePausedReasonEn = "Temporarily paused while Low-End Turbo is active",
+                hw = hw
+            )
+            performanceMode != PerformanceMotionMode.FULL_60FPS -> BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית במצב ביצועים מופחת (דורש 60FPS)",
+                runtimePausedReasonEn = "Temporarily paused in reduced motion mode (requires 60FPS)",
+                hw = hw
+            )
+            powerSave -> BottomBarOrientationStatus(
+                effectiveActive = false,
+                hardwareSupported = true,
+                runtimePausedReasonHe = "מושהה זמנית כי חיסכון סוללה פעיל במכשיר",
+                runtimePausedReasonEn = "Temporarily paused while Battery Saver is enabled",
+                hw = hw
+            )
+            else -> BottomBarOrientationStatus(
+                effectiveActive = prefs.dockOrientationReflectionEnabled,
+                hardwareSupported = true,
+                hw = hw
+            )
+        }
+    }
+}
+
 object LiquidGlassDesignStore {
     private const val PREF_NAME = "sonify_liquid_glass_design_prefs"
 
@@ -392,7 +522,8 @@ object LiquidGlassDesignStore {
                 dockTiltSensitivity = p.getFloat("dock_tilt_sens", 1.10f).coerceIn(0.25f, 1.80f),
                 dockCornerRoundness = p.getFloat("dock_corner_round", 1.00f).coerceIn(0.45f, 1.00f),
                 dockHorizontalMarginDp = p.getFloat("dock_margin_dp", 12f).coerceIn(4f, 28f),
-                dockLensPhysicsBounce = p.getFloat("dock_physics_bounce", 1.00f).coerceIn(0.30f, 1.50f)
+                dockLensPhysicsBounce = p.getFloat("dock_physics_bounce", 1.00f).coerceIn(0.30f, 1.50f),
+                dockOrientationReflectionEnabled = p.getBoolean("dock_orientation_reflection", p.getBoolean("tilt_reactivity", true))
             )
             _prefs.value = loadedPrefs
             loaded = true
@@ -428,6 +559,7 @@ object LiquidGlassDesignStore {
             .putFloat("dock_corner_round", next.dockCornerRoundness.coerceIn(0.45f, 1.00f))
             .putFloat("dock_margin_dp", next.dockHorizontalMarginDp.coerceIn(4f, 28f))
             .putFloat("dock_physics_bounce", next.dockLensPhysicsBounce.coerceIn(0.30f, 1.50f))
+            .putBoolean("dock_orientation_reflection", next.dockOrientationReflectionEnabled)
             .apply()
         return next
     }
@@ -1607,6 +1739,9 @@ fun LiquidGlassDesignSettingsPage(
     val allElementsTiltStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
         LiquidGlassProcessorGuard.evaluateRuntime(context, lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
     }
+    val bottomBarOrientStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        LiquidGlassOrientationGuard.evaluateBottomBarRuntime(context, lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode)
+    }
 
     val isGlassOn = lgPrefs.designMode == AppDesignMode.LIQUID_GLASS
     val supportsAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -1976,12 +2111,34 @@ fun LiquidGlassDesignSettingsPage(
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
+            val dockOrientCanToggle = bottomBarOrientStatus.hardwareSupported &&
+                bottomBarOrientStatus.runtimePausedReason(isEn) == null
+            val dockOrientSubtitle = when {
+                !bottomBarOrientStatus.hardwareSupported -> str.t(
+                    "לא נתמך במכשיר זה • ${bottomBarOrientStatus.hw.sensorLabelHe}",
+                    "Not supported on this device • ${bottomBarOrientStatus.hw.sensorLabelEn}"
+                )
+                bottomBarOrientStatus.runtimePausedReason(isEn) != null ->
+                    bottomBarOrientStatus.runtimePausedReason(isEn).orEmpty()
+                else -> str.t(
+                    "כיוון ההשתקפות וההברקה בסרגל התחתון מותאם בזמן אמת לכיוון המכשיר • ${bottomBarOrientStatus.hw.sensorLabelHe}",
+                    "Bottom bar reflection direction dynamically follows device orientation • ${bottomBarOrientStatus.hw.sensorLabelEn}"
+                )
+            }
             LiquidGlassToggleRow(
-                title = str.t("הברקת הסרגל התחתון לפי תנועת המכשיר", "Bottom Bar Tilt-Reactive Gleam"),
-                subtitle = str.t("משתמש בחיישן ההטיה להברקת שפת הסרגל התחתון בזמן אמת", "Uses the motion sensor to sweep specular light across the bottom bar"),
-                checked = lgPrefs.tiltReactivityEnabled,
+                title = str.t("התאמת כיוון ההשתקפות לפי כיוון המכשיר בסרגל התחתון (מכשירים תומכים)", "Bottom Bar Reflection Direction by Device Orientation (Supported Devices)"),
+                subtitle = dockOrientSubtitle,
+                checked = bottomBarOrientStatus.effectiveActive,
+                enabled = dockOrientCanToggle,
+                subtitleColor = if (!dockOrientCanToggle) Color(0xFFFFC107) else SpotifySubtle,
                 accentColor = activeUiAccent
-            ) { on -> LiquidGlassDesignStore.update(context) { it.copy(tiltReactivityEnabled = on) } }
+            ) { on ->
+                if (bottomBarOrientStatus.hardwareSupported) {
+                    LiquidGlassDesignStore.update(context) {
+                        it.copy(dockOrientationReflectionEnabled = on, tiltReactivityEnabled = on)
+                    }
+                }
+            }
 
             val allTiltCanToggle = allElementsTiltStatus.hardwareSupported &&
                 lgPrefs.tiltReactivityEnabled &&
@@ -2128,7 +2285,95 @@ fun BottomNavLiquidGlassSlidersCard(
     val context = LocalContext.current
     val lgPrefs by LiquidGlassDesignStore.prefs.collectAsState()
     val lgRuntime = LocalLiquidGlass.current
-    LaunchedEffect(Unit) { LiquidGlassDesignStore.ensureLoaded(context) }
+    val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
+    val smartUx by SonifySmartPrefsStore.prefs.collectAsState()
+    LaunchedEffect(Unit) {
+        LiquidGlassDesignStore.ensureLoaded(context)
+        LowEndDeviceTurboBooster.ensureLoaded(context)
+        SonifySmartPrefsStore.ensureLoaded(context)
+    }
+    val dockOrientStatus = remember(lgPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+        LiquidGlassOrientationGuard.evaluateBottomBarRuntime(
+            context = context,
+            prefs = lgPrefs,
+            isLowEndTurboActive = turboPolicy.isLowEndActive,
+            performanceMode = smartUx.performanceMode
+        )
+    }
+    var previewOrientX by remember { mutableFloatStateOf(0f) }
+    var previewOrientY by remember { mutableFloatStateOf(0f) }
+    val latestPreviewSens by rememberUpdatedState(lgPrefs.dockTiltSensitivity.coerceIn(0.25f, 1.80f))
+    DisposableEffect(context, dockOrientStatus.effectiveActive) {
+        if (!dockOrientStatus.effectiveActive) {
+            previewOrientX = 0f
+            previewOrientY = 0f
+            return@DisposableEffect onDispose {}
+        }
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sm == null || sensor == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val rotMat = FloatArray(9)
+        val remapMat = FloatArray(9)
+        val orientVals = FloatArray(3)
+        var baseAz = Float.NaN
+        var basePitch = Float.NaN
+        var baseZ = Float.NaN
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val vals = event.values
+                if (vals.size < 3) return
+                val sens = latestPreviewSens
+                val rot = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) context.display?.rotation ?: Surface.ROTATION_0
+                    else @Suppress("DEPRECATION") (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                }.getOrDefault(Surface.ROTATION_0)
+                val targetX: Float
+                val targetY: Float
+                if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR || event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                    SensorManager.getRotationMatrixFromVector(rotMat, vals)
+                    val (axX, axY) = when (rot) {
+                        Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                        Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                        Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                        else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                    }
+                    SensorManager.remapCoordinateSystem(rotMat, axX, axY, remapMat)
+                    SensorManager.getOrientation(remapMat, orientVals)
+                    val az = orientVals[0]
+                    val pitch = orientVals[1]
+                    val roll = orientVals[2]
+                    if (baseAz.isNaN()) baseAz = az
+                    if (basePitch.isNaN()) basePitch = pitch
+                    val dAz = atan2(sin((az - baseAz).toDouble()), cos((az - baseAz).toDouble())).toFloat()
+                    baseAz += dAz * 0.015f
+                    basePitch = basePitch * 0.992f + pitch * 0.008f
+                    targetX = ((roll * 1.35f + dAz * 0.90f) * sens).coerceIn(-1f, 1f)
+                    targetY = (((pitch - basePitch) * 1.40f) * sens).coerceIn(-1f, 1f)
+                } else {
+                    val orientedX = when (rot) {
+                        Surface.ROTATION_90 -> -vals[1]
+                        Surface.ROTATION_180 -> -vals[0]
+                        Surface.ROTATION_270 -> vals[1]
+                        else -> vals[0]
+                    }
+                    val gz = vals[2]
+                    if (baseZ.isNaN()) baseZ = gz else baseZ = baseZ * 0.996f + gz * 0.004f
+                    targetX = ((orientedX / 2.8f) * sens).coerceIn(-1f, 1f)
+                    targetY = (((gz - baseZ) / 2.3f) * sens).coerceIn(-1f, 1f)
+                }
+                previewOrientX += (targetX - previewOrientX) * 0.24f
+                previewOrientY += (targetY - previewOrientY) * 0.24f
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+        runCatching { sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI) }
+        onDispose { runCatching { sm.unregisterListener(listener) } }
+    }
 
     val activeUiAccent = lgAccent()
     val secondaryUiAccent = lgSecondary()
@@ -2258,7 +2503,8 @@ fun BottomNavLiquidGlassSlidersCard(
                     val cornerR = (h / 2f) * previewCornerPct
                     val cr = CornerRadius(cornerR, cornerR)
                     val phaseRad = shimmerTick * 2f * PI.toFloat()
-                    val lx = sin(phaseRad) * 0.42f
+                    val lx = (sin(phaseRad) * 0.28f + if (dockOrientStatus.effectiveActive) previewOrientX * 0.78f else 0f).coerceIn(-1f, 1f)
+                    val ly = if (dockOrientStatus.effectiveActive) previewOrientY.coerceIn(-1f, 1f) else 0f
                     val shadowAmt = lgPrefs.dockElevationShadow.coerceIn(0f, 1.5f)
                     val refl = lgPrefs.dockReflectionIntensity.coerceIn(0f, 1.6f)
                     val rim = lgPrefs.dockRimBrightness.coerceIn(0.1f, 1.6f)
@@ -2297,7 +2543,7 @@ fun BottomNavLiquidGlassSlidersCard(
                                 0f to Color.White.copy(alpha = (0.16f * refl).coerceAtMost(0.32f)),
                                 0.55f to activeUiAccent.copy(alpha = (0.06f * refl).coerceAtMost(0.14f)),
                                 1f to Color.Transparent,
-                                center = Offset(sheenX, h * 0.10f),
+                                center = Offset(sheenX, h * (0.12f + ly * 0.32f).coerceIn(0.02f, 0.92f)),
                                 radius = w * 0.46f
                             ),
                             size = size,
@@ -2354,8 +2600,8 @@ fun BottomNavLiquidGlassSlidersCard(
                                 Color.White.copy(alpha = (0.14f * rim).coerceAtMost(0.28f)),
                                 secondaryUiAccent.copy(alpha = (0.32f * chroma * rim).coerceAtMost(0.58f))
                             ),
-                            start = Offset(w * (0.5f + lx * 0.5f), 0f),
-                            end = Offset(w * (0.5f - lx * 0.5f), h)
+                            start = Offset(w * (0.5f + lx * 0.5f), h * (0.5f + (ly - 0.5f) * 0.55f)),
+                            end = Offset(w * (0.5f - lx * 0.5f), h * (0.5f - (ly - 0.5f) * 0.55f))
                         ),
                         topLeft = Offset(outerW / 2f, outerW / 2f),
                         size = Size((w - outerW).coerceAtLeast(1f), (h - outerW).coerceAtLeast(1f)),
@@ -2365,12 +2611,13 @@ fun BottomNavLiquidGlassSlidersCard(
 
                     // Tangential Specular Arc hugging strictly along the top curved bevel (no cross spikes!)
                     val hotX = w * (0.5f + lx * 0.38f)
+                    val hotY = if (ly <= 0.32f) outerW else (h - outerW)
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             0f to Color.White.copy(alpha = (0.86f * rim).coerceAtMost(1f)),
                             0.35f to Color(0xFFE6FAFF).copy(alpha = (0.36f * rim).coerceAtMost(0.62f)),
                             1f to Color.Transparent,
-                            center = Offset(hotX, outerW),
+                            center = Offset(hotX, hotY),
                             radius = w * 0.26f
                         ),
                         topLeft = Offset(outerW / 2f, outerW / 2f),
@@ -2501,13 +2748,42 @@ fun BottomNavLiquidGlassSlidersCard(
 
         // GROUP 2: Reflections, Thickness & Glint
         BottomNavSliderGroupHeader(
-            title = str.t("השתקפויות, עובי זכוכית ונצנוץ (5)", "Reflections, Glass Thickness & Shimmer (5)"),
+            title = str.t("השתקפויות, כיוון מכשיר ונצנוץ (6)", "Reflections, Orientation & Shimmer (6)"),
             expanded = showReflectionsGroup,
             accentColor = activeUiAccent,
             onToggle = { showReflectionsGroup = !showReflectionsGroup }
         )
         AnimatedVisibility(visible = showReflectionsGroup) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val inlineOrientCanToggle = dockOrientStatus.hardwareSupported &&
+                    dockOrientStatus.runtimePausedReason(isEn) == null
+                val inlineOrientSub = when {
+                    !dockOrientStatus.hardwareSupported -> str.t(
+                        "לא נתמך במכשיר זה • ${dockOrientStatus.hw.sensorLabelHe}",
+                        "Not supported on this device • ${dockOrientStatus.hw.sensorLabelEn}"
+                    )
+                    dockOrientStatus.runtimePausedReason(isEn) != null ->
+                        dockOrientStatus.runtimePausedReason(isEn).orEmpty()
+                    else -> str.t(
+                        "מתאים את זווית ההשתקפות בסרגל לפי כיוון המכשיר • ${dockOrientStatus.hw.sensorLabelHe}",
+                        "Adjusts bottom bar reflection angle by device orientation • ${dockOrientStatus.hw.sensorLabelEn}"
+                    )
+                }
+                LiquidGlassToggleRow(
+                    title = str.t("התאמת כיוון ההשתקפות לפי כיוון המכשיר (מכשירים תומכים)", "Reflection Direction by Device Orientation (Supported Devices)"),
+                    subtitle = inlineOrientSub,
+                    checked = dockOrientStatus.effectiveActive,
+                    enabled = inlineOrientCanToggle,
+                    subtitleColor = if (!inlineOrientCanToggle) Color(0xFFFFC107) else SpotifySubtle,
+                    accentColor = activeUiAccent
+                ) { on ->
+                    if (dockOrientStatus.hardwareSupported) {
+                        LiquidGlassDesignStore.update(context) {
+                            it.copy(dockOrientationReflectionEnabled = on, tiltReactivityEnabled = on)
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                 LiquidGlassSliderRow(
                     title = str.t("השתקפויות סביבה ו-Fresnel", "Studio Environment & Fresnel Reflections"),
                     valueText = "${(lgPrefs.dockReflectionIntensity * 100f).roundToInt()}%",
