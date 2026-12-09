@@ -2238,9 +2238,14 @@ fun NowPlayingScreen(
                     }
                     if (canSwitchVideo && npVis.showVideoSwitchChip) {
                         Row(
-                            modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
-                                .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.82f))
-                                .lgPress(enabled = !state.isFindingVideoClip) { vm.toggleVideoClipMode() }
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF0C162A), tintStrength = 0.50f, rimBoost = 1.10f)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.82f))
+                                )
+                                .lgPress(cornerRadius = 50.dp, enabled = !state.isFindingVideoClip) { vm.toggleVideoClipMode() }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -4147,24 +4152,33 @@ fun NowPlayingScreen(
             contentColor = SpotifyWhite
         ) {
             var queueTab by remember { mutableIntStateOf(0) } // 0=Up Next, 1=Previously Played
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassTopBevel(26.dp) else Modifier).padding(horizontal = 16.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (queueTab == 0) "${str.queue} (${localQueue.size})" else str.t("נוגנו קודם", "Previously Played"),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = queueTab == 0,
-                            onClick = { queueTab = 0 },
-                            label = { Text(str.t("הבאים בתור", "Up Next"), fontSize = 11.sp) }
+                    if (lg.isActive) {
+                        LiquidGlassSegmentedBar(
+                            items = listOf(0, 1),
+                            selectedItem = queueTab,
+                            labelFor = { if (it == 0) str.t("הבאים בתור", "Up Next") else str.t("נוגנו קודם", "History") },
+                            onSelect = { queueTab = it }
                         )
-                        FilterChip(
-                            selected = queueTab == 1,
-                            onClick = { queueTab = 1 },
-                            label = { Text(str.t("נוגנו קודם", "History"), fontSize = 11.sp) }
-                        )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = queueTab == 0,
+                                onClick = { queueTab = 0 },
+                                label = { Text(str.t("הבאים בתור", "Up Next"), fontSize = 11.sp) }
+                            )
+                            FilterChip(
+                                selected = queueTab == 1,
+                                onClick = { queueTab = 1 },
+                                label = { Text(str.t("נוגנו קודם", "History"), fontSize = 11.sp) }
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -4494,10 +4508,26 @@ fun NowPlayingScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .graphicsLayer { translationX = displayQSwipePx }
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(lgSurfaceBg())
-                                        .clickable(enabled = activeFrom == null && !qDismissed) { vm.playTrack(item, localQueue) }
-                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                        .then(
+                                            if (lg.isActive) {
+                                                Modifier
+                                                    .padding(vertical = 3.dp)
+                                                    .liquidGlassCard(
+                                                        cornerRadius = 15.dp,
+                                                        tintColor = if (isCurrentQueueTrack) lgAccent() else Color.White,
+                                                        tintStrength = if (isCurrentQueueTrack) 0.24f else 0.06f,
+                                                        activeGlow = isCurrentQueueTrack
+                                                    )
+                                                    .lgPress(cornerRadius = 15.dp, enabled = activeFrom == null && !qDismissed) { vm.playTrack(item, localQueue) }
+                                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            } else {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(lgSurfaceBg())
+                                                    .clickable(enabled = activeFrom == null && !qDismissed) { vm.playTrack(item, localQueue) }
+                                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            }
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
@@ -4505,7 +4535,7 @@ fun NowPlayingScreen(
                                     }
                                     Spacer(Modifier.width(4.dp))
                                     Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                                        if (isCurrentQueueTrack) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
+                                        if (isCurrentQueueTrack) SpotifyPlayingBars(isPlaying = state.isPlaying, color = lgAccent(), size = 14.dp)
                                         else Text("$displayNumber", color = SpotifySubtle, fontSize = 12.sp)
                                     }
                                     Spacer(Modifier.width(6.dp))
@@ -4550,9 +4580,9 @@ fun NowPlayingScreen(
                                     scaleY = floatingScaleAnim.value
                                     shadowElevation = 18f
                                 }
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF233229))
-                                .border(1.dp, lgAccent().copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp))
+                                .background(if (lg.isActive) lgHighlightTint() else Color(0xFF233229))
+                                .border(1.dp, lgAccent().copy(alpha = 0.78f), RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp))
                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -4561,7 +4591,7 @@ fun NowPlayingScreen(
                             }
                             Spacer(Modifier.width(4.dp))
                             Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                                if (isPlayingDragged) SpotifyPlayingBars(isPlaying = state.isPlaying, size = 14.dp)
+                                if (isPlayingDragged) SpotifyPlayingBars(isPlaying = state.isPlaying, color = lgAccent(), size = 14.dp)
                                 else Text("$previewNum", color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                             }
                             Spacer(Modifier.width(6.dp))
