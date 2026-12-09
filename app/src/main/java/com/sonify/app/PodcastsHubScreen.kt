@@ -83,6 +83,7 @@ fun PodcastsHubView(
     val str = state.strings
     val isEn = str.isEn
     val context = LocalContext.current
+    val lg = LocalLiquidGlass.current
 
     var showAllCategories by remember { mutableStateOf(false) }
     var selectedTopic by remember { mutableStateOf<PodcastCategoryTile?>(null) }
@@ -152,8 +153,11 @@ fun PodcastsHubView(
     // 1. Dedicated Selected Podcast Topic Screen (Strictly Hebrew Episodes in Hebrew Mode)
     val activeTopic = selectedTopic
     if (activeTopic != null) {
+        val topicColor = Color(0xFF000000L or (activeTopic.colorHex and 0x00FFFFFFL))
+        Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+            LiquidGlassAmbientBackdrop(accentColor = topicColor)
         LazyColumn(
-            modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+            modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
             contentPadding = PaddingValues(bottom = 175.dp)
         ) {
             item(key = "pod_topic_hdr") {
@@ -163,9 +167,9 @@ fun PodcastsHubView(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color(0xFF000000L or (activeTopic.colorHex and 0x00FFFFFFL)),
-                                    Color(0xFF141414),
-                                    SpotifyBlack
+                                    topicColor.copy(alpha = if (lg.isActive) 0.78f else 1f),
+                                    if (lg.isActive) topicColor.copy(alpha = 0.22f) else Color(0xFF141414),
+                                    if (lg.isActive) Color.Transparent else SpotifyBlack
                                 )
                             )
                         )
@@ -178,21 +182,40 @@ fun PodcastsHubView(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { selectedTopic = null }) {
-                                Icon(
-                                    if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
-                                    str.back,
-                                    tint = SpotifyWhite
+                            if (lg.isActive) {
+                                LiquidGlassCircleButton(
+                                    icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                    contentDescription = str.back,
+                                    onClick = { selectedTopic = null }
                                 )
-                            }
-                            IconButton(onClick = {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "Sonify Podcasts • ${activeTopic.title(isEn)}")
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Share,
+                                    contentDescription = "Share",
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "Sonify Podcasts • ${activeTopic.title(isEn)}")
+                                        }
+                                        runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
+                                    }
+                                )
+                            } else {
+                                IconButton(onClick = { selectedTopic = null }) {
+                                    Icon(
+                                        if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                        str.back,
+                                        tint = SpotifyWhite
+                                    )
                                 }
-                                runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
-                            }) {
-                                Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                IconButton(onClick = {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "Sonify Podcasts • ${activeTopic.title(isEn)}")
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
+                                }) {
+                                    Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -255,6 +278,7 @@ fun PodcastsHubView(
                 }
             }
         }
+        }
         return
     }
 
@@ -273,21 +297,31 @@ fun PodcastsHubView(
             }
         }
 
-        Column(modifier = Modifier.fillMaxSize().background(SpotifyBlack)) {
+        Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+            LiquidGlassAmbientBackdrop(accentColor = Color(0xFF0D4D33))
+        Column(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { showAllCategories = false }) {
-                    Icon(
-                        if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
-                        str.back,
-                        tint = SpotifyWhite
+                if (lg.isActive) {
+                    LiquidGlassCircleButton(
+                        icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                        contentDescription = str.back,
+                        onClick = { showAllCategories = false }
                     )
+                } else {
+                    IconButton(onClick = { showAllCategories = false }) {
+                        Icon(
+                            if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                            str.back,
+                            tint = SpotifyWhite
+                        )
+                    }
                 }
                 Text(
                     text = str.t("כל הקטגוריות", "All Categories"),
@@ -295,14 +329,28 @@ fun PodcastsHubView(
                     fontSize = 17.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                IconButton(onClick = {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
+                if (lg.isActive) {
+                    LiquidGlassCircleButton(
+                        icon = Icons.Rounded.Share,
+                        contentDescription = "Share",
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
+                        }
+                    )
+                } else {
+                    IconButton(onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("כל קטגוריות הפודקאסטים", "All Podcast Categories")} (${PodcastAllCategoriesCatalog.totalCount})")
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
+                    }) {
+                        Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
                     }
-                    runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
-                }) {
-                    Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
                 }
             }
 
@@ -414,14 +462,17 @@ fun PodcastsHubView(
                 }
             }
         }
+        }
         return
     }
 
     // 3. Main Spotify-Exact Podcasts Hub (Dark Forest Green Gradient + 2-Column Category Grid + "כל הקטגוריות")
     val tileRows = remember { SpotifyPodcastCatalog.primaryTiles.chunked(2) }
 
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = Color(0xFF0D4D33))
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 180.dp)
     ) {
         item(key = "pod_main_header") {
@@ -430,7 +481,11 @@ fun PodcastsHubView(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xFF0D4D33), Color(0xFF0A241A), SpotifyBlack)
+                            listOf(
+                                Color(0xFF0D4D33).copy(alpha = if (lg.isActive) 0.72f else 1f),
+                                Color(0xFF0A241A).copy(alpha = if (lg.isActive) 0.30f else 1f),
+                                if (lg.isActive) Color.Transparent else SpotifyBlack
+                            )
                         )
                     )
                     .statusBarsPadding()
@@ -442,21 +497,40 @@ fun PodcastsHubView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { vm.closeCategoryHub() }) {
-                            Icon(
-                                if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
-                                str.back,
-                                tint = SpotifyWhite
+                        if (lg.isActive) {
+                            LiquidGlassCircleButton(
+                                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                contentDescription = str.back,
+                                onClick = { vm.closeCategoryHub() }
                             )
-                        }
-                        IconButton(onClick = {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("פודקאסטים בעברית", "Podcasts")}")
+                            LiquidGlassCircleButton(
+                                icon = Icons.Rounded.Share,
+                                contentDescription = "Share",
+                                onClick = {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("פודקאסטים בעברית", "Podcasts")}")
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
+                                }
+                            )
+                        } else {
+                            IconButton(onClick = { vm.closeCategoryHub() }) {
+                                Icon(
+                                    if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                    str.back,
+                                    tint = SpotifyWhite
+                                )
                             }
-                            runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
-                        }) {
-                            Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                            IconButton(onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, "Sonify • ${str.t("פודקאסטים בעברית", "Podcasts")}")
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(intent, str.t("שתף", "Share"))) }
+                            }) {
+                                Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                            }
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -510,18 +584,34 @@ fun PodcastsHubView(
                     .padding(top = 18.dp, bottom = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
-                OutlinedButton(
-                    onClick = { showAllCategories = true },
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, SpotifyWhite.copy(alpha = 0.45f)),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = str.t("כל הקטגוריות", "All Categories"),
-                        color = SpotifyWhite,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                if (lg.isActive) {
+                    Box(
+                        modifier = Modifier
+                            .liquidGlassPill(selected = false)
+                            .lgPress(cornerRadius = 50.dp) { showAllCategories = true }
+                            .padding(horizontal = 24.dp, vertical = 11.dp)
+                    ) {
+                        Text(
+                            text = str.t("כל הקטגוריות", "All Categories"),
+                            color = SpotifyWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { showAllCategories = true },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, SpotifyWhite.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = str.t("כל הקטגוריות", "All Categories"),
+                            color = SpotifyWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             }
         }
@@ -573,6 +663,7 @@ fun PodcastsHubView(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -583,13 +674,16 @@ private fun PodcastCategoryGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
+    val corner = if (lg.isActive) 14.dp else 8.dp
     Box(
         modifier = modifier
             .height(102.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(corner))
             .clipToBounds()
             .background(Color(0xFF000000L or (tile.colorHex and 0x00FFFFFFL)))
-            .spotifyPressClickable(onClick = onClick)
+            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(corner) else Modifier)
+            .lgPress(cornerRadius = corner, onClick = onClick)
             .padding(12.dp)
     ) {
         Text(
