@@ -382,8 +382,14 @@ fun WorkoutCommuteQuickDeckDialog(
     val skipSec = if (deckPrefs.skipSeconds == 30) 30 else 15
     val skipMs = skipSec * 1000L
 
+    val lg = LocalLiquidGlass.current
+    val onAccent = lgOnAccent()
     val accentColor by animateColorAsState(
-        targetValue = Color(activeMode.accentHex),
+        targetValue = if (lg.isActive) {
+            if (activeMode == QuickDeckMode.WORKOUT) lg.resolvedAccent else lg.resolvedSecondary
+        } else {
+            Color(activeMode.accentHex)
+        },
         animationSpec = tween(320),
         label = "quick_deck_accent"
     )
@@ -476,15 +482,21 @@ fun WorkoutCommuteQuickDeckDialog(
                     boxWidthPx = coords.size.width
                     boxHeightPx = coords.size.height
                 }
-                .background(Color(0xFF07090B))
-                .background(
-                    Brush.verticalGradient(
-                        0f to accentColor.copy(alpha = 0.28f),
-                        0.36f to Color(0xFF0E1012),
-                        1f to Color.Black
+                .background(if (lg.isActive) lgCanvasBg() else Color(0xFF07090B))
+                .then(
+                    if (lg.isActive) Modifier
+                    else Modifier.background(
+                        Brush.verticalGradient(
+                            0f to accentColor.copy(alpha = 0.28f),
+                            0.36f to Color(0xFF0E1012),
+                            1f to Color.Black
+                        )
                     )
                 )
         ) {
+            if (lg.isActive) {
+                LiquidGlassAmbientBackdrop(accentColor = accentColor)
+            }
             val fontScale = density.fontScale
 
             // Measure exact SAFE usable area INSIDE real status bar, camera cutout, and bottom navigation/gesture bar!
@@ -543,8 +555,10 @@ fun WorkoutCommuteQuickDeckDialog(
                         Row(
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF171C1F))
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF0D172B), tintStrength = 0.45f)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF171C1F))
+                                )
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -565,13 +579,13 @@ fun WorkoutCommuteQuickDeckDialog(
                                     Icon(
                                         m.icon,
                                         null,
-                                        tint = if (sel) Color.Black else SpotifyWhite,
+                                        tint = if (sel) onAccent else SpotifyWhite,
                                         modifier = Modifier.size(if (isNarrowW) 13.5.dp else 15.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = if (m == QuickDeckMode.WORKOUT) str.t("אימון", "Workout") else str.t("נהיגה", "Drive"),
-                                        color = if (sel) Color.Black else SpotifyWhite,
+                                        color = if (sel) onAccent else SpotifyWhite,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = if (isNarrowW) 11.sp else 12.sp,
                                         maxLines = 1,
@@ -592,8 +606,10 @@ fun WorkoutCommuteQuickDeckDialog(
                             Box(
                                 modifier = Modifier
                                     .height(topBtnSize)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF1C2124))
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassPill(selected = false)
+                                        else Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF1C2124))
+                                    )
                                     .clickable {
                                         val nextSkip = if (skipSec == 15) 30 else 15
                                         WorkoutCommuteStore.update(context) { it.copy(skipSeconds = nextSkip) }
@@ -619,8 +635,10 @@ fun WorkoutCommuteQuickDeckDialog(
                             Box(
                                 modifier = Modifier
                                     .size(topBtnSize)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF1E2226))
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = Color(0xFF101C32), tintStrength = 0.44f)
+                                        else Modifier.clip(CircleShape).background(Color(0xFF1E2226))
+                                    )
                                     .clickable { onDismiss() },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -632,9 +650,11 @@ fun WorkoutCommuteQuickDeckDialog(
 
                 val nowPlayingCardContent: @Composable () -> Unit = {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface),
+                        shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 22.dp) else Modifier)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = if (isCompactH) 10.dp else 12.dp)) {
                             Row(
@@ -725,9 +745,11 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(mainBtnH)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(SpotifyCard)
-                                        .spotifyPressClickable(pressedScale = 0.92f) { vm.skipPrevious() },
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 24.dp)
+                                            else Modifier.clip(RoundedCornerShape(22.dp)).background(SpotifyCard)
+                                        )
+                                        .lgPress(cornerRadius = 24.dp, pressedScale = 0.92f) { vm.skipPrevious() },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.SkipPrevious, "Previous", tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 34.dp else 42.dp))
@@ -738,20 +760,23 @@ fun WorkoutCommuteQuickDeckDialog(
                                         .weight(1.25f)
                                         .height(playBtnH)
                                         .clip(RoundedCornerShape(26.dp))
-                                        .background(accentColor)
-                                        .spotifyPressClickable(pressedScale = 0.92f) {
+                                        .then(
+                                            if (lg.isActive) Modifier.background(lgPlayOrbBrush()).liquidGlassTopBevel(26.dp)
+                                            else Modifier.background(accentColor)
+                                        )
+                                        .lgPress(cornerRadius = 26.dp, pressedScale = 0.92f) {
                                             if (track != null) vm.togglePlayPause()
                                             else launchFavoriteQuickDeckPlaylist(activeMode, deckPrefs, state, vm)
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (state.isBusyLoading) {
-                                        CircularProgressIndicator(color = Color.Black, strokeWidth = 3.5.dp, modifier = Modifier.size(32.dp))
+                                        CircularProgressIndicator(color = onAccent, strokeWidth = 3.5.dp, modifier = Modifier.size(32.dp))
                                     } else {
                                         Icon(
                                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             contentDescription = "Play/Pause",
-                                            tint = Color.Black,
+                                            tint = onAccent,
                                             modifier = Modifier.size(if (isCompactH) 42.dp else 52.dp)
                                         )
                                     }
@@ -761,9 +786,11 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(mainBtnH)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(SpotifyCard)
-                                        .spotifyPressClickable(pressedScale = 0.92f) { vm.skipNext() },
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 24.dp)
+                                            else Modifier.clip(RoundedCornerShape(22.dp)).background(SpotifyCard)
+                                        )
+                                        .lgPress(cornerRadius = 24.dp, pressedScale = 0.92f) { vm.skipNext() },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.SkipNext, "Next", tint = SpotifyWhite, modifier = Modifier.size(if (isCompactH) 34.dp else 42.dp))
@@ -779,9 +806,11 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(1.2f)
                                         .height(skipBtnH)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(SpotifyDarkSurface)
-                                        .spotifyPressClickable(pressedScale = 0.93f) { vm.skipByDelta(-skipMs) },
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                                            else Modifier.clip(RoundedCornerShape(18.dp)).background(SpotifyDarkSurface)
+                                        )
+                                        .lgPress(cornerRadius = 18.dp, pressedScale = 0.93f) { vm.skipByDelta(-skipMs) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -795,9 +824,15 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(0.85f)
                                         .height(skipBtnH)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(if (state.shuffleEnabled) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
-                                        .spotifyPressClickable(pressedScale = 0.93f) { vm.cycleShuffleMode() },
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassCard(
+                                                cornerRadius = 18.dp,
+                                                tintColor = if (state.shuffleEnabled) accentColor else Color.White,
+                                                tintStrength = if (state.shuffleEnabled) 0.30f else 0.08f,
+                                                activeGlow = state.shuffleEnabled
+                                            ) else Modifier.clip(RoundedCornerShape(18.dp)).background(if (state.shuffleEnabled) accentColor.copy(alpha = 0.22f) else SpotifyDarkSurface)
+                                        )
+                                        .lgPress(cornerRadius = 18.dp, pressedScale = 0.93f) { vm.cycleShuffleMode() },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -812,9 +847,11 @@ fun WorkoutCommuteQuickDeckDialog(
                                     modifier = Modifier
                                         .weight(1.2f)
                                         .height(skipBtnH)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(SpotifyDarkSurface)
-                                        .spotifyPressClickable(pressedScale = 0.93f) { vm.skipByDelta(skipMs) },
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                                            else Modifier.clip(RoundedCornerShape(18.dp)).background(SpotifyDarkSurface)
+                                        )
+                                        .lgPress(cornerRadius = 18.dp, pressedScale = 0.93f) { vm.skipByDelta(skipMs) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -830,8 +867,10 @@ fun WorkoutCommuteQuickDeckDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(SpotifyDarkSurface)
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                                        else Modifier.clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
+                                    )
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -880,9 +919,11 @@ fun WorkoutCommuteQuickDeckDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(SpotifyCard)
-                                .spotifyPressClickable(pressedScale = 0.97f) {
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                                    else Modifier.clip(RoundedCornerShape(16.dp)).background(SpotifyCard)
+                                )
+                                .lgPress(cornerRadius = 18.dp, pressedScale = 0.97f) {
                                     launchFavoriteQuickDeckPlaylist(activeMode, deckPrefs, state, vm)
                                 }
                                 .padding(horizontal = 12.dp, vertical = if (isCompactH) 8.dp else 10.dp),
@@ -1222,11 +1263,18 @@ private fun PocketLockShieldOverlay(
             // Consumes down & up events so the outer shield NEVER cancels tap 1!
             // Requires 2 quick discrete taps (<= 420ms each, minimal drag) within 1 second (1000ms).
             // Continuous pressure in a pocket (> 420ms) is automatically ignored & resets the counter!
+            val lgLock = LocalLiquidGlass.current
             Box(
                 modifier = Modifier
                     .size(156.dp)
-                    .clip(CircleShape)
-                    .background(if (tapCount == 1) accentColor.copy(alpha = 0.24f) else SpotifyDarkSurface)
+                    .then(
+                        if (lgLock.isActive) Modifier.liquidGlassSurface(
+                            cornerRadius = 90.dp,
+                            tintColor = if (tapCount == 1) accentColor else Color(0xFF101C34),
+                            tintStrength = if (tapCount == 1) 0.38f else 0.30f,
+                            activeGlow = tapCount == 1
+                        ) else Modifier.clip(CircleShape).background(if (tapCount == 1) accentColor.copy(alpha = 0.24f) else SpotifyDarkSurface)
+                    )
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -1351,9 +1399,11 @@ private fun QuickDeckFavoritePlaylistPickerSheet(
     onDismiss: () -> Unit
 ) {
     val isEn = str.isEn
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 26.dp)) {
@@ -1388,8 +1438,14 @@ private fun QuickDeckFavoritePlaylistPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(
+                                        cornerRadius = 14.dp,
+                                        tintColor = if (sel) accent else Color.White,
+                                        tintStrength = if (sel) 0.32f else 0.06f,
+                                        activeGlow = sel
+                                    ) else Modifier.clip(RoundedCornerShape(12.dp)).background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                )
                                 .clickable { onPicked(opt) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1448,10 +1504,17 @@ fun WorkoutCommuteSettingsCard(
     val commutePlTitle = options.firstOrNull { it.id == deckPrefs.commutePlaylistId }?.title
         ?: deckPrefs.commutePlaylistTitle.ifBlank { str.likedSongs }
 
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val secondary = lgSecondary()
+    val onAccent = lgOnAccent()
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+            .animateContentSize(),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1498,7 +1561,7 @@ fun WorkoutCommuteSettingsCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onOpenQuickDeck(QuickDeckMode.WORKOUT) },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(42.dp)
                 ) {
@@ -1508,7 +1571,7 @@ fun WorkoutCommuteSettingsCard(
                 }
                 Button(
                     onClick = { onOpenQuickDeck(QuickDeckMode.COMMUTE) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E88E5), contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (lg.isActive) secondary else Color(0xFF1E88E5), contentColor = Color.White),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(42.dp)
                 ) {
@@ -1542,8 +1605,7 @@ fun WorkoutCommuteSettingsCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SpotifyCard)
+                            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp) else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard))
                             .clickable { pickingPlaylistMode = QuickDeckMode.WORKOUT }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1564,8 +1626,7 @@ fun WorkoutCommuteSettingsCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SpotifyCard)
+                            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp) else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard))
                             .clickable { pickingPlaylistMode = QuickDeckMode.COMMUTE }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1664,7 +1725,7 @@ private fun QuickDeckToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
