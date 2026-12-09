@@ -383,14 +383,16 @@ fun DesignedCategoryCard(
     isCustomAiCategory: Boolean = false,
     onDeleteCustom: (() -> Unit)? = null
 ) {
+    val lg = LocalLiquidGlass.current
     val theme = remember(category.titleEn, category.colorHex, customIconKey) {
         CategoryDesignRegistry.themeFor(category, customIconKey)
     }
+    val cardCorner = if (lg.isActive) 16.dp else 12.dp
 
     Box(
         modifier = modifier
             .height(104.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(cardCorner))
             .clipToBounds()
             .background(
                 Brush.linearGradient(
@@ -399,7 +401,8 @@ fun DesignedCategoryCard(
                     1f to theme.gradientEnd
                 )
             )
-            .spotifyPressClickable(pressedScale = 0.96f, onClick = onClick)
+            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(cardCorner) else Modifier)
+            .lgPress(cornerRadius = cardCorner, pressedScale = 0.96f, onClick = onClick)
     ) {
         // Unique geometric background vector motif
         Canvas(modifier = Modifier.fillMaxSize()) {
