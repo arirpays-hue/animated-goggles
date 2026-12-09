@@ -440,7 +440,7 @@ fun CreateCustomCategorySheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -588,7 +588,7 @@ fun CreateCustomCategorySheet(
                             .clickable { selectedIconKey = key },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(vec, key, tint = if (sel) Color.Black else SpotifyWhite, modifier = Modifier.size(20.dp))
+                        Icon(vec, key, tint = if (sel) lgOnAccent() else SpotifyWhite, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -617,12 +617,12 @@ fun CreateCustomCategorySheet(
                     }
                 },
                 enabled = !isBuilding && titleInput.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
                 if (isBuilding) {
-                    CircularProgressIndicator(color = Color.Black, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    CircularProgressIndicator(color = lgOnAccent(), strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(str.t("ה-AI בונה את מדפי הקטגוריה...", "AI is designing your category hub..."), fontWeight = FontWeight.ExtraBold)
                 } else {
@@ -738,11 +738,14 @@ fun CustomAiCategoryHubScreen(
         loadContent(selectedFilterIdx)
     }
 
+    val lg = LocalLiquidGlass.current
     val accent = Color(0xFF000000L or (spec.colorHex and 0x00FFFFFFL))
     val iconVec = CategoryDesignRegistry.iconForKey(spec.iconKey)
 
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = accent)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 170.dp)
     ) {
         // 1. Custom Gradient Hero Header with AI Brief & Edit Action
@@ -754,7 +757,7 @@ fun CustomAiCategoryHubScreen(
                         Brush.verticalGradient(
                             0f to accent.copy(alpha = 0.92f),
                             0.65f to accent.copy(alpha = 0.30f),
-                            1f to SpotifyBlack
+                            1f to if (lg.isActive) Color.Transparent else SpotifyBlack
                         )
                     )
                     .statusBarsPadding()
@@ -842,24 +845,28 @@ fun CustomAiCategoryHubScreen(
                         val sel = selectedFilterIdx < 0
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .clickable { selectedFilterIdx = -1 }
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Text(str.t("הכל", "All"), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Text(str.t("הכל", "All"), color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     itemsIndexed(spec.subFilters) { idx, f ->
                         val sel = selectedFilterIdx == idx
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .clickable { selectedFilterIdx = idx }
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Text(f.label(isEn), color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Text(f.label(isEn), color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -929,6 +936,7 @@ fun CustomAiCategoryHubScreen(
                 }
             }
         }
+    }
     }
 
     if (showEditSheet) {
