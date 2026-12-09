@@ -672,6 +672,11 @@ fun FloatingMiniPlayer(
                                 val cb = latestOnExpandEnd
                                 if (cb != null) cb(velY)
                                 else if (vertAccum < -42f) vm.setShowNowPlaying(true)
+                            } else if (vertAccum > 78f) {
+                                if (miniUsability.hapticControlsEnabled) {
+                                    miniHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                                vm.stopAndClearPlayback()
                             }
                             vertAccum = 0f
                             velY = 0f
@@ -2664,6 +2669,56 @@ fun NowPlayingScreen(
                     }
                 }
             }
+
+            val upNextTrack = remember(state.queue, state.currentIndex) {
+                state.queue.getOrNull(state.currentIndex + 1)
+            }
+            if (upNextTrack != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.18f)
+                            else Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.07f))
+                        )
+                        .clickable { showQueueSheet = true }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArtworkImage(
+                        upNextTrack.artworkUrl,
+                        upNextTrack.title,
+                        Modifier.size(34.dp),
+                        trackId = upNextTrack.id,
+                        targetSizePx = 110
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = str.t("הבא בתור", "UP NEXT"),
+                            color = lgAccent(),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.6.sp
+                        )
+                        Text(
+                            text = "${upNextTrack.title} • ${upNextTrack.artist}",
+                            color = SpotifyWhite.copy(alpha = 0.90f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { vm.skipNext() },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, str.t("עבור להבא", "Play Next Now"), tint = SpotifyWhite.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
             if (isPodcast) {
                 Spacer(Modifier.height(16.dp))
 
@@ -4334,6 +4389,17 @@ fun NowPlayingScreen(
                     }
                     item {
                         OutlinedButton(
+                            onClick = { vm.reverseUpcomingQueue() },
+                            shape = RoundedCornerShape(50),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Sort, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("הפוך סדר", "Reverse"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    item {
+                        OutlinedButton(
                             onClick = { vm.clearUpcomingQueue() },
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -4341,6 +4407,21 @@ fun NowPlayingScreen(
                             Icon(Icons.Rounded.ClearAll, null, tint = SpotifySubtle, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(str.t("נקה", "Clear"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                showQueueSheet = false
+                                vm.stopAndClearPlayback()
+                            },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("עצור נגן", "Stop"), color = Color(0xFFFF8A80), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -4675,6 +4756,30 @@ fun NowPlayingScreen(
                                         Text(if (item.isSmartInjected) "${item.artist} • Smart Shuffle" else item.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1)
                                     }
                                     if (!isCurrentQueueTrack) {
+                                        val canMoveToNext = !isQueueFiltered &&
+                                            state.currentIndex in localQueue.indices &&
+                                            idx > state.currentIndex + 1
+                                        if (canMoveToNext) {
+                                            IconButton(
+                                                onClick = {
+                                                    val targetIdx = (state.currentIndex + 1).coerceIn(0, localQueue.lastIndex)
+                                                    if (idx in localQueue.indices && targetIdx != idx) {
+                                                        Snapshot.withMutableSnapshot {
+                                                            val nextQ = localQueue.toMutableList()
+                                                            val moved = nextQ.removeAt(idx)
+                                                            nextQ.add(targetIdx, moved)
+                                                            localQueue = nextQ
+                                                            queueOptimisticLockUntilMs = System.currentTimeMillis() + 450L
+                                                        }
+                                                        vm.moveQueueItem(idx, targetIdx)
+                                                        vm.notifyStatus(str.t("\"${item.title}\" הוקפץ להיות השיר הבא", "Moved \"${item.title}\" to Play Next"))
+                                                    }
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.KeyboardArrowUp, str.t("השמע הבא", "Move to Play Next"), tint = lgAccent(), modifier = Modifier.size(20.dp))
+                                            }
+                                        }
                                         IconButton(
                                             onClick = {
                                                 if (activeFrom == null && !qDismissed) {
