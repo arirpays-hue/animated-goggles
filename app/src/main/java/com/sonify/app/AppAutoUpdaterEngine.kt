@@ -1255,24 +1255,30 @@ fun AppAutoUpdaterSettingsCard(
         SonifyNotificationsEngine.refreshPermissionStatus(context)
     }
 
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
     Card(
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+            .animateContentSize(),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier.size(34.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.16f)),
+                    modifier = Modifier.size(34.dp).clip(CircleShape).background(accent.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.SystemUpdate, null, tint = SpotifyGreen, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.SystemUpdate, null, tint = accent, modifier = Modifier.size(19.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         str.t("התראות והורדת עדכונים לאפליקציה", "App Update Alerts & Auto-Download"),
-                        color = SpotifyGreen,
+                        color = accent,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp,
                         maxLines = 1,
@@ -1314,7 +1320,7 @@ fun AppAutoUpdaterSettingsCard(
                             requestNotifPermission()
                         }
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                 )
             }
 
@@ -1341,7 +1347,7 @@ fun AppAutoUpdaterSettingsCard(
                     onCheckedChange = { v ->
                         AppAutoUpdaterEngine.updatePrefs(context) { it.copy(autoDownloadApkEnabled = v) }
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                 )
             }
 
@@ -1368,7 +1374,7 @@ fun AppAutoUpdaterSettingsCard(
                     onCheckedChange = { v ->
                         AppAutoUpdaterEngine.updatePrefs(context) { it.copy(wifiOnlyDownload = v) }
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                 )
             }
 
@@ -1376,11 +1382,11 @@ fun AppAutoUpdaterSettingsCard(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { requestNotifPermission() },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.75f)),
+                    shape = RoundedCornerShape(if (lg.isActive) 50.dp else 12.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Rounded.NotificationsActive, null, tint = SpotifyGreen, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Rounded.NotificationsActive, null, tint = accent, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
                         str.t("אשר הרשאת התראות כדי לקבל התראת עדכון", "Grant Notification Permission for Update Alerts"),
@@ -1397,7 +1403,7 @@ fun AppAutoUpdaterSettingsCard(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { AppAutoUpdaterEngine.openInstallPermissionSettings(context) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(if (lg.isActive) 50.dp else 12.dp),
                     border = BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.7f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1431,7 +1437,7 @@ fun AppAutoUpdaterSettingsCard(
                             "הורדה ברקע פעילה • ${upState.downloadProgressPct}%",
                             "Background download active • ${upState.downloadProgressPct}%"
                         ),
-                        color = SpotifyGreen,
+                        color = accent,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1445,8 +1451,8 @@ fun AppAutoUpdaterSettingsCard(
                 LinearProgressIndicator(
                     progress = { (upState.downloadProgressPct / 100f).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
-                    color = SpotifyGreen,
-                    trackColor = SpotifyCard
+                    color = accent,
+                    trackColor = lgCardBg()
                 )
             }
 
@@ -1460,10 +1466,10 @@ fun AppAutoUpdaterSettingsCard(
                     onClick = { AppAutoUpdaterEngine.checkForUpdate(context, vm, silent = false) },
                     enabled = !upState.isChecking && !upState.isDownloadingApk,
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Refresh, null, tint = SpotifyGreen, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Refresh, null, tint = accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(
                         if (upState.isChecking) str.t("בודק...", "Checking...") else str.t("בדוק עדכון", "Check Now"),
@@ -1477,7 +1483,7 @@ fun AppAutoUpdaterSettingsCard(
                 if (!upState.isDownloadingApk && readyApk != null && readyApk.exists()) {
                     Button(
                         onClick = { AppAutoUpdaterEngine.installDownloadedApk(context, vm, readyApk) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1.1f)
                     ) {
@@ -1489,7 +1495,7 @@ fun AppAutoUpdaterSettingsCard(
                     Button(
                         onClick = { AppAutoUpdaterEngine.downloadUpdateApk(context, vm, foundUpdate, promptInstallWhenDone = true) },
                         enabled = !upState.isDownloadingApk,
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1.1f)
                     ) {
