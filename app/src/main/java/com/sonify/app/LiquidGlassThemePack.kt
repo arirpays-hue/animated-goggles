@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PowerManager
 import java.io.File
 import java.util.Locale
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -61,8 +63,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 // =====================================================================
@@ -105,6 +109,15 @@ enum class LiquidGlassPreset(val labelHe: String, val labelEn: String) {
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
+enum class BottomNavGlassPreset(val labelHe: String, val labelEn: String) {
+    IOS_CRYSTAL("iOS 26 קריסטל", "iOS 26 Crystal"),
+    WATER_DROPLET("טיפת מים צלולה", "Pure Water Drop"),
+    FROSTED_SAPPHIRE("ספיר חלבי", "Frosted Sapphire"),
+    PRISM_CINEMA("פריזמה קולנועית", "Prism Cinema");
+
+    fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
+}
+
 data class LiquidGlassDesignPrefs(
     val designMode: AppDesignMode = AppDesignMode.CLASSIC,
     val colorTheme: LiquidGlassColorTheme = LiquidGlassColorTheme.CRYSTAL_AQUA,
@@ -115,7 +128,22 @@ data class LiquidGlassDesignPrefs(
     val tiltReactivityEnabled: Boolean = true,
     val allElementsTiltReactivityEnabled: Boolean = true,
     val ambientAuraBackdropEnabled: Boolean = true,
-    val autoLightOnWeakDevice: Boolean = true
+    val autoLightOnWeakDevice: Boolean = true,
+    // Dedicated Photorealistic Bottom Navigation Bar Optical Sliders
+    val dockBlurStrength: Float = 0.68f,
+    val dockRefractionIntensity: Float = 1.12f,
+    val dockChromaticDispersion: Float = 0.88f,
+    val dockLensMagnification: Float = 0.85f,
+    val dockReflectionIntensity: Float = 1.08f,
+    val dockRimBrightness: Float = 1.00f,
+    val dockBevelThickness: Float = 1.00f,
+    val dockTransparency: Float = 0.68f,
+    val dockElevationShadow: Float = 0.88f,
+    val dockShimmerSpeed: Float = 0.62f,
+    val dockTiltSensitivity: Float = 1.10f,
+    val dockCornerRoundness: Float = 1.00f,
+    val dockHorizontalMarginDp: Float = 12f,
+    val dockLensPhysicsBounce: Float = 1.00f
 )
 
 data class LiquidGlassProcessorSupport(
@@ -350,7 +378,21 @@ object LiquidGlassDesignStore {
                 tiltReactivityEnabled = p.getBoolean("tilt_reactivity", true),
                 allElementsTiltReactivityEnabled = p.getBoolean("all_elements_tilt_reactivity", true),
                 ambientAuraBackdropEnabled = p.getBoolean("ambient_aura", true),
-                autoLightOnWeakDevice = p.getBoolean("auto_light_weak", true)
+                autoLightOnWeakDevice = p.getBoolean("auto_light_weak", true),
+                dockBlurStrength = p.getFloat("dock_blur_strength", 0.68f).coerceIn(0f, 1.40f),
+                dockRefractionIntensity = p.getFloat("dock_refraction", 1.12f).coerceIn(0.20f, 1.60f),
+                dockChromaticDispersion = p.getFloat("dock_chromatic", 0.88f).coerceIn(0f, 1.60f),
+                dockLensMagnification = p.getFloat("dock_lens_mag", 0.85f).coerceIn(0f, 1.50f),
+                dockReflectionIntensity = p.getFloat("dock_reflection", 1.08f).coerceIn(0f, 1.60f),
+                dockRimBrightness = p.getFloat("dock_rim_bright", 1.00f).coerceIn(0.10f, 1.60f),
+                dockBevelThickness = p.getFloat("dock_bevel_thick", 1.00f).coerceIn(0.45f, 1.60f),
+                dockTransparency = p.getFloat("dock_transparency", 0.68f).coerceIn(0.20f, 0.95f),
+                dockElevationShadow = p.getFloat("dock_shadow", 0.88f).coerceIn(0f, 1.50f),
+                dockShimmerSpeed = p.getFloat("dock_shimmer_speed", 0.62f).coerceIn(0f, 1.60f),
+                dockTiltSensitivity = p.getFloat("dock_tilt_sens", 1.10f).coerceIn(0.25f, 1.80f),
+                dockCornerRoundness = p.getFloat("dock_corner_round", 1.00f).coerceIn(0.45f, 1.00f),
+                dockHorizontalMarginDp = p.getFloat("dock_margin_dp", 12f).coerceIn(4f, 28f),
+                dockLensPhysicsBounce = p.getFloat("dock_physics_bounce", 1.00f).coerceIn(0.30f, 1.50f)
             )
             _prefs.value = loadedPrefs
             loaded = true
@@ -372,8 +414,97 @@ object LiquidGlassDesignStore {
             .putBoolean("all_elements_tilt_reactivity", next.allElementsTiltReactivityEnabled)
             .putBoolean("ambient_aura", next.ambientAuraBackdropEnabled)
             .putBoolean("auto_light_weak", next.autoLightOnWeakDevice)
+            .putFloat("dock_blur_strength", next.dockBlurStrength.coerceIn(0f, 1.40f))
+            .putFloat("dock_refraction", next.dockRefractionIntensity.coerceIn(0.20f, 1.60f))
+            .putFloat("dock_chromatic", next.dockChromaticDispersion.coerceIn(0f, 1.60f))
+            .putFloat("dock_lens_mag", next.dockLensMagnification.coerceIn(0f, 1.50f))
+            .putFloat("dock_reflection", next.dockReflectionIntensity.coerceIn(0f, 1.60f))
+            .putFloat("dock_rim_bright", next.dockRimBrightness.coerceIn(0.10f, 1.60f))
+            .putFloat("dock_bevel_thick", next.dockBevelThickness.coerceIn(0.45f, 1.60f))
+            .putFloat("dock_transparency", next.dockTransparency.coerceIn(0.20f, 0.95f))
+            .putFloat("dock_shadow", next.dockElevationShadow.coerceIn(0f, 1.50f))
+            .putFloat("dock_shimmer_speed", next.dockShimmerSpeed.coerceIn(0f, 1.60f))
+            .putFloat("dock_tilt_sens", next.dockTiltSensitivity.coerceIn(0.25f, 1.80f))
+            .putFloat("dock_corner_round", next.dockCornerRoundness.coerceIn(0.45f, 1.00f))
+            .putFloat("dock_margin_dp", next.dockHorizontalMarginDp.coerceIn(4f, 28f))
+            .putFloat("dock_physics_bounce", next.dockLensPhysicsBounce.coerceIn(0.30f, 1.50f))
             .apply()
         return next
+    }
+
+    fun applyBottomNavPreset(context: Context, preset: BottomNavGlassPreset): LiquidGlassDesignPrefs {
+        return update(context) { cur ->
+            when (preset) {
+                BottomNavGlassPreset.IOS_CRYSTAL -> cur.copy(
+                    dockBlurStrength = 0.68f,
+                    dockRefractionIntensity = 1.12f,
+                    dockChromaticDispersion = 0.88f,
+                    dockLensMagnification = 0.85f,
+                    dockReflectionIntensity = 1.08f,
+                    dockRimBrightness = 1.00f,
+                    dockBevelThickness = 1.00f,
+                    dockTransparency = 0.68f,
+                    dockElevationShadow = 0.88f,
+                    dockShimmerSpeed = 0.62f,
+                    dockTiltSensitivity = 1.10f,
+                    dockCornerRoundness = 1.00f,
+                    dockHorizontalMarginDp = 12f,
+                    dockLensPhysicsBounce = 1.00f
+                )
+                BottomNavGlassPreset.WATER_DROPLET -> cur.copy(
+                    dockBlurStrength = 0.24f,
+                    dockRefractionIntensity = 1.42f,
+                    dockChromaticDispersion = 1.10f,
+                    dockLensMagnification = 1.28f,
+                    dockReflectionIntensity = 1.24f,
+                    dockRimBrightness = 1.16f,
+                    dockBevelThickness = 1.14f,
+                    dockTransparency = 0.86f,
+                    dockElevationShadow = 0.96f,
+                    dockShimmerSpeed = 0.78f,
+                    dockTiltSensitivity = 1.28f,
+                    dockCornerRoundness = 1.00f,
+                    dockHorizontalMarginDp = 14f,
+                    dockLensPhysicsBounce = 1.30f
+                )
+                BottomNavGlassPreset.FROSTED_SAPPHIRE -> cur.copy(
+                    dockBlurStrength = 1.20f,
+                    dockRefractionIntensity = 0.82f,
+                    dockChromaticDispersion = 0.42f,
+                    dockLensMagnification = 0.58f,
+                    dockReflectionIntensity = 0.92f,
+                    dockRimBrightness = 0.84f,
+                    dockBevelThickness = 1.15f,
+                    dockTransparency = 0.44f,
+                    dockElevationShadow = 0.95f,
+                    dockShimmerSpeed = 0.35f,
+                    dockTiltSensitivity = 0.90f,
+                    dockCornerRoundness = 0.92f,
+                    dockHorizontalMarginDp = 10f,
+                    dockLensPhysicsBounce = 0.82f
+                )
+                BottomNavGlassPreset.PRISM_CINEMA -> cur.copy(
+                    dockBlurStrength = 0.52f,
+                    dockRefractionIntensity = 1.38f,
+                    dockChromaticDispersion = 1.48f,
+                    dockLensMagnification = 1.12f,
+                    dockReflectionIntensity = 1.36f,
+                    dockRimBrightness = 1.30f,
+                    dockBevelThickness = 1.26f,
+                    dockTransparency = 0.76f,
+                    dockElevationShadow = 1.25f,
+                    dockShimmerSpeed = 1.05f,
+                    dockTiltSensitivity = 1.35f,
+                    dockCornerRoundness = 1.00f,
+                    dockHorizontalMarginDp = 14f,
+                    dockLensPhysicsBounce = 1.18f
+                )
+            }
+        }
+    }
+
+    fun resetBottomNavDefaults(context: Context): LiquidGlassDesignPrefs {
+        return applyBottomNavPreset(context, BottomNavGlassPreset.IOS_CRYSTAL)
     }
 
     fun applyPreset(context: Context, preset: LiquidGlassPreset): LiquidGlassDesignPrefs {
@@ -1777,6 +1908,9 @@ fun LiquidGlassDesignSettingsPage(
             }
         }
 
+        // 3B. Dedicated Hyper-Realistic Bottom Navigation Bar Studio (Live Preview + 14 Sliders)
+        BottomNavLiquidGlassSlidersCard(state = state, vm = vm)
+
         // 4. One-Tap Glass Presets & Optical Engine Tuning
         val tuningMod = if (lgRuntime.isActive) {
             Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(3)
@@ -1971,6 +2105,539 @@ private fun LiquidGlassToggleRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = accentColor)
+        )
+    }
+}
+
+/**
+ * Complete Photorealistic Bottom Navigation Bar Optical Studio Card:
+ * - Interactive 4-tab live mini-preview responding instantaneously to every slider
+ * - 4 one-tap material presets (iOS 26 Crystal, Pure Water Drop, Frosted Sapphire, Prism Cinema)
+ * - 14 dedicated sliders covering Blur, Refraction, Chromatic Dispersion, Droplet Zoom,
+ *   Studio Reflections, Rim Sheen, Bevel Thickness, Clarity, Shadow/Caustics, Shimmer Speed,
+ *   Tilt Sensitivity, Corner Roundness, Floating Side Margins & Droplet Elasticity.
+ */
+@Composable
+fun BottomNavLiquidGlassSlidersCard(
+    state: UiState,
+    vm: AppViewModel,
+    modifier: Modifier = Modifier
+) {
+    val str = state.strings
+    val isEn = str.isEn
+    val context = LocalContext.current
+    val lgPrefs by LiquidGlassDesignStore.prefs.collectAsState()
+    val lgRuntime = LocalLiquidGlass.current
+    LaunchedEffect(Unit) { LiquidGlassDesignStore.ensureLoaded(context) }
+
+    val activeUiAccent = lgAccent()
+    val secondaryUiAccent = lgSecondary()
+
+    var previewSelectedTab by remember { mutableIntStateOf(0) }
+    var shimmerTick by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(lgPrefs.dockShimmerSpeed) {
+        if (lgPrefs.dockShimmerSpeed <= 0.01f) {
+            shimmerTick = 0f
+            return@LaunchedEffect
+        }
+        val periodSec = (7.2f / lgPrefs.dockShimmerSpeed.coerceIn(0.15f, 2.0f))
+        var startNs = 0L
+        while (true) {
+            withFrameNanos { frameNs ->
+                if (startNs == 0L) startNs = frameNs
+                val elapsedSec = (frameNs - startNs) / 1_000_000_000f
+                shimmerTick = (elapsedSec / periodSec) % 1f
+            }
+        }
+    }
+
+    val previewLensPos by animateFloatAsState(
+        targetValue = previewSelectedTab.toFloat(),
+        animationSpec = spring(
+            dampingRatio = (0.76f - (lgPrefs.dockLensPhysicsBounce - 0.3f) * 0.22f).coerceIn(0.42f, 0.85f),
+            stiffness = 360f
+        ),
+        label = "preview_dock_lens"
+    )
+
+    var showGeometryGroup by remember { mutableStateOf(true) }
+    var showReflectionsGroup by remember { mutableStateOf(true) }
+    var showOpticsGroup by remember { mutableStateOf(true) }
+
+    val cardMod = if (lgRuntime.isActive) {
+        modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(2)
+    } else {
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ClassicSpotifyDarkSurface)
+    }
+
+    Column(modifier = cardMod.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Tune, null, tint = activeUiAccent, modifier = Modifier.size(20.dp))
+                Column {
+                    Text(
+                        str.t("התאמת סרגל הניווט התחתון", "Bottom Navigation Glass Studio"),
+                        color = activeUiAccent,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        str.t("14 מחוונים לריאליזם, טשטוש, השתקפויות, עובי ותנועה", "14 live controls for blur, refraction, reflections, thickness & motion"),
+                        color = SpotifySubtle,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // Interactive Live Mini-Preview of the Floating Glass Dock over Colorful Album Backdrop
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF0A0D16))
+        ) {
+            // Vivid mock background cards so the user immediately sees clarity, blur, shadow & bevel refraction
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Color(0xFFD9178B) to Color(0xFF591447),
+                    Color(0xFF0E74E8) to Color(0xFF0D2857),
+                    Color(0xFF1F825A) to Color(0xFF0A3322),
+                    Color(0xFFE67E22) to Color(0xFF4D2407)
+                ).forEachIndexed { idx, (c1, c2) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Brush.linearGradient(listOf(c1, c2)))
+                    ) {
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(Modifier.width(34.dp).height(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.72f)))
+                            Box(Modifier.width(22.dp).height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.42f)))
+                        }
+                    }
+                }
+            }
+
+            // Live Floating Dock Preview synced with all 14 bottom-bar sliders
+            val previewMargin = lgPrefs.dockHorizontalMarginDp.coerceIn(4f, 28f).dp
+            val previewCornerPct = lgPrefs.dockCornerRoundness.coerceIn(0.45f, 1.0f)
+            val previewIcons = remember(isEn) {
+                listOf(
+                    Icons.Rounded.Home to if (isEn) "Home" else "בית",
+                    Icons.Rounded.Search to if (isEn) "Search" else "חיפוש",
+                    Icons.Rounded.LibraryMusic to if (isEn) "Library" else "ספרייה",
+                    Icons.Rounded.Add to if (isEn) "Create" else "יצירה"
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = previewMargin, vertical = 10.dp)
+                    .height(54.dp)
+            ) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val cornerR = (h / 2f) * previewCornerPct
+                    val cr = CornerRadius(cornerR, cornerR)
+                    val phaseRad = shimmerTick * 2f * PI.toFloat()
+                    val lx = sin(phaseRad) * 0.42f
+                    val shadowAmt = lgPrefs.dockElevationShadow.coerceIn(0f, 1.5f)
+                    val refl = lgPrefs.dockReflectionIntensity.coerceIn(0f, 1.6f)
+                    val rim = lgPrefs.dockRimBrightness.coerceIn(0.1f, 1.6f)
+                    val chroma = lgPrefs.dockChromaticDispersion.coerceIn(0f, 1.6f)
+                    val thick = lgPrefs.dockBevelThickness.coerceIn(0.45f, 1.6f)
+                    val blur = lgPrefs.dockBlurStrength.coerceIn(0f, 1.4f)
+                    val clarity = lgPrefs.dockTransparency.coerceIn(0.20f, 0.95f)
+
+                    // Floating elevation contact shadow
+                    if (shadowAmt > 0.02f) {
+                        drawRoundRect(
+                            color = Color.Black.copy(alpha = (0.34f * shadowAmt).coerceAtMost(0.65f)),
+                            topLeft = Offset(0f, 4.dp.toPx()),
+                            size = Size(w, h),
+                            cornerRadius = cr
+                        )
+                    }
+
+                    // Smoked / Frosted Glass Body (darker when low clarity or high blur)
+                    val bodyAlpha = (0.28f + (1f - clarity) * 0.46f + blur * 0.14f).coerceIn(0.20f, 0.84f)
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color(0xFF28344B).copy(alpha = bodyAlpha * 0.92f),
+                            0.55f to Color(0xFF121826).copy(alpha = bodyAlpha),
+                            1f to Color(0xFF0B0F19).copy(alpha = (bodyAlpha * 1.08f).coerceAtMost(0.90f))
+                        ),
+                        size = size,
+                        cornerRadius = cr
+                    )
+
+                    // Smooth Studio Reflection Dome across full height (no harsh seam!)
+                    if (refl > 0.02f) {
+                        val sheenX = w * (0.5f + lx * 0.45f)
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                0f to Color.White.copy(alpha = (0.16f * refl).coerceAtMost(0.32f)),
+                                0.55f to activeUiAccent.copy(alpha = (0.06f * refl).coerceAtMost(0.14f)),
+                                1f to Color.Transparent,
+                                center = Offset(sheenX, h * 0.10f),
+                                radius = w * 0.46f
+                            ),
+                            size = size,
+                            cornerRadius = cr
+                        )
+                    }
+
+                    // Active Droplet Lens Pill
+                    val slotW = w / 4f
+                    val pillW = (slotW - 6.dp.toPx()).coerceAtLeast(36.dp.toPx())
+                    val pillH = h - 8.dp.toPx()
+                    val cx = slotW * (previewLensPos + 0.5f)
+                    val pLeft = (cx - pillW / 2f).coerceIn(3.dp.toPx(), (w - pillW - 3.dp.toPx()).coerceAtLeast(3.dp.toPx()))
+                    val pTop = (h - pillH) / 2f
+                    val pCorner = CornerRadius((pillH / 2f) * previewCornerPct, (pillH / 2f) * previewCornerPct)
+
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = (0.20f + 0.08f * refl).coerceAtMost(0.36f)),
+                            0.55f to Color.White.copy(alpha = 0.07f),
+                            1f to activeUiAccent.copy(alpha = (0.12f * refl).coerceAtMost(0.24f)),
+                            startY = pTop,
+                            endY = pTop + pillH
+                        ),
+                        topLeft = Offset(pLeft, pTop),
+                        size = Size(pillW, pillH),
+                        cornerRadius = pCorner
+                    )
+
+                    // Droplet Tangential Rim & Chromatic Edge
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = (0.68f * rim).coerceAtMost(0.98f)),
+                                Color(0xFF7BE8FF).copy(alpha = (0.34f * chroma * rim).coerceAtMost(0.65f)),
+                                Color(0xFFD6A8FF).copy(alpha = (0.32f * chroma * rim).coerceAtMost(0.60f))
+                            ),
+                            start = Offset(pLeft, pTop),
+                            end = Offset(pLeft + pillW, pTop + pillH)
+                        ),
+                        topLeft = Offset(pLeft, pTop),
+                        size = Size(pillW, pillH),
+                        cornerRadius = pCorner,
+                        style = Stroke(width = (1.1f * thick).coerceIn(0.8f, 2.0f).dp.toPx())
+                    )
+
+                    // 3-Band Outer Thick-Glass Rim (Outer Specular + Recessed Inner Wall)
+                    val outerW = (1.0f * thick).coerceIn(0.75f, 1.9f).dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = (0.58f * rim).coerceAtMost(0.95f)),
+                                activeUiAccent.copy(alpha = (0.24f * chroma * rim).coerceAtMost(0.50f)),
+                                Color.White.copy(alpha = (0.14f * rim).coerceAtMost(0.28f)),
+                                secondaryUiAccent.copy(alpha = (0.32f * chroma * rim).coerceAtMost(0.58f))
+                            ),
+                            start = Offset(w * (0.5f + lx * 0.5f), 0f),
+                            end = Offset(w * (0.5f - lx * 0.5f), h)
+                        ),
+                        topLeft = Offset(outerW / 2f, outerW / 2f),
+                        size = Size((w - outerW).coerceAtLeast(1f), (h - outerW).coerceAtLeast(1f)),
+                        cornerRadius = cr,
+                        style = Stroke(width = outerW)
+                    )
+
+                    // Tangential Specular Arc hugging strictly along the top curved bevel (no cross spikes!)
+                    val hotX = w * (0.5f + lx * 0.38f)
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            0f to Color.White.copy(alpha = (0.86f * rim).coerceAtMost(1f)),
+                            0.35f to Color(0xFFE6FAFF).copy(alpha = (0.36f * rim).coerceAtMost(0.62f)),
+                            1f to Color.Transparent,
+                            center = Offset(hotX, outerW),
+                            radius = w * 0.26f
+                        ),
+                        topLeft = Offset(outerW / 2f, outerW / 2f),
+                        size = Size((w - outerW).coerceAtLeast(1f), (h - outerW).coerceAtLeast(1f)),
+                        cornerRadius = cr,
+                        style = Stroke(width = (1.4f * thick).coerceIn(1.0f, 2.4f).dp.toPx())
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    previewIcons.forEachIndexed { idx, (iconVec, lbl) ->
+                        val sel = idx == previewSelectedTab
+                        val iconZoom = if (sel) 1f + (0.04f + 0.08f * lgPrefs.dockLensMagnification.coerceIn(0f, 1.5f)) else 1f
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { previewSelectedTab = idx },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                iconVec,
+                                contentDescription = lbl,
+                                tint = if (sel) Color.White else Color.White.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconZoom
+                                        scaleY = iconZoom
+                                    }
+                            )
+                            Text(
+                                lbl,
+                                color = if (sel) Color.White else Color.White.copy(alpha = 0.62f),
+                                fontSize = 9.5.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1-Tap Bottom Bar Material Presets
+        Text(
+            str.t("סגנונות ריאליזם מוכנים לסרגל התחתון:", "1-Tap Bottom Bar Glass Presets:"),
+            color = SpotifySubtle,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(BottomNavGlassPreset.entries) { preset ->
+                AssistChip(
+                    onClick = {
+                        LiquidGlassDesignStore.applyBottomNavPreset(context, preset)
+                        SonifyUsabilityStore.update(context) { it.copy(bottomNavBarStyle = BottomNavBarStyle.LIQUID_GLASS) }
+                        vm.notifyStatus(str.t("סרגל תחתון: ${preset.labelHe}", "Bottom bar: ${preset.labelEn}"))
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.WaterDrop, null, tint = activeUiAccent, modifier = Modifier.size(15.dp)) },
+                    label = { Text(preset.label(isEn), fontSize = 12.sp) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+        // GROUP 1: Optics, Blur & Refraction
+        BottomNavSliderGroupHeader(
+            title = str.t("אופטיקה, טשטוש ושבירת אור (5)", "Optics, Frosted Blur & Refraction (5)"),
+            expanded = showOpticsGroup,
+            accentColor = activeUiAccent,
+            onToggle = { showOpticsGroup = !showOpticsGroup }
+        )
+        AnimatedVisibility(visible = showOpticsGroup) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LiquidGlassSliderRow(
+                    title = str.t("טשטוש אופטי של הרקע (Frosted Blur)", "Optical Background Blur"),
+                    valueText = "${(lgPrefs.dockBlurStrength * 100f).roundToInt()}%",
+                    value = lgPrefs.dockBlurStrength,
+                    range = 0f..1.40f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockBlurStrength = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("שקיפות וצלילות גוף הסרגל", "Dock Glass Clarity (Smoked ↔ Crystal)"),
+                    valueText = "${(lgPrefs.dockTransparency * 100f).roundToInt()}%",
+                    value = lgPrefs.dockTransparency,
+                    range = 0.20f..0.95f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockTransparency = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("עיוות ושבירת אור בשפת הזכוכית", "Snell Edge Refraction"),
+                    valueText = "${(lgPrefs.dockRefractionIntensity * 100f).roundToInt()}%",
+                    value = lgPrefs.dockRefractionIntensity,
+                    range = 0.20f..1.60f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockRefractionIntensity = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("פיזור פריזמטי צבעוני (RGB Dispersion)", "Prismatic RGB Dispersion"),
+                    valueText = "${(lgPrefs.dockChromaticDispersion * 100f).roundToInt()}%",
+                    value = lgPrefs.dockChromaticDispersion,
+                    range = 0f..1.60f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockChromaticDispersion = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("הגדלת עדשת הטיפה הפעילה", "Active Droplet Lens Magnification"),
+                    valueText = "${(lgPrefs.dockLensMagnification * 100f).roundToInt()}%",
+                    value = lgPrefs.dockLensMagnification,
+                    range = 0f..1.50f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockLensMagnification = v) } }
+            }
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+        // GROUP 2: Reflections, Thickness & Glint
+        BottomNavSliderGroupHeader(
+            title = str.t("השתקפויות, עובי זכוכית ונצנוץ (5)", "Reflections, Glass Thickness & Shimmer (5)"),
+            expanded = showReflectionsGroup,
+            accentColor = activeUiAccent,
+            onToggle = { showReflectionsGroup = !showReflectionsGroup }
+        )
+        AnimatedVisibility(visible = showReflectionsGroup) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LiquidGlassSliderRow(
+                    title = str.t("השתקפויות סביבה ו-Fresnel", "Studio Environment & Fresnel Reflections"),
+                    valueText = "${(lgPrefs.dockReflectionIntensity * 100f).roundToInt()}%",
+                    value = lgPrefs.dockReflectionIntensity,
+                    range = 0f..1.60f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockReflectionIntensity = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("עוצמת שפת הזכוכית וברק קצה", "Specular Rim Sheen & Edge Gleam"),
+                    valueText = "${(lgPrefs.dockRimBrightness * 100f).roundToInt()}%",
+                    value = lgPrefs.dockRimBrightness,
+                    range = 0.10f..1.60f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockRimBrightness = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("עובי ועומק שפת הזכוכית (3D Bevel)", "3D Glass Bevel Thickness"),
+                    valueText = "${(lgPrefs.dockBevelThickness * 100f).roundToInt()}%",
+                    value = lgPrefs.dockBevelThickness,
+                    range = 0.45f..1.60f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockBevelThickness = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("צל ריחוף ותאורה קאוסטית תחתונה", "Floating Shadow & Lower Caustics"),
+                    valueText = "${(lgPrefs.dockElevationShadow * 100f).roundToInt()}%",
+                    value = lgPrefs.dockElevationShadow,
+                    range = 0f..1.50f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockElevationShadow = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("מהירות גלישת ההשתקפות החיה", "Live Light-Sweep Shimmer Speed"),
+                    valueText = if (lgPrefs.dockShimmerSpeed <= 0.02f) str.t("כבוי", "Off") else "${(lgPrefs.dockShimmerSpeed * 100f).roundToInt()}%",
+                    value = lgPrefs.dockShimmerSpeed,
+                    range = 0f..1.60f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockShimmerSpeed = v) } }
+            }
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+        // GROUP 3: Shape, Dimensions, Sensor & Liquid Physics
+        BottomNavSliderGroupHeader(
+            title = str.t("צורה, מידות, חיישן ופיזיקה (4)", "Shape, Margins, Tilt & Physics (4)"),
+            expanded = showGeometryGroup,
+            accentColor = activeUiAccent,
+            onToggle = { showGeometryGroup = !showGeometryGroup }
+        )
+        AnimatedVisibility(visible = showGeometryGroup) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LiquidGlassSliderRow(
+                    title = str.t("רגישות חיישן ההטיה (ג׳יירו)", "Tilt Sensor Reactivity Sensitivity"),
+                    valueText = "${(lgPrefs.dockTiltSensitivity * 100f).roundToInt()}%",
+                    value = lgPrefs.dockTiltSensitivity,
+                    range = 0.25f..1.80f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockTiltSensitivity = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("גמישות ונוזליות הטיפה במעבר", "Droplet Elasticity & Jelly Bounce"),
+                    valueText = "${(lgPrefs.dockLensPhysicsBounce * 100f).roundToInt()}%",
+                    value = lgPrefs.dockLensPhysicsBounce,
+                    range = 0.30f..1.50f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockLensPhysicsBounce = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("עיגול פינות הסרגל התחתון", "Bottom Bar Corner Roundness"),
+                    valueText = "${(lgPrefs.dockCornerRoundness * 100f).roundToInt()}%",
+                    value = lgPrefs.dockCornerRoundness,
+                    range = 0.45f..1.00f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockCornerRoundness = v) } }
+
+                LiquidGlassSliderRow(
+                    title = str.t("שוליים מהצדדים (ריחוף)", "Floating Side Margins"),
+                    valueText = "${lgPrefs.dockHorizontalMarginDp.roundToInt()}dp",
+                    value = lgPrefs.dockHorizontalMarginDp,
+                    range = 4f..28f,
+                    accentColor = activeUiAccent
+                ) { v -> LiquidGlassDesignStore.update(context) { it.copy(dockHorizontalMarginDp = v) } }
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                LiquidGlassDesignStore.resetBottomNavDefaults(context)
+                vm.notifyStatus(str.t("מחווני הסרגל התחתון אופסו ל-iOS 26 קריסטל", "Bottom bar sliders reset to iOS 26 Crystal"))
+            },
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.RestartAlt, null, tint = SpotifyWhite, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(str.t("אפס מחווני סרגל תחתון לברירת מחדל", "Reset Bottom Bar Sliders to Defaults"), color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun BottomNavSliderGroupHeader(
+    title: String,
+    expanded: Boolean,
+    accentColor: Color,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = accentColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Icon(
+            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            tint = SpotifySubtle,
+            modifier = Modifier.size(20.dp)
         )
     }
 }
