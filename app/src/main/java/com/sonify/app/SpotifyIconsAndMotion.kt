@@ -26,8 +26,12 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -43,14 +47,20 @@ fun Modifier.spotifyPressClickable(
     pressedScale: Float = 0.94f,
     onClick: () -> Unit
 ): Modifier = composed {
+    val lg = LocalLiquidGlass.current
+    val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = if (lg.isActive) {
+            spring(dampingRatio = 0.56f, stiffness = 450f)
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
         label = "sp_press_scale"
     )
     this
@@ -58,9 +68,13 @@ fun Modifier.spotifyPressClickable(
         .clickable(
             interactionSource = interactionSource,
             indication = null,
-            enabled = enabled,
-            onClick = onClick
-        )
+            enabled = enabled
+        ) {
+            if (lg.isActive) {
+                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+            }
+            onClick()
+        }
 }
 
 /**
@@ -182,6 +196,7 @@ fun SpotifyVerifiedBadge(size: Dp = 18.dp, modifier: Modifier = Modifier) {
  */
 @Composable
 fun SpotifyPlayingBars(isPlaying: Boolean, color: Color = SpotifyGreen, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+    val lg = LocalLiquidGlass.current
     val inf = rememberInfiniteTransition(label = "eq_bars")
     val b1 by inf.animateFloat(0.25f, 1.0f, infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), AnimRepeatMode.Reverse), label = "b1")
     val b2 by inf.animateFloat(0.95f, 0.22f, infiniteRepeatable(tween(340, easing = FastOutSlowInEasing), AnimRepeatMode.Reverse), label = "b2")
@@ -195,12 +210,25 @@ fun SpotifyPlayingBars(isPlaying: Boolean, color: Color = SpotifyGreen, size: Dp
         val heights = if (isPlaying) listOf(b1, b2, b3) else listOf(0.28f, 0.48f, 0.28f)
         heights.forEachIndexed { idx, frac ->
             val bh = h * frac.coerceIn(0.18f, 1f)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(idx * (barW + gap), h - bh),
-                size = Size(barW, bh),
-                cornerRadius = CornerRadius(barW * 0.4f, barW * 0.4f)
-            )
+            if (lg.isActive) {
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(lerp(color, Color.White, 0.30f), color, lg.resolvedSecondary),
+                        startY = h - bh,
+                        endY = h
+                    ),
+                    topLeft = Offset(idx * (barW + gap), h - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = CornerRadius(barW * 0.45f, barW * 0.45f)
+                )
+            } else {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(idx * (barW + gap), h - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = CornerRadius(barW * 0.4f, barW * 0.4f)
+                )
+            }
         }
     }
 }
@@ -215,6 +243,7 @@ fun SpotifyMelodyDots(
     dotSize: Dp = 11.dp,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
     val inf = rememberInfiniteTransition(label = "melody_dots")
     val phase by inf.animateFloat(
         initialValue = 0f,
@@ -241,6 +270,17 @@ fun SpotifyMelodyDots(
                     .size(dotSize)
                     .graphicsLayer { scaleX = scale; scaleY = scale }
             ) {
+                if (lg.isActive) {
+                    val glowTint = if (tint == Color.White) lg.resolvedAccent else tint
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to lerp(glowTint, Color.White, 0.45f).copy(alpha = 0.45f + activeLevel * 0.55f),
+                            0.65f to glowTint.copy(alpha = 0.30f + activeLevel * 0.50f),
+                            1f to Color.Transparent
+                        ),
+                        radius = this.size.minDimension * 0.65f
+                    )
+                }
                 drawCircle(color = tint.copy(alpha = 0.35f + activeLevel * 0.65f))
             }
         }
