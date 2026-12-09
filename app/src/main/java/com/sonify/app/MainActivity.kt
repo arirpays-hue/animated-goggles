@@ -87,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -687,16 +688,30 @@ fun SonifyRootApp(
                     showBottomChrome &&
                     !lightweightNav
 
-                // Hardware Tilt / Gravity Sensor:
-                // - Standard devices: active ONLY for the Liquid Glass bottom nav bar when visible.
+                // Hardware Orientation / Tilt Sensor:
+                // - Bottom bar: active on devices with orientation/tilt hardware when the user enables it.
                 // - Supported high-performance processors: also drives all Liquid Glass elements across the screen!
-                val bottomBarTiltLive = isLiquidGlassNav && showBottomChrome && lgDesignPrefs.tiltReactivityEnabled
+                val bottomBarOrientStatus = remember(lgDesignPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+                    LiquidGlassOrientationGuard.evaluateBottomBarRuntime(
+                        context = rootContext,
+                        prefs = lgDesignPrefs,
+                        isLowEndTurboActive = turboPolicy.isLowEndActive,
+                        performanceMode = smartUx.performanceMode
+                    )
+                }
+                val bottomBarTiltLive = isLiquidGlassNav && showBottomChrome && bottomBarOrientStatus.effectiveActive
+                LaunchedEffect(bottomBarTiltLive) {
+                    if (!bottomBarTiltLive) {
+                        liquidGlassState.tiltX = 0f
+                        liquidGlassState.tiltY = 0f
+                    }
+                }
                 val tiltSensorNeeded = appInForeground &&
                     !lightweightNav &&
                     (bottomBarTiltLive || allElementsTiltLive)
                 LiquidGlassTiltSensorEffect(
                     enabled = tiltSensorNeeded,
-                    glassState = liquidGlassState,
+                    glassState = if (bottomBarTiltLive) liquidGlassState else null,
                     runtimeState = if (allElementsTiltLive) lgRuntimeState else null,
                     sensitivity = lgDesignPrefs.dockTiltSensitivity
                 )
@@ -1682,29 +1697,39 @@ half4 main(float2 fragCoord) {
 @Composable
 private fun LiquidGlassTiltSensorEffect(
     enabled: Boolean,
-    glassState: LiquidGlassDockState,
+    glassState: LiquidGlassDockState? = null,
     runtimeState: LiquidGlassRuntimeState? = null,
     sensitivity: Float = 1.10f
 ) {
     val context = LocalContext.current
     val latestSensitivity by rememberUpdatedState(sensitivity.coerceIn(0.25f, 1.80f))
-    DisposableEffect(context, enabled, runtimeState != null) {
-        if (!enabled) {
-            glassState.tiltX = 0f
-            glassState.tiltY = 0f
+    DisposableEffect(context, enabled, glassState != null, runtimeState != null) {
+        if (!enabled || (glassState == null && runtimeState == null)) {
+            glassState?.tiltX = 0f
+            glassState?.tiltY = 0f
             runtimeState?.tiltX = 0f
             runtimeState?.tiltY = 0f
             return@DisposableEffect onDispose {}
         }
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val sensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (sm == null || sensor == null) {
             return@DisposableEffect onDispose {}
         }
 
-        var smoothX = glassState.tiltX
-        var smoothY = glassState.tiltY
+        val uses3DOrientation = sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR ||
+            sensor.type == Sensor.TYPE_ROTATION_VECTOR
+        val rotMatrix = FloatArray(9)
+        val remappedMatrix = FloatArray(9)
+        val orientationAngles = FloatArray(3)
+        var baseAzimuth = Float.NaN
+        var basePitch = Float.NaN
+
+        var smoothX = glassState?.tiltX ?: runtimeState?.tiltX ?: 0f
+        var smoothY = glassState?.tiltY ?: runtimeState?.tiltY ?: 0f
         var baseZ = Float.NaN
 
         fun currentDisplayRotation(): Int {
@@ -1722,30 +1747,63 @@ private fun LiquidGlassTiltSensorEffect(
             override fun onSensorChanged(event: SensorEvent) {
                 val vals = event.values
                 if (vals.size < 3) return
-                val ax = vals[0]
-                val ay = vals[1]
-                val gz = vals[2]
-                // Remap gravity X axis to match actual screen orientation (Portrait / Landscape / Reverse)
-                val orientedX = when (currentDisplayRotation()) {
-                    Surface.ROTATION_90 -> -ay
-                    Surface.ROTATION_180 -> -ax
-                    Surface.ROTATION_270 -> ay
-                    else -> ax
-                }
-                if (baseZ.isNaN()) {
-                    baseZ = gz
-                } else {
-                    // Ultra-slow posture adaptation so any natural holding angle stays responsive
-                    baseZ = baseZ * 0.996f + gz * 0.004f
-                }
                 val sens = latestSensitivity
-                val rawX = ((orientedX / 2.8f) * sens).coerceIn(-1f, 1f)
-                val rawY = (((gz - baseZ) / 2.3f) * sens).coerceIn(-1f, 1f)
+                val rot = currentDisplayRotation()
+                val rawX: Float
+                val rawY: Float
+
+                if (uses3DOrientation) {
+                    SensorManager.getRotationMatrixFromVector(rotMatrix, vals)
+                    val (axisX, axisY) = when (rot) {
+                        Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+                        Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+                        Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+                        else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+                    }
+                    SensorManager.remapCoordinateSystem(rotMatrix, axisX, axisY, remappedMatrix)
+                    SensorManager.getOrientation(remappedMatrix, orientationAngles)
+                    val azimuth = orientationAngles[0]
+                    val pitch = orientationAngles[1]
+                    val roll = orientationAngles[2]
+                    if (baseAzimuth.isNaN()) baseAzimuth = azimuth
+                    if (basePitch.isNaN()) basePitch = pitch
+                    // Wrap-safe shortest angular delta for 360° yaw rotation so turning the phone sweeps the reflection smoothly
+                    val dAzimuth = atan2(
+                        sin((azimuth - baseAzimuth).toDouble()),
+                        cos((azimuth - baseAzimuth).toDouble())
+                    ).toFloat()
+                    // Gentle baseline drift so any new holding direction stays centered and responsive
+                    baseAzimuth += dAzimuth * 0.012f
+                    basePitch = basePitch * 0.994f + pitch * 0.006f
+                    rawX = ((roll * 1.35f + dAzimuth * 0.90f) * sens).coerceIn(-1f, 1f)
+                    rawY = (((pitch - basePitch) * 1.45f) * sens).coerceIn(-1f, 1f)
+                } else {
+                    val ax = vals[0]
+                    val ay = vals[1]
+                    val gz = vals[2]
+                    // Remap gravity X axis to match actual screen orientation (Portrait / Landscape / Reverse)
+                    val orientedX = when (rot) {
+                        Surface.ROTATION_90 -> -ay
+                        Surface.ROTATION_180 -> -ax
+                        Surface.ROTATION_270 -> ay
+                        else -> ax
+                    }
+                    if (baseZ.isNaN()) {
+                        baseZ = gz
+                    } else {
+                        baseZ = baseZ * 0.996f + gz * 0.004f
+                    }
+                    rawX = ((orientedX / 2.8f) * sens).coerceIn(-1f, 1f)
+                    rawY = (((gz - baseZ) / 2.3f) * sens).coerceIn(-1f, 1f)
+                }
+
                 smoothX += (rawX - smoothX) * 0.26f
                 smoothY += (rawY - smoothY) * 0.26f
-                if (abs(smoothX - glassState.tiltX) > 0.003f || abs(smoothY - glassState.tiltY) > 0.003f) {
-                    glassState.tiltX = smoothX
-                    glassState.tiltY = smoothY
+                val prevX = glassState?.tiltX ?: runtimeState?.tiltX ?: 0f
+                val prevY = glassState?.tiltY ?: runtimeState?.tiltY ?: 0f
+                if (abs(smoothX - prevX) > 0.003f || abs(smoothY - prevY) > 0.003f) {
+                    glassState?.tiltX = smoothX
+                    glassState?.tiltY = smoothY
                     runtimeState?.tiltX = smoothX
                     runtimeState?.tiltY = smoothY
                 }
@@ -2539,7 +2597,7 @@ private fun SpotifyBottomNavBar(
                         // B4. Primary Razor-Sharp Curved Specular Ribbon hugging strictly along the droplet's top bevel
                         val hotOffsetX = (lDirX * (pillW * 0.34f)).coerceIn(-pillW * 0.36f, pillW * 0.36f)
                         val hotX = cx + hotOffsetX
-                        val hotY = topLeft.y + 0.5.dp.toPx()
+                        val hotY = if (lDirY <= 0f) (topLeft.y + 0.5.dp.toPx()) else (topLeft.y + pillH - 0.5.dp.toPx())
                         val primaryRadius = (pillW * 0.48f).coerceAtLeast(26.dp.toPx())
                         drawRoundRect(
                             brush = Brush.radialGradient(
