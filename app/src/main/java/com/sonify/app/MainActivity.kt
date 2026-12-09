@@ -699,19 +699,29 @@ fun SonifyRootApp(
                         performanceMode = smartUx.performanceMode
                     )
                 }
-                val bottomBarTiltLive = isLiquidGlassNav && showBottomChrome && bottomBarOrientStatus.effectiveActive
-                LaunchedEffect(bottomBarTiltLive) {
-                    if (!bottomBarTiltLive) {
+                val bottomBarRefrTiltStatus = remember(lgDesignPrefs, turboPolicy.isLowEndActive, smartUx.performanceMode) {
+                    LiquidGlassOrientationGuard.evaluateBottomBarRefractionTiltRuntime(
+                        context = rootContext,
+                        prefs = lgDesignPrefs,
+                        isLowEndTurboActive = turboPolicy.isLowEndActive,
+                        performanceMode = smartUx.performanceMode
+                    )
+                }
+                val bottomBarReflTiltLive = isLiquidGlassNav && showBottomChrome && bottomBarOrientStatus.effectiveActive
+                val bottomBarRefrTiltLive = isLiquidGlassNav && showBottomChrome && bottomBarRefrTiltStatus.effectiveActive
+                val bottomBarSensorLive = bottomBarReflTiltLive || bottomBarRefrTiltLive
+                LaunchedEffect(bottomBarSensorLive) {
+                    if (!bottomBarSensorLive) {
                         liquidGlassState.tiltX = 0f
                         liquidGlassState.tiltY = 0f
                     }
                 }
                 val tiltSensorNeeded = appInForeground &&
                     !lightweightNav &&
-                    (bottomBarTiltLive || allElementsTiltLive)
+                    (bottomBarSensorLive || allElementsTiltLive)
                 LiquidGlassTiltSensorEffect(
                     enabled = tiltSensorNeeded,
-                    glassState = if (bottomBarTiltLive) liquidGlassState else null,
+                    glassState = if (bottomBarSensorLive) liquidGlassState else null,
                     runtimeState = if (allElementsTiltLive) lgRuntimeState else null,
                     sensitivity = lgDesignPrefs.dockTiltSensitivity
                 )
@@ -786,12 +796,23 @@ fun SonifyRootApp(
                                             activeLensHalfW,
                                             activeLensHalfH
                                         )
+                                        val reflTiltX = if (bottomBarReflTiltLive) liquidGlassState.tiltX else 0f
+                                        val reflTiltY = if (bottomBarReflTiltLive) liquidGlassState.tiltY else 0f
+                                        val refrTiltX = if (bottomBarRefrTiltLive) liquidGlassState.tiltX else 0f
+                                        val refrTiltY = if (bottomBarRefrTiltLive) liquidGlassState.tiltY else 0f
                                         liquidGlassShader.setFloatUniform(
                                             "params",
                                             liquidGlassState.lensLift,
-                                            liquidGlassState.tiltX,
-                                            liquidGlassState.tiltY,
+                                            reflTiltX,
+                                            reflTiltY,
                                             dockAlpha
+                                        )
+                                        liquidGlassShader.setFloatUniform(
+                                            "refrTilt",
+                                            refrTiltX,
+                                            refrTiltY,
+                                            if (bottomBarRefrTiltLive) 1f else 0f,
+                                            0f
                                         )
                                         liquidGlassShader.setFloatUniform(
                                             "extra",
@@ -926,7 +947,8 @@ fun SonifyRootApp(
                             hasAgslBackdrop = isAgslGlassActive,
                             lightweightNavAnim = lightweightNav,
                             hapticEnabled = usabilityPrefs.hapticControlsEnabled,
-                            dockPrefs = lgDesignPrefs
+                            dockPrefs = lgDesignPrefs,
+                            enableTiltReflections = bottomBarReflTiltLive
                         )
                     }
                 }
@@ -1386,6 +1408,7 @@ uniform float4 extra;
 uniform float4 optical;
 uniform float4 optics2;
 uniform float4 accentRgb;
+uniform float4 refrTilt;
 
 float sdRoundBox(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + float2(r, r);
@@ -1507,6 +1530,8 @@ half4 main(float2 fragCoord) {
     float bevelScale = clamp(optics2.z, 0.40, 1.70);
     float shadowScale = clamp(optics2.w, 0.0, 1.60);
     float3 themeAccent = clamp(accentRgb.rgb, float3(0.0), float3(1.0));
+    // Directional underlying-text distortion vector driven by device orientation (0 when disabled)
+    float2 refrTiltVec = clamp(refrTilt.xy, float2(-1.0, -1.0), float2(1.0, 1.0)) * clamp(refrTilt.z, 0.0, 1.0);
 
     // Dynamic 3D light vector driven by physical wrist tilt + swipe velocity + smooth light sweep
     float driftX = sin(phaseRad) * 0.22;
@@ -1545,22 +1570,27 @@ half4 main(float2 fragCoord) {
         float edgeCurve = sinT * sinT;
         float2 nDock = calcNormal(pDock, dockHalf, dockR);
 
-        // Snell's-law radial edge refraction + subtle wide-angle interior bend
+        // Snell's-law radial edge refraction + device-orientation directional distortion of text underneath
+        float2 tiltShiftDock = refrTiltVec * (14.5 * refrScale * bevelScale * (0.40 + 0.60 * (1.0 - edgeCurve)));
+        float2 biasedNDock = nDock + refrTiltVec * (0.58 * edgeCurve);
+        float2 tiltCenterP = pDock - refrTiltVec * (dockHalf * float2(0.42, 0.55));
         float2 dockUV = fragCoord
-            - nDock * (edgeCurve * 29.0 * refrScale * bevelScale)
-            - (pDock * 0.032 * refrScale * (1.0 - edgeCurve));
+            - biasedNDock * (edgeCurve * 29.0 * refrScale * bevelScale)
+            - (tiltCenterP * 0.036 * refrScale * (1.0 - edgeCurve))
+            - tiltShiftDock;
 
         // Creamy 17-tap Gaussian blur inside body, crisper right on the curved refractive lip
         float centerBlur = (blurStrength * 9.5) * (1.0 - edgeCurve * 0.45);
         float4 baseDock = sampleOpticalBlur(dockUV, centerBlur);
 
         // Physical Cauchy RGB Chromatic Dispersion along the curved glass rim
-        float dispDock = edgeCurve * (3.2 + 2.4 * abs(tiltX) + 1.4 * abs(moveDir)) * refrScale * chromaScale;
+        float2 dispDirDock = normalize(nDock + refrTiltVec * 0.45 + float2(0.0001, 0.0));
+        float dispDock = edgeCurve * (3.2 + 2.4 * max(abs(tiltX), abs(refrTiltVec.x)) + 1.4 * abs(moveDir)) * refrScale * chromaScale;
         float3 glassRGB = baseDock.rgb;
         if (dispDock > 0.25) {
             float fringeBlur = max(0.0, centerBlur * 0.55);
-            float rDock = sampleSoftFast(dockUV + nDock * (dispDock * 0.85), fringeBlur).r;
-            float bDock = sampleSoftFast(dockUV - nDock * (dispDock * 1.22), fringeBlur).b;
+            float rDock = sampleSoftFast(dockUV + dispDirDock * (dispDock * 0.85), fringeBlur).r;
+            float bDock = sampleSoftFast(dockUV - dispDirDock * (dispDock * 1.22), fringeBlur).b;
             glassRGB = float3(rDock, baseDock.g, bDock);
         }
 
@@ -1624,20 +1654,25 @@ half4 main(float2 fragCoord) {
         float lCurve = lSinT * lSinT;
         float2 nLens = calcNormal(pLens, lensHalf, lensR);
 
-        // True convex optical magnification controlled by dockLensMagnification!
+        // True convex optical magnification + 3D viewing-angle parallax refraction of text underneath!
         float magFactor = (0.12 + 0.22 * lift) * lensMagScale;
-        float2 domeUV = lensCenter + pLens * (1.0 - magFactor * lDepth);
-        float2 refractUV = domeUV - nLens * (lCurve * (24.0 + 26.0 * lift) * refrScale * bevelScale);
+        float2 tiltLensOffset = refrTiltVec * (lensHalf * float2(0.32, 0.40) * (0.65 + 0.35 * lift));
+        float2 domeUV = (lensCenter + tiltLensOffset) + (pLens - tiltLensOffset) * (1.0 - magFactor * lDepth);
+        float2 biasedNLens = nLens + refrTiltVec * (0.52 * lCurve);
+        float2 refractUV = domeUV
+            - biasedNLens * (lCurve * (24.0 + 26.0 * lift) * refrScale * bevelScale)
+            - refrTiltVec * (11.0 * refrScale * bevelScale * (0.35 + 0.65 * lDepth));
 
         // Droplet is optically clearer than the frosted dock behind it (like a pure crystal lens!)
         float dropletBlur = max(0.0, (blurStrength * 2.2) * (1.0 - 0.85 * lift));
         float4 baseLens = sampleSoftFast(refractUV, dropletBlur);
 
-        float disp = (2.8 + 5.8 * lift + 2.4 * abs(tiltX)) * (0.25 + 0.75 * lCurve) * refrScale * chromaScale;
+        float2 dispDirLens = normalize(nLens + refrTiltVec * 0.45 + float2(0.0001, 0.0));
+        float disp = (2.8 + 5.8 * lift + 2.4 * max(abs(tiltX), abs(refrTiltVec.x))) * (0.25 + 0.75 * lCurve) * refrScale * chromaScale;
         float3 lensRGB = baseLens.rgb;
         if (disp > 0.25) {
-            float rCh = sampleSoftFast(refractUV + nLens * (disp * 0.85), dropletBlur * 0.6).r;
-            float bCh = sampleSoftFast(refractUV - nLens * (disp * 1.25), dropletBlur * 0.6).b;
+            float rCh = sampleSoftFast(refractUV + dispDirLens * (disp * 0.85), dropletBlur * 0.6).r;
+            float bCh = sampleSoftFast(refractUV - dispDirLens * (disp * 1.25), dropletBlur * 0.6).b;
             lensRGB = float3(rCh, baseLens.g, bCh);
         }
 
@@ -1830,7 +1865,8 @@ private fun SpotifyBottomNavBar(
     hasAgslBackdrop: Boolean = false,
     lightweightNavAnim: Boolean = false,
     hapticEnabled: Boolean = true,
-    dockPrefs: LiquidGlassDesignPrefs = LiquidGlassDesignPrefs()
+    dockPrefs: LiquidGlassDesignPrefs = LiquidGlassDesignPrefs(),
+    enableTiltReflections: Boolean = true
 ) {
     val bounceScale = dockPrefs.dockLensPhysicsBounce.coerceIn(0.30f, 1.50f)
     val cornerRoundness = dockPrefs.dockCornerRoundness.coerceIn(0.45f, 1.00f)
@@ -2309,7 +2345,7 @@ private fun SpotifyBottomNavBar(
                 val topLeft = Offset(cx - pillW / 2f, cy - pillH / 2f)
                 val pillSize = Size(pillW, pillH)
                 val corner = CornerRadius(pillH / 2f, pillH / 2f)
-                val tx = glassState?.tiltX ?: 0f
+                val tx = if (enableTiltReflections) (glassState?.tiltX ?: 0f) else 0f
 
                 drawRoundRect(
                     brush = Brush.verticalGradient(
@@ -2391,8 +2427,8 @@ private fun SpotifyBottomNavBar(
             Canvas(modifier = Modifier.matchParentSize()) {
                 val w = size.width
                 val h = size.height
-                val tx = (glassState?.tiltX ?: 0f).coerceIn(-1f, 1f)
-                val ty = (glassState?.tiltY ?: 0f).coerceIn(-1f, 1f)
+                val tx = if (enableTiltReflections) (glassState?.tiltX ?: 0f).coerceIn(-1f, 1f) else 0f
+                val ty = if (enableTiltReflections) (glassState?.tiltY ?: 0f).coerceIn(-1f, 1f) else 0f
                 val phase = (glassState?.shimmerPhase ?: 0f)
                 val phaseRad = phase * 2f * PI.toFloat()
                 val ambientDriftX = if (lightweightNavAnim) 0f else sin(phaseRad) * 0.24f
