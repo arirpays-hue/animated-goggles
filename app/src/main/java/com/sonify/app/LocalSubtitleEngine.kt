@@ -156,7 +156,7 @@ fun MovieSubtitleSettingsSheet(
     val isEn = str.isEn
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 26.dp)) {
@@ -191,7 +191,7 @@ fun MovieSubtitleSettingsSheet(
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = onPickSubtitleFile,
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(44.dp)
             ) {
@@ -207,7 +207,7 @@ fun MovieSubtitleSettingsSheet(
                     Switch(
                         checked = config.enabled,
                         onCheckedChange = { onUpdateConfig(config.copy(enabled = it)) },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                     )
                 }
 
