@@ -1603,41 +1603,186 @@ fun ImportPlaylistSheet(vm: AppViewModel, str: AppStrings) {
 @Composable
 fun RecoverPlaylistsSheet(state: UiState, vm: AppViewModel) {
     val str = state.strings
+    val lg = LocalLiquidGlass.current
+    var pendingDeleteRec by remember { mutableStateOf<DeletedPlaylistRecord?>(null) }
+    var showClearAllDialog by remember { mutableStateOf(false) }
+
     ModalBottomSheet(onDismissRequest = { vm.setShowRecoverSheet(false) }, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
-            Text(str.t("שחזור פלייליסטים שנמחקו", "Recover Deleted Playlists"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = str.t("שחזור פלייליסטים שנמחקו", "Recover Deleted Playlists"),
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (state.deletedPlaylists.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showClearAllDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteSweep,
+                            contentDescription = str.t("רוקן הכל", "Clear All"),
+                            tint = Color(0xFFFF8A80),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = str.t("רוקן הכל", "Clear All"),
+                            color = Color(0xFFFF8A80),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             if (state.deletedPlaylists.isEmpty()) {
                 Text(str.t("אין פלייליסטים שנמחקו.", "No deleted playlists to recover."), color = SpotifySubtle)
             } else {
-                state.deletedPlaylists.forEach { rec ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EnhancedPlaylistCoverArt(
-                            playlist = rec.playlist,
-                            useAiCovers = state.settings.aiUniqueCovers,
-                            modifier = Modifier.size(48.dp),
-                            isCompactTile = !rec.playlist.hasRenderedCoverFile,
-                            coverRefreshKey = state.coverRefreshKey,
-                            settings = state.settings
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(rec.playlist.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(rec.playlist.countLabel(str), color = SpotifySubtle, fontSize = 12.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(if (lg.isActive) 8.dp else 4.dp)) {
+                    state.deletedPlaylists.forEach { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp).padding(horizontal = 10.dp, vertical = 8.dp)
+                                    else Modifier.padding(vertical = 6.dp)
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            EnhancedPlaylistCoverArt(
+                                playlist = rec.playlist,
+                                useAiCovers = state.settings.aiUniqueCovers,
+                                modifier = Modifier.size(48.dp),
+                                isCompactTile = !rec.playlist.hasRenderedCoverFile,
+                                coverRefreshKey = state.coverRefreshKey,
+                                settings = state.settings
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(rec.playlist.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(rec.playlist.countLabel(str), color = SpotifySubtle, fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = { vm.recoverDeletedPlaylist(rec) },
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Text(str.t("שחזר", "Restore"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFF5252).copy(alpha = 0.14f))
+                                    .clickable { pendingDeleteRec = rec },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = str.t("מחק לצמיתות", "Delete permanently"),
+                                    tint = Color(0xFFFF8A80),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
-                        Button(
-                            onClick = { vm.recoverDeletedPlaylist(rec) },
-                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
-                            shape = RoundedCornerShape(50)
-                        ) { Text(str.t("שחזר", "Restore"), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     }
                 }
             }
             Spacer(Modifier.height(18.dp))
         }
+    }
+
+    pendingDeleteRec?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteRec = null },
+            containerColor = lgSheetBg(),
+            title = {
+                Text(
+                    str.t("מחיקה לצמיתות מהשחזור?", "Permanently Delete Playlist?"),
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    str.t(
+                        "הפלייליסט \"${target.playlist.name}\" יימחק לצמיתות מרשימת השחזור ולא ניתן יהיה לשחזר אותו.",
+                        "\"${target.playlist.name}\" will be permanently removed from recovery and cannot be restored."
+                    ),
+                    color = SpotifySubtle,
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.permanentlyDeleteFromRecovery(target)
+                        pendingDeleteRec = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(str.t("מחק לצמיתות", "Delete"), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteRec = null }) {
+                    Text(str.t("ביטול", "Cancel"), color = SpotifySubtle)
+                }
+            }
+        )
+    }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = lgSheetBg(),
+            title = {
+                Text(
+                    str.t("לרוקן את כל השחזור?", "Clear All Recovery?"),
+                    color = SpotifyWhite,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    str.t(
+                        "כל ${state.deletedPlaylists.size} הפלייליסטים שברשימת השחזור יימחקו לצמיתות ולא ניתן יהיה לשחזר אותם.",
+                        "All ${state.deletedPlaylists.size} playlists in recovery will be permanently deleted and cannot be restored."
+                    ),
+                    color = SpotifySubtle,
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.clearAllDeletedPlaylists()
+                        showClearAllDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935), contentColor = Color.White),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(str.t("מחק הכל", "Clear All"), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text(str.t("ביטול", "Cancel"), color = SpotifySubtle)
+                }
+            }
+        )
     }
 }
 
