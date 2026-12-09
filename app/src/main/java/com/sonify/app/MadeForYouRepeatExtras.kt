@@ -118,6 +118,8 @@ fun MadeForYouUniquelyYoursSection(
 ) {
     val str = state.strings
     val isEn = str.isEn
+    val lg = LocalLiquidGlass.current
+    val cardCorner = if (lg.isActive) 14.dp else 8.dp
     val onRepeatPl = remember(state.recentTracks, state.likedTracks, state.stats.trackPlayCounts, state.settings.offlineMode, isEn) {
         buildSpotifyOnRepeatPlaylist(state)
     }
@@ -145,7 +147,7 @@ fun MadeForYouUniquelyYoursSection(
                 Column(
                     modifier = Modifier
                         .width(154.dp)
-                        .spotifyPressClickable(pressedScale = 0.96f) {
+                        .lgPress(cornerRadius = cardCorner, pressedScale = 0.96f) {
                             vm.openPlaylist(onRepeatPl)
                         }
                 ) {
@@ -170,7 +172,7 @@ fun MadeForYouUniquelyYoursSection(
                 Column(
                     modifier = Modifier
                         .width(154.dp)
-                        .spotifyPressClickable(pressedScale = 0.96f) {
+                        .lgPress(cornerRadius = cardCorner, pressedScale = 0.96f) {
                             vm.openPlaylist(rewindPl)
                         }
                 ) {
@@ -211,19 +213,20 @@ fun MadeForYouUniquelyYoursSection(
                 Column(
                     modifier = Modifier
                         .width(154.dp)
-                        .spotifyPressClickable(pressedScale = 0.96f) {
+                        .lgPress(cornerRadius = cardCorner, pressedScale = 0.96f) {
                             vm.setShowCreateSheet(true)
                         }
                 ) {
                     Box(
                         modifier = Modifier
                             .size(154.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(cardCorner))
                             .background(
                                 Brush.linearGradient(
                                     colors = listOf(BlendMintLight, BlendMintDeep)
                                 )
-                            ),
+                            )
+                            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(cardCorner) else Modifier),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -259,7 +262,7 @@ fun MadeForYouUniquelyYoursSection(
                 Column(
                     modifier = Modifier
                         .width(154.dp)
-                        .spotifyPressClickable(pressedScale = 0.96f) { vm.openPlaylist(blendPl) }
+                        .lgPress(cornerRadius = cardCorner, pressedScale = 0.96f) { vm.openPlaylist(blendPl) }
                 ) {
                     EnhancedPlaylistCoverArt(
                         playlist = blendPl,
@@ -299,14 +302,17 @@ fun OnRepeatSpotifyArtwork(
     title: String,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
+    val corner = if (lg.isActive) 14.dp else 8.dp
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(corner))
             .background(
                 Brush.linearGradient(
                     colors = listOf(RepeatNavyBg, RepeatNavyDark)
                 )
             )
+            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(corner) else Modifier)
     ) {
         // Small crisp brand badge in top-end corner
         Box(
@@ -380,14 +386,17 @@ fun RepeatRewindSpotifyArtwork(
     title: String,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
+    val corner = if (lg.isActive) 14.dp else 8.dp
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(corner))
             .background(
                 Brush.linearGradient(
                     colors = listOf(RepeatNavyBg, RepeatNavyDark)
                 )
             )
+            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(corner) else Modifier)
     ) {
         Box(
             modifier = Modifier
