@@ -1440,6 +1440,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setShowHistorySheet(show: Boolean) = _uiState.update { it.copy(showHistorySheet = show) }
     fun setShowImportSheet(show: Boolean) = _uiState.update { it.copy(showImportSheet = show) }
     fun setShowRecoverSheet(show: Boolean) = _uiState.update { it.copy(showRecoverSheet = show) }
+
+    fun permanentlyDeleteFromRecovery(rec: DeletedPlaylistRecord) {
+        val updated = _uiState.value.deletedPlaylists.filterNot { it == rec }
+        prefs.edit().putString("deleted_playlists", AppStatePersistence.encodeDeletedPlaylists(updated)).apply()
+        val s = _uiState.value.strings
+        _uiState.update {
+            it.copy(
+                deletedPlaylists = updated,
+                statusMessage = s.t(
+                    "הפלייליסט \"${rec.playlist.name}\" נמחק לצמיתות מהשחזור",
+                    "Permanently deleted \"${rec.playlist.name}\" from recovery"
+                )
+            )
+        }
+    }
+
+    fun clearAllDeletedPlaylists() {
+        if (_uiState.value.deletedPlaylists.isEmpty()) return
+        prefs.edit().putString("deleted_playlists", "[]").apply()
+        val s = _uiState.value.strings
+        _uiState.update {
+            it.copy(
+                deletedPlaylists = emptyList(),
+                showRecoverSheet = false,
+                statusMessage = s.t(
+                    "כל הפלייליסטים נמחקו לצמיתות מהשחזור",
+                    "All deleted playlists permanently cleared"
+                )
+            )
+        }
+    }
     fun setShowCodeFor(item: Pair<String, String>?) = _uiState.update {
         if (item == null) {
             MultiPartQrAccumulator.clear()
