@@ -525,7 +525,7 @@ fun FocusPomodoroFloatingPill(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(if (focus.isBreakPhase) Color(0xEE1E3264) else Color(0xEE153022))
+                .background(if (focus.isBreakPhase) Color(0xEE1E3264) else lgHighlightTint())
                 .clickable { SonifyQuickOverlaysBridge.openFocusTimer() }
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
