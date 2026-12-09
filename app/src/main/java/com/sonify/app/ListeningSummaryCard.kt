@@ -470,9 +470,13 @@ fun ListeningSummaryCardSheet(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -501,8 +505,10 @@ fun ListeningSummaryCardSheet(
                 modifier = Modifier
                     .width(240.dp)
                     .height(300.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SpotifyCard),
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp).liquidGlassTopBevel(20.dp)
+                        else Modifier.clip(RoundedCornerShape(16.dp)).background(SpotifyCard)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = cardBitmap
@@ -528,8 +534,10 @@ fun ListeningSummaryCardSheet(
                     val sel = selectedTheme == th
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
                             .clickable { selectedTheme = th }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -543,7 +551,7 @@ fun ListeningSummaryCardSheet(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             th.label(isEn),
-                            color = if (sel) Color.Black else SpotifyWhite,
+                            color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -571,7 +579,7 @@ fun ListeningSummaryCardSheet(
                         }
                     },
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.7f)),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) {
                     Icon(Icons.Rounded.Download, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
@@ -590,7 +598,7 @@ fun ListeningSummaryCardSheet(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) {
