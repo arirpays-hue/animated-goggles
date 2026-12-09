@@ -1149,10 +1149,15 @@ fun DeviceAcousticScannerSettingsCard(
         )
     }
 
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1192,7 +1197,7 @@ fun DeviceAcousticScannerSettingsCard(
                 Switch(
                     checked = prefs.enabled,
                     onCheckedChange = { enabled -> vm.setDeviceAcousticScannerEnabled(enabled) },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                 )
             }
 
@@ -1203,8 +1208,14 @@ fun DeviceAcousticScannerSettingsCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF152922))
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassSurface(
+                                cornerRadius = 14.dp,
+                                tintColor = accent,
+                                tintStrength = 0.24f,
+                                activeGlow = true
+                            ) else Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF152922))
+                        )
                         .padding(12.dp)
                 ) {
                     Row(
@@ -1387,7 +1398,7 @@ fun DeviceAcousticScannerSettingsCard(
                             vm.updateDeviceAcousticScannerPrefs { it.copy(onlineLookupEnabled = on) }
                             if (on) vm.scanConnectedAudioDevice(forceOnline = true)
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                     )
                 }
 
@@ -1406,7 +1417,7 @@ fun DeviceAcousticScannerSettingsCard(
                         onCheckedChange = { on ->
                             vm.updateDeviceAcousticScannerPrefs { it.copy(optimizeStreamQuality = on) }
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                     )
                 }
 
@@ -1425,7 +1436,7 @@ fun DeviceAcousticScannerSettingsCard(
                     Button(
                         onClick = { vm.scanConnectedAudioDevice(forceOnline = true) },
                         enabled = !scannerState.isScanning,
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1.1f)
                     ) {
@@ -1441,7 +1452,7 @@ fun DeviceAcousticScannerSettingsCard(
     if (showManualModelDialog) {
         AlertDialog(
             onDismissRequest = { showManualModelDialog = false },
-            containerColor = SpotifyDarkSurface,
+            containerColor = lgSheetBg(),
             title = {
                 Text(
                     str.t("הזנת שם דגם האוזניות / רמקול", "Enter Headphones / Speaker Model"),
