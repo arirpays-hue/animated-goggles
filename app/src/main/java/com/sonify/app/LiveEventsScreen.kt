@@ -587,15 +587,26 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
             }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = Color(0xFF6A1B9A))
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 175.dp)
     ) {
         item(key = "le_header") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xFF4A146B), Color(0xFF1A0E24), SpotifyBlack)))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF4A146B).copy(alpha = if (lg.isActive) 0.72f else 1f),
+                                Color(0xFF1A0E24).copy(alpha = if (lg.isActive) 0.35f else 1f),
+                                if (lg.isActive) Color.Transparent else SpotifyBlack
+                            )
+                        )
+                    )
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
@@ -702,9 +713,12 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
         } else if (filteredEvents.isEmpty()) {
             item(key = "le_empty") {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.EventBusy, null, tint = SpotifySubtle, modifier = Modifier.size(40.dp))
@@ -729,7 +743,7 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                             if (selectedCity != "All Israel") {
                                 Button(
                                     onClick = { weekendOnly = false; savedOnly = false; selectedCity = "All Israel" },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                                     shape = RoundedCornerShape(50)
                                 ) { Text(str.t("בדוק בכל הארץ", "Search All Israel"), fontWeight = FontWeight.Bold) }
                             }
@@ -754,9 +768,12 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(10.dp))
 
                     Card(
-                        modifier = Modifier.fillMaxWidth().spotifyPressClickable { vm.openLiveEventDetail(featured) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier)
+                            .lgPress(cornerRadius = 18.dp) { vm.openLiveEventDetail(featured) },
+                        shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -791,7 +808,7 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
                                     Box(
                                         modifier = Modifier.clip(RoundedCornerShape(50)).background(SpotifyGreen).padding(horizontal = 12.dp, vertical = 5.dp)
                                     ) {
-                                        Text(str.t("לדף ההופעה", "Event Details"), color = Color.Black, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                        Text(str.t("לדף ההופעה", "Event Details"), color = lgOnAccent(), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                                     }
                                     val saved = featured.id in state.savedLiveEventIds
                                     IconButton(onClick = { vm.toggleSavedLiveEvent(featured.id) }, modifier = Modifier.size(30.dp)) {
@@ -952,6 +969,7 @@ fun LiveEventsHubView(hub: CategoryHubState, state: UiState, vm: AppViewModel) {
             }
         }
     }
+    }
 }
 
 // =====================================================================
@@ -1032,8 +1050,11 @@ fun LiveEventDetailScreen(
             }
     }
 
+    val lg = LocalLiquidGlass.current
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = Color(0xFF6A1B9A))
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 175.dp)
     ) {
         // 1. Hero Artist Image + Date Badge + Back Button
@@ -1186,10 +1207,12 @@ fun LiveEventDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, activeGlow = true) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    border = if (lg.isActive) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1209,7 +1232,7 @@ fun LiveEventDetailScreen(
                         }
                         Button(
                             onClick = { openTickets() },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                         ) {
@@ -1221,9 +1244,11 @@ fun LiveEventDetailScreen(
                 }
 
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1385,6 +1410,7 @@ fun LiveEventDetailScreen(
                 }
             }
         }
+    }
     }
 }
 
