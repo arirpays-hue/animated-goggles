@@ -2,8 +2,12 @@
 
 package com.sonify.app
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -31,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -434,7 +439,12 @@ fun TrackRowItem(
 ) {
     val context = LocalContext.current
     val uxPrefs by SonifySmartPrefsStore.prefs.collectAsState()
-    LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(context) }
+    val playedEpisodeIds by PlayedEpisodesStore.playedIds.collectAsState()
+    LaunchedEffect(Unit) {
+        SonifySmartPrefsStore.ensureLoaded(context)
+        PlayedEpisodesStore.ensureLoaded(context)
+    }
+    val isEpisodePlayed = track.isPodcastOrAudiobook && (track.id in playedEpisodeIds)
 
     val isLocal = track.source == StreamSource.LOCAL
     val swipeEnabled = !isEditOrderMode &&
@@ -596,10 +606,29 @@ fun TrackRowItem(
                             .background(SpotifySubtle.copy(alpha = 0.8f)).padding(horizontal = 3.5.dp, vertical = 0.5.dp)
                     ) { Text("E", color = Color.Black, fontSize = 8.5.sp, fontWeight = FontWeight.Black) }
                 }
+                if (isEpisodePlayed) {
+                    Row(
+                        modifier = Modifier
+                            .padding(end = 5.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(lgAccent().copy(alpha = 0.20f))
+                            .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Check, null, tint = lgAccent(), modifier = Modifier.size(10.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text(
+                            text = if (LocalLayoutDirection.current == LayoutDirection.Ltr) "Played" else "נשמע",
+                            color = lgAccent(),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
                 val durStr = if (track.durationMs > 0) " • ${formatTrackDuration(track.durationMs)}" else ""
                 Text(
                     text = "${track.artist}$durStr",
-                    color = SpotifySubtle,
+                    color = if (isEpisodePlayed) SpotifyMuted else SpotifySubtle,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1550,6 +1579,22 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
     val customAiCategories by CustomCategoriesStore.categories.collectAsState()
     LaunchedEffect(Unit) { CustomCategoriesStore.ensureLoaded(context) }
     var showCreateCustomCategory by remember { mutableStateOf(false) }
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                focusManager.clearFocus()
+                vm.onSearchQueryChange(spoken)
+                vm.performSearch(spoken)
+            }
+        }
+    }
 
     var liveSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var instantTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -1734,6 +1779,27 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     if (state.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { vm.onSearchQueryChange(""); liveSuggestions = emptyList(); instantTracks = emptyList(); instantArtists = emptyList() }, modifier = Modifier.size(26.dp)) {
                             Icon(Icons.Rounded.Close, "Clear", tint = if (lg.isActive) SpotifyWhite.copy(alpha = 0.8f) else Color(0xFF333333), modifier = Modifier.size(18.dp))
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (isEn) "en-US" else "he-IL")
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, str.t("אמור שם שיר, אמן או פודקאסט...", "Say a song, artist or podcast..."))
+                                }
+                                runCatching { voiceSearchLauncher.launch(intent) }.onFailure {
+                                    vm.notifyStatus(str.t("חיפוש קולי אינו זמין במכשיר זה", "Voice search is not available on this device"))
+                                }
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Mic,
+                                contentDescription = str.t("חיפוש קולי", "Voice Search"),
+                                tint = if (lg.isActive) lgAccent() else Color(0xFF282828),
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
@@ -2361,18 +2427,54 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     OutlinedButton(
                         onClick = { vm.toggleFollowArtist(displayName) },
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(1.2.dp, if (isFollowed) lgAccent() else SpotifyWhite.copy(alpha = 0.65f)),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         modifier = Modifier.height(36.dp)
                     ) {
                         Text(if (isFollowed) str.following else str.follow, color = if (isFollowed) lgAccent() else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                     }
-                    IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName concerts tickets")}"))) } }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Event, str.concerts, tint = SpotifySubtle)
+                    if (!state.settings.offlineMode) {
+                        IconButton(
+                            onClick = {
+                                val seed = tracks.firstOrNull() ?: Track(
+                                    id = "art_rad_${displayName.hashCode()}",
+                                    title = displayName,
+                                    artist = displayName,
+                                    artworkUrl = bannerUrl
+                                )
+                                vm.startSongOrArtistRadio(seed)
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Rounded.Radio, str.startRadio, tint = lgAccent())
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            val shareText = "$displayName • Sonify\nsonify://artist/${Uri.encode(displayName)}"
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        },
+                                        str.t("שתף אמן", "Share Artist")
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, str.t("שתף אמן", "Share Artist"), tint = SpotifySubtle)
                     }
                     IconButton(onClick = { showArtistSearch = !showArtistSearch; if (!showArtistSearch) artistFilterQuery = "" }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Search, str.t("חפש אצל האמן", "Search Artist"), tint = if (showArtistSearch) lgAccent() else SpotifySubtle)
@@ -2386,6 +2488,9 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(Icons.Rounded.QueueMusic, str.t("הוסף הכל לתור", "Add Top Songs to Queue"), tint = SpotifySubtle)
+                    }
+                    IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName concerts tickets")}"))) } }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Event, str.concerts, tint = SpotifySubtle)
                     }
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName official merch")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.ShoppingBag, str.merch, tint = SpotifySubtle)
@@ -2756,7 +2861,16 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val latestLocalPlTracks by rememberUpdatedState(localPlTracks)
 
     val isSmartOn = playlist.id in state.smartShuffledPlaylistIds
-    val isAlbum = playlist.id.startsWith("MPRE") || playlist.id.startsWith("OLAK")
+    val isAlbum = playlist.id.startsWith("MPRE") ||
+        playlist.id.startsWith("OLAK") ||
+        playlist.id.startsWith("alb_") ||
+        playlist.id.startsWith("album_") ||
+        playlist.aiStyleTag == "ALBUM"
+    val savedAlbumsList by SavedAlbumsStore.albums.collectAsState()
+    LaunchedEffect(Unit) { SavedAlbumsStore.ensureLoaded(context) }
+    val isAlbumSaved = remember(savedAlbumsList, playlist.id, playlist.name, playlist.creator) {
+        isAlbum && SavedAlbumsStore.isSaved(playlist)
+    }
     val isLocalPlaylist = playlist.id == "virtual_local"
     val isLikedPlaylist = playlist.id == "virtual_liked"
     val isUserOwned = !playlist.isRemote && !playlist.id.startsWith("virtual_")
@@ -3383,6 +3497,30 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                         Icon(Icons.Rounded.PlaylistAdd, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
                                         Text(str.t("ייצא לפלייליסט", "Export"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else if (isAlbum) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (isAlbumSaved) lgAccent().copy(alpha = 0.22f) else lgCardBg())
+                                        .lgPress { vm.toggleSaveAlbum(playlist) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = if (isAlbumSaved) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = null,
+                                            tint = if (isAlbumSaved) lgAccent() else SpotifyWhite,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = if (isAlbumSaved) str.t("שמור בספרייה ✓", "Saved ✓") else str.t("שמור אלבום", "Save Album"),
+                                            color = if (isAlbumSaved) lgAccent() else SpotifyWhite,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                             } else if (!isAlbum && !playlist.isPodcastPlaylist && !playlist.isAudiobookPlaylist && !state.settings.offlineMode) {
@@ -4201,12 +4339,27 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
-    val libraryAlbums = remember(state.likedTracks, state.recentTracks, state.localAudioTracks) {
+    val savedAlbums by SavedAlbumsStore.albums.collectAsState()
+    LaunchedEffect(Unit) { SavedAlbumsStore.ensureLoaded(context) }
+
+    val filteredSavedAlbums = remember(savedAlbums, state.librarySearchQuery) {
+        val q = state.librarySearchQuery.trim().lowercase()
+        if (q.isBlank()) savedAlbums
+        else savedAlbums.filter { it.name.lowercase().contains(q) || it.creator.lowercase().contains(q) }
+    }
+
+    val libraryAlbums = remember(state.likedTracks, state.recentTracks, state.localAudioTracks, savedAlbums, state.librarySearchQuery) {
+        val savedNames = savedAlbums.map { it.name.trim().lowercase() }.toSet()
+        val q = state.librarySearchQuery.trim().lowercase()
         (state.likedTracks + state.recentTracks + state.localAudioTracks)
             .distinctBy { it.id }
-            .filter { it.album.isNotBlank() }
+            .filter { it.album.isNotBlank() && it.album.trim().lowercase() !in savedNames }
             .groupBy { it.album }
-            .entries.toList()
+            .entries
+            .filter { (albName, trks) ->
+                q.isBlank() || albName.lowercase().contains(q) || trks.any { it.artist.lowercase().contains(q) }
+            }
+            .toList()
     }
 
     val libraryPodcasts = remember(state.likedTracks, state.recentTracks) {
@@ -4538,21 +4691,88 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
         }
 
         if (activeFolder == null && state.libraryFilter == LibraryFilter.ALBUMS) {
-            if (libraryAlbums.isEmpty()) {
+            if (filteredSavedAlbums.isEmpty() && libraryAlbums.isEmpty()) {
                 item { Text(str.t("אין אלבומים שמורים עדיין", "No saved albums yet"), color = SpotifySubtle, modifier = Modifier.padding(20.dp)) }
             } else {
-                items(libraryAlbums, key = { "libalb_${it.key}" }) { (albumName, albumTracks) ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().lgPress {
-                            vm.openPlaylist(Playlist("alb_lib_$albumName", albumName, albumTracks.first().artist, coverUrl = albumTracks.first().artworkUrl, tracks = albumTracks, isRemote = true))
-                        }.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ArtworkImage(albumTracks.first().artworkUrl, albumName, Modifier.size(56.dp), trackId = albumTracks.first().id, targetSizePx = 160)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(albumName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${albumTracks.first().artist} • ${albumTracks.size} ${str.songs}", color = SpotifySubtle, fontSize = 12.sp)
+                if (filteredSavedAlbums.isNotEmpty()) {
+                    item(key = "lib_saved_alb_hdr") {
+                        Text(
+                            text = str.t("אלבומים ששמרת (${filteredSavedAlbums.size})", "Saved Albums (${filteredSavedAlbums.size})"),
+                            color = lgAccent(),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                    items(filteredSavedAlbums, key = { "savedalb_${it.id}_${it.name}" }) { alb ->
+                        val cover = alb.coverUrl.ifBlank { alb.tracks.firstOrNull()?.artworkUrl.orEmpty() }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier.clip(RoundedCornerShape(10.dp)))
+                                .lgPress { vm.openPlaylist(alb) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkImage(cover, alb.name, Modifier.size(56.dp), trackId = alb.tracks.firstOrNull()?.id, targetSizePx = 160)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(alb.name, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val cntPart = if (alb.tracks.isNotEmpty()) " • ${alb.tracks.size} ${str.songs}" else ""
+                                Text("${alb.creator.ifBlank { str.t("אלבום", "Album") }}$cntPart", color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(
+                                onClick = { vm.toggleSaveAlbum(alb) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.BookmarkAdded, str.t("הסר אלבום", "Unsave Album"), tint = lgAccent(), modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+                if (libraryAlbums.isNotEmpty()) {
+                    if (filteredSavedAlbums.isNotEmpty()) {
+                        item(key = "lib_auto_alb_hdr") {
+                            Text(
+                                text = str.t("מהשירים שלך", "From Your Songs"),
+                                color = SpotifySubtle,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    items(libraryAlbums, key = { "libalb_${it.key}" }) { (albumName, albumTracks) ->
+                        val albPl = remember(albumName, albumTracks) {
+                            Playlist(
+                                id = "alb_lib_${albumName.hashCode()}",
+                                name = albumName,
+                                creator = albumTracks.first().artist,
+                                coverUrl = albumTracks.first().artworkUrl,
+                                tracks = albumTracks,
+                                isRemote = true,
+                                aiStyleTag = "ALBUM"
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().lgPress {
+                                vm.openPlaylist(albPl)
+                            }.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkImage(albumTracks.first().artworkUrl, albumName, Modifier.size(56.dp), trackId = albumTracks.first().id, targetSizePx = 160)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(albumName, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${albumTracks.first().artist} • ${albumTracks.size} ${str.songs}", color = SpotifySubtle, fontSize = 12.sp)
+                            }
+                            IconButton(
+                                onClick = { vm.toggleSaveAlbum(albPl) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Rounded.BookmarkBorder, str.t("שמור אלבום", "Save Album"), tint = SpotifySubtle, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -5333,6 +5553,10 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
 fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
     val str = state.strings
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val playedEpIds by PlayedEpisodesStore.playedIds.collectAsState()
+    LaunchedEffect(Unit) { PlayedEpisodesStore.ensureLoaded(context) }
+    val isEpisodePlayed = track.isPodcastOrAudiobook && (track.id in playedEpIds)
     val isLiked = state.likedTracks.any { it.id == track.id }
     val isHidden = track.id in state.hiddenTrackIds
     val isLocal = track.source == StreamSource.LOCAL
@@ -5410,6 +5634,22 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                 }
                 else -> {
                     OptionSheetRow(if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (isLiked) str.t("הסר משירים שאהבת", "Remove from Liked") else str.t("שמור בשירים שאהבת", "Save to Liked"), tint = SpotifyWhite) { vm.toggleLike(track); vm.openTrackOptions(null) }
+                    if (track.isPodcastOrAudiobook) {
+                        OptionSheetRow(
+                            icon = if (isEpisodePlayed) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline,
+                            label = if (isEpisodePlayed) str.t("סמן פרק כלא נשמע", "Mark Episode as Unplayed") else str.t("סמן פרק כנשמע ✓", "Mark Episode as Played ✓"),
+                            tint = if (isEpisodePlayed) lgAccent() else SpotifyWhite
+                        ) {
+                            vm.toggleEpisodePlayed(track)
+                            vm.openTrackOptions(null)
+                        }
+                    }
+                    OptionSheetRow(Icons.Rounded.ContentCopy, str.t("העתק שם שיר ואמן", "Copy Song & Artist")) {
+                        val copyText = if (track.artist.isNotBlank() && !isUnknownArtist) "${track.title} - ${track.artist}" else track.title
+                        clipboard.setText(AnnotatedString(copyText))
+                        vm.notifyStatus(str.t("הועתק ללוח: $copyText", "Copied: $copyText"))
+                        vm.openTrackOptions(null)
+                    }
                     OptionSheetRow(Icons.Rounded.PlaylistAdd, str.t("הוסף / הסר מפלייליסטים", "Add to Playlists")) { subMode = 1 }
                     if (openedOwnedPl != null) {
                         OptionSheetRow(Icons.Rounded.RemoveCircleOutline, str.t("הסר מפלייליסט זה", "Remove from this playlist"), tint = SpotifyWhite) {
