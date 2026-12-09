@@ -218,6 +218,15 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                 extraPage = LocalExtraSettingsPage.LIQUID_GLASS_MODE
             ),
             SettingsSearchEntry(
+                titleHe = "התאמת כיוון עיוות הכתב שמתחת לפי כיוון המכשיר (מכשירים תומכים)",
+                titleEn = "Underlying Text Distortion Direction by Device Orientation (Supported Devices)",
+                keywords = "עיוות כתב טקסט כיוון עיוות שבירת אור עדשה מכשיר הטיה סיבוב גיירו חיישן סרגל תחתון זכוכית נוזלית distortion refraction text direction orientation tilt gyro sensor bottom bar agsl liquid glass",
+                section = SettingsSection.ROOT,
+                icon = Icons.Rounded.ScreenRotation,
+                targetKey = "lg_top",
+                extraPage = LocalExtraSettingsPage.LIQUID_GLASS_MODE
+            ),
+            SettingsSearchEntry(
                 titleHe = "אנימציית הגדלת המיני-נגן (כיבוי ידני ואוטומטי במכשירים חלשים)",
                 titleEn = "Mini-Player Expand Morph Animation (Manual & Weak-Device Auto-Off)",
                 keywords = "אנימציה אנימציית מיני נגן הגדלת הגדלה משיכה ביטול לבטל כבה מכשיר חלש ביצועים מורפינג mini player expand morph animation disable turn off weak device",
