@@ -2492,6 +2492,17 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName concerts tickets")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Event, str.concerts, tint = SpotifySubtle)
                     }
+                    val isExcludedArt = state.excludedArtistsFromTaste.any { it.equals(displayName, ignoreCase = true) }
+                    IconButton(
+                        onClick = { vm.toggleExcludeArtistFromTaste(displayName) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Block,
+                            str.t("החרג אמן מהמלצות", "Don't recommend artist"),
+                            tint = if (isExcludedArt) Color(0xFFFF6B6B) else SpotifySubtle
+                        )
+                    }
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName official merch")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.ShoppingBag, str.merch, tint = SpotifySubtle)
                     }
@@ -2570,6 +2581,80 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
 
         val filteredArtistTracks = if (artistFilterQuery.isBlank()) tracks
         else tracks.filter { it.title.contains(artistFilterQuery.trim(), true) || it.album.contains(artistFilterQuery.trim(), true) }
+
+        val likedByThisArtist = remember(state.likedTracks, displayName, artist.artistName) {
+            state.likedTracks.filter { trk ->
+                trk.artist.contains(displayName, ignoreCase = true) ||
+                    trk.artist.contains(artist.artistName, ignoreCase = true)
+            }
+        }
+        if (likedByThisArtist.isNotEmpty() && artistFilterQuery.isBlank()) {
+            item(key = "artist_liked_songs_card") {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintColor = lgAccent(), tintStrength = 0.20f)
+                            else Modifier.clip(RoundedCornerShape(12.dp)).background(lgSurfaceBg())
+                        )
+                        .lgPress(cornerRadius = 16.dp) {
+                            vm.openPlaylist(
+                                Playlist(
+                                    id = "art_liked_${displayName.hashCode()}",
+                                    name = str.t("שירים שאהבת • $displayName", "Liked Songs • $displayName"),
+                                    creator = displayName,
+                                    coverUrl = bannerUrl.ifBlank { likedByThisArtist.first().artworkUrl },
+                                    tracks = likedByThisArtist,
+                                    isRemote = true
+                                )
+                            )
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.size(46.dp)) {
+                        ArtistPortraitCircle(
+                            artistName = displayName,
+                            portraitUrl = bannerUrl.ifBlank { likedByThisArtist.first().artworkUrl },
+                            size = 44.dp,
+                            targetSizePx = 140
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(lgAccent()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Favorite, null, tint = lgOnAccent(), modifier = Modifier.size(12.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = str.t("שירים שאהבת", "Liked Songs"),
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.5.sp
+                        )
+                        Text(
+                            text = str.t(
+                                "אהבת ${likedByThisArtist.size} שירים של $displayName",
+                                "You've liked ${likedByThisArtist.size} songs by $displayName"
+                            ),
+                            color = SpotifySubtle,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = SpotifySubtle)
+                }
+            }
+        }
 
         if (filteredArtistTracks.isNotEmpty()) {
             item(key = "artist_pop_hdr") {
@@ -2748,6 +2833,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val density = LocalDensity.current
 
     var searchInPl by remember(playlist.id) { mutableStateOf("") }
+    var filterDownloadedOnlyInPl by remember(playlist.id) { mutableStateOf(false) }
     var selectedLikedMood by remember(playlist.id) { mutableStateOf(LikedMoodFilter.ALL) }
     var inPlaylistSort by remember(playlist.id) { mutableStateOf(PlaylistSortOption.CUSTOM) }
     var showInPlaylistSortMenu by remember(playlist.id) { mutableStateOf(false) }
@@ -2817,9 +2903,13 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             visibleByOffline.filter { LikedSongsMoodClassifier.matches(it, selectedLikedMood, state.offlineTrackIds) }
         } else visibleByOffline
     }
-    val plSearchOutcome = remember(moodFilteredPool, searchInPl, isEn) {
-        if (searchInPl.isBlank()) SmartOfflineSearchOutcome(moodFilteredPool, emptyList())
-        else OfflineSmartSearchEngine.searchOfflineTracksSmart(searchInPl, moodFilteredPool, isEn)
+    val downloadedFilteredPool = remember(moodFilteredPool, filterDownloadedOnlyInPl, state.offlineTrackIds) {
+        if (!filterDownloadedOnlyInPl) moodFilteredPool
+        else moodFilteredPool.filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
+    }
+    val plSearchOutcome = remember(downloadedFilteredPool, searchInPl, isEn) {
+        if (searchInPl.isBlank()) SmartOfflineSearchOutcome(downloadedFilteredPool, emptyList())
+        else OfflineSmartSearchEngine.searchOfflineTracksSmart(searchInPl, downloadedFilteredPool, isEn)
     }
     val filteredTracks = remember(plSearchOutcome.results, inPlaylistSort, state.offlineTrackIds) {
         applyInPlaylistSort(plSearchOutcome.results, inPlaylistSort, state.offlineTrackIds)
@@ -2876,7 +2966,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     val isUserOwned = !playlist.isRemote && !playlist.id.startsWith("virtual_")
     val isBulkDownloadingThis = state.activeBulkDownloadPlaylistId == playlist.id
     val allDownloaded = playlist.tracks.isNotEmpty() && playlist.tracks.all { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
-    val canDragReorderPl = editOrderMode && isUserOwned && searchInPl.isBlank() && inPlaylistSort == PlaylistSortOption.CUSTOM
+    val canDragReorderPl = editOrderMode && isUserOwned && searchInPl.isBlank() && !filterDownloadedOnlyInPl && inPlaylistSort == PlaylistSortOption.CUSTOM
     var plDragItemHeightPx by remember(playlist.id) { mutableFloatStateOf(with(density) { 66.dp.toPx() }) }
     var plDragPointerY by remember(playlist.id) { mutableFloatStateOf(0f) }
     var plDragGrabOffsetY by remember(playlist.id) { mutableFloatStateOf(0f) }
@@ -3411,6 +3501,75 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                                     onClick = {
                                         inPlaylistSort = opt
                                         showInPlaylistSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                val downloadedCountInPl = remember(visibleByOffline, state.offlineTrackIds) {
+                    visibleByOffline.count { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
+                }
+                val playingIdxInPl = remember(keyedFiltered, state.currentTrack?.id) {
+                    val curId = state.currentTrack?.id ?: return@remember -1
+                    keyedFiltered.indexOfFirst { it.second.id == curId }
+                }
+                val showPlUtilityRow = (!isLocalPlaylist && !state.settings.offlineMode && downloadedCountInPl in 1 until visibleByOffline.size) || playingIdxInPl >= 0
+                if (showPlUtilityRow) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!isLocalPlaylist && !state.settings.offlineMode && downloadedCountInPl in 1 until visibleByOffline.size) {
+                            item(key = "pl_dl_only_chip") {
+                                FilterChip(
+                                    selected = filterDownloadedOnlyInPl,
+                                    onClick = { filterDownloadedOnlyInPl = !filterDownloadedOnlyInPl },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.DownloadDone,
+                                            null,
+                                            tint = if (filterDownloadedOnlyInPl) lgAccent() else SpotifySubtle,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            str.t("באופליין בלבד ($downloadedCountInPl)", "Downloaded Only ($downloadedCountInPl)"),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        if (playingIdxInPl >= 0) {
+                            item(key = "pl_jump_playing_chip") {
+                                AssistChip(
+                                    onClick = {
+                                        val targetKey = keyedFiltered.getOrNull(playingIdxInPl)?.first
+                                        plScope.launch {
+                                            runCatching {
+                                                val offsetItem = (playingIdxInPl + 4).coerceAtLeast(0)
+                                                plListState.animateScrollToItem(offsetItem)
+                                            }
+                                        }
+                                        if (targetKey != null) {
+                                            vm.notifyStatus(str.t("קפצת לשיר המתנגן ברשימה", "Jumped to currently playing track"))
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.MyLocation, null, tint = lgAccent(), modifier = Modifier.size(15.dp))
+                                    },
+                                    label = {
+                                        Text(
+                                            str.t("לשיר המתנגן", "Jump to Playing"),
+                                            color = SpotifyWhite,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 )
                             }
@@ -4362,8 +4521,16 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             .toList()
     }
 
+    val playedEpisodeIdsLib by PlayedEpisodesStore.playedIds.collectAsState()
+    LaunchedEffect(Unit) { PlayedEpisodesStore.ensureLoaded(context) }
+    var filterUnplayedPodcastsOnly by remember { mutableStateOf(false) }
+
     val libraryPodcasts = remember(state.likedTracks, state.recentTracks) {
         (state.likedTracks + state.recentTracks).distinctBy { it.id }.filter { it.isPodcast || it.isAudiobook }
+    }
+    val displayedLibraryPodcasts = remember(libraryPodcasts, filterUnplayedPodcastsOnly, playedEpisodeIdsLib) {
+        if (!filterUnplayedPodcastsOnly) libraryPodcasts
+        else libraryPodcasts.filter { it.id !in playedEpisodeIdsLib }
     }
 
     val lg = LocalLiquidGlass.current
@@ -4783,23 +4950,65 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             if (libraryPodcasts.isEmpty()) {
                 item { Text(str.t("אין פרקי פודקאסט שמורים עדיין", "No saved podcast episodes yet"), color = SpotifySubtle, modifier = Modifier.padding(20.dp)) }
             } else {
-                items(libraryPodcasts, key = { "libpod_${it.id}" }) { trk ->
-                    Box(Modifier.padding(horizontal = 8.dp)) {
-                        TrackRowItem(
-                            track = trk,
-                            isOffline = trk.id in state.offlineTrackIds,
-                            isDownloading = trk.id in state.downloadingIds,
-                            downloadPct = state.downloadProgress[trk.id],
-                            isPlayingCurrent = state.currentTrack?.id == trk.id,
-                            isAudioPlaying = state.isPlaying,
-                            onClick = { vm.playTrack(trk, libraryPodcasts) },
-                            onDownloadClick = { vm.downloadOffline(trk) },
-                            onMoreClick = { vm.openTrackOptions(trk) },
-                            isLiked = state.likedTracks.any { it.id == trk.id },
-                            onLikeClick = { vm.toggleLike(trk) },
-                            onSwipeQueue = { vm.addToQueue(trk) },
-                            onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
+                val unplayedCount = libraryPodcasts.count { it.id !in playedEpisodeIdsLib }
+                item(key = "lib_pod_filter_row") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = !filterUnplayedPodcastsOnly,
+                                onClick = { filterUnplayedPodcastsOnly = false },
+                                label = { Text("${str.t("הכל", "All")} (${libraryPodcasts.size})", fontSize = 11.5.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = filterUnplayedPodcastsOnly,
+                                onClick = { filterUnplayedPodcastsOnly = !filterUnplayedPodcastsOnly },
+                                label = { Text(str.t("לא נשמעו בלבד ($unplayedCount)", "Unplayed Only ($unplayedCount)"), fontSize = 11.5.sp) }
+                            )
+                        }
+                        if (unplayedCount > 0) {
+                            item {
+                                AssistChip(
+                                    onClick = { vm.markAllPodcastEpisodesPlayed(libraryPodcasts) },
+                                    leadingIcon = { Icon(Icons.Rounded.DoneAll, null, tint = lgAccent(), modifier = Modifier.size(15.dp)) },
+                                    label = { Text(str.t("סמן הכל כנשמע", "Mark All Played"), fontSize = 11.5.sp, color = SpotifyWhite) }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (displayedLibraryPodcasts.isEmpty()) {
+                    item(key = "lib_pod_all_played") {
+                        Text(
+                            str.t("כל הפרקים בספרייה כבר נשמעו ✓", "All podcast episodes in your library are played ✓"),
+                            color = SpotifySubtle,
+                            modifier = Modifier.padding(20.dp)
                         )
+                    }
+                } else {
+                    items(displayedLibraryPodcasts, key = { "libpod_${it.id}" }) { trk ->
+                        Box(Modifier.padding(horizontal = 8.dp)) {
+                            TrackRowItem(
+                                track = trk,
+                                isOffline = trk.id in state.offlineTrackIds,
+                                isDownloading = trk.id in state.downloadingIds,
+                                downloadPct = state.downloadProgress[trk.id],
+                                isPlayingCurrent = state.currentTrack?.id == trk.id,
+                                isAudioPlaying = state.isPlaying,
+                                onClick = { vm.playTrack(trk, displayedLibraryPodcasts) },
+                                onDownloadClick = { vm.downloadOffline(trk) },
+                                onMoreClick = { vm.openTrackOptions(trk) },
+                                isLiked = state.likedTracks.any { it.id == trk.id },
+                                onLikeClick = { vm.toggleLike(trk) },
+                                onSwipeQueue = { vm.addToQueue(trk) },
+                                onSwipeSnooze = { vm.toggleSnoozeTrack(trk) }
+                            )
+                        }
                     }
                 }
             }
@@ -5676,6 +5885,12 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         OptionSheetRow(Icons.Rounded.Refresh, str.t("רענן זרם שמע מחדש (תיקון תקיעה/דיליי)", "Reload Fresh Stream"), tint = SpotifyWhite) {
                             vm.openTrackOptions(null)
                             vm.forceReloadCurrentStreamAtPosition(silent = false)
+                        }
+                    }
+                    if (state.currentTrack?.id == track.id) {
+                        OptionSheetRow(Icons.Rounded.Close, str.t("עצור השמעה וסגור נגן", "Stop Playback & Dismiss Player"), tint = Color(0xFFFF8A80)) {
+                            vm.openTrackOptions(null)
+                            vm.stopAndClearPlayback()
                         }
                     }
                     if (!isUnknownArtist) {
