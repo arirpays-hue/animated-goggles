@@ -739,10 +739,15 @@ fun DetailedUpcomingReleasesScreen(
         bundle.items.sortedBy { if (it.releaseEpochMs >= nowTickMs) it.releaseEpochMs - nowTickMs else Long.MAX_VALUE }.take(10)
     }
     val featuredSpotlight = filtered.firstOrNull()
+    val lg = LocalLiquidGlass.current
+    val accentCol = lgAccent()
+    val onAccent = lgOnAccent()
     val accent = Color(category.colorHex)
 
+    Box(modifier = Modifier.fillMaxSize().background(lgCanvasBg())) {
+        LiquidGlassAmbientBackdrop(accentColor = accent)
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(SpotifyBlack),
+        modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color.Transparent else SpotifyBlack),
         contentPadding = PaddingValues(bottom = 170.dp)
     ) {
         // 1. Rich Header
@@ -752,9 +757,9 @@ fun DetailedUpcomingReleasesScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            0f to accent.copy(alpha = 0.92f),
-                            0.62f to accent.copy(alpha = 0.30f),
-                            1f to SpotifyBlack
+                            0f to accent.copy(alpha = if (lg.isActive) 0.78f else 0.92f),
+                            0.62f to accent.copy(alpha = 0.28f),
+                            1f to if (lg.isActive) Color.Transparent else SpotifyBlack
                         )
                     )
                     .statusBarsPadding()
@@ -762,34 +767,60 @@ fun DetailedUpcomingReleasesScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { vm.closeCategoryHub() },
-                            modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
-                        ) {
-                            Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            IconButton(
-                                onClick = { loadUpcoming(force = true) },
-                                modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
-                            ) {
-                                Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyWhite)
+                        if (lg.isActive) {
+                            LiquidGlassCircleButton(
+                                icon = if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                contentDescription = str.back,
+                                onClick = { vm.closeCategoryHub() }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh",
+                                    onClick = { loadUpcoming(force = true) }
+                                )
+                                LiquidGlassCircleButton(
+                                    icon = Icons.Rounded.Share,
+                                    contentDescription = "Share",
+                                    onClick = {
+                                        val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                        }, str.t("שתף", "Share")))
+                                    }
+                                )
                             }
+                        } else {
                             IconButton(
-                                onClick = {
-                                    val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
-                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
-                                    }, str.t("שתף", "Share")))
-                                },
+                                onClick = { vm.closeCategoryHub() },
                                 modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
                             ) {
-                                Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, str.back, tint = SpotifyWhite)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconButton(
+                                    onClick = { loadUpcoming(force = true) },
+                                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, "Refresh", tint = SpotifyWhite)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val shareLink = "sonify://category/${Uri.encode(category.titleEn)}"
+                                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, "${category.displayTitle(isEn)} • Sonify\n$shareLink")
+                                        }, str.t("שתף", "Share")))
+                                    },
+                                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.36f))
+                                ) {
+                                    Icon(Icons.Rounded.Share, "Share", tint = SpotifyWhite)
+                                }
                             }
                         }
                     }
@@ -843,14 +874,16 @@ fun DetailedUpcomingReleasesScreen(
                     val countSuffix = if (filter == UpcomingReleaseFilter.PRESAVED && preSavedIds.isNotEmpty()) " (${preSavedIds.size})" else ""
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
-                            .spotifyPressClickable { selectedFilter = filter }
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
+                            .lgPress(cornerRadius = 50.dp) { selectedFilter = filter }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = "${filter.label(isEn)}$countSuffix",
-                            color = if (sel) Color.Black else SpotifyWhite,
+                            color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -862,9 +895,12 @@ fun DetailedUpcomingReleasesScreen(
         if (state.settings.offlineMode) {
             item(key = "up_offline") {
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.CloudOff, null, tint = SpotifyGreen, modifier = Modifier.size(34.dp))
@@ -904,9 +940,10 @@ fun DetailedUpcomingReleasesScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .spotifyPressClickable(pressedScale = 0.985f) { selectedDetail = featuredSpotlight },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                        .then(if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 22.dp, activeGlow = true) else Modifier)
+                        .lgPress(cornerRadius = if (lg.isActive) 22.dp else 18.dp, pressedScale = 0.985f) { selectedDetail = featuredSpotlight },
+                    shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -920,7 +957,7 @@ fun DetailedUpcomingReleasesScreen(
                                     ) {
                                         Text(
                                             text = translateReleaseType(featuredSpotlight.releaseType, isEn).uppercase(),
-                                            color = Color.Black,
+                                            color = onAccent,
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Black
                                         )
@@ -950,7 +987,10 @@ fun DetailedUpcomingReleasesScreen(
                         if (cd.totalRemainingMs > 0L) {
                             Spacer(Modifier.height(12.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SpotifyCard).padding(vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp) else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard))
+                                    .padding(vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
                                 CountdownUnitBox(cd.days, str.t("ימים", "DAYS"))
@@ -964,8 +1004,8 @@ fun DetailedUpcomingReleasesScreen(
                             Button(
                                 onClick = { togglePreSave(featuredSpotlight) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isSaved) SpotifyCard else SpotifyGreen,
-                                    contentColor = if (isSaved) SpotifyGreen else Color.Black
+                                    containerColor = if (isSaved) SpotifyCard else accentCol,
+                                    contentColor = if (isSaved) accentCol else onAccent
                                 ),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f).height(40.dp)
@@ -1019,9 +1059,11 @@ fun DetailedUpcomingReleasesScreen(
                         Column(
                             modifier = Modifier
                                 .width(174.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(SpotifyDarkSurface)
-                                .spotifyPressClickable(pressedScale = 0.97f) { selectedDetail = item }
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                                    else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+                                )
+                                .lgPress(cornerRadius = if (lg.isActive) 18.dp else 14.dp, pressedScale = 0.97f) { selectedDetail = item }
                                 .padding(10.dp)
                         ) {
                             Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
@@ -1110,7 +1152,7 @@ fun DetailedUpcomingReleasesScreen(
                         Column(
                             modifier = Modifier
                                 .width(142.dp)
-                                .spotifyPressClickable(pressedScale = 0.96f) { selectedDetail = item }
+                                .lgPress(cornerRadius = if (lg.isActive) 14.dp else 10.dp, pressedScale = 0.96f) { selectedDetail = item }
                         ) {
                             Box(modifier = Modifier.size(142.dp)) {
                                 ArtworkImage(item.artworkUrl, item.title, Modifier.fillMaxSize(), targetSizePx = 240)
@@ -1122,7 +1164,7 @@ fun DetailedUpcomingReleasesScreen(
                                         .background(SpotifyGreen)
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
-                                    Text("#${idx + 1}", color = Color.Black, fontWeight = FontWeight.Black, fontSize = 11.sp)
+                                    Text("#${idx + 1}", color = onAccent, fontWeight = FontWeight.Black, fontSize = 11.sp)
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
@@ -1160,9 +1202,11 @@ fun DetailedUpcomingReleasesScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 5.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SpotifyDarkSurface)
-                        .spotifyPressClickable(pressedScale = 0.985f) { selectedDetail = item }
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                            else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyDarkSurface)
+                        )
+                        .lgPress(cornerRadius = if (lg.isActive) 18.dp else 14.dp, pressedScale = 0.985f) { selectedDetail = item }
                         .padding(11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1223,6 +1267,7 @@ fun DetailedUpcomingReleasesScreen(
             }
         }
     }
+    }
 
     // Interactive Detailed Countdown Modal Sheet (Tracklist, Label, Genre, Multi-Source Verification & Pre-Release Playback)
     selectedDetail?.let { release ->
@@ -1263,11 +1308,14 @@ private fun UpcomingReleaseDetailSheet(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+    val accentCol = lgAccent()
+    val onAccent = lgOnAccent()
     val cd = computeCountdownParts(release.releaseEpochMs, nowTickMs)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -1313,7 +1361,10 @@ private fun UpcomingReleaseDetailSheet(
             if (cd.totalRemainingMs > 0L) {
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SpotifyCard).padding(vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard))
+                        .padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     CountdownUnitBox(cd.days, str.t("ימים", "DAYS"))
@@ -1325,9 +1376,11 @@ private fun UpcomingReleaseDetailSheet(
             Spacer(Modifier.height(12.dp))
             // Metadata info card
             Card(
-                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier)
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (release.genre.isNotBlank()) {
@@ -1350,8 +1403,8 @@ private fun UpcomingReleaseDetailSheet(
                 Button(
                     onClick = onTogglePreSave,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isSaved) SpotifyCard else SpotifyGreen,
-                        contentColor = if (isSaved) SpotifyGreen else Color.Black
+                        containerColor = if (isSaved) SpotifyCard else accentCol,
+                        contentColor = if (isSaved) accentCol else onAccent
                     ),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(42.dp)
