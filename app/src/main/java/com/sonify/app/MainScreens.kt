@@ -2375,6 +2375,13 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
         }
     }
 
+    val likedByThisArtist = remember(state.likedTracks, displayName, artist.artistName) {
+        state.likedTracks.filter { trk ->
+            trk.artist.contains(displayName, ignoreCase = true) ||
+                trk.artist.contains(artist.artistName, ignoreCase = true)
+        }
+    }
+
     val lg = LocalLiquidGlass.current
     Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
         if (lg.isActive) {
@@ -2582,12 +2589,6 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
         val filteredArtistTracks = if (artistFilterQuery.isBlank()) tracks
         else tracks.filter { it.title.contains(artistFilterQuery.trim(), true) || it.album.contains(artistFilterQuery.trim(), true) }
 
-        val likedByThisArtist = remember(state.likedTracks, displayName, artist.artistName) {
-            state.likedTracks.filter { trk ->
-                trk.artist.contains(displayName, ignoreCase = true) ||
-                    trk.artist.contains(artist.artistName, ignoreCase = true)
-            }
-        }
         if (likedByThisArtist.isNotEmpty() && artistFilterQuery.isBlank()) {
             item(key = "artist_liked_songs_card") {
                 Spacer(Modifier.height(10.dp))
