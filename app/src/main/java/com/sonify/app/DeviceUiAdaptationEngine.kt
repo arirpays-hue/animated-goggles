@@ -2,9 +2,7 @@ package com.sonify.app
 
 import android.content.Context
 import android.os.Build
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -204,13 +202,17 @@ object DeviceUiAdaptationStore {
             else -> 50.dp
         }
 
-        val tint = when (active) {
-            DeviceOsSkin.STOCK_MATERIAL_YOU -> Color(0xFF1A2229)
-            DeviceOsSkin.SAMSUNG_ONEUI -> Color(0xFF191A20)
-            DeviceOsSkin.XIAOMI_HYPEROS -> Color(0xFF18181A)
-            DeviceOsSkin.ONEPLUS_OXYGENOS -> Color(0xFF1A191C)
-            DeviceOsSkin.NOTHING_OS -> Color(0xFF121212)
-            DeviceOsSkin.AUTO -> SpotifyDarkSurface
+        val tint = if (LiquidGlassGlobalPalette.isActive) {
+            LiquidGlassGlobalPalette.darkSurface
+        } else {
+            when (active) {
+                DeviceOsSkin.STOCK_MATERIAL_YOU -> Color(0xFF1A2229)
+                DeviceOsSkin.SAMSUNG_ONEUI -> Color(0xFF191A20)
+                DeviceOsSkin.XIAOMI_HYPEROS -> Color(0xFF18181A)
+                DeviceOsSkin.ONEPLUS_OXYGENOS -> Color(0xFF1A191C)
+                DeviceOsSkin.NOTHING_OS -> Color(0xFF121212)
+                DeviceOsSkin.AUTO -> SpotifyDarkSurface
+            }
         }
 
         val niceBrand = listOf(Build.MANUFACTURER, Build.MODEL)
@@ -240,8 +242,10 @@ fun rememberDeviceUiProfile(): DeviceUiAdaptationProfile {
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val prefs by DeviceUiAdaptationStore.prefs.collectAsState()
+    val isGlassActive = LiquidGlassGlobalPalette.isActive
+    val glassSurface = LiquidGlassGlobalPalette.darkSurface
     LaunchedEffect(Unit) { DeviceUiAdaptationStore.ensureLoaded(context) }
-    return remember(config.screenWidthDp, prefs) {
+    return remember(config.screenWidthDp, prefs, isGlassActive, glassSurface) {
         DeviceUiAdaptationStore.buildProfile(config.screenWidthDp, prefs)
     }
 }
@@ -461,19 +465,25 @@ fun DeviceInterfaceAdaptationSettingsCard(
     val isEn = str.isEn
     val prefs by DeviceUiAdaptationStore.prefs.collectAsState()
     val profile = rememberDeviceUiProfile()
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    val cardCorner = if (lg.isActive) 20.dp else profile.cardCornerDp
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(profile.cardCornerDp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = cardCorner) else Modifier),
+        shape = RoundedCornerShape(cardCorner),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyGreen.copy(alpha = 0.2f)),
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(accent.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.DevicesOther, null, tint = SpotifyGreen, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.DevicesOther, null, tint = accent, modifier = Modifier.size(22.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -485,7 +495,7 @@ fun DeviceInterfaceAdaptationSettingsCard(
                     )
                     Text(
                         "${profile.manufacturerLabel} • ${profile.activeSkin.label(isEn)}",
-                        color = SpotifyGreen,
+                        color = accent,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -536,7 +546,7 @@ fun DeviceInterfaceAdaptationSettingsCard(
                 Switch(
                     checked = prefs.adaptiveScreenDensity,
                     onCheckedChange = { v -> DeviceUiAdaptationStore.update(context) { it.copy(adaptiveScreenDensity = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                 )
             }
 
@@ -556,7 +566,7 @@ fun DeviceInterfaceAdaptationSettingsCard(
                 Switch(
                     checked = prefs.syncNativeMediaCardStyle,
                     onCheckedChange = { v -> DeviceUiAdaptationStore.update(context) { it.copy(syncNativeMediaCardStyle = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                 )
             }
         }
