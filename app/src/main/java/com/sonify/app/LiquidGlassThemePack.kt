@@ -237,12 +237,57 @@ object LiquidGlassDesignStore {
 // 2. LIVE RUNTIME OPTICAL STATE, SEMANTIC THEME TOKENS & M3 OVERRIDE
 // =====================================================================
 
+// Recursion-safe raw Classic constants (allows Theme.kt's SpotifyGreen/SpotifyDarkSurface/SpotifyCard to delegate safely!)
+val ClassicSpotifyGreen = Color(0xFF1DB954)
+val ClassicSpotifyBlack = Color(0xFF121212)
+val ClassicSpotifyDarkSurface = Color(0xFF181818)
+val ClassicSpotifyCard = Color(0xFF282828)
+val ClassicSpotifyHighlight = Color(0xFF1A3A2E)
+
+/**
+ * Global Compose-observable palette synced live with LiquidGlassRuntimeState.
+ * Wiring Theme.kt's SpotifyGreen / SpotifyDarkSurface / SpotifyCard / SpotifyBlack to this object
+ * instantly themes ALL external Pack & Feature screens (DailyPowerTools, Wrapped, SonifyPlus, etc.)!
+ */
+object LiquidGlassGlobalPalette {
+    var isActive by mutableStateOf(false)
+    var accent by mutableStateOf(ClassicSpotifyGreen)
+    var secondary by mutableStateOf(Color(0xFF0D47A1))
+    var onAccent by mutableStateOf(Color.Black)
+    var darkSurface by mutableStateOf(ClassicSpotifyDarkSurface)
+    var card by mutableStateOf(ClassicSpotifyCard)
+    var canvasBg by mutableStateOf(ClassicSpotifyBlack)
+    var highlightTint by mutableStateOf(ClassicSpotifyHighlight)
+
+    fun syncFrom(state: LiquidGlassRuntimeState) {
+        isActive = state.isActive
+        if (!state.isActive) {
+            accent = ClassicSpotifyGreen
+            secondary = Color(0xFF0D47A1)
+            onAccent = Color.Black
+            darkSurface = ClassicSpotifyDarkSurface
+            card = ClassicSpotifyCard
+            canvasBg = ClassicSpotifyBlack
+            highlightTint = ClassicSpotifyHighlight
+        } else {
+            val acc = state.resolvedAccent
+            accent = acc
+            secondary = state.resolvedSecondary
+            onAccent = state.onResolvedAccent
+            darkSurface = lerp(Color(0xFF0E1729), acc, 0.06f).copy(alpha = 0.88f)
+            card = lerp(Color(0xFF162238), acc, 0.08f).copy(alpha = 0.86f)
+            canvasBg = state.canvasBottomColor
+            highlightTint = lerp(acc, Color(0xFF0D1729), 0.72f).copy(alpha = 0.90f)
+        }
+    }
+}
+
 class LiquidGlassRuntimeState {
     var isActive by mutableStateOf(false)
     var isLightweight by mutableStateOf(false)
     var tiltX by mutableFloatStateOf(0f)
     var tiltY by mutableFloatStateOf(0f)
-    var accentColor by mutableStateOf(SpotifyGreen)
+    var accentColor by mutableStateOf(ClassicSpotifyGreen)
     var colorTheme by mutableStateOf(LiquidGlassColorTheme.CRYSTAL_AQUA)
     var refractionIntensity by mutableFloatStateOf(0.98f)
     var specularGlossIntensity by mutableFloatStateOf(0.95f)
@@ -252,7 +297,7 @@ class LiquidGlassRuntimeState {
 
     val resolvedAccent: Color
         get() = if (!isActive) {
-            SpotifyGreen
+            ClassicSpotifyGreen
         } else {
             when (colorTheme) {
                 LiquidGlassColorTheme.CRYSTAL_AQUA -> Color(0xFF38C6FF)
@@ -308,7 +353,7 @@ val LocalLiquidGlass = staticCompositionLocalOf { LiquidGlassRuntimeState() }
 @Composable
 fun lgAccent(): Color {
     val lg = LocalLiquidGlass.current
-    return if (lg.isActive) lg.resolvedAccent else SpotifyGreen
+    return if (lg.isActive) lg.resolvedAccent else ClassicSpotifyGreen
 }
 
 @Composable
@@ -330,30 +375,30 @@ fun lgSheetBg(): Color = liquidGlassSheetContainerColor(LocalLiquidGlass.current
 fun lgSurfaceBg(): Color {
     val lg = LocalLiquidGlass.current
     return if (lg.isActive) {
-        lerp(Color(0xFF10192B), lg.resolvedAccent, 0.05f).copy(alpha = 0.72f)
-    } else SpotifyDarkSurface
+        lerp(Color(0xFF0F182B), lg.resolvedAccent, 0.05f).copy(alpha = 0.88f)
+    } else ClassicSpotifyDarkSurface
 }
 
 @Composable
 fun lgCardBg(): Color {
     val lg = LocalLiquidGlass.current
     return if (lg.isActive) {
-        Color.White.copy(alpha = 0.085f)
-    } else SpotifyCard
+        lerp(Color(0xFF162238), lg.resolvedAccent, 0.07f).copy(alpha = 0.80f)
+    } else ClassicSpotifyCard
 }
 
 @Composable
 fun lgHighlightTint(): Color {
     val lg = LocalLiquidGlass.current
     return if (lg.isActive) {
-        lerp(lg.resolvedAccent, Color(0xFF0D1729), 0.74f).copy(alpha = 0.82f)
-    } else Color(0xFF1A3A2E)
+        lerp(lg.resolvedAccent, Color(0xFF0D1729), 0.70f).copy(alpha = 0.92f)
+    } else ClassicSpotifyHighlight
 }
 
 @Composable
 fun lgCanvasBg(): Color {
     val lg = LocalLiquidGlass.current
-    return if (lg.isActive) lg.canvasBottomColor else SpotifyBlack
+    return if (lg.isActive) lg.canvasBottomColor else ClassicSpotifyBlack
 }
 
 @Composable
@@ -368,16 +413,15 @@ fun lgPlayOrbBrush(): Brush {
             )
         )
     } else {
-        Brush.linearGradient(listOf(SpotifyGreen, SpotifyGreen))
+        Brush.linearGradient(listOf(ClassicSpotifyGreen, ClassicSpotifyGreen))
     }
 }
 
 fun liquidGlassSheetContainerColor(lg: LiquidGlassRuntimeState): Color {
     return if (lg.isActive) {
-        lerp(Color(0xFF0D1424), lg.resolvedAccent, 0.04f)
-            .copy(alpha = (0.95f - lg.glassTransparency * 0.06f).coerceIn(0.88f, 0.96f))
+        lerp(Color(0xFF0B1324), lg.resolvedAccent, 0.05f).copy(alpha = 0.98f)
     } else {
-        SpotifyDarkSurface
+        ClassicSpotifyDarkSurface
     }
 }
 
@@ -1006,7 +1050,7 @@ fun LiquidGlassPlayOrb(
                 } else {
                     Modifier
                         .clip(CircleShape)
-                        .background(SpotifyGreen)
+                        .background(ClassicSpotifyGreen)
                         .spotifyPressClickable(pressedScale = 0.90f, onClick = onClick)
                 }
             ),
@@ -1415,7 +1459,7 @@ fun LiquidGlassDesignSettingsPage(
         val cardMod = if (lgRuntime.isActive) {
             Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(1)
         } else {
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ClassicSpotifyDarkSurface)
         }
         Column(modifier = cardMod.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1453,7 +1497,7 @@ fun LiquidGlassDesignSettingsPage(
                             } else {
                                 Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                    .background(if (sel) ClassicSpotifyHighlight else ClassicSpotifyCard)
                             }
                         )
                         .lgPress(cornerRadius = 16.dp) {
@@ -1499,7 +1543,7 @@ fun LiquidGlassDesignSettingsPage(
         val paletteCardMod = if (lgRuntime.isActive) {
             Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(2)
         } else {
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ClassicSpotifyDarkSurface)
         }
         Column(modifier = paletteCardMod.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1518,7 +1562,7 @@ fun LiquidGlassDesignSettingsPage(
                         modifier = Modifier
                             .then(
                                 if (lgRuntime.isActive) Modifier.liquidGlassPill(selected = sel, accentColor = Color(theme.swatchHex))
-                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) Color(0xFF1E3242) else SpotifyCard)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) Color(0xFF1E3242) else ClassicSpotifyCard)
                             )
                             .lgPress(cornerRadius = 50.dp) {
                                 LiquidGlassDesignStore.update(context) { it.copy(colorTheme = theme) }
@@ -1550,7 +1594,7 @@ fun LiquidGlassDesignSettingsPage(
         val tuningMod = if (lgRuntime.isActive) {
             Modifier.fillMaxWidth().liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(3)
         } else {
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(ClassicSpotifyDarkSurface)
         }
         Column(modifier = tuningMod.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
@@ -1661,7 +1705,7 @@ private fun LiquidGlassSliderRow(
     valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
-    accentColor: Color = SpotifyGreen,
+    accentColor: Color = ClassicSpotifyGreen,
     onValueChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1683,7 +1727,7 @@ private fun LiquidGlassToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    accentColor: Color = SpotifyGreen,
+    accentColor: Color = ClassicSpotifyGreen,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
