@@ -2596,11 +2596,17 @@ fun SampleProvidersSettingsCard(
 
     LaunchedEffect(Unit) { SampleSpeedStore.ensureSettingsLoaded(context) }
     val (cachedCount, cachedMb) = remember(cacheTick) { SampleSpeedBoostEngine.getSampleDiskCacheStats(context) }
+    val lg = LocalLiquidGlass.current
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier)
+            .animateContentSize(),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -2652,8 +2658,12 @@ fun SampleProvidersSettingsCard(
                     val probe = probeResults[provider]
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (idx == 0) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = idx == 0)
+                                else Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (idx == 0) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            )
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2675,8 +2685,11 @@ fun SampleProvidersSettingsCard(
 
             // 2. Peak Moment & Speed Accelerators
             Card(
-                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(
@@ -2703,7 +2716,7 @@ fun SampleProvidersSettingsCard(
                         Switch(
                             checked = cfg.preferSongPeakMoments,
                             onCheckedChange = { v -> SampleSpeedStore.updateSettings(context) { it.copy(preferSongPeakMoments = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                         )
                     }
 
@@ -2730,7 +2743,7 @@ fun SampleProvidersSettingsCard(
                         Switch(
                             checked = cfg.parallelRaceEnabled,
                             onCheckedChange = { v -> SampleSpeedStore.updateSettings(context) { it.copy(parallelRaceEnabled = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                         )
                     }
 
@@ -2757,7 +2770,7 @@ fun SampleProvidersSettingsCard(
                         Switch(
                             checked = cfg.precacheFilesToDisk,
                             onCheckedChange = { v -> SampleSpeedStore.updateSettings(context) { it.copy(precacheFilesToDisk = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                         )
                     }
 
@@ -2780,12 +2793,21 @@ fun SampleProvidersSettingsCard(
                                 val sel = cfg.preloadAheadCount == cnt
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                            else Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        )
                                         .clickable { SampleSpeedStore.updateSettings(context) { it.copy(preloadAheadCount = cnt) } }
                                         .padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text(lbl, color = if (sel) Color.Black else SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        lbl,
+                                        color = if (lg.isActive) SpotifyWhite else if (sel) Color.Black else SpotifyWhite,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -2799,8 +2821,22 @@ fun SampleProvidersSettingsCard(
             SampleLoadMode.entries.forEach { m ->
                 val sel = cfg.loadMode == m
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (lg.isActive) {
+                                Modifier.liquidGlassCard(
+                                    cornerRadius = 14.dp,
+                                    tintColor = if (sel) accent else Color.White,
+                                    tintStrength = if (sel) 0.34f else 0.06f,
+                                    activeGlow = sel
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                            }
+                        )
                         .clickable {
                             SampleSpeedStore.setMode(context, m)
                             vm.notifyStatus(m.label(isEn))
@@ -2811,7 +2847,7 @@ fun SampleProvidersSettingsCard(
                     RadioButton(
                         selected = sel,
                         onClick = { SampleSpeedStore.setMode(context, m) },
-                        colors = RadioButtonDefaults.colors(selectedColor = SpotifyGreen)
+                        colors = RadioButtonDefaults.colors(selectedColor = accent)
                     )
                     Column(Modifier.weight(1f)) {
                         Text(m.label(isEn), color = if (sel) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -2838,8 +2874,20 @@ fun SampleProvidersSettingsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (enabled) Color(0xFF1A2A22) else SpotifyCard)
+                        .then(
+                            if (lg.isActive) {
+                                Modifier.liquidGlassCard(
+                                    cornerRadius = 14.dp,
+                                    tintColor = if (enabled) accent else Color.White,
+                                    tintStrength = if (enabled) 0.24f else 0.05f,
+                                    activeGlow = enabled
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (enabled) Color(0xFF1A2A22) else SpotifyCard)
+                            }
+                        )
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2895,7 +2943,7 @@ fun SampleProvidersSettingsCard(
                                 vm.notifyStatus(str.t("חובה להשאיר לפחות ספק דגימות אחד פעיל", "At least one sample provider must stay enabled"))
                             }
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                        colors = SwitchDefaults.colors(checkedThumbColor = onAccent, checkedTrackColor = accent)
                     )
                 }
             }
