@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -55,8 +56,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private val HolidayBrandGreen = Color(0xFF1DB954)
-private val HolidayCutoutBlack = Color(0xFF121212)
+private val HolidayBrandGreen: Color get() = LiquidGlassGlobalPalette.accent
+private val HolidayCutoutBlack: Color get() = LiquidGlassGlobalPalette.canvasBg
 
 /**
  * Drop-in Sonify Launch Logo that automatically renders the active Jewish holiday icon
@@ -88,6 +89,10 @@ fun SonifyDynamicBrandLogo(
         ).value
     } else 1f
 
+    val lg = LocalLiquidGlass.current
+    val brandAccent = if (lg.isActive) lg.resolvedAccent else ClassicSpotifyGreen
+    val brandSecondary = if (lg.isActive) lg.resolvedSecondary else ClassicSpotifyGreen
+
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -95,12 +100,37 @@ fun SonifyDynamicBrandLogo(
         val cx = w / 2f
         val cy = h / 2f
 
-        // Base Signature Green Circle (#1DB954)
+        // Base Signature Circle (#1DB954 in Classic, matching Liquid Glass accent in Liquid Glass mode)
         drawCircle(
-            color = HolidayBrandGreen,
+            color = brandAccent,
             radius = r,
             center = Offset(cx, cy)
         )
+        if (lg.isActive) {
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.28f),
+                    0.46f to Color.Transparent,
+                    1f to brandSecondary.copy(alpha = 0.28f)
+                ),
+                radius = r,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.72f),
+                        Color.White.copy(alpha = 0.14f),
+                        brandSecondary.copy(alpha = 0.45f)
+                    ),
+                    start = Offset(cx - r * 0.7f, cy - r * 0.85f),
+                    end = Offset(cx + r * 0.7f, cy + r * 0.85f)
+                ),
+                radius = r - 1.2.dp.toPx(),
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.6.dp.toPx())
+            )
+        }
 
         when (resolvedInfo.holiday) {
             JewishHolidayType.REGULAR -> drawClassicSonifyWaves(w, h)
@@ -137,13 +167,17 @@ fun SonifyHolidaySplashOverlay(
     val info = holidayOverride ?: remember(context) {
         JewishHolidayCalendarEngine.resolveActiveHolidayNow(context)
     }
+    val lg = LocalLiquidGlass.current
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(HolidayCutoutBlack)
+            .background(if (lg.isActive) lg.canvasBottomColor else ClassicSpotifyBlack)
             .then(if (onDismissClick != null) Modifier.clickable(onClick = onDismissClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
+        if (lg.isActive) {
+            LiquidGlassAmbientBackdrop()
+        }
         SonifyDynamicBrandLogo(
             size = logoSize,
             holidayOverride = info,
@@ -702,10 +736,17 @@ fun JewishHolidaySplashSettingsCard(
         JewishHolidayCalendarEngine.syncFromHebcalAsync(context)
     }
 
+    val lg = LocalLiquidGlass.current
+    val activeAccent = lgAccent()
+    val onActiveAccent = lgOnAccent()
+
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 14.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -750,7 +791,7 @@ fun JewishHolidaySplashSettingsCard(
                     onCheckedChange = { enabled ->
                         JewishHolidayCalendarEngine.updatePrefs(context) { it.copy(enabled = enabled) }
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = onActiveAccent, checkedTrackColor = activeAccent)
                 )
             }
 
@@ -820,8 +861,30 @@ class SonifyInstantSplashDrawable(
         }
 
     private val density = context.resources.displayMetrics.density
-    private val greenColor = 0xFF1DB954.toInt()
-    private val darkColor = 0xFF121212.toInt()
+    private val lgPrefs = runCatching { LiquidGlassDesignStore.ensureLoaded(context) }.getOrNull()
+    private val isLiquidGlass = lgPrefs?.designMode == AppDesignMode.LIQUID_GLASS
+    private val greenColor: Int = if (isLiquidGlass) {
+        when (lgPrefs?.colorTheme) {
+            LiquidGlassColorTheme.CRYSTAL_AQUA -> 0xFF38C6FF.toInt()
+            LiquidGlassColorTheme.PLATINUM_FROST -> 0xFFBBD9F8.toInt()
+            LiquidGlassColorTheme.EMERALD_GLASS -> 0xFF2EE6A6.toInt()
+            LiquidGlassColorTheme.DYNAMIC_ALBUM -> 0xFF7B9CFF.toInt()
+            else -> 0xFF38C6FF.toInt()
+        }
+    } else {
+        0xFF1DB954.toInt()
+    }
+    private val darkColor: Int = if (isLiquidGlass) {
+        when (lgPrefs?.colorTheme) {
+            LiquidGlassColorTheme.CRYSTAL_AQUA -> 0xFF040710.toInt()
+            LiquidGlassColorTheme.PLATINUM_FROST -> 0xFF06080E.toInt()
+            LiquidGlassColorTheme.EMERALD_GLASS -> 0xFF030A09.toInt()
+            LiquidGlassColorTheme.DYNAMIC_ALBUM -> 0xFF04070F.toInt()
+            else -> 0xFF040710.toInt()
+        }
+    } else {
+        0xFF121212.toInt()
+    }
 
     private val fillPaint = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
         style = NativePaint.Style.FILL
@@ -842,9 +905,14 @@ class SonifyInstantSplashDrawable(
         val cx = b.exactCenterX()
         val cy = b.exactCenterY()
 
-        // Signature green circle (#1DB954)
+        // Signature brand circle (#1DB954 in Classic, matching Liquid Glass accent in Liquid Glass mode)
         fillPaint.color = greenColor
         canvas.drawCircle(cx, cy, r, fillPaint)
+        if (isLiquidGlass) {
+            strokePaint.color = 0x88FFFFFF.toInt()
+            strokePaint.strokeWidth = 1.6f * density
+            canvas.drawCircle(cx, cy, r - 1.2f * density, strokePaint)
+        }
 
         when (info.holiday) {
             JewishHolidayType.REGULAR -> drawNativeWaves(canvas, cx - r, cy - r, diameter)
