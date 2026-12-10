@@ -927,6 +927,7 @@ fun AudioLabQuickControlsSection(
     val str = state.strings
     val isEn = str.isEn
     val lab by SonifyAudioLabStore.prefs.collectAsState()
+    val lg = LocalLiquidGlass.current
     LaunchedEffect(Unit) { SonifyAudioLabStore.ensureLoaded(context) }
 
     HorizontalDivider(color = SpotifyCard, modifier = Modifier.padding(vertical = 12.dp))
@@ -998,8 +999,10 @@ fun AudioLabQuickControlsSection(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(SpotifyCard)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.14f)
+                else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+            )
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -1014,7 +1017,7 @@ fun AudioLabQuickControlsSection(
                 SonifyAudioLabStore.update(context) { it.copy(skipSilenceEnabled = v) }
                 vm.audioEngine.applyAudioLabNow()
             },
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
@@ -1034,12 +1037,16 @@ fun AudioLabAndAutomationSettingsCard(
     val isEn = str.isEn
     val lab by SonifyAudioLabStore.prefs.collectAsState()
     val liveShakeG by BackgroundShakeDetector.livePeakLinearG.collectAsState()
+    val lg = LocalLiquidGlass.current
     LaunchedEffect(Unit) { SonifyAudioLabStore.ensureLoaded(context) }
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1110,8 +1117,11 @@ fun AudioLabAndAutomationSettingsCard(
             )
 
             Card(
-                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     AudioLabSwitchRow(
@@ -1169,12 +1179,14 @@ fun AudioLabAndAutomationSettingsCard(
                                 val sel = lab.customSeekJumpSec == sec
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                            else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        )
                                         .clickable { SonifyAudioLabStore.update(context) { it.copy(customSeekJumpSec = sec) } }
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
-                                    Text("${sec}s", color = if (sel) Color.Black else SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("${sec}s", color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1198,14 +1210,16 @@ fun AudioLabAndAutomationSettingsCard(
                                 val sel = lab.shakeSensitivity == sens
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                            else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        )
                                         .clickable { SonifyAudioLabStore.update(context) { it.copy(shakeSensitivity = sens) } }
                                         .padding(horizontal = 11.dp, vertical = 5.dp)
                                 ) {
                                     Text(
                                         text = sens.shortLabel(isEn),
-                                        color = if (sel) Color.Black else SpotifyWhite,
+                                        color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1304,7 +1318,7 @@ private fun AudioLabSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
