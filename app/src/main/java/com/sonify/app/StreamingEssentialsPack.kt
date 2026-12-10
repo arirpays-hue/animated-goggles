@@ -90,7 +90,7 @@ fun InPlaylistAddSongsSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).imePadding()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -180,7 +180,7 @@ fun InPlaylistAddSongsSheet(
                                 Icon(
                                     imageVector = if (isAdded) Icons.Rounded.Check else Icons.Rounded.Add,
                                     contentDescription = if (isAdded) "Added" else "Add",
-                                    tint = if (isAdded) Color.Black else SpotifyWhite,
+                                    tint = if (isAdded) lgOnAccent() else SpotifyWhite,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -209,7 +209,7 @@ fun EditPlaylistDetailsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         title = { Text(str.t("עריכת פרטי פלייליסט", "Edit Playlist Details"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -235,7 +235,7 @@ fun EditPlaylistDetailsDialog(
             Button(
                 onClick = { onSave(nameInput, descInput) },
                 enabled = nameInput.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black)
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent())
             ) { Text(str.save, fontWeight = FontWeight.ExtraBold) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(str.cancel, color = SpotifySubtle) } }
@@ -257,7 +257,7 @@ fun MergePlaylistPickerSheet(
     val candidates = remember(state.playlists, targetPlaylist.id) {
         state.playlists.filter { it.id != targetPlaylist.id && it.tracks.isNotEmpty() }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
             Text(str.t("מזג שירים לתוך \"${targetPlaylist.name}\"", "Merge Songs Into \"${targetPlaylist.name}\""), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             Text(str.t("בחר פלייליסט מקור — כפילויות יסוננו אוטומטית", "Pick a source playlist — duplicates are skipped automatically"), color = SpotifySubtle, fontSize = 12.sp)
@@ -334,11 +334,15 @@ fun PlaylistMultiSelectBar(
         exit = slideOutVertically { it } + fadeOut(),
         modifier = modifier
     ) {
+        val lg = LocalLiquidGlass.current
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xF51A251F)),
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) lgSheetBg() else Color(0xF51A251F)),
+            shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
+            border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 22.dp, tintColor = lgAccent(), tintStrength = 0.24f, activeGlow = true) else Modifier)
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -405,7 +409,7 @@ fun BatchCopyTracksToPlaylistSheet(
     val targets = remember(state.playlists, excludePlaylistId) {
         state.playlists.filter { it.id != excludePlaylistId }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
             Text(str.t("העתק ${tracksToCopy.size} שירים לפלייליסט:", "Copy ${tracksToCopy.size} songs to playlist:"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(10.dp))
@@ -492,7 +496,7 @@ fun WhatsNewBellSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
