@@ -2074,6 +2074,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             }
                         }
                     }
+                    BlockedArtistsSettingsCard(str = str, vm = vm)
                     if (state.excludedArtistsFromTaste.isNotEmpty()) {
                         SettingsSectionCard(str.t("אמנים מוחרגים מהמלצות", "Excluded Artists")) {
                             state.excludedArtistsFromTaste.forEach { art ->
