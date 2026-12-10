@@ -1409,7 +1409,7 @@ fun BlockedArtistsSettingsCard(
                     Icon(Icons.Rounded.DoNotDisturbAlt, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        str.t("אמנים חסומים ("אל תנגן אמן זה")", "Blocked Artists (Don't Play)"),
+                        str.t("אמנים חסומים (\"אל תנגן אמן זה\")", "Blocked Artists (Don't Play)"),
                         color = Color(0xFFFF8A80),
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
