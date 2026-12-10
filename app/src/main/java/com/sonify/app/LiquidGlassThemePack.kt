@@ -72,7 +72,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -2432,10 +2431,26 @@ fun BottomNavLiquidGlassSlidersCard(
         }
         val rotMat = FloatArray(9)
         val remapMat = FloatArray(9)
-        val orientVals = FloatArray(3)
-        var baseAz = Float.NaN
-        var basePitch = Float.NaN
+        val refMat = FloatArray(9)
+        var hasRefMat = false
+        var lastPreviewRot = -1
         var baseZ = Float.NaN
+        fun reorthonormalizePreviewRef(m: FloatArray) {
+            var c2x = m[2]; var c2y = m[5]; var c2z = m[8]
+            val l2 = sqrt((c2x * c2x + c2y * c2y + c2z * c2z).toDouble()).toFloat().coerceAtLeast(1e-5f)
+            c2x /= l2; c2y /= l2; c2z /= l2
+            var c0x = m[0]; var c0y = m[3]; var c0z = m[6]
+            val dot02 = c0x * c2x + c0y * c2y + c0z * c2z
+            c0x -= dot02 * c2x; c0y -= dot02 * c2y; c0z -= dot02 * c2z
+            val l0 = sqrt((c0x * c0x + c0y * c0y + c0z * c0z).toDouble()).toFloat().coerceAtLeast(1e-5f)
+            c0x /= l0; c0y /= l0; c0z /= l0
+            val c1x = c2y * c0z - c2z * c0y
+            val c1y = c2z * c0x - c2x * c0z
+            val c1z = c2x * c0y - c2y * c0x
+            m[0] = c0x; m[3] = c0y; m[6] = c0z
+            m[1] = c1x; m[4] = c1y; m[7] = c1z
+            m[2] = c2x; m[5] = c2y; m[8] = c2z
+        }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val vals = event.values
@@ -2456,17 +2471,31 @@ fun BottomNavLiquidGlassSlidersCard(
                         else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
                     }
                     SensorManager.remapCoordinateSystem(rotMat, axX, axY, remapMat)
-                    SensorManager.getOrientation(remapMat, orientVals)
-                    val az = orientVals[0]
-                    val pitch = orientVals[1]
-                    val roll = orientVals[2]
-                    if (baseAz.isNaN()) baseAz = az
-                    if (basePitch.isNaN()) basePitch = pitch
-                    val dAz = atan2(sin((az - baseAz).toDouble()), cos((az - baseAz).toDouble())).toFloat()
-                    baseAz += dAz * 0.015f
-                    basePitch = basePitch * 0.992f + pitch * 0.008f
-                    targetX = ((roll * 1.35f + dAz * 0.90f) * sens).coerceIn(-1f, 1f)
-                    targetY = (((pitch - basePitch) * 1.40f) * sens).coerceIn(-1f, 1f)
+                    if (!hasRefMat || rot != lastPreviewRot) {
+                        remapMat.copyInto(refMat)
+                        hasRefMat = true
+                        lastPreviewRot = rot
+                    }
+                    val vx = remapMat[0] * refMat[2] + remapMat[3] * refMat[5] + remapMat[6] * refMat[8]
+                    val vy = remapMat[1] * refMat[2] + remapMat[4] * refMat[5] + remapMat[7] * refMat[8]
+                    val vz = remapMat[2] * refMat[2] + remapMat[5] * refMat[5] + remapMat[8] * refMat[8]
+                    val angleX = atan2(vx.toDouble(), vz.coerceAtLeast(0.25f).toDouble()).toFloat()
+                    val angleY = atan2((-vy).toDouble(), vz.coerceAtLeast(0.25f).toDouble()).toFloat()
+
+                    val dR00 = refMat[0] * remapMat[0] + refMat[3] * remapMat[3] + refMat[6] * remapMat[6]
+                    val dR11 = refMat[1] * remapMat[1] + refMat[4] * remapMat[4] + refMat[7] * remapMat[7]
+                    val dR10 = refMat[1] * remapMat[0] + refMat[4] * remapMat[3] + refMat[7] * remapMat[6]
+                    val dR01 = refMat[0] * remapMat[1] + refMat[3] * remapMat[4] + refMat[6] * remapMat[7]
+                    val steerZ = atan2((dR10 - dR01).toDouble(), (dR00 + dR11).coerceAtLeast(0.05f).toDouble()).toFloat()
+                    val uprightFactor = abs(remapMat[7]).coerceIn(0f, 1f)
+
+                    for (idx in 0 until 9) {
+                        refMat[idx] += (remapMat[idx] - refMat[idx]) * 0.014f
+                    }
+                    reorthonormalizePreviewRef(refMat)
+
+                    targetX = ((angleX * 1.45f + steerZ * 0.55f * uprightFactor) * sens).coerceIn(-1f, 1f)
+                    targetY = ((angleY * 1.45f) * sens).coerceIn(-1f, 1f)
                 } else {
                     val orientedX = when (rot) {
                         Surface.ROTATION_90 -> -vals[1]
@@ -2584,8 +2613,8 @@ fun BottomNavLiquidGlassSlidersCard(
                             modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            val mockBendShiftX = if (dockRefrTiltStatus.effectiveActive) (-previewOrientX * 7.5f * lgPrefs.dockRefractionIntensity).coerceIn(-12f, 12f) else 0f
-                            val mockBendShiftY = if (dockRefrTiltStatus.effectiveActive) (-previewOrientY * 4.5f * lgPrefs.dockRefractionIntensity).coerceIn(-7f, 7f) else 0f
+                            val mockBendShiftX = if (dockRefrTiltStatus.effectiveActive) (previewOrientX * 7.5f * lgPrefs.dockRefractionIntensity).coerceIn(-12f, 12f) else 0f
+                            val mockBendShiftY = if (dockRefrTiltStatus.effectiveActive) (previewOrientY * 4.5f * lgPrefs.dockRefractionIntensity).coerceIn(-7f, 7f) else 0f
                             Box(
                                 Modifier
                                     .width(34.dp)
