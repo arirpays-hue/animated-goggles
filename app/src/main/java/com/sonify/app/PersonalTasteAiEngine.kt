@@ -841,11 +841,14 @@ fun PersonalTasteAiSettingsCard(
     val repeatedSongsCount = remember(snap) { snap.trackRecords.values.count { it.qualifiedPlays >= 2 } }
     val singleListenCount = remember(snap) { snap.trackRecords.values.count { it.qualifiedPlays == 1 } }
     val skippedIgnoredCount = snap.totalQuickSkipsIgnored
+    val lg = LocalLiquidGlass.current
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -967,7 +970,7 @@ fun PersonalTasteAiSettingsCard(
                     onCheckedChange = { on ->
                         PersonalTasteAiEngine.updateConfig(context) { it.copy(singlePlayMinimalWeight = on) }
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -985,7 +988,7 @@ fun PersonalTasteAiSettingsCard(
                     onCheckedChange = { on ->
                         PersonalTasteAiEngine.updateConfig(context) { it.copy(quickSkipPenaltyEnabled = on) }
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -1027,10 +1030,23 @@ private fun TasteMetricChip(
     highlight: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (highlight) SpotifyGreen.copy(alpha = 0.14f) else SpotifyCard)
+            .then(
+                if (lg.isActive) {
+                    Modifier.liquidGlassCard(
+                        cornerRadius = 14.dp,
+                        tintColor = if (highlight) lgAccent() else Color.White,
+                        tintStrength = if (highlight) 0.24f else 0.10f,
+                        activeGlow = highlight
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (highlight) SpotifyGreen.copy(alpha = 0.14f) else SpotifyCard)
+                }
+            )
             .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
