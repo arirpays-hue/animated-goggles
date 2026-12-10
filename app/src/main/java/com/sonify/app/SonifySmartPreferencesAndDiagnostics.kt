@@ -181,11 +181,15 @@ fun SonifySmartUxSettingsCard(
     LaunchedEffect(Unit) { SonifySmartPrefsStore.ensureLoaded(context) }
 
     var expanded by remember { mutableStateOf(false) }
+    val lg = LocalLiquidGlass.current
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -284,8 +288,20 @@ fun SonifySmartUxSettingsCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 2.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) {
+                                        Modifier.liquidGlassCard(
+                                            cornerRadius = 14.dp,
+                                            tintColor = if (sel) lgAccent() else Color.White,
+                                            tintStrength = if (sel) 0.24f else 0.08f,
+                                            activeGlow = sel
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                                    }
+                                )
                                 .clickable { SonifySmartPrefsStore.update(context) { it.copy(performanceMode = pm) } }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -347,7 +363,7 @@ private fun SmartUxSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
@@ -384,11 +400,15 @@ fun AppDiagnosticsSettingsCard(
     val offlineMb = remember(expanded, state.offlineTrackIds.size) { vm.repo.getOfflineSizeMb() }
     val coversCount = remember(expanded, state.offlineTrackIds.size) { OfflineArtworkStore.countSavedArtworks(context) }
     val cooldownSec = quotaState.cooldownSecondsRemaining()
+    val lg = LocalLiquidGlass.current
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -514,11 +534,14 @@ fun AppDiagnosticsSettingsCard(
 
 @Composable
 private fun DiagnosticRow(label: String, ok: Boolean, statusText: String) {
+    val lg = LocalLiquidGlass.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(SpotifyCard)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.14f)
+                else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
