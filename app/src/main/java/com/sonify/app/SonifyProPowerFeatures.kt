@@ -499,7 +499,9 @@ fun ClipStreamQuickSwitchSheet(
     val curTrackMode = TrackPreferredPlaybackMode.fromCode(power.trackPlaybackModes[track.id])
     val curArtistMode = TrackPreferredPlaybackMode.fromCode(power.artistPlaybackModes[track.artist.trim().lowercase()])
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    val lg = LocalLiquidGlass.current
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Text(str.t("בקרת איכות קליפ ומנוע וידאו", "Live Clip Quality & Engine"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(4.dp))
@@ -526,8 +528,10 @@ fun ClipStreamQuickSwitchSheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = active, cornerRadius = 14.dp)
+                                else Modifier.clip(RoundedCornerShape(10.dp)).background(if (active) SpotifyGreen else SpotifyCard)
+                            )
                             .clickable {
                                 vm.switchClipQualityOrEngine(targetMaxHeight = h, forceWebEngine = useWeb)
                                 onDismiss()
@@ -535,7 +539,7 @@ fun ClipStreamQuickSwitchSheet(
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(lbl, color = if (active) Color.Black else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(lbl, color = if (active) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -592,8 +596,13 @@ fun LyricsSyncSettingsCard(state: UiState, vm: AppViewModel) {
     LaunchedEffect(Unit) { SonifyPowerPrefsStore.ensureLoaded(context) }
 
     val defSec = String.format(Locale.US, "%+.1fs", power.defaultLyricsOffsetMs / 1000f)
+    val lg = LocalLiquidGlass.current
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+    Card(
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(str.t("סנכרון מילים וקיזוז זמן (Lyrics Sync)", "Synced Lyrics & Timing Offset"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
@@ -620,7 +629,7 @@ fun LyricsSyncSettingsCard(state: UiState, vm: AppViewModel) {
                 Switch(
                     checked = power.showLyricsOffsetButton,
                     onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(showLyricsOffsetButton = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -632,7 +641,7 @@ fun LyricsSyncSettingsCard(state: UiState, vm: AppViewModel) {
                 Switch(
                     checked = power.autoSnapMidSongLyrics,
                     onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(autoSnapMidSongLyrics = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -661,9 +670,14 @@ fun VideoClipsAndWeakSignalSettingsCard(state: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     val str = state.strings
     val power by SonifyPowerPrefsStore.prefs.collectAsState()
+    val lg = LocalLiquidGlass.current
     LaunchedEffect(Unit) { SonifyPowerPrefsStore.ensureLoaded(context) }
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+    Card(
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(str.t("וידאו, קליפים ופרופיל קליטה חלשה", "Video Clips & Weak-Signal Shield"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
@@ -680,7 +694,7 @@ fun VideoClipsAndWeakSignalSettingsCard(state: UiState, vm: AppViewModel) {
                         if (v) InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
                         vm.notifyStatus(if (v) str.t("פרופיל קליטה חלשה הופעל", "Weak-Signal Shield ON") else str.t("פרופיל קליטה חלשה כובה", "Weak-Signal Shield OFF"))
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -692,7 +706,7 @@ fun VideoClipsAndWeakSignalSettingsCard(state: UiState, vm: AppViewModel) {
                 Switch(
                     checked = power.keepScreenOnInlineVideo,
                     onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(keepScreenOnInlineVideo = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -704,7 +718,7 @@ fun VideoClipsAndWeakSignalSettingsCard(state: UiState, vm: AppViewModel) {
                 Switch(
                     checked = power.preferHardwareH264_30fps,
                     onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(preferHardwareH264_30fps = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -716,7 +730,7 @@ fun VideoClipsAndWeakSignalSettingsCard(state: UiState, vm: AppViewModel) {
                 Switch(
                     checked = power.showLiveClipBadge,
                     onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(showLiveClipBadge = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -782,8 +796,13 @@ fun DownloadDiagnosticsAndIntegrityCard(state: UiState, vm: AppViewModel) {
     var isScanning by remember { mutableStateOf(false) }
     var lastReport by remember { mutableStateOf<OfflineIntegrityReport?>(null) }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val lg = LocalLiquidGlass.current
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)) {
+    Card(
+        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(str.t("דיאגנוסטיקת הורדות, טעינה ובדיקת תקינות", "Download Diagnostics, Battery Rules & Integrity"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
@@ -797,7 +816,7 @@ fun DownloadDiagnosticsAndIntegrityCard(state: UiState, vm: AppViewModel) {
                 Switch(
                     checked = power.autoOfflineOnlyWhenCharging,
                     onCheckedChange = { v -> SonifyPowerPrefsStore.update(context) { it.copy(autoOfflineOnlyWhenCharging = v) } },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -836,7 +855,7 @@ fun DownloadDiagnosticsAndIntegrityCard(state: UiState, vm: AppViewModel) {
                     }
                 },
                 enabled = !isScanning,
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -882,8 +901,10 @@ fun DownloadDiagnosticsAndIntegrityCard(state: UiState, vm: AppViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.14f)
+                                else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+                            )
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
