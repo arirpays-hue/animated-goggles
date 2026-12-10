@@ -42,6 +42,7 @@ fun AiSoundLabAdvancedSettingsCard(
     LaunchedEffect(Unit) { AiSoundLabStore.ensureLoaded(context) }
 
     var showLearnedArtists by remember { mutableStateOf(false) }
+    val lg = LocalLiquidGlass.current
 
     fun updateLab(transform: (AiSoundLabSettings) -> AiSoundLabSettings) {
         AiSoundLabStore.update(context, transform)
@@ -49,9 +50,11 @@ fun AiSoundLabAdvancedSettingsCard(
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -166,14 +169,16 @@ fun AiSoundLabAdvancedSettingsCard(
                     val sel = lab.spectralFocusMode == focus
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
                             .clickable { updateLab { it.copy(spectralFocusMode = focus) } }
                             .padding(horizontal = 13.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = focus.label(isEn),
-                            color = if (sel) Color.Black else SpotifyWhite,
+                            color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -202,7 +207,7 @@ fun AiSoundLabAdvancedSettingsCard(
                     if (currentArtist != null) {
                         Button(
                             onClick = { vm.saveCurrentSoundLabProfileForArtist(currentArtist) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
@@ -241,8 +246,10 @@ fun AiSoundLabAdvancedSettingsCard(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f)
+                                else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard)
+                            )
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -304,14 +311,18 @@ fun OfficialClipApiSettingsCard(
     val lab by AiSoundLabStore.state.collectAsState()
     LaunchedEffect(Unit) { AiSoundLabStore.ensureLoaded(context) }
 
+    val lg = LocalLiquidGlass.current
+
     fun updateLab(transform: (AiSoundLabSettings) -> AiSoundLabSettings) {
         AiSoundLabStore.update(context, transform)
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -394,7 +405,7 @@ private fun LabToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
