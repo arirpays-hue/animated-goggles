@@ -1272,7 +1272,7 @@ fun PlaylistM3uExportSheet(
                 val durSec = (t.durationMs / 1000L).coerceAtLeast(-1L)
                 appendLine("#EXTINF:$durSec,${t.artist} - ${t.title}")
                 val loc = when {
-                    t.source == StreamSource.LOCAL && t.localUri.isNotBlank() -> t.localUri
+                    t.source == StreamSource.LOCAL && !t.localUri.isNullOrBlank() -> t.localUri.orEmpty()
                     t.source == StreamSource.YOUTUBE && t.id.length == 11 -> "https://music.youtube.com/watch?v=${t.id}"
                     else -> SonifyShareLinks.trackUrl(t, 0L)
                 }
