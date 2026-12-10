@@ -3013,7 +3013,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
         }
     }
 
-    fun computePlTargetIdx(fromIdx: Int, centerY: Float): Int {
+    fun computePlTargetIdx(fromIdx: Int, dragTopY: Float): Int {
         val curList = latestKeyedPl
         if (curList.size <= 1) return 0
         val keyToIdx = HashMap<Any, Int>(curList.size * 2)
@@ -3023,15 +3023,30 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             val tIdx = keyToIdx[info.key] ?: return@mapNotNull null
             Triple(tIdx, (info.offset - vpStart).toFloat(), info.size.toFloat())
         }
-        val nonSelf = visibleTrackItems.filter { it.first != fromIdx }
-        val lastBefore = nonSelf.lastOrNull { (_, topY, h) -> (topY + h / 2f) < centerY }
-        val computed = if (lastBefore != null) {
-            if (lastBefore.first < fromIdx) lastBefore.first + 1 else lastBefore.first
-        } else {
-            val firstVis = nonSelf.firstOrNull()?.first ?: fromIdx
-            if (firstVis < fromIdx) firstVis else (firstVis - 1).coerceAtLeast(0)
+        if (visibleTrackItems.isEmpty()) return fromIdx.coerceIn(0, curList.lastIndex)
+        val dragBottomY = dragTopY + plDragItemHeightPx
+
+        val lastPassedBelow = visibleTrackItems.lastOrNull { (idx, topY, h) ->
+            idx > fromIdx && dragBottomY > (topY + h * 0.5f)
         }
-        return computed.coerceIn(0, curList.lastIndex)
+        if (lastPassedBelow != null) {
+            return lastPassedBelow.first.coerceIn(0, curList.lastIndex)
+        }
+
+        val firstPassedAbove = visibleTrackItems.firstOrNull { (idx, topY, h) ->
+            idx < fromIdx && dragTopY < (topY + h * 0.5f)
+        }
+        if (firstPassedAbove != null) {
+            return firstPassedAbove.first.coerceIn(0, curList.lastIndex)
+        }
+
+        val firstVisIdx = visibleTrackItems.first().first
+        val lastVisIdx = visibleTrackItems.last().first
+        return when {
+            fromIdx < firstVisIdx -> (firstVisIdx - 1).coerceAtLeast(fromIdx)
+            fromIdx > lastVisIdx -> (lastVisIdx + 1).coerceAtMost(fromIdx)
+            else -> fromIdx
+        }.coerceIn(0, curList.lastIndex)
     }
 
     LaunchedEffect(plDragFromIdx, plIsSettling) {
@@ -3048,8 +3063,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             if (scrollDelta != 0f) {
                 val consumed = plListState.scrollBy(scrollDelta)
                 if (consumed != 0f) {
-                    val centerY = plDragFloatingY + plDragItemHeightPx / 2f
-                    val nextTarget = computePlTargetIdx(fromIdx, centerY)
+                    val nextTarget = computePlTargetIdx(fromIdx, plDragFloatingY)
                     if (nextTarget != plDragTargetIdx) {
                         plDragTargetIdx = nextTarget
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -3131,8 +3145,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             .coerceIn(0f, (plBoxHeightPx - plDragItemHeightPx).coerceAtLeast(0f))
                         plDragFloatingY = clampedY
 
-                        val centerY = clampedY + plDragItemHeightPx / 2f
-                        val nextTarget = computePlTargetIdx(startIdx, centerY)
+                        val nextTarget = computePlTargetIdx(startIdx, clampedY)
                         if (nextTarget != plDragTargetIdx) {
                             plDragTargetIdx = nextTarget
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
