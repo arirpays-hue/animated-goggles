@@ -1022,10 +1022,15 @@ fun SonifyNotificationsSettingsCard(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+
     Card(
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1065,7 +1070,7 @@ fun SonifyNotificationsSettingsCard(
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = { requestNotifPermission() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1138,14 +1143,16 @@ fun SonifyNotificationsSettingsCard(
                     val sel = prefs.checkIntervalHours == hrs
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
                             .clickable { SonifyNotificationsEngine.updatePrefs(context) { it.copy(checkIntervalHours = hrs) } }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = if (isEn) "Every ${hrs}h" else "כל $hrs שע'",
-                            color = if (sel) Color.Black else SpotifyWhite,
+                            color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1191,7 +1198,7 @@ fun SonifyNotificationsSettingsCard(
                             requestNotifPermission()
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -1245,7 +1252,7 @@ private fun NotifSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
