@@ -1076,13 +1076,17 @@ fun LyricsProvidersPrioritySettingsCard(
     val str = state.strings
     val cfg by LyricsProviderPrefsStore.settings.collectAsState()
     var showPriorityDialog by remember { mutableStateOf(false) }
+    val lg = LocalLiquidGlass.current
 
     LaunchedEffect(Unit) { LyricsProviderPrefsStore.ensureLoaded(context) }
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1126,8 +1130,10 @@ fun LyricsProvidersPrioritySettingsCard(
                 itemsIndexed(activeList, key = { _, p -> "lp_${p.name}" }) { idx, prov ->
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (idx == 0) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = idx == 0)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (idx == 0) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            )
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
@@ -1144,7 +1150,7 @@ fun LyricsProvidersPrioritySettingsCard(
 
             Button(
                 onClick = { showPriorityDialog = true },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1268,12 +1274,14 @@ fun LyricsProviderPriorityDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val lg = LocalLiquidGlass.current
         Card(
             modifier = Modifier
                 .fillMaxWidth(0.93f)
-                .heightIn(max = 690.dp),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                .heightIn(max = 690.dp)
+                .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 26.dp, tintStrength = 0.24f) else Modifier),
+            shape = RoundedCornerShape(if (lg.isActive) 26.dp else 24.dp),
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) lgSheetBg() else SpotifyDarkSurface)
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
@@ -1573,20 +1581,41 @@ private fun LyricsProviderPriorityRow(
     onToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                when {
-                    isFloatingCard -> Color(0xFF23382C)
-                    enabled -> SpotifyCard
-                    else -> Color(0xFF161616)
-                }
-            )
             .then(
-                if (isFloatingCard) Modifier.border(1.dp, SpotifyGreen.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
-                else Modifier
+                if (lg.isActive) {
+                    Modifier.liquidGlassCard(
+                        cornerRadius = 16.dp,
+                        tintColor = when {
+                            isFloatingCard -> lgAccent()
+                            enabled -> Color.White
+                            else -> Color(0xFF0A101E)
+                        },
+                        tintStrength = when {
+                            isFloatingCard -> 0.34f
+                            enabled -> 0.14f
+                            else -> 0.06f
+                        },
+                        activeGlow = isFloatingCard
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            when {
+                                isFloatingCard -> Color(0xFF23382C)
+                                enabled -> SpotifyCard
+                                else -> Color(0xFF161616)
+                            }
+                        )
+                        .then(
+                            if (isFloatingCard) Modifier.border(1.dp, SpotifyGreen.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
+                            else Modifier
+                        )
+                }
             )
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1661,7 +1690,7 @@ private fun LyricsProviderPriorityRow(
         Switch(
             checked = enabled,
             onCheckedChange = onToggle,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
