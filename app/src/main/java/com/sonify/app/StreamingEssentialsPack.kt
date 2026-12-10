@@ -6,14 +6,25 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -34,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -62,6 +74,190 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 // =====================================================================
+// 0. REUSABLE ANIMATED ADD-TO-LIST BUTTON & COUNTER BADGE
+// =====================================================================
+
+@Composable
+private fun AnimatedAddedCounterBadge(
+    count: Int,
+    label: String,
+    accentColor: Color = lgAccent(),
+    onAccentColor: Color = lgOnAccent()
+) {
+    val popScale = remember { Animatable(1f) }
+    LaunchedEffect(count) {
+        if (count > 0) {
+            popScale.snapTo(0.82f)
+            popScale.animateTo(
+                1.14f,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+            )
+            popScale.animateTo(
+                1f,
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+    AnimatedVisibility(
+        visible = count > 0,
+        enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(tween(150)),
+        exit = scaleOut(tween(120)) + fadeOut(tween(120))
+    ) {
+        Row(
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = popScale.value
+                    scaleY = popScale.value
+                }
+                .clip(RoundedCornerShape(50))
+                .background(accentColor)
+                .padding(horizontal = 9.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(Icons.Rounded.Check, null, tint = onAccentColor, modifier = Modifier.size(12.dp))
+            Text(
+                text = "+$count $label",
+                color = onAccentColor,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedAddTrackPillButton(
+    isAdded: Boolean,
+    pulseNonce: Int,
+    expandedLabel: String? = null,
+    countSuffix: Int = 0,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    val popScale = remember { Animatable(1f) }
+    val ringProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(pulseNonce) {
+        if (pulseNonce > 0) {
+            launch {
+                popScale.snapTo(0.76f)
+                popScale.animateTo(
+                    1.20f,
+                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                )
+                popScale.animateTo(
+                    1f,
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                )
+            }
+            launch {
+                ringProgress.snapTo(0f)
+                ringProgress.animateTo(
+                    1f,
+                    tween(durationMillis = 440, easing = FastOutSlowInEasing)
+                )
+            }
+        }
+    }
+
+    val bgColor by animateColorAsState(
+        targetValue = if (isAdded) accent else lgCardBg(),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "add_track_pill_bg"
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (isAdded) onAccent else SpotifyWhite,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "add_track_pill_fg"
+    )
+    val iconRotation by animateFloatAsState(
+        targetValue = if (isAdded) 0f else -90f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "add_track_icon_rot"
+    )
+
+    Box(
+        modifier = modifier.height(36.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Expanding celebration ring around the button on every add
+        if (ringProgress.value < 0.99f) {
+            Canvas(modifier = Modifier.size(44.dp)) {
+                val p = ringProgress.value.coerceIn(0f, 1f)
+                val radius = (size.minDimension * 0.34f) + (size.minDimension * 0.34f * p)
+                val alpha = ((1f - p) * 0.72f).coerceIn(0f, 1f)
+                drawCircle(
+                    color = accent.copy(alpha = alpha),
+                    radius = radius,
+                    style = Stroke(width = (2.6.dp.toPx() * (1f - p * 0.65f)).coerceAtLeast(0.8.dp.toPx()))
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = popScale.value
+                    scaleY = popScale.value
+                }
+                .animateContentSize(
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
+                )
+                .height(34.dp)
+                .widthIn(min = 34.dp)
+                .clip(RoundedCornerShape(50))
+                .background(bgColor)
+                .clickable(onClick = onClick)
+                .padding(horizontal = if (expandedLabel != null || countSuffix > 1) 10.dp else 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            AnimatedContent(
+                targetState = isAdded,
+                transitionSpec = {
+                    (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(140)))
+                        .togetherWith(scaleOut(tween(110)) + fadeOut(tween(110)))
+                },
+                label = "add_check_morph"
+            ) { added ->
+                Icon(
+                    imageVector = if (added) Icons.Rounded.Check else Icons.Rounded.Add,
+                    contentDescription = if (added) "Added" else "Add",
+                    tint = fgColor,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = if (added) iconRotation else 0f }
+                )
+            }
+
+            if (expandedLabel != null) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = expandedLabel,
+                    color = fgColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            } else if (isAdded && countSuffix > 1) {
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = "×$countSuffix",
+                    color = fgColor,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+// =====================================================================
 // 1. IN-PLAYLIST QUICK ADD SONGS SHEET (+ הוסף שירים ישירות בתוך הפלייליסט)
 // =====================================================================
 
@@ -74,10 +270,15 @@ fun InPlaylistAddSongsSheet(
 ) {
     val str = state.strings
     val isEn = str.isEn
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableIntStateOf(0) } // 0=Search, 1=Liked, 2=Recent
     var query by remember { mutableStateOf("") }
     var searchHits by remember { mutableStateOf<List<Track>>(emptyList()) }
     var isSearchingNow by remember { mutableStateOf(false) }
+    var sessionAddedCount by remember(playlist.id) { mutableIntStateOf(0) }
+    var addPulseNonces by remember(playlist.id) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var justAddedPillIds by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
 
     val existingIds = remember(playlist.tracks) { playlist.tracks.map { it.id }.toSet() }
     val offlinePool = remember(state.likedTracks, state.recentTracks, state.localAudioTracks, state.offlineTrackIds) {
@@ -123,11 +324,14 @@ fun InPlaylistAddSongsSheet(
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).imePadding()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(str.t("הוסף שירים לפלייליסט", "Add Songs to Playlist"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(str.t("הוסף שירים לפלייליסט", "Add Songs to Playlist"), fontSize = 18.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        AnimatedAddedCounterBadge(count = sessionAddedCount, label = str.t("נוספו", "added"))
+                    }
                     Text("${playlist.name} • ${playlist.tracks.size} ${str.songs}", color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(onClick = onDismiss) {
-                    Text(str.t("סיום", "Done"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold)
+                    Text(str.t("סיום", "Done"), color = lgAccent(), fontWeight = FontWeight.ExtraBold)
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -182,37 +386,67 @@ fun InPlaylistAddSongsSheet(
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
                     items(displayedTracks, key = { "addpl_${activeTab}_${it.id}" }) { trk ->
                         val isAdded = trk.id in existingIds
+                        val isFlashing = trk.id in justAddedPillIds
+                        val pulseNonce = addPulseNonces[trk.id] ?: 0
+                        val rowBg by animateColorAsState(
+                            targetValue = when {
+                                isFlashing -> lgAccent().copy(alpha = 0.18f)
+                                isAdded -> lgAccent().copy(alpha = 0.07f)
+                                else -> Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            label = "pl_add_row_bg"
+                        )
+                        val titleColor by animateColorAsState(
+                            targetValue = if (isAdded) lgAccent() else SpotifyWhite,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "pl_add_title_col"
+                        )
+
+                        fun toggleTrack() {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (isAdded) {
+                                vm.removeTrackFromPlaylist(playlist.id, trk.id)
+                                justAddedPillIds = justAddedPillIds - trk.id
+                                if (sessionAddedCount > 0) sessionAddedCount--
+                            } else {
+                                vm.addSingleTrackToPlaylistWithGuard(playlist.id, trk)
+                                sessionAddedCount++
+                                val nextNonce = pulseNonce + 1
+                                addPulseNonces = addPulseNonces + (trk.id to nextNonce)
+                                justAddedPillIds = justAddedPillIds + trk.id
+                                scope.launch {
+                                    delay(1_350L)
+                                    if (addPulseNonces[trk.id] == nextNonce) {
+                                        justAddedPillIds = justAddedPillIds - trk.id
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    if (isAdded) vm.removeTrackFromPlaylist(playlist.id, trk.id)
-                                    else vm.addSingleTrackToPlaylistWithGuard(playlist.id, trk)
-                                }
-                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                                .padding(vertical = 2.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rowBg)
+                                .clickable { toggleTrack() }
+                                .padding(vertical = 6.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ArtworkImage(trk.artworkUrl, trk.title, Modifier.size(46.dp), trackId = trk.id, targetSizePx = 140)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(trk.title, color = if (isAdded) SpotifyGreen else SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(trk.title, color = titleColor, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(trk.artist, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isAdded) SpotifyGreen else SpotifyCard),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isAdded) Icons.Rounded.Check else Icons.Rounded.Add,
-                                    contentDescription = if (isAdded) "Added" else "Add",
-                                    tint = if (isAdded) lgOnAccent() else SpotifyWhite,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                            Spacer(Modifier.width(6.dp))
+                            AnimatedAddTrackPillButton(
+                                isAdded = isAdded,
+                                pulseNonce = pulseNonce,
+                                expandedLabel = if (isFlashing && isAdded) str.t("נוסף", "Added") else null,
+                                onClick = { toggleTrack() }
+                            )
                         }
                     }
                 }
@@ -1841,10 +2075,16 @@ fun QueueAddSongsSheet(
 ) {
     val str = state.strings
     val isEn = str.isEn
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableIntStateOf(0) } // 0=Search, 1=Liked, 2=Recent
     var query by remember { mutableStateOf("") }
     var searchHits by remember { mutableStateOf<List<Track>>(emptyList()) }
     var isSearchingNow by remember { mutableStateOf(false) }
+    var sessionQueuedTotal by remember { mutableIntStateOf(0) }
+    var queuedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var pulseNonces by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var flashLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val offlinePool = remember(state.likedTracks, state.recentTracks, state.localAudioTracks, state.offlineTrackIds) {
         (state.likedTracks + state.recentTracks + state.localAudioTracks)
@@ -1889,8 +2129,17 @@ fun QueueAddSongsSheet(
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).imePadding()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(str.t("הוסף שירים לתור ההשמעה", "Add Songs to Queue"), fontSize = 18.5.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(str.t("בחר 'השמע הבא' או '+ לתור' לכל שיר", "Tap 'Play Next' or '+ Queue' on any track"), color = SpotifySubtle, fontSize = 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(str.t("הוסף שירים לתור ההשמעה", "Add Songs to Queue"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        AnimatedAddedCounterBadge(count = sessionQueuedTotal, label = str.t("נוספו", "added"))
+                    }
+                    Text(
+                        str.t("בחר 'השמע הבא' או '+' לכל שיר • ${state.queue.size} בתור", "Tap 'Play Next' or '+' • ${state.queue.size} in queue"),
+                        color = SpotifySubtle,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 TextButton(onClick = onDismiss) {
                     Text(str.t("סיום", "Done"), color = lgAccent(), fontWeight = FontWeight.ExtraBold)
@@ -1946,26 +2195,74 @@ fun QueueAddSongsSheet(
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
                     items(displayed, key = { "qadd_${activeTab}_${it.id}" }) { trk ->
+                        val addedCount = queuedCounts[trk.id] ?: 0
+                        val isAdded = addedCount > 0
+                        val flashText = flashLabels[trk.id]
+                        val pulseNonce = pulseNonces[trk.id] ?: 0
+                        val rowBg by animateColorAsState(
+                            targetValue = when {
+                                flashText != null -> lgAccent().copy(alpha = 0.20f)
+                                isAdded -> lgAccent().copy(alpha = 0.08f)
+                                else -> Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            label = "q_add_row_bg"
+                        )
+                        val titleColor by animateColorAsState(
+                            targetValue = if (isAdded) lgAccent() else SpotifyWhite,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "q_add_title_col"
+                        )
+
+                        fun triggerQueueAdd(playNext: Boolean) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (playNext) vm.playNextInQueue(trk) else vm.addToQueue(trk)
+                            sessionQueuedTotal++
+                            queuedCounts = queuedCounts + (trk.id to (addedCount + 1))
+                            val nextNonce = pulseNonce + 1
+                            pulseNonces = pulseNonces + (trk.id to nextNonce)
+                            val label = if (playNext) str.t("הבא בתור", "Up Next") else str.t("נוסף", "Added")
+                            flashLabels = flashLabels + (trk.id to label)
+                            scope.launch {
+                                delay(1_400L)
+                                if (pulseNonces[trk.id] == nextNonce) {
+                                    flashLabels = flashLabels - trk.id
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { vm.addToQueue(trk) }
-                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                                .padding(vertical = 2.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(rowBg)
+                                .clickable { triggerQueueAdd(playNext = false) }
+                                .padding(vertical = 6.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ArtworkImage(trk.artworkUrl, trk.title, Modifier.size(44.dp), trackId = trk.id, targetSizePx = 128)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(trk.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(trk.title, color = titleColor, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(trk.artist, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { vm.playNextInQueue(trk) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.SkipNext, str.t("השמע הבא", "Play Next"), tint = lgAccent(), modifier = Modifier.size(20.dp))
+                            if (flashText == null) {
+                                IconButton(
+                                    onClick = { triggerQueueAdd(playNext = true) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SkipNext, str.t("השמע הבא", "Play Next"), tint = lgAccent(), modifier = Modifier.size(20.dp))
+                                }
                             }
-                            IconButton(onClick = { vm.addToQueue(trk) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.AddCircleOutline, str.t("הוסף לתור", "Add to Queue"), tint = SpotifyWhite, modifier = Modifier.size(20.dp))
-                            }
+                            Spacer(Modifier.width(4.dp))
+                            AnimatedAddTrackPillButton(
+                                isAdded = isAdded,
+                                pulseNonce = pulseNonce,
+                                expandedLabel = flashText,
+                                countSuffix = addedCount,
+                                onClick = { triggerQueueAdd(playNext = false) }
+                            )
                         }
                     }
                 }
