@@ -276,11 +276,14 @@ fun AiQuotaSaverSettingsCard(
     }
 
     val cooldownLeft = quota.cooldownSecondsRemaining(nowMs)
+    val lg = LocalLiquidGlass.current
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -330,7 +333,7 @@ fun AiQuotaSaverSettingsCard(
                             else str.t("מצב חיסכון API כובה — קריאות רקע מאופשרות", "API Quota Saver OFF")
                         )
                     },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -340,8 +343,19 @@ fun AiQuotaSaverSettingsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (cooldownLeft > 0) Color(0xFF3E2715) else Color(0xFF172D23))
+                    .then(
+                        if (lg.isActive) {
+                            Modifier.liquidGlassCard(
+                                cornerRadius = 14.dp,
+                                tintColor = if (cooldownLeft > 0) Color(0xFFFFB74D) else lgAccent(),
+                                tintStrength = 0.22f
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (cooldownLeft > 0) Color(0xFF3E2715) else Color(0xFF172D23))
+                        }
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -495,7 +509,7 @@ private fun QuotaRuleSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
