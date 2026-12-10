@@ -370,18 +370,7 @@ object RealSheetMusicFetcher {
 
 fun isMusicGamesSearchQuery(rawQuery: String): Boolean {
     val q = rawQuery.trim().lowercase().replace(Regex("\\s+"), " ")
-    if (q.length < 3) return false
-    return q.contains("משחק") ||
-        q.contains("תווים") ||
-        q.contains("תו ") ||
-        q.endsWith(" תו") ||
-        q.contains("פסנתר") ||
-        q.contains("קלימבה") ||
-        q.contains("נחש את השיר") ||
-        q.contains("game") ||
-        q.contains("notes") ||
-        q.contains("piano") ||
-        q.contains("music game")
+    return q == "תווי השיר" || q == "song notes"
 }
 
 @Composable
