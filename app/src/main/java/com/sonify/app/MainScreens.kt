@@ -759,6 +759,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         if (lg.isActive) {
             LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
         }
+    SonifyPullToRefreshContainer(
+        isRefreshing = state.isLoadingHome,
+        onRefresh = { vm.refreshHomeContent(forceRefresh = true) },
+        isEn = isEn,
+        modifier = Modifier.fillMaxSize()
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
@@ -1546,6 +1552,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                 }
             }
         }
+    }
     }
     }
 
@@ -2499,7 +2506,20 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName concerts tickets")}"))) } }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Event, str.concerts, tint = SpotifySubtle)
                     }
+                    val blockedArtistsSet by BlockedArtistsStore.blockedArtists.collectAsState()
+                    LaunchedEffect(Unit) { BlockedArtistsStore.ensureLoaded(context) }
+                    val isBlockedArt = remember(blockedArtistsSet, displayName) { BlockedArtistsStore.isArtistBlocked(displayName) }
                     val isExcludedArt = state.excludedArtistsFromTaste.any { it.equals(displayName, ignoreCase = true) }
+                    IconButton(
+                        onClick = { vm.toggleBlockArtist(displayName) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.DoNotDisturbAlt,
+                            str.t("אל תנגן את האמן הזה", "Don't play this artist"),
+                            tint = if (isBlockedArt) Color(0xFFFF5252) else SpotifySubtle
+                        )
+                    }
                     IconButton(
                         onClick = { vm.toggleExcludeArtistFromTaste(displayName) },
                         modifier = Modifier.size(36.dp)
@@ -2507,7 +2527,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                         Icon(
                             Icons.Rounded.Block,
                             str.t("החרג אמן מהמלצות", "Don't recommend artist"),
-                            tint = if (isExcludedArt) Color(0xFFFF6B6B) else SpotifySubtle
+                            tint = if (isExcludedArt) Color(0xFFFFB74D) else SpotifySubtle
                         )
                     }
                     IconButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode("$displayName official merch")}"))) } }, modifier = Modifier.size(36.dp)) {
@@ -2857,6 +2877,10 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     var showSmartToolsSheet by remember(playlist.id) { mutableStateOf(false) }
     var showEatThisPlaylistGame by remember(playlist.id) { mutableStateOf(false) }
     var showLocalFileManager by remember(playlist.id) { mutableStateOf(false) }
+    var showM3uExportSheet by remember(playlist.id) { mutableStateOf(false) }
+    val autoDlPlIds by AutoDownloadPlaylistsStore.playlistIds.collectAsState()
+    LaunchedEffect(Unit) { AutoDownloadPlaylistsStore.ensureLoaded(context) }
+    val isAutoDlEnabledForPl = playlist.id in autoDlPlIds
     var localAudioEditMode by remember(playlist.id) { mutableStateOf(false) }
     var selectedLocalTrackIds by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
     var inlineLocalActionTarget by remember(playlist.id) { mutableStateOf<Pair<Track, LocalAudioEditAction>?>(null) }
@@ -3188,6 +3212,24 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             Text(str.t("סיום בחירה", "Done"), color = lgAccent(), fontWeight = FontWeight.Bold)
                         }
                     }
+                    val topPlayingIdx = remember(keyedFiltered, state.currentTrack?.id) {
+                        val curId = state.currentTrack?.id ?: return@remember -1
+                        keyedFiltered.indexOfFirst { it.second.id == curId }
+                    }
+                    if (topPlayingIdx >= 0 && !editOrderMode && !multiSelectMode) {
+                        IconButton(
+                            onClick = {
+                                plScope.launch {
+                                    runCatching {
+                                        val headerOffset = 2 + (if (playlist.tracks.isNotEmpty()) 2 else 0)
+                                        plListState.animateScrollToItem((topPlayingIdx + headerOffset).coerceAtLeast(0))
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.MyLocation, str.t("קפוץ לשיר המתנגן", "Jump to Playing"), tint = lgAccent())
+                        }
+                    }
                     if (isUserOwned && !editOrderMode && !multiSelectMode) {
                         IconButton(onClick = { showAddSongsSheet = true }) {
                             Icon(Icons.Rounded.Add, str.t("הוסף שירים", "Add Songs"), tint = lgAccent())
@@ -3418,10 +3460,11 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     Spacer(Modifier.height(6.dp))
                     Text(str.t("החזק את הכפתור ≡ בצד השיר והחלק למעלה או למטה", "Hold ≡ on any song and drag up or down"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
-                if (isUserOwned && !editOrderMode && (playlist.isPinned || playlist.isCollaborative || playlist.isMixedMode || playlist.excludeFromTaste)) {
+                if (isUserOwned && !editOrderMode && (playlist.isPinned || isAutoDlEnabledForPl || playlist.isCollaborative || playlist.isMixedMode || playlist.excludeFromTaste)) {
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (playlist.isPinned) item { MiniBadge(str.t("נעוץ", "Pinned")) }
+                        if (isAutoDlEnabledForPl) item { MiniBadge(str.t("סנכרון אופליין", "Auto-Offline")) }
                         if (playlist.isCollaborative) item { MiniBadge(str.t("שיתופי", "Collaborative")) }
                         if (playlist.isMixedMode) item { MiniBadge("Mix") }
                         if (playlist.excludeFromTaste) item { MiniBadge(str.t("מוחרג מטעם", "Excluded")) }
@@ -4280,15 +4323,18 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                             showPlOptions = false
                             vm.saveAllTracksToLiked(playlist.tracks, playlist.name)
                         }
-                        OptionSheetRow(Icons.Rounded.Description, str.t("ייצא רשימת שירים (טקסט / M3U)", "Export Tracklist (Text / M3U)")) {
+                        OptionSheetRow(
+                            Icons.Rounded.Sync,
+                            if (isAutoDlEnabledForPl) str.t("כבה הורדה אוטומטית לשירים חדשים", "Disable Auto-Download Sync")
+                            else str.t("הורד אוטומטית כל שיר שיתווסף לפלייליסט", "Auto-Download New Songs in Playlist"),
+                            tint = if (isAutoDlEnabledForPl) lgAccent() else SpotifyWhite
+                        ) {
                             showPlOptions = false
-                            val exportBody = vm.buildPlaylistExportText(playlist)
-                            clipboard.setText(AnnotatedString(exportBody))
-                            vm.notifyStatus(str.t("רשימת השירים הועתקה ללוח (M3U/טקסט)", "Tracklist copied to clipboard (Text/M3U)"))
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, exportBody)
-                            }, str.t("ייצא רשימת שירים", "Export Tracklist")))
+                            vm.toggleAutoDownloadPlaylist(playlist)
+                        }
+                        OptionSheetRow(Icons.Rounded.Description, str.t("ייצא פלייליסט (.m3u / טקסט)", "Export Playlist (.m3u / Text)")) {
+                            showPlOptions = false
+                            showM3uExportSheet = true
                         }
                     }
                     OptionSheetRow(Icons.Rounded.ContentCopy, str.t("שכפל פלייליסט", "Duplicate Playlist")) { showPlOptions = false; vm.duplicatePlaylist(playlist) }
@@ -4416,6 +4462,15 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             onDismiss = { showLocalFileManager = false }
         )
     }
+
+    if (showM3uExportSheet && playlist.tracks.isNotEmpty()) {
+        PlaylistM3uExportSheet(
+            playlist = playlist,
+            str = str,
+            vm = vm,
+            onDismiss = { showM3uExportSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -4435,6 +4490,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     val context = LocalContext.current
     val libScope = rememberCoroutineScope()
     var showLibSearch by remember { mutableStateOf(false) }
+    var showDownloadsManager by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeviceVideosHub by remember { mutableStateOf(false) }
     var showVideoFileEditorScreen by remember { mutableStateOf(false) }
@@ -4583,6 +4639,28 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        val activeDlCount = state.downloadingIds.size
+                        IconButton(onClick = { showDownloadsManager = true }) {
+                            Icon(
+                                Icons.Rounded.DownloadForOffline,
+                                str.t("מנהל הורדות", "Downloads Manager"),
+                                tint = if (activeDlCount > 0) lgAccent() else SpotifyWhite
+                            )
+                        }
+                        if (activeDlCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 6.dp, end = 6.dp)
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(lgAccent()),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("$activeDlCount", color = lgOnAccent(), fontSize = 8.5.sp, fontWeight = FontWeight.Black)
+                            }
+                        }
+                    }
                     IconButton(onClick = { showLibSearch = !showLibSearch }) { Icon(Icons.Rounded.Search, str.search, tint = SpotifyWhite) }
                     IconButton(onClick = { vm.toggleLibraryGrid() }) { Icon(if (state.libraryGridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Layout", tint = SpotifyWhite) }
                     IconButton(onClick = { vm.setShowCreateSheet(true) }) { Icon(Icons.Rounded.Add, str.create, tint = SpotifyWhite) }
@@ -5212,6 +5290,14 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             onDismiss = { deleteConfirmFolder = null }
         )
     }
+
+    if (showDownloadsManager) {
+        DownloadsManagerSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showDownloadsManager = false }
+        )
+    }
 }
 
 @Composable
@@ -5799,19 +5885,109 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
             when (subMode) {
                 1 -> {
                     var selectedIds by remember(track.id) { mutableStateOf(state.playlists.filter { pl -> pl.tracks.any { it.id == track.id } }.map { it.id }.toSet()) }
-                    state.playlists.forEach { pl ->
-                        val checked = pl.id in selectedIds
+                    var plSearch by remember(track.id) { mutableStateOf("") }
+                    var showQuickNewPl by remember(track.id) { mutableStateOf(false) }
+                    var quickNewPlName by remember(track.id) { mutableStateOf("") }
+
+                    // "+ New Playlist" quick creator right inside Add-to-Playlists sheet!
+                    if (showQuickNewPl) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { selectedIds = if (checked) selectedIds - pl.id else selectedIds + pl.id }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Checkbox(checked = checked, onCheckedChange = { selectedIds = if (it) selectedIds + pl.id else selectedIds - pl.id }, colors = CheckboxDefaults.colors(checkedColor = lgAccent()))
-                            Text(pl.name, color = SpotifyWhite, fontSize = 14.sp)
+                            OutlinedTextField(
+                                value = quickNewPlName,
+                                onValueChange = { quickNewPlName = it },
+                                placeholder = { Text(str.t("שם לפלייליסט החדש...", "New playlist name..."), fontSize = 13.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val clean = quickNewPlName.trim()
+                                    if (clean.isNotBlank()) {
+                                        vm.createPlaylist(
+                                            clean,
+                                            initialTracks = listOf(track),
+                                            isCollaborative = false,
+                                            description = "",
+                                            isPublic = true,
+                                            coverBgHex = 0xFF1DB954L,
+                                            coverMode = "AUTO",
+                                            folderId = null
+                                        )
+                                        vm.openTrackOptions(null)
+                                    }
+                                },
+                                enabled = quickNewPlName.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(50.dp)
+                            ) {
+                                Text(str.t("צור", "Create"), fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { showQuickNewPl = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlaylistAdd, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("+ צור פלייליסט חדש עם השיר הזה", "+ New Playlist With This Song"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { vm.syncTrackPlaylists(selectedIds, track) }, colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()), modifier = Modifier.fillMaxWidth()) {
-                        Text(str.save, fontWeight = FontWeight.Bold)
+
+                    if (state.playlists.size >= 5) {
+                        OutlinedTextField(
+                            value = plSearch,
+                            onValueChange = { plSearch = it },
+                            placeholder = { Text(str.t("חפש פלייליסט...", "Find a playlist..."), fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = SpotifySubtle, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        )
+                    }
+
+                    val shownPlaylists = remember(state.playlists, plSearch) {
+                        val q = plSearch.trim().lowercase()
+                        if (q.isBlank()) state.playlists else state.playlists.filter { it.name.lowercase().contains(q) }
+                    }
+                    shownPlaylists.forEach { pl ->
+                        val checked = pl.id in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedIds = if (checked) selectedIds - pl.id else selectedIds + pl.id }
+                                .padding(vertical = 6.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            EnhancedPlaylistCoverArt(pl, state.settings.aiUniqueCovers, Modifier.size(40.dp), isCompactTile = true, settings = state.settings)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(pl.name, color = SpotifyWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(pl.countLabel(str), color = SpotifySubtle, fontSize = 11.5.sp)
+                            }
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { selectedIds = if (it) selectedIds + pl.id else selectedIds - pl.id },
+                                colors = CheckboxDefaults.colors(checkedColor = lgAccent(), checkmarkColor = lgOnAccent())
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = { vm.syncTrackPlaylists(selectedIds, track) },
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Text(str.save, fontWeight = FontWeight.ExtraBold)
                     }
                 }
                 2 -> {
@@ -6025,6 +6201,15 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         vm.openTrackOptions(null)
                     }
                     if (!isUnknownArtist && !isLocal) {
+                        val blockedArtSet by BlockedArtistsStore.blockedArtists.collectAsState()
+                        LaunchedEffect(Unit) { BlockedArtistsStore.ensureLoaded(context) }
+                        val isArtBlocked = remember(blockedArtSet, track.artist) { BlockedArtistsStore.isArtistBlocked(track.artist) }
+                        OptionSheetRow(
+                            Icons.Rounded.DoNotDisturbAlt,
+                            if (isArtBlocked) str.t("בטל חסימת ניגון ל-${track.artist}", "Unblock ${track.artist}")
+                            else str.t("אל תנגן את ${track.artist} (חסום אמן)", "Don't play ${track.artist}"),
+                            tint = Color(0xFFFF8A80)
+                        ) { vm.toggleBlockArtist(track.artist) }
                         OptionSheetRow(Icons.Rounded.Block, str.t("החרג את ${track.artist} מהמלצות", "Exclude ${track.artist} from taste")) { vm.toggleExcludeArtistFromTaste(track.artist); vm.openTrackOptions(null) }
                     }
                     val isSnoozed = SnoozeTrackHelper.isSnoozed(track.id, state.snoozedTracks)
