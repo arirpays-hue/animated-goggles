@@ -1966,6 +1966,15 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
         }
 
         if (state.searchQuery.isNotBlank() && !state.hasSearched) {
+            if (isCoinTossSearchQuery(state.searchQuery)) {
+                item(key = "live_coin_toss_hero") {
+                    CoinTossSearchCard(state = state, vm = vm)
+                }
+            } else if (isRouletteSearchQuery(state.searchQuery)) {
+                item(key = "live_roulette_hero") {
+                    SurpriseRouletteSearchCard(state = state, vm = vm)
+                }
+            }
             if (isFetchingLive && liveSuggestions.isEmpty() && instantTracks.isEmpty() && instantArtists.isEmpty()) {
                 item(key = "live_loading") {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2073,6 +2082,15 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                 }
             }
         } else if (state.hasSearched) {
+            if (isCoinTossSearchQuery(state.searchQuery)) {
+                item(key = "searched_coin_toss_hero") {
+                    CoinTossSearchCard(state = state, vm = vm)
+                }
+            } else if (isRouletteSearchQuery(state.searchQuery)) {
+                item(key = "searched_roulette_hero") {
+                    SurpriseRouletteSearchCard(state = state, vm = vm)
+                }
+            }
             if (state.isSearching) {
                 item(key = "searching_loader") {
                     Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
@@ -5641,6 +5659,11 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
     var plTargetFolderId by remember { mutableStateOf(state.selectedFolderId) }
     var showNicheMixFromCreate by remember { mutableStateOf(false) }
     var showBottleFromCreate by remember { mutableStateOf(false) }
+    var showCommuteBuilderFromCreate by remember { mutableStateOf(false) }
+    var showRouletteFromCreate by remember { mutableStateOf(false) }
+    var showCountdownAlarmFromCreate by remember { mutableStateOf(false) }
+    var showLibraryCleanerFromCreate by remember { mutableStateOf(false) }
+    var showCoinTossFromCreate by remember { mutableStateOf(false) }
 
     val lg = LocalLiquidGlass.current
     ModalBottomSheet(onDismissRequest = { vm.setShowCreateSheet(false) }, containerColor = liquidGlassSheetContainerColor(lg), contentColor = SpotifyWhite) {
@@ -5668,6 +5691,13 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.AutoFixHigh, str.t("מיקסי נישה (Niche Mixes)", "Niche Mixes"), tint = SpotifyWhite) { showNicheMixFromCreate = true }
                     OptionSheetRow(Icons.Rounded.LocalBar, str.t("פלייליסט בבקבוק (Playlist in a Bottle)", "Playlist in a Bottle"), tint = SpotifyWhite) { showBottleFromCreate = true }
                     OptionSheetRow(Icons.Rounded.FileDownload, str.t("ייבוא פלייליסט (YouTube / קישור / טקסט)", "Import Playlist (YouTube / Link / Text)"), tint = SpotifyWhite) { vm.setShowCreateSheet(false); vm.setShowImportSheet(true) }
+                    HorizontalDivider(color = lgCardBg(), modifier = Modifier.padding(vertical = 8.dp))
+                    Text(str.t("כלים ייחודיים ושימושיים", "Unique Smart Utilities"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 4.dp))
+                    OptionSheetRow(Icons.Rounded.Timer, str.t("בונה פלייליסט לפי זמן מדויק (נסיעה / אימון)", "Exact-Duration Playlist (Commute / Workout)"), tint = SpotifyWhite) { showCommuteBuilderFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.AlarmOn, str.t("טיימר הפעלה עם מוזיקה (Power Nap / תזכורת)", "Music Start Timer (Power Nap Fade-In)"), tint = SpotifyWhite) { showCountdownAlarmFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.Casino, str.t("גלגל מזל מוזיקלי — תפתיע אותי!", "Musical Spin Wheel — Surprise Me!"), tint = SpotifyWhite) { showRouletteFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.CleaningServices, str.t("מנקה כפילויות חכם לספרייה", "Smart Library Duplicate Cleaner"), tint = SpotifyWhite) { showLibraryCleanerFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.Cached, str.t("הטלת מטבע 3D (עץ או פלי)", "3D Coin Toss (Heads or Tails)"), tint = Color(0xFFFFD54F)) { showCoinTossFromCreate = true }
                 }
                 1 -> {
                     Text(str.t("פלייליסט חדש", "New Playlist"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -5971,6 +6001,56 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
             vm = vm,
             onDismiss = {
                 showBottleFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
+    }
+    if (showCommuteBuilderFromCreate) {
+        CommutePlaylistBuilderSheet(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showCommuteBuilderFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
+    }
+    if (showRouletteFromCreate) {
+        SurpriseRouletteSheet(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showRouletteFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
+    }
+    if (showCountdownAlarmFromCreate) {
+        MusicCountdownAlarmSheet(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showCountdownAlarmFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
+    }
+    if (showLibraryCleanerFromCreate) {
+        SmartLibraryCleanerSheet(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showLibraryCleanerFromCreate = false
+                vm.setShowCreateSheet(false)
+            }
+        )
+    }
+    if (showCoinTossFromCreate) {
+        FullScreenCoinTossDialog(
+            state = state,
+            vm = vm,
+            onDismiss = {
+                showCoinTossFromCreate = false
                 vm.setShowCreateSheet(false)
             }
         )
