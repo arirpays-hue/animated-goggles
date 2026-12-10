@@ -197,10 +197,11 @@ fun AbLoopStudioSheet(
     val pointA = if (activeForTrack) loop.pointAMs else null
     val pointB = if (activeForTrack) loop.pointBMs else null
     val isLooping = activeForTrack && loop.isReady
+    val lg = LocalLiquidGlass.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
@@ -227,7 +228,11 @@ fun AbLoopStudioSheet(
             Spacer(Modifier.height(14.dp))
 
             // Visual A-B Range Card
-            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+            ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
@@ -256,7 +261,7 @@ fun AbLoopStudioSheet(
                                 AbLoopManager.setPointB(track.id, positionMs)
                                 vm.notifyStatus(str.t("לופ A-B הופעל!", "A-B Loop Active!"))
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.weight(1f)
                         ) { Text(str.t("קבע B והפעל", "Set B & Loop"), fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp) }
@@ -2275,10 +2280,11 @@ fun AmbientSoundscapesSheet(
         AmbientSoundscapeEngine.getOfflineCacheStats(context)
     }
     val realSoundCount = remember { AmbientSoundscapeType.entries.count { it.preferRealRecording } }
+    val lg = LocalLiquidGlass.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -2343,8 +2349,10 @@ fun AmbientSoundscapesSheet(
                     val isPresetActive = ambient.activeLayers.keys == preset.layers.keys
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (isPresetActive) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = isPresetActive)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (isPresetActive) SpotifyGreen else SpotifyCard)
+                            )
                             .clickable {
                                 limitNotice = false
                                 AmbientSoundscapeEngine.applyMixPreset(context, preset)
@@ -2355,13 +2363,13 @@ fun AmbientSoundscapesSheet(
                         Icon(
                             preset.icon,
                             null,
-                            tint = if (isPresetActive) Color.Black else SpotifyGreen,
+                            tint = if (isPresetActive) (if (lg.isActive) Color.White else lgOnAccent()) else lgAccent(),
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             preset.label(isEn),
-                            color = if (isPresetActive) Color.Black else SpotifyWhite,
+                            color = if (isPresetActive) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -2415,9 +2423,15 @@ fun AmbientSoundscapesSheet(
             if (ambient.isActive) {
                 Spacer(Modifier.height(10.dp))
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14281E)),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.4f))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintColor = lgAccent(), tintStrength = 0.22f, activeGlow = true)
+                            else Modifier
+                        ),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF14281E)),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.4f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
@@ -2591,8 +2605,20 @@ fun AmbientSoundscapesSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isLayerOn) Color(0xFF1A3A2E) else SpotifyCard)
+                        .then(
+                            if (lg.isActive) {
+                                Modifier.liquidGlassCard(
+                                    cornerRadius = 16.dp,
+                                    tintColor = if (isLayerOn) lgAccent() else Color.White,
+                                    tintStrength = if (isLayerOn) 0.26f else 0.10f,
+                                    activeGlow = isLayerOn
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isLayerOn) Color(0xFF1A3A2E) else SpotifyCard)
+                            }
+                        )
                         .clickable {
                             val ok = AmbientSoundscapeEngine.toggleLayer(context, item)
                             limitNotice = !ok
@@ -2654,8 +2680,11 @@ fun AmbientSoundscapesSheet(
             // 4. Smart Behavior & Sleep Timer Card
             Spacer(Modifier.height(12.dp))
             Card(
-                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                shape = RoundedCornerShape(14.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Text(
@@ -2678,7 +2707,7 @@ fun AmbientSoundscapesSheet(
                         Switch(
                             checked = ambient.pauseWithMusic,
                             onCheckedChange = { AmbientSoundscapeEngine.setPauseWithMusic(context, it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -2693,7 +2722,7 @@ fun AmbientSoundscapesSheet(
                         Switch(
                             checked = ambient.duckDuringDj,
                             onCheckedChange = { AmbientSoundscapeEngine.setDuckDuringDj(context, it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -2708,7 +2737,7 @@ fun AmbientSoundscapesSheet(
                         Switch(
                             checked = ambient.stopWithMainSleepTimer,
                             onCheckedChange = { AmbientSoundscapeEngine.setStopWithMainSleepTimer(context, it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -2808,9 +2837,11 @@ fun ListeningStreakAndReceiptSheet(
         )
     }
 
+    val lg = LocalLiquidGlass.current
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -2830,7 +2861,11 @@ fun ListeningStreakAndReceiptSheet(
 
             // Streak & Goal Cards
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+                Card(
+                    modifier = Modifier.weight(1f).then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                    shape = RoundedCornerShape(if (lg.isActive) 16.dp else 14.dp)
+                ) {
                     Column(Modifier.padding(14.dp)) {
                         Icon(Icons.Rounded.LocalFireDepartment, null, tint = Color(0xFFFF8A3D), modifier = Modifier.size(24.dp))
                         Spacer(Modifier.height(6.dp))
@@ -2838,7 +2873,11 @@ fun ListeningStreakAndReceiptSheet(
                         Text(str.t("רצף האזנה פעיל", "Active Streak"), color = SpotifySubtle, fontSize = 11.5.sp)
                     }
                 }
-                Card(modifier = Modifier.weight(1f), colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+                Card(
+                    modifier = Modifier.weight(1f).then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp) else Modifier),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                    shape = RoundedCornerShape(if (lg.isActive) 16.dp else 14.dp)
+                ) {
                     Column(Modifier.padding(14.dp)) {
                         Icon(Icons.Rounded.WorkspacePremium, null, tint = SpotifyGreen, modifier = Modifier.size(24.dp))
                         Spacer(Modifier.height(6.dp))
@@ -2877,7 +2916,10 @@ fun ListeningStreakAndReceiptSheet(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.14f)
+                                else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+                            )
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -2948,7 +2990,7 @@ fun ListeningStreakAndReceiptSheet(
                         }
                     },
                     enabled = !isSharingReceipt,
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1.2f).height(46.dp)
                 ) {
@@ -3189,7 +3231,7 @@ fun PlaylistSmartToolsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
@@ -3269,13 +3311,15 @@ fun PlaylistSmartToolsSheet(
 
 @Composable
 private fun PlaylistToolActionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    val lg = LocalLiquidGlass.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(SpotifyCard)
-            .clickable(onClick = onClick)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f).lgPress(cornerRadius = 16.dp, onClick = onClick)
+                else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard).clickable(onClick = onClick)
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
