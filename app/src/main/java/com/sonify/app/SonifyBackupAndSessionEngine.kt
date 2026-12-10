@@ -211,10 +211,15 @@ fun FullBackupRestoreSettingsCard(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -245,8 +250,10 @@ fun FullBackupRestoreSettingsCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A3A2E))
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintColor = lgAccent(), tintStrength = 0.24f, activeGlow = true)
+                            else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A3A2E))
+                        )
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(banner, color = SpotifyGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -258,7 +265,7 @@ fun FullBackupRestoreSettingsCard(
                 Button(
                     onClick = { exportLauncher.launch(FullBackupManager.suggestedBackupFileName()) },
                     enabled = !isWorking,
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f).height(44.dp)
                 ) {
