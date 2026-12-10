@@ -495,12 +495,15 @@ fun AiMusicEnhanceSettingsCard(
     val isEn = str.isEn
     val activeProfile = state.activeAiSoundProfile
     val lab by AiSoundLabStore.state.collectAsState()
+    val lg = LocalLiquidGlass.current
     LaunchedEffect(Unit) { AiSoundLabStore.ensureLoaded(context) }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -544,7 +547,7 @@ fun AiMusicEnhanceSettingsCard(
                 Switch(
                     checked = state.aiMusicEnhanceEnabled,
                     onCheckedChange = { vm.setAiMusicEnhanceEnabled(it) },
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                 )
             }
 
@@ -563,8 +566,10 @@ fun AiMusicEnhanceSettingsCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF172D23))
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintColor = lgAccent(), tintStrength = 0.22f, activeGlow = true)
+                                else Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF172D23))
+                            )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -594,14 +599,16 @@ fun AiMusicEnhanceSettingsCard(
                         val sel = state.aiMusicEnhanceMode == mode
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) SpotifyGreen else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                                )
                                 .clickable { vm.setAiMusicEnhanceMode(mode) }
                                 .padding(horizontal = 13.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = mode.label(isEn),
-                                color = if (sel) Color.Black else SpotifyWhite,
+                                color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
