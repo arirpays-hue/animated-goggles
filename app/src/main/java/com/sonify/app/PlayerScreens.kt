@@ -4615,9 +4615,6 @@ fun NowPlayingScreen(
                                     }
                                     val curQ = latestLocalQueue
                                     val didMove = finalFrom != finalTo && finalFrom in curQ.indices && finalTo in curQ.indices
-                                    // Pin LazyColumn scroll offset so Compose NEVER chases the moved key of firstVisibleItemIndex!
-                                    val savedFirstIdx = queueListState.firstVisibleItemIndex
-                                    val savedFirstOff = queueListState.firstVisibleItemScrollOffset
                                     Snapshot.withMutableSnapshot {
                                         if (didMove) {
                                             val nextQ = curQ.toMutableList()
@@ -4625,7 +4622,7 @@ fun NowPlayingScreen(
                                             nextQ.add(finalTo, moved)
                                             localQueue = nextQ
                                             localCurrentIndex = remapIndexAfterMove(localCurrentIndex, finalFrom, finalTo)
-                                            queueOptimisticLockUntilMs = System.currentTimeMillis() + 600L
+                                            queueOptimisticLockUntilMs = System.currentTimeMillis() + 650L
                                         }
                                         dragFromIdx = null
                                         dragItemKey = null
@@ -4633,8 +4630,6 @@ fun NowPlayingScreen(
                                         isSettlingDrop = false
                                     }
                                     if (didMove) {
-                                        // Clears lastKnownFirstItemKey synchronously before next measure pass -> zero scroll jump!
-                                        queueListState.scrollToItem(savedFirstIdx, savedFirstOff)
                                         vm.moveQueueItem(finalFrom, finalTo)
                                     }
                                 }
@@ -4657,10 +4652,10 @@ fun NowPlayingScreen(
                                 )
                             }
                         }
-                        items(displayedQueueEntries, key = { (_, itemKey, _) -> itemKey }) { (idx, itemKey, item) ->
+                        itemsIndexed(displayedQueueEntries, key = { listPos, _ -> "qslot_$listPos" }) { _, (idx, itemKey, item) ->
                             val activeFrom = dragFromIdx
                             val activeTo = dragTargetIdx
-                            val isDraggedPlaceholder = dragItemKey != null && dragItemKey == itemKey
+                            val isDraggedPlaceholder = activeFrom != null && activeFrom == idx
                             val isCurrentQueueTrack = item.id == state.currentTrack?.id && idx == localCurrentIndex
 
                             // Every neighbor smoothly glides into its new slot while dragging (with zero clipping!)
@@ -4714,8 +4709,6 @@ fun NowPlayingScreen(
                                     val removeAt = latestQueueIdx
                                     val curQ = latestLocalQueue
                                     if (removeAt in curQ.indices && removeAt != localCurrentIndex) {
-                                        val savedFirstIdx = queueListState.firstVisibleItemIndex
-                                        val savedFirstOff = queueListState.firstVisibleItemScrollOffset
                                         Snapshot.withMutableSnapshot {
                                             val nextQ = curQ.toMutableList()
                                             nextQ.removeAt(removeAt)
@@ -4723,10 +4716,6 @@ fun NowPlayingScreen(
                                             if (removeAt < localCurrentIndex) localCurrentIndex = (localCurrentIndex - 1).coerceAtLeast(0)
                                             queueOptimisticLockUntilMs = System.currentTimeMillis() + 550L
                                         }
-                                        queueListState.scrollToItem(
-                                            savedFirstIdx.coerceIn(0, (curQ.size - 2).coerceAtLeast(0)),
-                                            savedFirstOff
-                                        )
                                         vm.removeFromQueue(removeAt)
                                     }
                                     qDismissed = false
@@ -4853,21 +4842,16 @@ fun NowPlayingScreen(
                                                 onClick = {
                                                     val targetIdx = (localCurrentIndex + 1).coerceIn(0, localQueue.lastIndex)
                                                     if (idx in localQueue.indices && targetIdx != idx) {
-                                                        val savedFirstIdx = queueListState.firstVisibleItemIndex
-                                                        val savedFirstOff = queueListState.firstVisibleItemScrollOffset
-                                                        queueScope.launch {
-                                                            Snapshot.withMutableSnapshot {
-                                                                val nextQ = localQueue.toMutableList()
-                                                                val moved = nextQ.removeAt(idx)
-                                                                nextQ.add(targetIdx, moved)
-                                                                localQueue = nextQ
-                                                                localCurrentIndex = remapIndexAfterMove(localCurrentIndex, idx, targetIdx)
-                                                                queueOptimisticLockUntilMs = System.currentTimeMillis() + 600L
-                                                            }
-                                                            queueListState.scrollToItem(savedFirstIdx, savedFirstOff)
-                                                            vm.moveQueueItem(idx, targetIdx)
-                                                            vm.notifyStatus(str.t("\"${item.title}\" הוקפץ להיות השיר הבא", "Moved \"${item.title}\" to Play Next"))
+                                                        Snapshot.withMutableSnapshot {
+                                                            val nextQ = localQueue.toMutableList()
+                                                            val moved = nextQ.removeAt(idx)
+                                                            nextQ.add(targetIdx, moved)
+                                                            localQueue = nextQ
+                                                            localCurrentIndex = remapIndexAfterMove(localCurrentIndex, idx, targetIdx)
+                                                            queueOptimisticLockUntilMs = System.currentTimeMillis() + 650L
                                                         }
+                                                        vm.moveQueueItem(idx, targetIdx)
+                                                        vm.notifyStatus(str.t("\"${item.title}\" הוקפץ להיות השיר הבא", "Moved \"${item.title}\" to Play Next"))
                                                     }
                                                 },
                                                 modifier = Modifier.size(32.dp)
