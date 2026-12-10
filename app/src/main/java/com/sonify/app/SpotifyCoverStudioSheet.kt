@@ -369,9 +369,11 @@ fun SpotifyCoverStudioSheet(
         }
     }
 
+    val lg = LocalLiquidGlass.current
+
     ModalBottomSheet(
         onDismissRequest = { if (!state.isGeneratingCover) onDismiss() },
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -411,8 +413,10 @@ fun SpotifyCoverStudioSheet(
                 modifier = Modifier
                     .size(204.dp)
                     .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(1.5.dp, SpotifyCard, RoundedCornerShape(14.dp)),
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintStrength = 0.16f)
+                        else Modifier.clip(RoundedCornerShape(14.dp)).border(1.5.dp, SpotifyCard, RoundedCornerShape(14.dp))
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = livePreviewBmp
@@ -526,9 +530,9 @@ fun SpotifyCoverStudioSheet(
 
             if (selectedStyle == SpotifyCoverStyle.AI_API) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                    shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp),
+                    modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f) else Modifier)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
@@ -662,7 +666,7 @@ fun SpotifyCoverStudioSheet(
                     }
                 },
                 enabled = !state.isGeneratingCover,
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
