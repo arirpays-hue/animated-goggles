@@ -4211,7 +4211,7 @@ fun NowPlayingScreen(
             }
         }
 
-        fun computeQueueTargetIdx(fromIdx: Int, centerY: Float): Int {
+        fun computeQueueTargetIdx(fromIdx: Int, dragTopY: Float): Int {
             val curList = latestKeyedQueue
             if (curList.size <= 1) return 0
             val vpStart = queueListState.layoutInfo.viewportStartOffset
@@ -4219,15 +4219,33 @@ fun NowPlayingScreen(
                 val idx = info.index
                 if (idx in curList.indices) Triple(idx, (info.offset - vpStart).toFloat(), info.size.toFloat()) else null
             }
-            val nonSelf = visibleItems.filter { it.first != fromIdx }
-            val lastBefore = nonSelf.lastOrNull { (_, topY, h) -> (topY + h / 2f) < centerY }
-            val computed = if (lastBefore != null) {
-                if (lastBefore.first < fromIdx) lastBefore.first + 1 else lastBefore.first
-            } else {
-                val firstVis = nonSelf.firstOrNull()?.first ?: fromIdx
-                if (firstVis < fromIdx) firstVis else (firstVis - 1).coerceAtLeast(0)
+            if (visibleItems.isEmpty()) return fromIdx.coerceIn(0, curList.lastIndex)
+            val dragBottomY = dragTopY + dragItemHeightPx
+
+            // Moving DOWN: trigger swap once the dragged card's bottom edge crosses a lower neighbor's midpoint
+            // (so the last song at the very bottom of the viewport is always reachable!)
+            val lastPassedBelow = visibleItems.lastOrNull { (idx, topY, h) ->
+                idx > fromIdx && dragBottomY > (topY + h * 0.5f)
             }
-            return computed.coerceIn(0, curList.lastIndex)
+            if (lastPassedBelow != null) {
+                return lastPassedBelow.first.coerceIn(0, curList.lastIndex)
+            }
+
+            // Moving UP: trigger swap once the dragged card's top edge crosses an upper neighbor's midpoint
+            val firstPassedAbove = visibleItems.firstOrNull { (idx, topY, h) ->
+                idx < fromIdx && dragTopY < (topY + h * 0.5f)
+            }
+            if (firstPassedAbove != null) {
+                return firstPassedAbove.first.coerceIn(0, curList.lastIndex)
+            }
+
+            val firstVisIdx = visibleItems.first().first
+            val lastVisIdx = visibleItems.last().first
+            return when {
+                fromIdx < firstVisIdx -> (firstVisIdx - 1).coerceAtLeast(fromIdx)
+                fromIdx > lastVisIdx -> (lastVisIdx + 1).coerceAtMost(fromIdx)
+                else -> fromIdx
+            }.coerceIn(0, curList.lastIndex)
         }
 
         // Smooth 60fps edge auto-scroll when dragging near top/bottom of a long queue
@@ -4245,8 +4263,7 @@ fun NowPlayingScreen(
                 if (scrollDelta != 0f) {
                     val consumed = queueListState.scrollBy(scrollDelta)
                     if (consumed != 0f) {
-                        val centerY = dragFloatingY + dragItemHeightPx / 2f
-                        val nextTarget = computeQueueTargetIdx(fromIdx, centerY)
+                        val nextTarget = computeQueueTargetIdx(fromIdx, dragFloatingY)
                         if (nextTarget != dragTargetIdx) {
                             dragTargetIdx = nextTarget
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -4569,8 +4586,7 @@ fun NowPlayingScreen(
                                         .coerceIn(0f, (listBoxHeightPx - dragItemHeightPx).coerceAtLeast(0f))
                                     dragFloatingY = clampedY
 
-                                    val centerY = clampedY + dragItemHeightPx / 2f
-                                    val nextTarget = computeQueueTargetIdx(startIdx, centerY)
+                                    val nextTarget = computeQueueTargetIdx(startIdx, clampedY)
                                     if (nextTarget != dragTargetIdx) {
                                         dragTargetIdx = nextTarget
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
