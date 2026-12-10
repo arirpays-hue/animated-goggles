@@ -327,10 +327,15 @@ fun NowPlayingVisibilityChecklistCard(
         )
     }
 
+    val lg = LocalLiquidGlass.current
+
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -461,7 +466,7 @@ fun NowPlayingVisibilityChecklistCard(
                     Spacer(Modifier.height(10.dp))
                     Button(
                         onClick = { expanded = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -483,12 +488,24 @@ private fun ChecklistOptionRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (checked) Color(0xFF172B22) else SpotifyCard)
+            .then(
+                if (lg.isActive) {
+                    Modifier.liquidGlassCard(
+                        cornerRadius = 14.dp,
+                        tintColor = if (checked) lgAccent() else Color.White,
+                        tintStrength = if (checked) 0.22f else 0.08f
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (checked) Color(0xFF172B22) else SpotifyCard)
+                }
+            )
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -497,8 +514,8 @@ private fun ChecklistOptionRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = CheckboxDefaults.colors(
-                checkedColor = SpotifyGreen,
-                checkmarkColor = Color.Black,
+                checkedColor = lgAccent(),
+                checkmarkColor = lgOnAccent(),
                 uncheckedColor = SpotifySubtle
             )
         )
