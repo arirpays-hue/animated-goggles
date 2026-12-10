@@ -146,10 +146,11 @@ fun TrackBookmarksSheet(
         allBookmarks.filter { it.trackId == track.id }.sortedBy { it.positionMs }
     }
     var noteInput by remember { mutableStateOf("") }
+    val lg = LocalLiquidGlass.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -183,8 +184,8 @@ fun TrackBookmarksSheet(
                         noteInput = ""
                         vm.notifyStatus(str.t("סימנייה נשמרה ב-${formatBookmarkTime(currentPosMs)}", "Bookmark saved at ${formatBookmarkTime(currentPosMs)}"))
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                    shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp),
                     modifier = Modifier.height(52.dp)
                 ) {
                     Icon(Icons.Rounded.Add, "Save")
@@ -205,8 +206,10 @@ fun TrackBookmarksSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SpotifyCard)
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f)
+                                    else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard)
+                                )
                                 .clickable {
                                     vm.seekTo(bm.positionMs)
                                     onDismiss()
@@ -301,7 +304,7 @@ fun SmartQueueTunerSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -399,12 +402,22 @@ private fun QueueActionTile(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) SpotifyCard else SpotifyCard.copy(alpha = 0.45f))
-            .clickable(enabled = enabled, onClick = onClick)
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 16.dp, tintStrength = if (enabled) 0.16f else 0.06f)
+                        .lgPress(cornerRadius = 16.dp, enabled = enabled, onClick = onClick)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (enabled) SpotifyCard else SpotifyCard.copy(alpha = 0.45f))
+                        .clickable(enabled = enabled, onClick = onClick)
+                }
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -452,10 +465,11 @@ fun AudioAuraAndCapsuleSheet(
 
     val totalMinutes = (state.stats.totalListeningMs / 60_000L).coerceAtLeast(1L)
     val totalHours = totalMinutes / 60L
+    val lg = LocalLiquidGlass.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -512,7 +526,11 @@ fun AudioAuraAndCapsuleSheet(
 
             if (topArtists.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp),
+                    modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier)
+                ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(str.t("האמנים שמעצבים את ההילה שלך", "Artists Shaping Your Aura"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         topArtists.forEachIndexed { idx, (name, count) ->
@@ -557,7 +575,7 @@ fun AudioAuraAndCapsuleSheet(
                             vm.notifyStatus(str.t("סמן כמה שירים בלייק כדי לבנות קפסולת זמן", "Like a few tracks to build your Time Capsule"))
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f)
                 ) {
