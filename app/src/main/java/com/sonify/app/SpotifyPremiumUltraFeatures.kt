@@ -175,10 +175,11 @@ fun SingAlongKaraokeSheet(
     val isEn = str.isEn
     val activePreset by SingAlongKaraokeStateHolder.activePreset.collectAsState()
     val vocalBal by SingAlongKaraokeStateHolder.vocalBalance.collectAsState()
+    val lg = LocalLiquidGlass.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -203,7 +204,11 @@ fun SingAlongKaraokeSheet(
             Text(track.title, color = SpotifySubtle, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
             Spacer(Modifier.height(14.dp))
-            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+            ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(str.t("איזון קול הזמר (קריוקי ⇄ שירה מודגשת)", "Vocal Prominence (Karaoke ⇄ Vocal Boost)"), color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -232,8 +237,20 @@ fun SingAlongKaraokeSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                        .then(
+                            if (lg.isActive) {
+                                Modifier.liquidGlassCard(
+                                    cornerRadius = 16.dp,
+                                    tintColor = if (sel) lgAccent() else Color.White,
+                                    tintStrength = if (sel) 0.26f else 0.10f,
+                                    activeGlow = sel
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) Color(0xFF1A3A2E) else SpotifyCard)
+                            }
+                        )
                         .clickable {
                             SingAlongKaraokeStateHolder.applyPreset(preset, vm)
                             vm.notifyStatus(preset.label(isEn))
@@ -256,7 +273,7 @@ fun SingAlongKaraokeSheet(
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = { onDismiss(); onOpenFullLyrics() },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
@@ -380,9 +397,11 @@ fun SongNotesAndRatingSheet(
             .filter { it.id in ids }
     }
 
+    val lg = LocalLiquidGlass.current
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -402,7 +421,13 @@ fun SongNotesAndRatingSheet(
 
             Spacer(Modifier.height(14.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SpotifyCard).padding(vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp)
+                        else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyCard)
+                    )
+                    .padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -449,7 +474,7 @@ fun SongNotesAndRatingSheet(
                     vm.notifyStatus(str.t("הדירוג וההערה נשמרו!", "Rating & note saved!"))
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
@@ -491,10 +516,11 @@ fun AutomixTransitionStudioSheet(
     val str = state.strings
     val isEn = str.isEn
     val s = state.settings
+    val lg = LocalLiquidGlass.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -511,7 +537,11 @@ fun AutomixTransitionStudioSheet(
             }
             Spacer(Modifier.height(12.dp))
 
-            Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(14.dp)) {
+            Card(
+                modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 14.dp)
+            ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Crossfade", color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -531,7 +561,7 @@ fun AutomixTransitionStudioSheet(
                             Text(str.t("ניגון ללא הפסקות (Gapless)", "Gapless Playback"), color = SpotifyWhite, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                             Text(str.t("מעבר רציף באלבומים והופעות חיות", "Zero silence between consecutive tracks"), color = SpotifySubtle, fontSize = 11.sp)
                         }
-                        Switch(checked = s.gaplessPlayback, onCheckedChange = { vm.updateSettings(s.copy(gaplessPlayback = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Switch(checked = s.gaplessPlayback, onCheckedChange = { vm.updateSettings(s.copy(gaplessPlayback = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                     }
 
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -539,7 +569,7 @@ fun AutomixTransitionStudioSheet(
                             Text("Automix", color = SpotifyWhite, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                             Text(str.t("מעברים חלקים בין שירים בפלייליסט", "Smooth Spotify-style transitions"), color = SpotifySubtle, fontSize = 11.sp)
                         }
-                        Switch(checked = s.automixEnabled, onCheckedChange = { vm.updateSettings(s.copy(automixEnabled = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Switch(checked = s.automixEnabled, onCheckedChange = { vm.updateSettings(s.copy(automixEnabled = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                     }
 
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -547,7 +577,7 @@ fun AutomixTransitionStudioSheet(
                             Text(str.t("נרמול עוצמת קול", "Normalize Volume"), color = SpotifyWhite, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                             Text(str.t("שומר על עוצמה אחידה בין כל השירים", "Keeps consistent loudness across all tracks"), color = SpotifySubtle, fontSize = 11.sp)
                         }
-                        Switch(checked = s.normalizeVolume, onCheckedChange = { vm.updateSettings(s.copy(normalizeVolume = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen))
+                        Switch(checked = s.normalizeVolume, onCheckedChange = { vm.updateSettings(s.copy(normalizeVolume = it)) }, colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent()))
                     }
 
                     if (s.normalizeVolume) {
