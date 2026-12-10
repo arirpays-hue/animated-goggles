@@ -1515,9 +1515,11 @@ fun PlaylistCoverStudioProSheet(
         isRendering = false
     }
 
+    val lg = LocalLiquidGlass.current
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -1581,8 +1583,10 @@ fun PlaylistCoverStudioProSheet(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .size(214.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(SpotifyCard),
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp, tintStrength = 0.16f)
+                        else Modifier.clip(RoundedCornerShape(14.dp)).background(SpotifyCard)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 previewBitmap?.let { bmp ->
@@ -1670,12 +1674,14 @@ fun PlaylistCoverStudioProSheet(
                     val sel = editorTab == idx
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sel) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
                             .clickable { editorTab = idx }
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
-                        Text(lbl, color = if (sel) Color.Black else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(lbl, color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1692,15 +1698,27 @@ fun PlaylistCoverStudioProSheet(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (sel) SpotifyGreen else SpotifyCard)
+                                        .then(
+                                            if (lg.isActive) {
+                                                Modifier.liquidGlassCard(
+                                                    cornerRadius = 14.dp,
+                                                    tintColor = if (sel) lgAccent() else Color.White,
+                                                    tintStrength = if (sel) 0.32f else 0.10f,
+                                                    activeGlow = sel
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (sel) SpotifyGreen else SpotifyCard)
+                                            }
+                                        )
                                         .clickable { recipe = recipe.copy(style = st) }
                                         .padding(horizontal = 6.dp, vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = st.label(isEn),
-                                        color = if (sel) Color.Black else SpotifyWhite,
+                                        color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
                                         fontSize = 10.8.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -1816,7 +1834,11 @@ fun PlaylistCoverStudioProSheet(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = SpotifyCard), shape = RoundedCornerShape(12.dp)) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f) else Modifier),
+                        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                        shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
+                    ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.ContentCut, null, tint = SpotifyGreen, modifier = Modifier.size(18.dp))
@@ -1853,7 +1875,7 @@ fun PlaylistCoverStudioProSheet(
                                 Switch(
                                     checked = recipe.cutoutRemoveHoles,
                                     onCheckedChange = { recipe = recipe.copy(cutoutRemoveHoles = it, style = ProCoverStyle.ARTIST_CUTOUT_STUDIO) },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                                 )
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1861,7 +1883,7 @@ fun PlaylistCoverStudioProSheet(
                                 Switch(
                                     checked = recipe.cutoutDecontaminateHalo,
                                     onCheckedChange = { recipe = recipe.copy(cutoutDecontaminateHalo = it, style = ProCoverStyle.ARTIST_CUTOUT_STUDIO) },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                                    colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                                 )
                             }
                         }
@@ -1912,7 +1934,7 @@ fun PlaylistCoverStudioProSheet(
                         Switch(
                             checked = recipe.showSonifyMark,
                             onCheckedChange = { recipe = recipe.copy(showSonifyMark = it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
                     StudioSliderRow(str.t("גודל טקסט", "Text Size"), recipe.textScale, 0.75f..1.35f) { recipe = recipe.copy(textScale = it) }
@@ -1956,7 +1978,7 @@ fun PlaylistCoverStudioProSheet(
                     }
                 },
                 enabled = !isSaving && !isImportingPhoto,
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
