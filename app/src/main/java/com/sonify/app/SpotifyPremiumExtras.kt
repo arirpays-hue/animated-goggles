@@ -270,8 +270,9 @@ fun LyricsQuoteCardShareSheet(
     var selectedThemeIdx by remember { mutableIntStateOf(0) }
     var selectedIndices by remember(track.id) { mutableStateOf(setOf(0, 1).filter { it < lyrics.size }.toSet()) }
     var isExporting by remember { mutableStateOf(false) }
+    val lg = LocalLiquidGlass.current
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = SpotifyDarkSurface, contentColor = SpotifyWhite) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
             Text(str.t("שתף כרטיס מילים (ספוטיפיי)", "Share Lyrics Card"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
             Text(str.t("בחר עד 4 שורות לשיתוף כתמונה מעוצבת", "Pick up to 4 lines to share as an HD card"), color = SpotifySubtle, fontSize = 12.sp)
@@ -328,8 +329,20 @@ fun LyricsQuoteCardShareSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (chosen) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            .then(
+                                if (lg.isActive) {
+                                    Modifier.liquidGlassCard(
+                                        cornerRadius = 12.dp,
+                                        tintColor = if (chosen) lgAccent() else Color.White,
+                                        tintStrength = if (chosen) 0.26f else 0.08f,
+                                        activeGlow = chosen
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (chosen) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                                }
+                            )
                             .clickable {
                                 selectedIndices = when {
                                     chosen -> selectedIndices - idx
@@ -358,7 +371,7 @@ fun LyricsQuoteCardShareSheet(
                     }
                 },
                 enabled = pickedLines.isNotEmpty() && !isExporting,
-                colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
@@ -399,15 +412,24 @@ fun SoundCapsuleSummaryCard(
         }
     }
 
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp, tintColor = lgAccent(), tintStrength = 0.24f, activeGlow = true)
+                else Modifier
+            ),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.linearGradient(listOf(Color(0xFF1D4D35), Color(0xFF15192B))))
+                .then(
+                    if (lg.isActive) Modifier
+                    else Modifier.background(Brush.linearGradient(listOf(Color(0xFF1D4D35), Color(0xFF15192B))))
+                )
                 .padding(16.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -445,7 +467,7 @@ fun SoundCapsuleSummaryCard(
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { vm.saveCurrentQueueAsPlaylist() },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.fillMaxWidth()
                 ) {
