@@ -268,10 +268,13 @@ fun AiPlaylistCoverArt(playlist: Playlist, useAiCovers: Boolean, modifier: Modif
         return
     }
 
+    val lg = LocalLiquidGlass.current
+    val coverCorner = if (lg.isActive) 14.dp else 10.dp
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(coverCorner))
             .background(Brush.linearGradient(listOf(theme.primary, theme.secondary)))
+            .then(if (lg.isActive) Modifier.liquidGlassTopBevel(coverCorner) else Modifier)
     ) {
         // Procedural vector artwork layer
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -366,20 +369,30 @@ fun SpotifyMoodBrowseCard(
         deriveArtTheme("${category.title} ${category.titleEn} ${category.query}", category.groupEn, category.colorHex)
     }
 
+    val lg = LocalLiquidGlass.current
     Box(
         modifier = modifier
             .height(96.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        baseColor,
-                        baseColor.copy(alpha = 0.78f),
-                        Color.Black.copy(alpha = 0.45f)
-                    )
-                )
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 16.dp, tintColor = baseColor, tintStrength = 0.48f)
+                        .lgPress(cornerRadius = 16.dp, onClick = onClick)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    baseColor,
+                                    baseColor.copy(alpha = 0.78f),
+                                    Color.Black.copy(alpha = 0.45f)
+                                )
+                            )
+                        )
+                        .clickable(onClick = onClick)
+                }
             )
-            .clickable(onClick = onClick)
     ) {
         // Subtle background radial highlight
         Canvas(modifier = Modifier.fillMaxSize()) {
