@@ -342,12 +342,20 @@ private fun WhatsNewHighlightItemRow(
     item: WhatsNewHighlight,
     isEn: Boolean
 ) {
-    val tagColor = item.tag.accentColor
+    val lg = LocalLiquidGlass.current
+    val tagColor = if (item.tag == WhatsNewCategoryTag.NEW && lg.isActive) lgAccent() else item.tag.accentColor
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(SpotifyCard)
+            .then(
+                if (lg.isActive) {
+                    Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.14f)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SpotifyCard)
+                }
+            )
             .padding(12.dp),
         verticalAlignment = Alignment.Top
     ) {
@@ -406,18 +414,41 @@ private fun WhatsNewVersionSectionBlock(
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
+    val lg = LocalLiquidGlass.current
+    val activeAccent = lgAccent()
+    val onActiveAccent = lgOnAccent()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (release.isLatest) Color(0xFF15241C) else Color(0xFF171717))
+            .then(
+                if (lg.isActive) {
+                    if (release.isLatest) {
+                        Modifier.liquidGlassCard(
+                            cornerRadius = 16.dp,
+                            tintColor = activeAccent,
+                            tintStrength = 0.24f,
+                            activeGlow = true
+                        )
+                    } else {
+                        Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f)
+                    }
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (release.isLatest) Color(0xFF15241C) else Color(0xFF171717))
+                }
+            )
             .animateContentSize()
             .padding(12.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle),
+                .then(
+                    if (lg.isActive) Modifier.lgPress(cornerRadius = 12.dp, onClick = onToggle)
+                    else Modifier.clickable(onClick = onToggle)
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -428,20 +459,31 @@ private fun WhatsNewVersionSectionBlock(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (release.isLatest) SpotifyGreen else SpotifyCard)
+                            .then(
+                                if (lg.isActive) {
+                                    if (release.isLatest) {
+                                        Modifier.clip(RoundedCornerShape(50)).background(activeAccent)
+                                    } else {
+                                        Modifier.liquidGlassPill(selected = false)
+                                    }
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (release.isLatest) SpotifyGreen else SpotifyCard)
+                                }
+                            )
                             .padding(horizontal = 9.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = release.versionCodeLabel,
-                            color = if (release.isLatest) Color.Black else SpotifyWhite,
+                            color = if (release.isLatest) onActiveAccent else SpotifyWhite,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 11.5.sp
                         )
                     }
                     Text(
                         text = release.badge(isEn),
-                        color = if (release.isLatest) SpotifyGreen else SpotifySubtle,
+                        color = if (release.isLatest) activeAccent else SpotifySubtle,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
@@ -458,7 +500,7 @@ private fun WhatsNewVersionSectionBlock(
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 contentDescription = null,
-                tint = if (release.isLatest) SpotifyGreen else SpotifySubtle,
+                tint = if (release.isLatest) activeAccent else SpotifySubtle,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -498,6 +540,8 @@ fun SonifyAboutSectionContent(
     val context = LocalContext.current
     val str = state.strings
     val isEn = str.isEn
+    val lg = LocalLiquidGlass.current
+    val activeAccent = lgAccent()
     val installedVer = remember(context) { AppAutoUpdaterEngine.installedVersionName(context) }
     val installedCode = remember(context) { AppAutoUpdaterEngine.installedVersionCode(context) }
     val releases = remember(installedVer) { SonifyWhatsNewManager.versionHistory(installedVer) }
@@ -508,14 +552,30 @@ fun SonifyAboutSectionContent(
 
     // 1. App Version & Identity Hero Card
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(
+                            cornerRadius = 20.dp,
+                            tintColor = activeAccent,
+                            tintStrength = 0.24f,
+                            activeGlow = true
+                        )
+                        .lgGlassEnter(0)
+                } else Modifier
+            ),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.horizontalGradient(listOf(Color(0xFF142E20), SpotifyDarkSurface)))
+                .then(
+                    if (lg.isActive) Modifier
+                    else Modifier.background(Brush.horizontalGradient(listOf(Color(0xFF142E20), SpotifyDarkSurface)))
+                )
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -523,10 +583,10 @@ fun SonifyAboutSectionContent(
                 modifier = Modifier
                     .size(52.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(SpotifyGreen.copy(alpha = 0.2f)),
+                    .background(activeAccent.copy(alpha = 0.2f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.GraphicEq, null, tint = SpotifyGreen, modifier = Modifier.size(30.dp))
+                Icon(Icons.Rounded.GraphicEq, null, tint = activeAccent, modifier = Modifier.size(30.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -537,7 +597,7 @@ fun SonifyAboutSectionContent(
                     } else {
                         str.t("גרסה מותקנת: v$installedVer", "Installed Version: v$installedVer")
                     },
-                    color = SpotifyGreen,
+                    color = activeAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.5.sp
                 )
@@ -555,21 +615,26 @@ fun SonifyAboutSectionContent(
 
     // 3. Version-Grouped "What's New" Changelog Card (Settings-only)
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp).lgGlassEnter(1)
+                else Modifier
+            ),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.NewReleases, null, tint = SpotifyGreen, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.NewReleases, null, tint = activeAccent, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (isEn) SonifyWhatsNewManager.RELEASE_TITLE_EN else SonifyWhatsNewManager.RELEASE_TITLE_HE,
-                        color = SpotifyGreen,
+                        color = activeAccent,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.5.sp,
                         maxLines = 1,
@@ -588,8 +653,19 @@ fun SonifyAboutSectionContent(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF172D22))
+                        .then(
+                            if (lg.isActive) {
+                                Modifier.liquidGlassCard(
+                                    cornerRadius = 12.dp,
+                                    tintColor = activeAccent,
+                                    tintStrength = 0.20f
+                                )
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF172D22))
+                            }
+                        )
                         .padding(10.dp)
                 ) {
                     Text(
@@ -626,17 +702,29 @@ fun SonifyAboutSectionContent(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(SpotifyDarkSurface)
-            .clickable(onClick = onOpenDeveloperEmail)
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(cornerRadius = 20.dp, tintStrength = 0.22f)
+                        .lgPress(cornerRadius = 20.dp, onClick = onOpenDeveloperEmail)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SpotifyDarkSurface)
+                        .clickable(onClick = onOpenDeveloperEmail)
+                }
+            )
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(40.dp).clip(CircleShape).background(SpotifyCard),
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(if (lg.isActive) activeAccent.copy(alpha = 0.14f) else SpotifyCard),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Rounded.Email, null, tint = SpotifyGreen, modifier = Modifier.size(21.dp))
+            Icon(Icons.Rounded.Email, null, tint = activeAccent, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -654,7 +742,11 @@ fun SonifyAboutSectionContent(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Icon(if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft, null, tint = SpotifyMuted)
+        Icon(
+            if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft,
+            null,
+            tint = if (lg.isActive) SpotifyWhite.copy(alpha = 0.52f) else SpotifyMuted
+        )
     }
 
     // 5. App Diagnostics & Health Center
@@ -662,10 +754,23 @@ fun SonifyAboutSectionContent(
 
     // 6. Developer Credit Card + A.R. graphics Brand Logo
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.28f)),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E1110))
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (lg.isActive) {
+                    Modifier
+                        .liquidGlassCard(
+                            cornerRadius = 22.dp,
+                            tintColor = activeAccent,
+                            tintStrength = 0.18f,
+                            activeGlow = true
+                        )
+                        .lgGlassEnter(2)
+                } else Modifier
+            ),
+        shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
+        border = if (lg.isActive) null else BorderStroke(1.dp, SpotifyGreen.copy(alpha = 0.28f)),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF0E1110))
     ) {
         Column(
             modifier = Modifier
