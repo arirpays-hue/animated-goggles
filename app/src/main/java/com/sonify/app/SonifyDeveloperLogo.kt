@@ -11,6 +11,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -22,6 +25,8 @@ import androidx.compose.ui.unit.sp
 /**
  * Embedded transparent-background brand logo for a.r. graphics.
  * Decoded once and cached in memory — zero external drawable XML dependencies.
+ * In Liquid Glass mode, automatically recolors via a luminance-preserving ColorMatrix
+ * to match the active Liquid Glass accent palette while keeping every lion detail & outline crisp.
  */
 object ArGraphicsLogoAssets {
     @Volatile
@@ -430,6 +435,29 @@ object ArGraphicsLogoAssets {
             decoded
         }
     }
+
+    /**
+     * Maps the logo's green-channel shading luminance onto [targetAccent] so black outlines
+     * stay pure black and bright/mid/shadow highlights recolor smoothly to the active Liquid Glass theme.
+     */
+    fun buildAccentColorFilter(targetAccent: Color): ColorFilter {
+        val scale = 1.48f
+        val wR = 0.18f * scale
+        val wG = 0.72f * scale
+        val wB = 0.10f * scale
+        val tr = targetAccent.red
+        val tg = targetAccent.green
+        val tb = targetAccent.blue
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                tr * wR, tr * wG, tr * wB, 0f, 0f,
+                tg * wR, tg * wG, tg * wB, 0f, 0f,
+                tb * wR, tb * wG, tb * wB, 0f, 0f,
+                0f,      0f,      0f,      1f, 0f
+            )
+        )
+        return ColorFilter.colorMatrix(matrix)
+    }
 }
 
 @Composable
@@ -438,6 +466,12 @@ fun ArGraphicsBrandLogo(
     height: Dp = 74.dp
 ) {
     val imageBitmap = remember { ArGraphicsLogoAssets.loadImageBitmap() }
+    val lg = LocalLiquidGlass.current
+    val activeAccent = lgAccent()
+    val logoFilter = remember(lg.isActive, activeAccent) {
+        if (lg.isActive) ArGraphicsLogoAssets.buildAccentColorFilter(activeAccent) else null
+    }
+
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
@@ -447,6 +481,7 @@ fun ArGraphicsBrandLogo(
                 bitmap = imageBitmap,
                 contentDescription = "a.r. graphics logo",
                 contentScale = ContentScale.Fit,
+                colorFilter = logoFilter,
                 modifier = Modifier
                     .fillMaxWidth(0.82f)
                     .height(height)
@@ -454,7 +489,7 @@ fun ArGraphicsBrandLogo(
         } else {
             Text(
                 text = "A.R. graphics",
-                color = SpotifyGreen,
+                color = activeAccent,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Black
             )
