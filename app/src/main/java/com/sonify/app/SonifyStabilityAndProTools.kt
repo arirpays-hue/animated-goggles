@@ -302,12 +302,16 @@ fun StabilityAndResilienceSettingsCard(
     val healedCount by SonifyStabilityEventLog.healedCount.collectAsState()
     var showLog by remember { mutableStateOf(false) }
 
+    val lg = LocalLiquidGlass.current
     LaunchedEffect(Unit) { SonifyStabilityStore.ensureLoaded(context) }
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -347,8 +351,11 @@ fun StabilityAndResilienceSettingsCard(
             Spacer(Modifier.height(10.dp))
 
             Card(
-                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                     StabilitySwitchRow(
@@ -384,12 +391,14 @@ fun StabilityAndResilienceSettingsCard(
                                 val sel = stab.speakerSafeMaxVolumePct == pct
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        .then(
+                                            if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                            else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                        )
                                         .clickable { SonifyStabilityStore.update(context) { it.copy(speakerSafeMaxVolumePct = pct) } }
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
-                                    Text("$pct%", color = if (sel) Color.Black else SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("$pct%", color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -441,9 +450,9 @@ fun StabilityAndResilienceSettingsCard(
             if (showLog) {
                 Spacer(Modifier.height(8.dp))
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF101613)),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else Color(0xFF101613)),
+                    shape = RoundedCornerShape(if (lg.isActive) 14.dp else 10.dp),
+                    modifier = Modifier.fillMaxWidth().then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.16f) else Modifier)
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (events.isEmpty()) {
@@ -497,7 +506,7 @@ private fun StabilitySwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
