@@ -974,6 +974,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Blocked Artists Auto-Skip Shield ("Don't Play This Artist")
+        BlockedArtistsStore.ensureLoaded(getApplication())
+        AutoDownloadPlaylistsStore.ensureLoaded(getApplication())
+        viewModelScope.launch {
+            var lastAutoSkippedKey = ""
+            var consecutiveBlockedSkips = 0
+            _uiState.collect { st ->
+                val cur = st.currentTrack
+                if (cur == null || !st.isPlaying) {
+                    consecutiveBlockedSkips = 0
+                    return@collect
+                }
+                if (BlockedArtistsStore.isTrackBlocked(cur)) {
+                    val key = "${cur.id}_${st.currentIndex}"
+                    if (key != lastAutoSkippedKey && consecutiveBlockedSkips < 6) {
+                        lastAutoSkippedKey = key
+                        consecutiveBlockedSkips++
+                        val hasUnblockedAhead = st.queue.drop(st.currentIndex + 1).any { !BlockedArtistsStore.isTrackBlocked(it) }
+                        if (hasUnblockedAhead) {
+                            notifyStatus(st.strings.t("אמן חסום דולג אוטומטית: ${cur.artist}", "Skipped blocked artist: ${cur.artist}"))
+                            skipNext()
+                        } else {
+                            setPlayingExplicit(false)
+                            notifyStatus(st.strings.t("האמן ${cur.artist} חסום מניגון", "${cur.artist} is blocked from playing"))
+                        }
+                    }
+                } else {
+                    consecutiveBlockedSkips = 0
+                }
+            }
+        }
+
+        // Per-Playlist Automatic Offline Sync: whenever a track is added to an Auto-Download playlist, download it automatically!
+        viewModelScope.launch {
+            var prevTrackIdsByPlaylist: Map<String, Set<String>>? = null
+            _uiState.collect { st ->
+                val curMap = st.playlists.associate { pl -> pl.id to pl.tracks.map { it.id }.toSet() }
+                val prevMap = prevTrackIdsByPlaylist
+                prevTrackIdsByPlaylist = curMap
+                if (prevMap == null || st.settings.offlineMode) return@collect
+                val autoIds = AutoDownloadPlaylistsStore.ensureLoaded(getApplication())
+                if (autoIds.isEmpty()) return@collect
+                if (!st.settings.downloadUsingCellular && !repo.isOnWifi()) return@collect
+
+                st.playlists.filter { it.id in autoIds }.forEach { pl ->
+                    val oldIds = prevMap[pl.id] ?: return@forEach
+                    val newlyAdded = pl.tracks.filter { trk ->
+                        trk.id !in oldIds &&
+                            trk.source != StreamSource.LOCAL &&
+                            trk.id !in st.offlineTrackIds &&
+                            trk.id !in st.downloadingIds
+                    }
+                    newlyAdded.forEach { trk -> downloadOffline(trk) }
+                }
+            }
+        }
+
         // Periodic Wi-Fi New-Releases check for followed artists (zero background battery drain)
         viewModelScope.launch {
             delay(9_000L)
@@ -2199,6 +2256,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putStringSet("excluded_artists", updated).apply()
         val s = _uiState.value.strings
         _uiState.update { it.copy(excludedArtistsFromTaste = updated, statusMessage = if (artist in updated) s.t("$artist הוחרג מפרופיל הטעם", "Excluded $artist from taste") else s.t("$artist הוחזר לפרופיל הטעם", "Restored $artist to taste")) }
+    }
+
+    fun toggleBlockArtist(artist: String) {
+        val clean = artist.trim()
+        if (clean.length < 2) return
+        val app = getApplication<Application>()
+        val nowBlocked = BlockedArtistsStore.toggle(app, clean)
+        val s = _uiState.value.strings
+        if (nowBlocked) {
+            val curExcl = _uiState.value.excludedArtistsFromTaste
+            val updatedExcl = curExcl + clean
+            prefs.edit().putStringSet("excluded_artists", updatedExcl).apply()
+            _uiState.update { st ->
+                val curIdx = st.currentIndex.coerceIn(0, (st.queue.size - 1).coerceAtLeast(0))
+                val prefix = if (st.queue.isNotEmpty()) st.queue.take(curIdx + 1) else emptyList()
+                val upcomingCleaned = if (curIdx + 1 < st.queue.size) {
+                    st.queue.drop(curIdx + 1).filterNot { BlockedArtistsStore.isTrackBlocked(it) }
+                } else emptyList()
+                st.copy(
+                    excludedArtistsFromTaste = updatedExcl,
+                    queue = prefix + upcomingCleaned,
+                    trackForOptions = null,
+                    statusMessage = s.t("$clean נחסם — לא ינוגן אוטומטית", "Blocked $clean — won't play automatically")
+                )
+            }
+            val playingNow = _uiState.value.currentTrack
+            if (playingNow != null && BlockedArtistsStore.isTrackBlocked(playingNow)) {
+                val hasNext = _uiState.value.queue.drop(_uiState.value.currentIndex + 1).isNotEmpty()
+                if (hasNext) skipNext() else setPlayingExplicit(false)
+            }
+        } else {
+            notifyStatus(s.t("החסימה הוסרה מ-$clean", "Unblocked $clean"))
+        }
+    }
+
+    fun clearAllBlockedArtists() {
+        BlockedArtistsStore.clearAll(getApplication())
+        notifyStatus(_uiState.value.strings.t("כל חסימות האמנים בוטלו", "All blocked artists unblocked"))
+    }
+
+    fun toggleAutoDownloadPlaylist(playlist: Playlist) {
+        val app = getApplication<Application>()
+        val nowOn = AutoDownloadPlaylistsStore.toggle(app, playlist.id)
+        val st = _uiState.value
+        val s = st.strings
+        if (nowOn) {
+            notifyStatus(s.t("סנכרון אופליין אוטומטי הופעל לפלייליסט \"${playlist.name}\"", "Auto-Download ON for \"${playlist.name}\""))
+            if (!st.settings.offlineMode && (st.settings.downloadUsingCellular || repo.isOnWifi())) {
+                val missingCount = playlist.tracks.count { it.source != StreamSource.LOCAL && it.id !in st.offlineTrackIds }
+                if (missingCount > 0) {
+                    downloadEntirePlaylist(playlist)
+                }
+            }
+        } else {
+            notifyStatus(s.t("סנכרון אופליין אוטומטי כובה לפלייליסט \"${playlist.name}\"", "Auto-Download OFF for \"${playlist.name}\""))
+        }
+    }
+
+    fun cancelAllActiveDownloads() {
+        cancelPlaylistDownload()
+        val st = _uiState.value
+        val activeSingleIds = st.downloadingIds.toList()
+        if (activeSingleIds.isNotEmpty()) {
+            val lookup = (st.queue + st.likedTracks + st.recentTracks + st.playlists.flatMap { it.tracks }).associateBy { it.id }
+            activeSingleIds.forEach { id ->
+                val trk = lookup[id] ?: Track(id = id, title = id, artist = "")
+                downloadOffline(trk)
+            }
+        }
+        notifyStatus(st.strings.t("כל ההורדות הפעילות בוטלו", "Active downloads cancelled"))
     }
 
     fun testSubsonicServer() {
