@@ -1600,6 +1600,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: MainTab) {
+        val cur = _uiState.value
+        val alreadyAtTopOfTab = cur.selectedTab == tab &&
+            !cur.showSettings &&
+            cur.openedPlaylist == null &&
+            cur.openedArtist == null &&
+            cur.openedCategoryHub == null &&
+            cur.openedLiveEvent == null
+        if (alreadyAtTopOfTab) {
+            TabScrollToTopBus.trigger(tab)
+            return
+        }
         SonifyUsabilityStore.saveLastTab(getApplication(), tab)
         _uiState.update {
             it.copy(
@@ -1887,6 +1898,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = statusMsg
             )
         }
+    }
+
+    fun restoreTrackInPlaylist(playlistId: String, track: Track, index: Int) {
+        val s = _uiState.value.strings
+        val target = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+        if (target.tracks.any { it.id == track.id }) return
+        val mutable = target.tracks.toMutableList()
+        mutable.add(index.coerceIn(0, mutable.size), track)
+        replacePlaylistTracks(
+            playlistId = playlistId,
+            updatedTracks = mutable,
+            statusMsg = s.t("\"${track.title}\" הוחזר לפלייליסט", "Restored \"${track.title}\" to playlist")
+        )
+    }
+
+    fun restoreQueueSnapshot(savedQueue: List<Track>, savedIndex: Int) {
+        if (savedQueue.isEmpty()) return
+        val s = _uiState.value.strings
+        val safeIdx = savedIndex.coerceIn(0, savedQueue.lastIndex)
+        _uiState.update { st ->
+            st.copy(
+                queue = savedQueue,
+                currentIndex = safeIdx,
+                statusMessage = s.t("התור שוחזר (${savedQueue.size} שירים)", "Queue restored (${savedQueue.size} tracks)")
+            )
+        }
+        audioEngine.updateMediaSessionQueue(savedQueue, s.t("תור ההשמעה", "Up Next"))
     }
 
     fun openPlaylist(playlist: Playlist?) = _uiState.update {
