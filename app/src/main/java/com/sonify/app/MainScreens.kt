@@ -14,6 +14,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -509,6 +510,13 @@ fun TrackRowItem(
         }
 
     val lgRow = LocalLiquidGlass.current
+    val rowHaptic = LocalHapticFeedback.current
+    val rowOnLongClick: (() -> Unit)? = if (!isEditOrderMode) {
+        {
+            rowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onMoreClick()
+        }
+    } else null
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -525,14 +533,15 @@ fun TrackRowItem(
                             activeGlow = isPlayingCurrent
                         )
                         .alpha(if (isUnavailable) 0.42f else 1f)
-                        .lgPress(cornerRadius = 16.dp, pressedScale = 0.975f, onClick = onClick)
+                        .clip(RoundedCornerShape(16.dp))
+                        .combinedClickable(onClick = onClick, onLongClick = rowOnLongClick)
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 } else {
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isBeingDragged) lgCardBg() else containerColor)
                         .alpha(if (isUnavailable) 0.42f else 1f)
-                        .lgPress(pressedScale = 0.985f, onClick = onClick)
+                        .combinedClickable(onClick = onClick, onLongClick = rowOnLongClick)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                 }
             ),
@@ -698,6 +707,12 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
     val isEn = str.isEn
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val scrollTopEvent by TabScrollToTopBus.events.collectAsState()
+    LaunchedEffect(scrollTopEvent) {
+        if (scrollTopEvent?.first == MainTab.HOME) {
+            runCatching { listState.animateScrollToItem(0) }
+        }
+    }
     var showAudioAuraSheet by remember { mutableStateOf(false) }
     var showWhatsNewBellSheet by remember { mutableStateOf(false) }
 
@@ -908,6 +923,29 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             }
+        }
+
+        item(key = "home_time_greeting") {
+            val greeting = remember(isEn, state.settings.jamUserDisplayName) {
+                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                val base = when (hour) {
+                    in 5..11 -> if (isEn) "Good morning" else "בוקר טוב"
+                    in 12..16 -> if (isEn) "Good afternoon" else "צהריים טובים"
+                    in 17..20 -> if (isEn) "Good evening" else "ערב טוב"
+                    else -> if (isEn) "Good night" else "לילה טוב"
+                }
+                val cleanName = state.settings.jamUserDisplayName.trim()
+                if (cleanName.isNotBlank() && !cleanName.equals("Sonify", ignoreCase = true) && !cleanName.equals("User", ignoreCase = true)) {
+                    "$base, $cleanName"
+                } else base
+            }
+            Text(
+                text = greeting,
+                color = SpotifyWhite,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 2.dp, bottom = 8.dp)
+            )
         }
 
         // Top 2-Column Quick Access Grid: Liked Songs + Recent Podcasts (Persistent Green Progress Bar ONLY on Podcasts!) + Recent Playlists & Mixes
@@ -1708,12 +1746,20 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
         }
     }
 
+    val searchListState = rememberLazyListState()
+    val searchScrollTopEvent by TabScrollToTopBus.events.collectAsState()
+    LaunchedEffect(searchScrollTopEvent) {
+        if (searchScrollTopEvent?.first == MainTab.SEARCH) {
+            runCatching { searchListState.animateScrollToItem(0) }
+        }
+    }
     val lg = LocalLiquidGlass.current
     Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
         if (lg.isActive) {
             LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
         }
     LazyColumn(
+        state = searchListState,
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
@@ -2054,6 +2100,23 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
                     }
                 }
             } else {
+                if (searchQuickFilter != "LOCAL" && (state.searchArtists.isNotEmpty() || displayedResults.isNotEmpty())) {
+                    item(key = "search_top_result_hero") {
+                        val topTrk = displayedResults.firstOrNull()
+                        SearchTopResultCard(
+                            query = state.searchQuery,
+                            topArtist = state.searchArtists.firstOrNull(),
+                            topTrack = topTrk,
+                            allTracks = displayedResults,
+                            isPlayingCurrentTrack = topTrk != null && state.currentTrack?.id == topTrk.id,
+                            isAudioPlaying = state.isPlaying,
+                            str = str,
+                            onOpenArtist = { art -> vm.openArtistPage(art.name, art.artworkUrl, art.browseId) },
+                            onPlayTrack = { trk, pool -> vm.playTrack(trk, pool) },
+                            onTrackOptions = { trk -> vm.openTrackOptions(trk) }
+                        )
+                    }
+                }
                 if (state.searchArtists.isNotEmpty()) {
                     item(key = "search_artists_hdr") {
                         Text(str.t("אמנים", "Artists"), color = SpotifyWhite, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
@@ -3895,6 +3958,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                     LaunchedEffect(rowDismissed) {
                         if (rowDismissed) {
                             kotlinx.coroutines.delay(210L)
+                            val origIdx = playlist.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                            PlaylistRemoveUndoBus.record(playlist.id, track, origIdx)
                             Snapshot.withMutableSnapshot {
                                 localPlTracks = localPlTracks.filterNot { it.id == track.id }
                                 plOptimisticLockUntilMs = System.currentTimeMillis() + 450L
@@ -4194,6 +4259,33 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
                 .padding(bottom = if (state.currentTrack != null) 128.dp else 72.dp)
         )
     }
+
+    val pendingPlUndo by PlaylistRemoveUndoBus.pending.collectAsState()
+    val activeUndoForThisPl = pendingPlUndo?.takeIf { it.playlistId == playlist.id && isUserOwned }
+    LaunchedEffect(activeUndoForThisPl?.timestampMs) {
+        if (activeUndoForThisPl != null) {
+            delay(5_500L)
+            if (PlaylistRemoveUndoBus.pending.value?.timestampMs == activeUndoForThisPl.timestampMs) {
+                PlaylistRemoveUndoBus.clear()
+            }
+        }
+    }
+    UndoActionBanner(
+        visible = activeUndoForThisPl != null && !multiSelectMode,
+        message = activeUndoForThisPl?.let { str.t("הוסר: ${it.track.title}", "Removed: ${it.track.title}") }.orEmpty(),
+        undoLabel = str.t("בטל", "Undo"),
+        onUndo = {
+            activeUndoForThisPl?.let { u ->
+                PlaylistRemoveUndoBus.clear()
+                vm.restoreTrackInPlaylist(u.playlistId, u.track, u.originalIndex)
+            }
+        },
+        onDismiss = { PlaylistRemoveUndoBus.clear() },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = if (state.currentTrack != null) 136.dp else 80.dp)
+    )
     }
     }
 
@@ -4603,12 +4695,41 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
         else libraryPodcasts.filter { it.id !in playedEpisodeIdsLib }
     }
 
+    val libListState = rememberLazyListState()
+    val libScrollTopEvent by TabScrollToTopBus.events.collectAsState()
+    LaunchedEffect(libScrollTopEvent) {
+        if (libScrollTopEvent?.first == MainTab.LIBRARY) {
+            runCatching { libListState.animateScrollToItem(0) }
+        }
+    }
+    var isRefreshingLibrary by remember { mutableStateOf(false) }
+
     val lg = LocalLiquidGlass.current
     Box(modifier = Modifier.fillMaxSize().background(if (lg.isActive) Color(0xFF06080D) else SpotifyBlack)) {
         if (lg.isActive) {
             LiquidGlassAmbientBackdrop(accentColor = Color(state.dynamicAccentColor))
         }
+    SonifyPullToRefreshContainer(
+        isRefreshing = isRefreshingLibrary,
+        onRefresh = {
+            if (!isRefreshingLibrary) {
+                isRefreshingLibrary = true
+                libScope.launch {
+                    vm.refreshOfflineStorageState()
+                    vm.scanLocalFiles()
+                    if (DeviceVideoRepository.hasVideoPermission(context)) {
+                        runCatching { DeviceVideoRepository.scanDeviceVideos(context) }
+                    }
+                    delay(650L)
+                    isRefreshingLibrary = false
+                }
+            }
+        },
+        isEn = isEn,
+        modifier = Modifier.fillMaxSize()
+    ) {
     LazyColumn(
+        state = libListState,
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 165.dp)
     ) {
@@ -5213,6 +5334,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 }
             }
         }
+    }
     }
     }
 
@@ -6052,6 +6174,8 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.PlaylistAdd, str.t("הוסף / הסר מפלייליסטים", "Add to Playlists")) { subMode = 1 }
                     if (openedOwnedPl != null) {
                         OptionSheetRow(Icons.Rounded.RemoveCircleOutline, str.t("הסר מפלייליסט זה", "Remove from this playlist"), tint = SpotifyWhite) {
+                            val origIdx = openedOwnedPl.tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                            PlaylistRemoveUndoBus.record(openedOwnedPl.id, track, origIdx)
                             vm.removeTrackFromPlaylist(openedOwnedPl.id, track.id); vm.openTrackOptions(null)
                         }
                     }
