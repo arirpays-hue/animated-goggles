@@ -1546,7 +1546,7 @@ half4 main(float2 fragCoord) {
 
     // 0. Realistic Floating Glass Elevation Shadow + Transmitted Lower Caustic Glow
     if (dDock > 0.0 && dDock < 22.0 && shadowScale > 0.01) {
-        float2 shadowOff = float2(tiltX * 4.0, 5.5);
+        float2 shadowOff = float2(-tiltX * 5.0, 5.5 - tiltY * 2.2);
         float shadowDist = sdRoundBox(pDock - shadowOff, dockHalf * float2(0.985, 0.95), dockR);
         float shadowAmt = exp(-max(shadowDist, 0.0) * 0.19) * 0.46 * shadowScale * dockAlpha;
         float lowerBias = smoothstep(-dockHalf.y * 0.25, dockHalf.y * 0.85, pDock.y);
@@ -1759,13 +1759,35 @@ private fun LiquidGlassTiltSensorEffect(
             sensor.type == Sensor.TYPE_ROTATION_VECTOR
         val rotMatrix = FloatArray(9)
         val remappedMatrix = FloatArray(9)
-        val orientationAngles = FloatArray(3)
-        var baseAzimuth = Float.NaN
-        var basePitch = Float.NaN
+        val refMatrix = FloatArray(9)
+        var hasRefMatrix = false
+        var lastDisplayRot = -1
 
         var smoothX = glassState?.tiltX ?: runtimeState?.tiltX ?: 0f
         var smoothY = glassState?.tiltY ?: runtimeState?.tiltY ?: 0f
         var baseZ = Float.NaN
+
+        fun reorthonormalizeRef(m: FloatArray) {
+            // Orthonormalize columns 0, 1, 2 of 3x3 row-major matrix via Gram-Schmidt so SO(3) never drifts
+            var c2x = m[2]; var c2y = m[5]; var c2z = m[8]
+            val l2 = kotlin.math.sqrt((c2x * c2x + c2y * c2y + c2z * c2z).toDouble()).toFloat().coerceAtLeast(1e-5f)
+            c2x /= l2; c2y /= l2; c2z /= l2
+
+            var c0x = m[0]; var c0y = m[3]; var c0z = m[6]
+            val dot02 = c0x * c2x + c0y * c2y + c0z * c2z
+            c0x -= dot02 * c2x; c0y -= dot02 * c2y; c0z -= dot02 * c2z
+            val l0 = kotlin.math.sqrt((c0x * c0x + c0y * c0y + c0z * c0z).toDouble()).toFloat().coerceAtLeast(1e-5f)
+            c0x /= l0; c0y /= l0; c0z /= l0
+
+            // c1 = c2 x c0 (right-handed basis)
+            val c1x = c2y * c0z - c2z * c0y
+            val c1y = c2z * c0x - c2x * c0z
+            val c1z = c2x * c0y - c2y * c0x
+
+            m[0] = c0x; m[3] = c0y; m[6] = c0z
+            m[1] = c1x; m[4] = c1y; m[7] = c1z
+            m[2] = c2x; m[5] = c2y; m[8] = c2z
+        }
 
         fun currentDisplayRotation(): Int {
             return runCatching {
@@ -1796,22 +1818,36 @@ private fun LiquidGlassTiltSensorEffect(
                         else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
                     }
                     SensorManager.remapCoordinateSystem(rotMatrix, axisX, axisY, remappedMatrix)
-                    SensorManager.getOrientation(remappedMatrix, orientationAngles)
-                    val azimuth = orientationAngles[0]
-                    val pitch = orientationAngles[1]
-                    val roll = orientationAngles[2]
-                    if (baseAzimuth.isNaN()) baseAzimuth = azimuth
-                    if (basePitch.isNaN()) basePitch = pitch
-                    // Wrap-safe shortest angular delta for 360° yaw rotation so turning the phone sweeps the reflection smoothly
-                    val dAzimuth = atan2(
-                        sin((azimuth - baseAzimuth).toDouble()),
-                        cos((azimuth - baseAzimuth).toDouble())
-                    ).toFloat()
-                    // Gentle baseline drift so any new holding direction stays centered and responsive
-                    baseAzimuth += dAzimuth * 0.012f
-                    basePitch = basePitch * 0.994f + pitch * 0.006f
-                    rawX = ((roll * 1.35f + dAzimuth * 0.90f) * sens).coerceIn(-1f, 1f)
-                    rawY = (((pitch - basePitch) * 1.45f) * sens).coerceIn(-1f, 1f)
+                    if (!hasRefMatrix || rot != lastDisplayRot) {
+                        remappedMatrix.copyInto(refMatrix)
+                        hasRefMatrix = true
+                        lastDisplayRot = rot
+                    }
+                    // Gimbal-lock-free 3D viewing vector: resting screen normal (col 2 of refMatrix)
+                    // projected into current screen coordinates (R_cur^T * V_world).
+                    // Works identically at 0° flat, 45° desk, 90° upright, and 120° lying down with ZERO sign flips!
+                    val vx = remappedMatrix[0] * refMatrix[2] + remappedMatrix[3] * refMatrix[5] + remappedMatrix[6] * refMatrix[8]
+                    val vy = remappedMatrix[1] * refMatrix[2] + remappedMatrix[4] * refMatrix[5] + remappedMatrix[7] * refMatrix[8]
+                    val vz = remappedMatrix[2] * refMatrix[2] + remappedMatrix[5] * refMatrix[5] + remappedMatrix[8] * refMatrix[8]
+                    val angleX = atan2(vx.toDouble(), vz.coerceAtLeast(0.25f).toDouble()).toFloat()
+                    val angleY = atan2((-vy).toDouble(), vz.coerceAtLeast(0.25f).toDouble()).toFloat()
+
+                    // Consistent in-plane steering-wheel roll around screen normal (same sign as left/right twist!)
+                    val dR00 = refMatrix[0] * remappedMatrix[0] + refMatrix[3] * remappedMatrix[3] + refMatrix[6] * remappedMatrix[6]
+                    val dR11 = refMatrix[1] * remappedMatrix[1] + refMatrix[4] * remappedMatrix[4] + refMatrix[7] * remappedMatrix[7]
+                    val dR10 = refMatrix[1] * remappedMatrix[0] + refMatrix[4] * remappedMatrix[3] + refMatrix[7] * remappedMatrix[6]
+                    val dR01 = refMatrix[0] * remappedMatrix[1] + refMatrix[3] * remappedMatrix[4] + refMatrix[6] * remappedMatrix[7]
+                    val steerZ = atan2((dR10 - dR01).toDouble(), (dR00 + dR11).coerceAtLeast(0.05f).toDouble()).toFloat()
+                    val uprightFactor = abs(remappedMatrix[7]).coerceIn(0f, 1f)
+
+                    // Gentle SO(3) resting-pose adaptation (~3.5s half-life) so changing posture re-centers smoothly
+                    for (idx in 0 until 9) {
+                        refMatrix[idx] += (remappedMatrix[idx] - refMatrix[idx]) * 0.0045f
+                    }
+                    reorthonormalizeRef(refMatrix)
+
+                    rawX = ((angleX * 1.45f + steerZ * 0.55f * uprightFactor) * sens).coerceIn(-1f, 1f)
+                    rawY = ((angleY * 1.45f) * sens).coerceIn(-1f, 1f)
                 } else {
                     val ax = vals[0]
                     val ay = vals[1]
