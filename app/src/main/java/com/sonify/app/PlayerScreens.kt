@@ -2178,16 +2178,28 @@ fun NowPlayingScreen(
             ) {
                 if (!isActiveVideoClip) {
                     var coverSeekToast by remember(track.id) { mutableStateOf<String?>(null) }
+                    var coverHeartBurstLiked by remember(track.id) { mutableStateOf<Boolean?>(null) }
                     var coverSwipeX by remember(track.id) { mutableFloatStateOf(0f) }
                     val animatedCoverSwipeX by animateFloatAsState(
                         targetValue = coverSwipeX,
                         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
                         label = "np_cover_swipe_x"
                     )
+                    val heartBurstScale by animateFloatAsState(
+                        targetValue = if (coverHeartBurstLiked != null) 1.18f else 0.55f,
+                        animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
+                        label = "np_cover_heart_scale"
+                    )
                     LaunchedEffect(coverSeekToast) {
                         if (coverSeekToast != null) {
                             delay(650L)
                             coverSeekToast = null
+                        }
+                    }
+                    LaunchedEffect(coverHeartBurstLiked) {
+                        if (coverHeartBurstLiked != null) {
+                            delay(720L)
+                            coverHeartBurstLiked = null
                         }
                     }
                     ArtworkImage(
@@ -2212,18 +2224,31 @@ fun NowPlayingScreen(
                                     onDragCancel = { coverSwipeX = 0f }
                                 )
                             }
-                            .pointerInput(track.id, audioLabPrefs.doubleTapCoverSeekEnabled, audioLabPrefs.customSeekJumpSec) {
-                                if (audioLabPrefs.doubleTapCoverSeekEnabled) {
-                                    detectTapGestures(
-                                        onDoubleTap = { offset ->
-                                            val stepSec = audioLabPrefs.customSeekJumpSec.coerceIn(5, 30)
-                                            val isLeft = offset.x < size.width / 2f
-                                            val deltaMs = (if (isLeft) -stepSec else stepSec) * 1000L
-                                            vm.skipByDelta(deltaMs)
-                                            coverSeekToast = if (isLeft) "-${stepSec}s" else "+${stepSec}s"
+                            .pointerInput(track.id, audioLabPrefs.doubleTapCoverSeekEnabled, audioLabPrefs.customSeekJumpSec, isLiked) {
+                                detectTapGestures(
+                                    onDoubleTap = { offset ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val relX = offset.x / w
+                                        when {
+                                            // Center third: Double-tap to Like/Unlike with animated heart burst!
+                                            relX in 0.30f..0.70f || !audioLabPrefs.doubleTapCoverSeekEnabled -> {
+                                                val willBeLiked = !isLiked
+                                                vm.toggleLike(track)
+                                                coverHeartBurstLiked = willBeLiked
+                                            }
+                                            relX < 0.30f -> {
+                                                val stepSec = audioLabPrefs.customSeekJumpSec.coerceIn(5, 30)
+                                                vm.skipByDelta(-stepSec * 1000L)
+                                                coverSeekToast = "-${stepSec}s"
+                                            }
+                                            else -> {
+                                                val stepSec = audioLabPrefs.customSeekJumpSec.coerceIn(5, 30)
+                                                vm.skipByDelta(stepSec * 1000L)
+                                                coverSeekToast = "+${stepSec}s"
+                                            }
                                         }
-                                    )
-                                }
+                                    }
+                                )
                             },
                         trackId = track.id,
                         targetSizePx = 540
@@ -2240,6 +2265,31 @@ fun NowPlayingScreen(
                                 .padding(horizontal = 20.dp, vertical = 10.dp)
                         ) {
                             Text(coverSeekToast.orEmpty(), color = lgAccent(), fontWeight = FontWeight.Black, fontSize = 22.sp)
+                        }
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = coverHeartBurstLiked != null,
+                        enter = fadeIn(tween(90)),
+                        exit = fadeOut(tween(260))
+                    ) {
+                        val likedBurst = coverHeartBurstLiked == true
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .graphicsLayer {
+                                    scaleX = heartBurstScale
+                                    scaleY = heartBurstScale
+                                }
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (likedBurst) Icons.Rounded.Favorite else Icons.Rounded.HeartBroken,
+                                contentDescription = null,
+                                tint = if (likedBurst) lgAccent() else Color(0xFFFF8A80),
+                                modifier = Modifier.size(50.dp)
+                            )
                         }
                     }
                     if (canSwitchVideo && npVis.showVideoSwitchChip) {
