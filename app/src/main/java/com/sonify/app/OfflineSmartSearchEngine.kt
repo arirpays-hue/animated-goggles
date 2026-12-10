@@ -372,6 +372,7 @@ fun DidYouMeanInlineStrip(
     modifier: Modifier = Modifier
 ) {
     if (suggestions.isEmpty()) return
+    val lg = LocalLiquidGlass.current
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
             Icon(Icons.Rounded.AutoFixHigh, null, tint = SpotifyGreen, modifier = Modifier.size(15.dp))
@@ -391,9 +392,10 @@ fun DidYouMeanInlineStrip(
             items(suggestions, key = { "dym_${it.query}_${it.reason.name}" }) { sug ->
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(SpotifyCard)
-                        .clickable { onSelectSuggestion(sug.query) }
+                        .then(
+                            if (lg.isActive) Modifier.liquidGlassPill(selected = false).lgPress(cornerRadius = 50.dp) { onSelectSuggestion(sug.query) }
+                            else Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard).clickable { onSelectSuggestion(sug.query) }
+                        )
                         .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -434,10 +436,14 @@ fun DidYouMeanOfflineScreen(
     onClearQuery: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 22.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
@@ -463,9 +469,18 @@ fun DidYouMeanOfflineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1A3A2E))
-                        .clickable { onSelectSuggestion(keyboardFixedQuery) }
+                        .then(
+                            if (lg.isActive) {
+                                Modifier
+                                    .liquidGlassCard(cornerRadius = 16.dp, tintColor = lgAccent(), tintStrength = 0.24f, activeGlow = true)
+                                    .lgPress(cornerRadius = 16.dp) { onSelectSuggestion(keyboardFixedQuery) }
+                            } else {
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF1A3A2E))
+                                    .clickable { onSelectSuggestion(keyboardFixedQuery) }
+                            }
+                        )
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -503,9 +518,18 @@ fun DidYouMeanOfflineScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SpotifyCard)
-                            .clickable { onSelectSuggestion(sug.query) }
+                            .then(
+                                if (lg.isActive) {
+                                    Modifier
+                                        .liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f)
+                                        .lgPress(cornerRadius = 16.dp) { onSelectSuggestion(sug.query) }
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(SpotifyCard)
+                                        .clickable { onSelectSuggestion(sug.query) }
+                                }
+                            )
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -556,9 +580,10 @@ fun DidYouMeanOfflineScreen(
                     items(quickFallbackTopics, key = { "qf_$it" }) { topic ->
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(SpotifyCard)
-                                .clickable { onSelectSuggestion(topic) }
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = false).lgPress(cornerRadius = 50.dp) { onSelectSuggestion(topic) }
+                                    else Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard).clickable { onSelectSuggestion(topic) }
+                                )
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(topic, color = SpotifyWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
