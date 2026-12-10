@@ -2,7 +2,13 @@
 
 package com.sonify.app
 
+import android.content.Context
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -24,13 +30,31 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 // =====================================================================
 // 1. IN-PLAYLIST QUICK ADD SONGS SHEET (+ הוסף שירים ישירות בתוך הפלייליסט)
@@ -613,6 +637,799 @@ fun QueuePreviouslyPlayedList(
                 }
                 IconButton(onClick = { vm.addToQueue(item) }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.QueueMusic, "Add to Queue", tint = SpotifyGreen, modifier = Modifier.size(19.dp))
+                }
+            }
+        }
+    }
+}
+// =====================================================================
+// 7. BLOCKED ARTISTS STORE ("אל תנגן את האמן הזה" — Full Auto-Skip Block)
+// =====================================================================
+
+object BlockedArtistsStore {
+    private const val PREF_NAME = "sonify_blocked_artists_v1"
+    private const val KEY_SET = "blocked_artists_set"
+
+    private val _blockedArtists = MutableStateFlow<Set<String>>(emptySet())
+    val blockedArtists: StateFlow<Set<String>> = _blockedArtists.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    fun ensureLoaded(context: Context): Set<String> {
+        if (loaded) return _blockedArtists.value
+        synchronized(this) {
+            if (loaded) return _blockedArtists.value
+            val saved = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_SET, emptySet())
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.toSet()
+                ?: emptySet()
+            _blockedArtists.value = saved
+            loaded = true
+            return saved
+        }
+    }
+
+    private fun normalize(name: String): String =
+        name.trim()
+            .replace(" - Topic", "", ignoreCase = true)
+            .replace("VEVO", "", ignoreCase = true)
+            .replace(Regex("\\s+"), " ")
+            .lowercase()
+
+    fun isArtistBlocked(artistName: String): Boolean {
+        val norm = normalize(artistName)
+        if (norm.length < 2) return false
+        return _blockedArtists.value.any { blocked ->
+            val bn = normalize(blocked)
+            bn.length >= 2 && (norm == bn || norm.contains(bn) || bn.contains(norm))
+        }
+    }
+
+    fun isTrackBlocked(track: Track): Boolean {
+        if (track.artist.isBlank() || track.isPodcastOrAudiobook) return false
+        return isArtistBlocked(track.artist)
+    }
+
+    fun toggle(context: Context, artistName: String): Boolean {
+        val clean = artistName.trim()
+        if (clean.length < 2) return false
+        val current = ensureLoaded(context)
+        val normTarget = normalize(clean)
+        val existingMatch = current.firstOrNull { normalize(it) == normTarget }
+        val updated: Set<String>
+        val nowBlocked: Boolean
+        if (existingMatch != null) {
+            updated = current - existingMatch
+            nowBlocked = false
+        } else {
+            updated = current + clean
+            nowBlocked = true
+        }
+        _blockedArtists.value = updated
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putStringSet(KEY_SET, updated).apply()
+        return nowBlocked
+    }
+
+    fun clearAll(context: Context) {
+        _blockedArtists.value = emptySet()
+        loaded = true
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putStringSet(KEY_SET, emptySet()).apply()
+    }
+}
+
+// =====================================================================
+// 8. AUTO-DOWNLOAD PLAYLISTS STORE (Per-Playlist Automatic Offline Sync)
+// =====================================================================
+
+object AutoDownloadPlaylistsStore {
+    private const val PREF_NAME = "sonify_auto_dl_playlists_v1"
+    private const val KEY_SET = "auto_dl_playlist_ids"
+
+    private val _playlistIds = MutableStateFlow<Set<String>>(emptySet())
+    val playlistIds: StateFlow<Set<String>> = _playlistIds.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    fun ensureLoaded(context: Context): Set<String> {
+        if (loaded) return _playlistIds.value
+        synchronized(this) {
+            if (loaded) return _playlistIds.value
+            val saved = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_SET, emptySet())
+                ?.toSet()
+                ?: emptySet()
+            _playlistIds.value = saved
+            loaded = true
+            return saved
+        }
+    }
+
+    fun isEnabled(playlistId: String): Boolean = playlistId in _playlistIds.value
+
+    fun toggle(context: Context, playlistId: String): Boolean {
+        val cur = ensureLoaded(context)
+        val nowOn = playlistId !in cur
+        val updated = if (nowOn) cur + playlistId else cur - playlistId
+        _playlistIds.value = updated
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putStringSet(KEY_SET, updated).apply()
+        return nowOn
+    }
+}
+
+// =====================================================================
+// 9. SMOOTH PULL-TO-REFRESH CONTAINER (Works on All Material3 Versions!)
+// =====================================================================
+
+@Composable
+fun SonifyPullToRefreshContainer(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    isEn: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val lg = LocalLiquidGlass.current
+    val latestOnRefresh by rememberUpdatedState(onRefresh)
+    val latestIsRefreshing by rememberUpdatedState(isRefreshing)
+
+    val triggerPx = 155f
+    var pullPx by remember { mutableFloatStateOf(0f) }
+    var crossedOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing) {
+            pullPx = 0f
+            crossedOnce = false
+        }
+    }
+
+    val conn = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && pullPx > 0f && available.y < 0f) {
+                    val consumedY = available.y.coerceAtLeast(-pullPx)
+                    pullPx = (pullPx + consumedY).coerceAtLeast(0f)
+                    if (pullPx < triggerPx) crossedOnce = false
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && !latestIsRefreshing && available.y > 0f && consumed.y == 0f) {
+                    pullPx = (pullPx + available.y * 0.48f).coerceIn(0f, triggerPx * 1.45f)
+                    if (pullPx >= triggerPx && !crossedOnce) {
+                        crossedOnce = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullPx >= triggerPx && !latestIsRefreshing) {
+                    latestOnRefresh()
+                }
+                pullPx = 0f
+                crossedOnce = false
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val visualOffset by animateFloatAsState(
+        targetValue = when {
+            isRefreshing -> 92f
+            pullPx > 8f -> pullPx.coerceAtMost(140f)
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f),
+        label = "sonify_ptr_offset"
+    )
+    val progress = (pullPx / triggerPx).coerceIn(0f, 1f)
+
+    Box(modifier = modifier.nestedScroll(conn)) {
+        content()
+
+        if (visualOffset > 6f || isRefreshing) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .graphicsLayer {
+                        translationY = (visualOffset - 40f).coerceIn(8f, 92f)
+                        alpha = if (isRefreshing) 1f else (progress * 1.25f).coerceIn(0f, 1f)
+                    }
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 50.dp, tintColor = lgAccent(), tintStrength = 0.30f, activeGlow = true)
+                        else Modifier.clip(RoundedCornerShape(50)).background(SpotifyDarkSurface)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.2.dp, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (isEn) "Refreshing..." else "מרענן...",
+                        color = SpotifyWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = if (progress >= 1f) lgAccent() else SpotifyWhite,
+                        modifier = Modifier
+                            .size(17.dp)
+                            .graphicsLayer { rotationZ = progress * 240f }
+                    )
+                    Text(
+                        text = if (progress >= 1f) {
+                            if (isEn) "Release to refresh" else "שחרר לרענון"
+                        } else {
+                            if (isEn) "Pull to refresh" else "משוך לרענון"
+                        },
+                        color = if (progress >= 1f) lgAccent() else SpotifyWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// 10. CENTRAL DOWNLOADS MANAGER SHEET (מנהל הורדות מרכזי)
+// =====================================================================
+
+@Composable
+fun DownloadsManagerSheet(
+    state: UiState,
+    vm: AppViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val str = state.strings
+    val isEn = str.isEn
+    val lg = LocalLiquidGlass.current
+    val scope = rememberCoroutineScope()
+
+    val autoDlIds by AutoDownloadPlaylistsStore.playlistIds.collectAsState()
+    LaunchedEffect(Unit) { AutoDownloadPlaylistsStore.ensureLoaded(context) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var isScanningIntegrity by remember { mutableStateOf(false) }
+
+    val allDownloadedTracks = remember(
+        state.offlineTrackIds,
+        state.likedTracks,
+        state.recentTracks,
+        state.playlists,
+        state.storageRefreshKey
+    ) {
+        val pool = (state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks })
+            .distinctBy { it.id }
+            .filter { it.source != StreamSource.LOCAL && it.id in state.offlineTrackIds }
+        pool
+    }
+
+    val activeDownloadTracks = remember(state.downloadingIds, state.likedTracks, state.recentTracks, state.playlists, state.queue) {
+        val lookup = (state.queue + state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks }).associateBy { it.id }
+        state.downloadingIds.map { id ->
+            lookup[id] ?: Track(id = id, title = id, artist = str.t("מוריד...", "Downloading..."))
+        }
+    }
+
+    val filteredDownloaded = remember(allDownloadedTracks, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isBlank()) allDownloadedTracks
+        else allDownloadedTracks.filter { it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) }
+    }
+
+    val autoSyncPlaylists = remember(state.playlists, autoDlIds) {
+        state.playlists.filter { it.id in autoDlIds }
+    }
+
+    val totalMb = remember(state.offlineTrackIds.size, state.storageRefreshKey) {
+        vm.repo.getOfflineSizeMb()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 26.dp)
+                .imePadding()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(lgAccent().copy(alpha = 0.20f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.DownloadForOffline, null, tint = lgAccent(), modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(str.t("מנהל הורדות אופליין", "Downloads Manager"), fontSize = 18.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            str.t(
+                                "${state.offlineTrackIds.size} שירים שמורים • ${String.format(Locale.US, "%.1f", totalMb)} MB",
+                                "${state.offlineTrackIds.size} offline tracks • ${String.format(Locale.US, "%.1f", totalMb)} MB"
+                            ),
+                            color = SpotifySubtle,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(str.t("סגור", "Done"), color = lgAccent(), fontWeight = FontWeight.ExtraBold)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Action strip: Integrity Check, Open Offline Playlist, Delete All
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    OutlinedButton(
+                        onClick = {
+                            if (!isScanningIntegrity) {
+                                isScanningIntegrity = true
+                                scope.launch {
+                                    val rep = OfflineIntegrityScanner.scanAndRepair(context)
+                                    vm.refreshOfflineStorageState()
+                                    isScanningIntegrity = false
+                                    vm.notifyStatus(
+                                        str.t(
+                                            "בדיקת תקינות: ${rep.healthyTracksCount} תקינים • נוקו ${rep.removedCorruptCount + rep.removedTempCount} קבצים",
+                                            "Integrity check: ${rep.healthyTracksCount} healthy • Cleaned ${rep.removedCorruptCount + rep.removedTempCount} files"
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        if (isScanningIntegrity) {
+                            CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                        } else {
+                            Icon(Icons.Rounded.Verified, null, tint = lgAccent(), modifier = Modifier.size(15.dp))
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        Text(str.t("בדוק תקינות", "Verify Files"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (state.offlineTrackIds.isNotEmpty()) {
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                vm.openOfflineDownloadsPlaylist()
+                            },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, SpotifyCard),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("פתח פלייליסט אופליין", "Open Offline List"), color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = { showDeleteAllConfirm = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color(0xFFFF8A80).copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("מחק הכל", "Delete All"), color = Color(0xFFFF8A80), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Active Bulk / Single Downloads Section
+            if (state.activeBulkDownloadPlaylistId != null || activeDownloadTracks.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintColor = lgAccent(), tintStrength = 0.20f, activeGlow = true) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (state.activeBulkDownloadPlaylistId != null) {
+                                    str.t("הורדת פלייליסט פעילה (${state.bulkDownloadDone}/${state.bulkDownloadTotal})", "Active Playlist Download (${state.bulkDownloadDone}/${state.bulkDownloadTotal})")
+                                } else {
+                                    str.t("הורדות פעילות כעת (${activeDownloadTracks.size})", "Downloading Now (${activeDownloadTracks.size})")
+                                },
+                                color = lgAccent(),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp
+                            )
+                            TextButton(
+                                onClick = { vm.cancelAllActiveDownloads() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(str.t("עצור הכל", "Stop All"), color = Color(0xFFFF8A80), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (state.activeBulkDownloadPlaylistId != null && state.bulkDownloadTotal > 0) {
+                            LinearProgressIndicator(
+                                progress = { (state.bulkDownloadDone.toFloat() / state.bulkDownloadTotal.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)),
+                                color = lgAccent(),
+                                trackColor = SpotifyDarkSurface
+                            )
+                        }
+                        activeDownloadTracks.take(4).forEach { dlTrk ->
+                            val pct = state.downloadProgress[dlTrk.id]
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(dlTrk.title, color = SpotifyWhite, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (pct != null) "$pct%" else str.t("מכין זרם...", "Resolving..."), color = SpotifySubtle, fontSize = 10.5.sp)
+                                }
+                                IconButton(onClick = { vm.downloadOffline(dlTrk) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.Close, "Cancel", tint = Color(0xFFFF8A80), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Auto-Download Synced Playlists Pills
+            if (autoSyncPlaylists.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    str.t("פלייליסטים בסנכרון אופליין אוטומטי:", "Auto-Downloading Playlists:"),
+                    color = SpotifySubtle,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(5.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    items(autoSyncPlaylists, key = { "autosync_${it.id}" }) { pl ->
+                        Row(
+                            modifier = Modifier
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassPill(selected = true)
+                                    else Modifier.clip(RoundedCornerShape(50)).background(lgAccent().copy(alpha = 0.2f))
+                                )
+                                .clickable {
+                                    onDismiss()
+                                    vm.openPlaylist(pl)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Sync, null, tint = lgAccent(), modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(pl.name, color = SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            if (allDownloadedTracks.size >= 4) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(str.t("סנן שירים שהורדו...", "Filter downloaded songs..."), fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = lgAccent(), modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, null, tint = SpotifySubtle, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
+            if (filteredDownloaded.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Rounded.CloudDone, null, tint = SpotifySubtle, modifier = Modifier.size(34.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (allDownloadedTracks.isEmpty()) {
+                                str.t("אין עדיין שירים שהורדו לאופליין", "No offline downloads yet")
+                            } else {
+                                str.t("לא נמצאו הורדות תואמות לחיפוש", "No matching downloads")
+                            },
+                            color = SpotifySubtle,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(filteredDownloaded, key = { "dlmgr_${it.id}" }) { trk ->
+                        val sizeMb = remember(trk.id, state.storageRefreshKey) { vm.repo.getOfflineFileSizeMb(trk.id) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.12f)
+                                    else Modifier.clip(RoundedCornerShape(10.dp)).background(SpotifyCard)
+                                )
+                                .clickable {
+                                    vm.playTrack(trk, filteredDownloaded)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkImage(trk.artworkUrl, trk.title, Modifier.size(44.dp), trackId = trk.id, targetSizePx = 128)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(trk.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val sizeLabel = if (sizeMb >= 0.1f) " • ${String.format(Locale.US, "%.1f", sizeMb)} MB" else ""
+                                Text("${trk.artist}$sizeLabel", color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(
+                                onClick = { vm.downloadOffline(trk) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, str.t("הסר מהורדות", "Remove Download"), tint = Color(0xFFFF8A80), modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            containerColor = lgSheetBg(),
+            title = { Text(str.t("מחיקת כל ההורדות", "Delete All Downloads?"), color = SpotifyWhite, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    str.t("פעולה זו תמחק את כל ${state.offlineTrackIds.size} השירים השמורים לאופליין (${String.format(Locale.US, "%.1f", totalMb)} MB).",
+                        "This removes all ${state.offlineTrackIds.size} offline songs (${String.format(Locale.US, "%.1f", totalMb)} MB)."),
+                    color = SpotifySubtle
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.removeAllDownloads()
+                    showDeleteAllConfirm = false
+                }) { Text(str.t("מחק הכל", "Delete All"), color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteAllConfirm = false }) { Text(str.cancel, color = SpotifySubtle) } }
+        )
+    }
+}
+
+// =====================================================================
+// 11. PLAYLIST .M3U & TEXT EXPORT SHEET (ייצוא קובץ M3U אמיתי + שיתוף)
+// =====================================================================
+
+@Composable
+fun PlaylistM3uExportSheet(
+    playlist: Playlist,
+    str: AppStrings,
+    vm: AppViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val lg = LocalLiquidGlass.current
+
+    val m3uContent = remember(playlist.id, playlist.tracks) {
+        buildString {
+            appendLine("#EXTM3U")
+            appendLine("#PLAYLIST:${playlist.name}")
+            playlist.tracks.forEach { t ->
+                val durSec = (t.durationMs / 1000L).coerceAtLeast(-1L)
+                appendLine("#EXTINF:$durSec,${t.artist} - ${t.title}")
+                val loc = when {
+                    t.source == StreamSource.LOCAL && t.localUri.isNotBlank() -> t.localUri
+                    t.source == StreamSource.YOUTUBE && t.id.length == 11 -> "https://music.youtube.com/watch?v=${t.id}"
+                    else -> SonifyShareLinks.trackUrl(t, 0L)
+                }
+                appendLine(loc)
+            }
+        }
+    }
+
+    val safeFileName = remember(playlist.name) {
+        val clean = playlist.name.replace(Regex("[^\\p{L}\\p{N}_\\- ]"), "").trim().ifBlank { "Sonify_Playlist" }
+        "${clean.take(40)}.m3u"
+    }
+
+    val saveM3uLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(m3uContent.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } != null
+                    }.getOrDefault(false)
+                }
+                vm.notifyStatus(
+                    if (ok) str.t("קובץ $safeFileName נשמר בהצלחה!", "Saved $safeFileName!")
+                    else str.t("שמירת קובץ ה-M3U נכשלה", "Failed to save .m3u file")
+                )
+                if (ok) onDismiss()
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = lgSheetBg(),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Description, null, tint = lgAccent(), modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(str.t("ייצוא ושיתוף פלייליסט", "Export Playlist"), fontSize = 18.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${playlist.name} • ${playlist.tracks.size} ${str.songs}", color = SpotifySubtle, fontSize = 12.sp)
+                }
+            }
+
+            Button(
+                onClick = { saveM3uLauncher.launch(safeFileName) },
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Rounded.SaveAlt, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(str.t("שמור קובץ .m3u למכשיר", "Save .m3u File to Device"), fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val exportBody = vm.buildPlaylistExportText(playlist)
+                    clipboard.setText(AnnotatedString(exportBody))
+                    vm.notifyStatus(str.t("רשימת השירים הועתקה ללוח", "Tracklist copied to clipboard"))
+                    runCatching {
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, exportBody)
+                        }, str.t("שתף רשימת שירים", "Share Tracklist")))
+                    }
+                    onDismiss()
+                },
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Icon(Icons.Rounded.Share, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(str.t("שתף רשימת שירים כטקסט (WhatsApp / הודעה)", "Share Clean Tracklist Text"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(m3uContent))
+                    vm.notifyStatus(str.t("תוכן ה-M3U הועתק ללוח!", "M3U text copied to clipboard!"))
+                    onDismiss()
+                },
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, if (lg.isActive) Color.White.copy(alpha = 0.25f) else SpotifyCard),
+                modifier = Modifier.fillMaxWidth().height(44.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, null, tint = SpotifySubtle, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(str.t("העתק קוד M3U ללוח", "Copy M3U Text to Clipboard"), color = SpotifyWhite, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+            }
+        }
+    }
+}
+
+// =====================================================================
+// 12. BLOCKED ARTISTS MANAGEMENT CARD (For Privacy & Taste Settings)
+// =====================================================================
+
+@Composable
+fun BlockedArtistsSettingsCard(
+    str: AppStrings,
+    vm: AppViewModel
+) {
+    val context = LocalContext.current
+    val blocked by BlockedArtistsStore.blockedArtists.collectAsState()
+    val lg = LocalLiquidGlass.current
+    LaunchedEffect(Unit) { BlockedArtistsStore.ensureLoaded(context) }
+
+    if (blocked.isEmpty()) return
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.DoNotDisturbAlt, null, tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        str.t("אמנים חסומים ("אל תנגן אמן זה")", "Blocked Artists (Don't Play)"),
+                        color = Color(0xFFFF8A80),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                }
+                TextButton(onClick = { vm.clearAllBlockedArtists() }) {
+                    Text(str.t("בטל הכל", "Unblock All"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            blocked.sorted().forEach { artist ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(artist, color = SpotifyWhite, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { vm.toggleBlockArtist(artist) }) {
+                        Text(str.t("בטל חסימה", "Unblock"), color = lgAccent(), fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
