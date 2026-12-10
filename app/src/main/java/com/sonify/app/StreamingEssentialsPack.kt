@@ -132,8 +132,9 @@ private fun AnimatedAddTrackPillButton(
     isAdded: Boolean,
     pulseNonce: Int,
     expandedLabel: String? = null,
+    isRemovedFlash: Boolean = false,
     countSuffix: Int = 0,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val accent = lgAccent()
@@ -165,12 +166,20 @@ private fun AnimatedAddTrackPillButton(
     }
 
     val bgColor by animateColorAsState(
-        targetValue = if (isAdded) accent else lgCardBg(),
+        targetValue = when {
+            isRemovedFlash -> Color(0xFF4A2323)
+            isAdded -> accent
+            else -> lgCardBg()
+        },
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "add_track_pill_bg"
     )
     val fgColor by animateColorAsState(
-        targetValue = if (isAdded) onAccent else SpotifyWhite,
+        targetValue = when {
+            isRemovedFlash -> Color(0xFFFF8A80)
+            isAdded -> onAccent
+            else -> SpotifyWhite
+        },
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "add_track_pill_fg"
     )
@@ -179,13 +188,18 @@ private fun AnimatedAddTrackPillButton(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "add_track_icon_rot"
     )
+    val iconState = when {
+        isRemovedFlash -> -1
+        isAdded -> 1
+        else -> 0
+    }
 
     Box(
         modifier = modifier.height(36.dp),
         contentAlignment = Alignment.Center
     ) {
         // Expanding celebration ring around the button on every add
-        if (ringProgress.value < 0.99f) {
+        if (ringProgress.value < 0.99f && !isRemovedFlash) {
             Canvas(modifier = Modifier.size(44.dp)) {
                 val p = ringProgress.value.coerceIn(0f, 1f)
                 val radius = (size.minDimension * 0.34f) + (size.minDimension * 0.34f * p)
@@ -211,26 +225,34 @@ private fun AnimatedAddTrackPillButton(
                 .widthIn(min = 34.dp)
                 .clip(RoundedCornerShape(50))
                 .background(bgColor)
-                .clickable(onClick = onClick)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = if (expandedLabel != null || countSuffix > 1) 10.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
             AnimatedContent(
-                targetState = isAdded,
+                targetState = iconState,
                 transitionSpec = {
                     (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(140)))
                         .togetherWith(scaleOut(tween(110)) + fadeOut(tween(110)))
                 },
                 label = "add_check_morph"
-            ) { added ->
+            ) { st ->
                 Icon(
-                    imageVector = if (added) Icons.Rounded.Check else Icons.Rounded.Add,
-                    contentDescription = if (added) "Added" else "Add",
+                    imageVector = when (st) {
+                        -1 -> Icons.Rounded.Remove
+                        1 -> Icons.Rounded.Check
+                        else -> Icons.Rounded.Add
+                    },
+                    contentDescription = when (st) {
+                        -1 -> "Removed"
+                        1 -> "Added"
+                        else -> "Add"
+                    },
                     tint = fgColor,
                     modifier = Modifier
                         .size(18.dp)
-                        .graphicsLayer { rotationZ = if (added) iconRotation else 0f }
+                        .graphicsLayer { rotationZ = if (st == 1) iconRotation else 0f }
                 )
             }
 
@@ -2085,6 +2107,9 @@ fun QueueAddSongsSheet(
     var queuedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var pulseNonces by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var flashLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var removedFlashIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lastAddedAtMs by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    val latestState by rememberUpdatedState(state)
 
     val offlinePool = remember(state.likedTracks, state.recentTracks, state.localAudioTracks, state.offlineTrackIds) {
         (state.likedTracks + state.recentTracks + state.localAudioTracks)
@@ -2130,13 +2155,13 @@ fun QueueAddSongsSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(str.t("הוסף שירים לתור ההשמעה", "Add Songs to Queue"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(str.t("הוסף שירים לתור", "Add to Queue"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         AnimatedAddedCounterBadge(count = sessionQueuedTotal, label = str.t("נוספו", "added"))
                     }
                     Text(
-                        str.t("בחר 'השמע הבא' או '+' לכל שיר • ${state.queue.size} בתור", "Tap 'Play Next' or '+' • ${state.queue.size} in queue"),
+                        str.t("לחיצה להוספה/הסרה • לחיצה כפולה להוספה שוב • ${state.queue.size} בתור", "Tap to add/remove • Double-tap to add again • ${state.queue.size} in queue"),
                         color = SpotifySubtle,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2197,10 +2222,12 @@ fun QueueAddSongsSheet(
                     items(displayed, key = { "qadd_${activeTab}_${it.id}" }) { trk ->
                         val addedCount = queuedCounts[trk.id] ?: 0
                         val isAdded = addedCount > 0
+                        val isRemovedFlash = trk.id in removedFlashIds
                         val flashText = flashLabels[trk.id]
                         val pulseNonce = pulseNonces[trk.id] ?: 0
                         val rowBg by animateColorAsState(
                             targetValue = when {
+                                isRemovedFlash -> Color(0xFF4A2323).copy(alpha = 0.45f)
                                 flashText != null -> lgAccent().copy(alpha = 0.20f)
                                 isAdded -> lgAccent().copy(alpha = 0.08f)
                                 else -> Color.Transparent
@@ -2209,19 +2236,30 @@ fun QueueAddSongsSheet(
                             label = "q_add_row_bg"
                         )
                         val titleColor by animateColorAsState(
-                            targetValue = if (isAdded) lgAccent() else SpotifyWhite,
+                            targetValue = when {
+                                isRemovedFlash -> Color(0xFFFF8A80)
+                                isAdded -> lgAccent()
+                                else -> SpotifyWhite
+                            },
                             animationSpec = tween(durationMillis = 220),
                             label = "q_add_title_col"
                         )
 
-                        fun triggerQueueAdd(playNext: Boolean) {
+                        fun triggerQueueAdd(playNext: Boolean, isRepeatAdd: Boolean = false) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (playNext) vm.playNextInQueue(trk) else vm.addToQueue(trk)
+                            val curCount = queuedCounts[trk.id] ?: 0
                             sessionQueuedTotal++
-                            queuedCounts = queuedCounts + (trk.id to (addedCount + 1))
-                            val nextNonce = pulseNonce + 1
+                            queuedCounts = queuedCounts + (trk.id to (curCount + 1))
+                            removedFlashIds = removedFlashIds - trk.id
+                            lastAddedAtMs = lastAddedAtMs + (trk.id to System.currentTimeMillis())
+                            val nextNonce = (pulseNonces[trk.id] ?: 0) + 1
                             pulseNonces = pulseNonces + (trk.id to nextNonce)
-                            val label = if (playNext) str.t("הבא בתור", "Up Next") else str.t("נוסף", "Added")
+                            val label = when {
+                                playNext -> str.t("הבא בתור", "Up Next")
+                                isRepeatAdd || curCount >= 1 -> str.t("נוסף שוב", "Added Again")
+                                else -> str.t("נוסף", "Added")
+                            }
                             flashLabels = flashLabels + (trk.id to label)
                             scope.launch {
                                 delay(1_400L)
@@ -2231,13 +2269,67 @@ fun QueueAddSongsSheet(
                             }
                         }
 
+                        fun triggerQueueRemove() {
+                            val curCount = queuedCounts[trk.id] ?: 0
+                            if (curCount <= 0) return
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val curQ = latestState.queue
+                            val curIdx = latestState.currentIndex
+                            val removeIdx = curQ.indices.lastOrNull { i -> i > curIdx && curQ[i].id == trk.id }
+                                ?: curQ.indices.lastOrNull { i -> i != curIdx && curQ[i].id == trk.id }
+                            if (removeIdx != null) {
+                                vm.removeFromQueue(removeIdx)
+                            }
+                            val nextCount = (curCount - 1).coerceAtLeast(0)
+                            queuedCounts = if (nextCount > 0) queuedCounts + (trk.id to nextCount) else queuedCounts - trk.id
+                            sessionQueuedTotal = (sessionQueuedTotal - 1).coerceAtLeast(0)
+                            val nextNonce = (pulseNonces[trk.id] ?: 0) + 1
+                            pulseNonces = pulseNonces + (trk.id to nextNonce)
+                            removedFlashIds = removedFlashIds + trk.id
+                            flashLabels = flashLabels + (trk.id to str.t("הוסר", "Removed"))
+                            scope.launch {
+                                delay(950L)
+                                if (pulseNonces[trk.id] == nextNonce) {
+                                    removedFlashIds = removedFlashIds - trk.id
+                                    flashLabels = flashLabels - trk.id
+                                }
+                            }
+                        }
+
+                        val latestTriggerAdd by rememberUpdatedState<(Boolean, Boolean) -> Unit> { pn, rep ->
+                            triggerQueueAdd(pn, rep)
+                        }
+                        val latestTriggerRemove by rememberUpdatedState<() -> Unit> {
+                            triggerQueueRemove()
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 2.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(rowBg)
-                                .clickable { triggerQueueAdd(playNext = false) }
+                                .pointerInput(trk.id, isAdded) {
+                                    if (!isAdded) {
+                                        detectTapGestures(
+                                            onTap = { latestTriggerAdd(false, false) }
+                                        )
+                                    } else {
+                                        detectTapGestures(
+                                            onTap = {
+                                                val elapsed = System.currentTimeMillis() - (lastAddedAtMs[trk.id] ?: 0L)
+                                                if (elapsed < 340L) {
+                                                    latestTriggerAdd(false, true)
+                                                } else {
+                                                    latestTriggerRemove()
+                                                }
+                                            },
+                                            onDoubleTap = {
+                                                latestTriggerAdd(false, true)
+                                            }
+                                        )
+                                    }
+                                }
                                 .padding(vertical = 6.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2260,8 +2352,9 @@ fun QueueAddSongsSheet(
                                 isAdded = isAdded,
                                 pulseNonce = pulseNonce,
                                 expandedLabel = flashText,
+                                isRemovedFlash = isRemovedFlash,
                                 countSuffix = addedCount,
-                                onClick = { triggerQueueAdd(playNext = false) }
+                                onClick = null
                             )
                         }
                     }
