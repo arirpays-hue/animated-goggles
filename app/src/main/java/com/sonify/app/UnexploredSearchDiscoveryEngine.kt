@@ -727,6 +727,7 @@ fun UnexploredGenresDiscoveryShelf(
     val refreshBadge = remember(discoveryState.generatedAtMs, isEn, clockTick) {
         UnexploredSearchDiscoveryEngine.formatNextRefreshRemaining(discoveryState.generatedAtMs, isEn)
     }
+    val lg = LocalLiquidGlass.current
 
     Column(modifier = modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp)) {
         Row(
@@ -767,8 +768,10 @@ fun UnexploredGenresDiscoveryShelf(
             }
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(SpotifyCard)
+                    .then(
+                        if (lg.isActive) Modifier.liquidGlassPill(selected = false)
+                        else Modifier.clip(RoundedCornerShape(50)).background(SpotifyCard)
+                    )
                     .padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -791,17 +794,19 @@ fun UnexploredGenresDiscoveryShelf(
         ) {
             itemsIndexed(cards, key = { _, card -> "unexp_${card.genreId}" }) { idx, card ->
                 val tagLabel = card.hashtag(isEn)
+                val cardCorner = if (lg.isActive) 18.dp else 14.dp
                 Box(
                     modifier = Modifier
                         .width(124.dp)
                         .height(190.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(cardCorner))
                         .background(
                             Brush.verticalGradient(
                                 listOf(Color(card.accentHex), Color(card.secondaryHex))
                             )
                         )
-                        .clickable {
+                        .then(if (lg.isActive) Modifier.liquidGlassTopBevel(cardCorner) else Modifier)
+                        .lgPress(cornerRadius = cardCorner) {
                             vm.openSamplesFeedForGenreCards(cards, idx)
                         }
                 ) {
