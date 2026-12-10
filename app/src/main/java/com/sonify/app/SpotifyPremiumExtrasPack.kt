@@ -430,12 +430,15 @@ fun PlaylistRecommendedSongsSection(
         recs.filterNot { it.id in existingIds }
     }
 
+    val lg = LocalLiquidGlass.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 14.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(SpotifyDarkSurface)
+            .then(
+                if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp)
+                else Modifier.clip(RoundedCornerShape(16.dp)).background(SpotifyDarkSurface)
+            )
             .padding(14.dp)
     ) {
         Row(
@@ -544,7 +547,7 @@ fun SongCreditsBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyDarkSurface,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -700,9 +703,11 @@ fun SoundCapsuleAndTimeCapsuleSheet(
     val abHoursUsed = extras.audiobookListenedMsThisMonth / 3_600_000f
     val abLimit = extras.audiobookMonthlyLimitHours
 
+    val lg = LocalLiquidGlass.current
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = SpotifyBlack,
+        containerColor = lgSheetBg(),
         contentColor = SpotifyWhite
     ) {
         Column(
@@ -717,12 +722,14 @@ fun SoundCapsuleAndTimeCapsuleSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(if (lg.isActive) 22.dp else 18.dp))
                     .background(
                         Brush.linearGradient(
-                            listOf(Color(0xFF1DB954), Color(0xFF1E3264), Color(0xFF8D67AB))
+                            if (lg.isActive) listOf(lgAccent(), Color(0xFF1E3264), lgSecondary())
+                            else listOf(Color(0xFF1DB954), Color(0xFF1E3264), Color(0xFF8D67AB))
                         )
                     )
+                    .then(if (lg.isActive) Modifier.liquidGlassTopBevel(22.dp) else Modifier)
                     .padding(18.dp)
             ) {
                 Column {
@@ -762,8 +769,8 @@ fun SoundCapsuleAndTimeCapsuleSheet(
                         onDismiss()
                         vm.createTimeCapsulePlaylist()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
-                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
+                    shape = RoundedCornerShape(if (lg.isActive) 50 else 14),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
                     Icon(Icons.Rounded.HistoryToggleOff, null, modifier = Modifier.size(18.dp))
@@ -787,9 +794,11 @@ fun SoundCapsuleAndTimeCapsuleSheet(
 
             // Listening Clock Card
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(str.t("שעון ההאזנה שלך", "Your Listening Clock"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
@@ -800,8 +809,10 @@ fun SoundCapsuleAndTimeCapsuleSheet(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(SpotifyCard)
+                                    .then(
+                                        if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 14.dp, tintStrength = 0.14f)
+                                        else Modifier.clip(RoundedCornerShape(12.dp)).background(SpotifyCard)
+                                    )
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -818,9 +829,11 @@ fun SoundCapsuleAndTimeCapsuleSheet(
             // Top Artists Card
             if (topArtists.isNotEmpty()) {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                    shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(str.t("האמנים המובילים שלך", "Your Top Artists"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
@@ -848,9 +861,11 @@ fun SoundCapsuleAndTimeCapsuleSheet(
 
             // Audiobook Monthly Listening Meter (Spotify Premium 15h Tracker)
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 18.dp) else Modifier),
+                shape = RoundedCornerShape(if (lg.isActive) 18.dp else 16.dp),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -894,6 +909,7 @@ fun SpotifyPremiumExtrasSettingsContent(
     val str = state.strings
     val isEn = str.isEn
     val prefs by SpotifyPremiumExtrasStore.prefs.collectAsState()
+    val lg = LocalLiquidGlass.current
     LaunchedEffect(Unit) { SpotifyPremiumExtrasStore.ensureLoaded(context) }
 
     fun updateP(transform: (SpotifyPremiumExtrasPrefs) -> SpotifyPremiumExtrasPrefs) {
@@ -905,9 +921,14 @@ fun SpotifyPremiumExtrasSettingsContent(
 
         // Sound Capsule & Time Capsule Launch Banner
         Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp, tintColor = lgAccent(), tintStrength = 0.20f, activeGlow = true)
+                    else Modifier
+                ),
+            shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -915,10 +936,10 @@ fun SpotifyPremiumExtrasSettingsContent(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(SpotifyGreen, Color(0xFF8D67AB)))),
+                            .background(Brush.linearGradient(listOf(lgAccent(), lgSecondary()))),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.WorkspacePremium, null, tint = Color.Black, modifier = Modifier.size(24.dp))
+                        Icon(Icons.Rounded.WorkspacePremium, null, tint = lgOnAccent(), modifier = Modifier.size(24.dp))
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -934,7 +955,7 @@ fun SpotifyPremiumExtrasSettingsContent(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onOpenSoundCapsule,
-                        colors = ButtonDefaults.buttonColors(containerColor = SpotifyGreen, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1053,13 +1074,16 @@ fun SpotifyPremiumExtrasSettingsContent(
 
 @Composable
 private fun SpExtraCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val lg = LocalLiquidGlass.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(title, color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            Text(title, color = lgAccent(), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
             Spacer(Modifier.height(10.dp))
             content()
         }
@@ -1080,7 +1104,7 @@ private fun SpExtraSwitch(title: String, subtitle: String, checked: Boolean, onC
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
         )
     }
 }
