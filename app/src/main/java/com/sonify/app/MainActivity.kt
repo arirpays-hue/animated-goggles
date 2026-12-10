@@ -1283,6 +1283,14 @@ fun SonifyRootApp(
                         .statusBarsPadding()
                         .padding(top = 6.dp)
                 )
+                MusicCountdownFloatingPill(
+                    vm = vm,
+                    isEn = isEn,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 48.dp)
+                )
 
                 val showQuickHub by SonifyQuickOverlaysBridge.showQuickHub.collectAsState()
                 val showFocusTimer by SonifyQuickOverlaysBridge.showFocusTimer.collectAsState()
