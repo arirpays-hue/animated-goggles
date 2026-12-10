@@ -16,6 +16,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -37,6 +39,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -47,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1432,6 +1437,540 @@ fun BlockedArtistsSettingsCard(
                     }
                 }
             }
+        }
+    }
+}
+// =====================================================================
+// 13. TAP-ACTIVE-TAB SCROLL-TO-TOP BUS & PLAYLIST REMOVE UNDO BUS
+// =====================================================================
+
+object TabScrollToTopBus {
+    private val _events = MutableStateFlow<Pair<MainTab, Long>?>(null)
+    val events: StateFlow<Pair<MainTab, Long>?> = _events.asStateFlow()
+
+    fun trigger(tab: MainTab) {
+        _events.value = tab to System.nanoTime()
+    }
+}
+
+data class PlaylistRemovedTrackUndo(
+    val playlistId: String,
+    val track: Track,
+    val originalIndex: Int,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+object PlaylistRemoveUndoBus {
+    private val _pending = MutableStateFlow<PlaylistRemovedTrackUndo?>(null)
+    val pending: StateFlow<PlaylistRemovedTrackUndo?> = _pending.asStateFlow()
+
+    fun record(playlistId: String, track: Track, originalIndex: Int) {
+        _pending.value = PlaylistRemovedTrackUndo(playlistId, track, originalIndex)
+    }
+
+    fun clear() {
+        _pending.value = null
+    }
+}
+
+// =====================================================================
+// 14. REUSABLE FLOATING UNDO ACTION BANNER (Liquid Glass + Classic)
+// =====================================================================
+
+@Composable
+fun UndoActionBanner(
+    visible: Boolean,
+    message: String,
+    undoLabel: String,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+        modifier = modifier
+    ) {
+        val lg = LocalLiquidGlass.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .then(
+                    if (lg.isActive) Modifier.liquidGlassSurface(cornerRadius = 18.dp, tintColor = lgAccent(), tintStrength = 0.28f, activeGlow = true)
+                    else Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xF51E2622))
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.Undo, null, tint = lgAccent(), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = message,
+                    color = SpotifyWhite,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = onUndo,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text(undoLabel, color = lgAccent(), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, "Dismiss", tint = SpotifySubtle, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// 15. SEARCH "TOP RESULT" HERO CARD (כרטיס "התוצאה המובילה" בחיפוש)
+// =====================================================================
+
+@Composable
+fun SearchTopResultCard(
+    query: String,
+    topArtist: SearchArtistResult?,
+    topTrack: Track?,
+    allTracks: List<Track>,
+    isPlayingCurrentTrack: Boolean,
+    isAudioPlaying: Boolean,
+    str: AppStrings,
+    onOpenArtist: (SearchArtistResult) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onTrackOptions: (Track) -> Unit
+) {
+    val q = query.trim().lowercase()
+    if (q.isBlank() || (topArtist == null && topTrack == null)) return
+
+    val artistWins = remember(q, topArtist, topTrack) {
+        if (topArtist == null) false
+        else if (topTrack == null) true
+        else {
+            val aName = topArtist.name.trim().lowercase()
+            val tTitle = topTrack.title.trim().lowercase()
+            val aExact = aName == q || aName.startsWith(q)
+            val tExact = tTitle == q || tTitle.startsWith(q)
+            when {
+                aExact && !tExact -> true
+                tExact && !aExact -> false
+                aName.contains(q) && !tTitle.contains(q) -> true
+                else -> false
+            }
+        }
+    }
+
+    val lg = LocalLiquidGlass.current
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Text(
+            text = str.t("התוצאה המובילה", "Top result"),
+            color = SpotifyWhite,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 16.5.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp, tintColor = lgAccent(), tintStrength = 0.16f)
+                    else Modifier
+                )
+                .clickable {
+                    if (artistWins && topArtist != null) onOpenArtist(topArtist)
+                    else if (topTrack != null) onPlayTrack(topTrack, allTracks)
+                },
+            shape = RoundedCornerShape(if (lg.isActive) 20.dp else 14.dp),
+            colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else lgSurfaceBg())
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (artistWins && topArtist != null) {
+                    ArtworkImage(
+                        url = topArtist.artworkUrl,
+                        contentDescription = topArtist.name,
+                        modifier = Modifier.size(84.dp).clip(CircleShape),
+                        targetSizePx = 220
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = topArtist.name,
+                                color = SpotifyWhite,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            SpotifyVerifiedBadge(size = 16.dp)
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(str.t("אמן", "Artist"), color = SpotifyWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            if (topArtist.subscribers.isNotBlank()) {
+                                Text(topArtist.subscribers, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    LiquidGlassPlayOrb(
+                        icon = Icons.Rounded.PlayArrow,
+                        contentDescription = str.playAll,
+                        size = 46.dp,
+                        iconSize = 26.dp,
+                        onClick = {
+                            if (topTrack != null) onPlayTrack(topTrack, allTracks)
+                            else onOpenArtist(topArtist)
+                        }
+                    )
+                } else if (topTrack != null) {
+                    ArtworkImage(
+                        url = topTrack.artworkUrl,
+                        contentDescription = topTrack.title,
+                        modifier = Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)),
+                        trackId = topTrack.id,
+                        targetSizePx = 220
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = topTrack.title,
+                            color = if (isPlayingCurrentTrack) lgAccent() else SpotifyWhite,
+                            fontSize = 17.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.42f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    if (topTrack.isPodcastOrAudiobook) str.t("פודקאסט", "Podcast") else str.t("שיר", "Song"),
+                                    color = SpotifyWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = topTrack.artist,
+                                color = SpotifySubtle,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LiquidGlassPlayOrb(
+                            icon = if (isPlayingCurrentTrack && isAudioPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = "Play",
+                            size = 46.dp,
+                            iconSize = 26.dp,
+                            onClick = { onPlayTrack(topTrack, allTracks) }
+                        )
+                        IconButton(onClick = { onTrackOptions(topTrack) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.MoreHoriz, "More", tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+// 16. FULL-SCREEN ZOOMABLE ALBUM ARTWORK VIEWER (תצוגת עטיפה במסך מלא)
+// =====================================================================
+
+@Composable
+fun FullScreenArtworkDialog(
+    track: Track,
+    str: AppStrings,
+    onDismiss: () -> Unit
+) {
+    var scale by remember(track.id) { mutableFloatStateOf(1f) }
+    var offset by remember(track.id) { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .pointerInput(track.id) {
+                    detectTapGestures(
+                        onTap = { if (scale <= 1.05f) onDismiss() },
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.3f
+                            }
+                        }
+                    )
+                }
+                .pointerInput(track.id) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 4.2f)
+                        scale = nextScale
+                        offset = if (nextScale <= 1.02f) {
+                            Offset.Zero
+                        } else {
+                            val maxPan = (nextScale - 1f) * 320f
+                            Offset(
+                                x = (offset.x + pan.x).coerceIn(-maxPan, maxPan),
+                                y = (offset.y + pan.y).coerceIn(-maxPan, maxPan)
+                            )
+                        }
+                    }
+                }
+        ) {
+            ArtworkImage(
+                url = track.artworkUrl,
+                contentDescription = track.title,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.92f)
+                    .aspectRatio(1f)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    }
+                    .clip(RoundedCornerShape(16.dp)),
+                trackId = track.id,
+                targetSizePx = 720
+            )
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (scale > 1.05f) "${String.format(Locale.US, "%.1f", scale)}x" else str.t("צביטה או לחיצה כפולה לזום", "Pinch or double-tap to zoom"),
+                    color = SpotifyWhite.copy(alpha = 0.72f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f))
+                ) {
+                    Icon(Icons.Rounded.Close, "Close", tint = SpotifyWhite)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = track.title,
+                    color = SpotifyWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (track.album.isNotBlank() && !track.album.equals(track.title, ignoreCase = true)) {
+                        "${track.artist} • ${track.album}"
+                    } else track.artist,
+                    color = SpotifySubtle,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+// =====================================================================
+// 17. "+ ADD SONGS TO QUEUE" SHEET (הוספת שירים ישירות מתוך תור ההשמעה)
+// =====================================================================
+
+@Composable
+fun QueueAddSongsSheet(
+    state: UiState,
+    vm: AppViewModel,
+    onDismiss: () -> Unit
+) {
+    val str = state.strings
+    val isEn = str.isEn
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Search, 1=Liked, 2=Recent
+    var query by remember { mutableStateOf("") }
+    var searchHits by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var isSearchingNow by remember { mutableStateOf(false) }
+
+    val offlinePool = remember(state.likedTracks, state.recentTracks, state.localAudioTracks, state.offlineTrackIds) {
+        (state.likedTracks + state.recentTracks + state.localAudioTracks)
+            .distinctBy { it.id }
+            .filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
+    }
+
+    LaunchedEffect(query, state.settings.offlineMode) {
+        val clean = query.trim()
+        if (clean.length < 2) {
+            searchHits = emptyList()
+            isSearchingNow = false
+            return@LaunchedEffect
+        }
+        if (state.settings.offlineMode) {
+            searchHits = OfflineSmartSearchEngine.searchOfflineTracksSmart(clean, offlinePool, isEn).results.take(25)
+            isSearchingNow = false
+            return@LaunchedEffect
+        }
+        isSearchingNow = true
+        delay(220L)
+        val found = runCatching {
+            vm.repo.searchTracks(clean, state.settings, maxResults = 20)
+        }.getOrDefault(emptyList())
+            .filter { state.settings.allowExplicit || !it.isExplicit }
+        if (query.trim() == clean) {
+            searchHits = found
+            isSearchingNow = false
+        }
+    }
+
+    val displayed = remember(activeTab, query, searchHits, state.likedTracks, state.recentTracks, state.trendingSongs) {
+        val qLow = query.trim().lowercase()
+        when (activeTab) {
+            1 -> if (qLow.isBlank()) state.likedTracks else state.likedTracks.filter { it.title.lowercase().contains(qLow) || it.artist.lowercase().contains(qLow) }
+            2 -> if (qLow.isBlank()) state.recentTracks else state.recentTracks.filter { it.title.lowercase().contains(qLow) || it.artist.lowercase().contains(qLow) }
+            else -> if (query.trim().length >= 2) searchHits else (state.trendingSongs + state.communityTasteTracks).distinctBy { it.id }.take(18)
+        }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = lgSheetBg(), contentColor = SpotifyWhite) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).imePadding()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(str.t("הוסף שירים לתור ההשמעה", "Add Songs to Queue"), fontSize = 18.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(str.t("בחר 'השמע הבא' או '+ לתור' לכל שיר", "Tap 'Play Next' or '+ Queue' on any track"), color = SpotifySubtle, fontSize = 12.sp)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(str.t("סיום", "Done"), color = lgAccent(), fontWeight = FontWeight.ExtraBold)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text(str.t("חפש שיר או אמן להוספה לתור...", "Search a song or artist to queue..."), fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = lgAccent(), modifier = Modifier.size(19.dp)) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Rounded.Close, "Clear", tint = SpotifySubtle, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    0 to str.t("חיפוש ומומלצים", "Search & Picks"),
+                    1 to "${str.t("אהובים", "Liked")} (${state.likedTracks.size})",
+                    2 to "${str.t("אחרונים", "Recent")} (${state.recentTracks.size})"
+                ).forEach { (idx, label) ->
+                    FilterChip(
+                        selected = activeTab == idx,
+                        onClick = { activeTab = idx },
+                        label = { Text(label, fontSize = 11.5.sp, maxLines = 1) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            if (isSearchingNow) {
+                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = lgAccent(), strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                }
+            } else if (displayed.isEmpty()) {
+                Text(
+                    text = str.t("הקלד שם שיר או אמן למעלה להוספה מיידית לתור", "Type a song or artist above to add to your queue"),
+                    color = SpotifySubtle,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 30.dp)
+                )
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
+                    items(displayed, key = { "qadd_${activeTab}_${it.id}" }) { trk ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { vm.addToQueue(trk) }
+                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkImage(trk.artworkUrl, trk.title, Modifier.size(44.dp), trackId = trk.id, targetSizePx = 128)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(trk.title, color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(trk.artist, color = SpotifySubtle, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { vm.playNextInQueue(trk) }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.SkipNext, str.t("השמע הבא", "Play Next"), tint = lgAccent(), modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { vm.addToQueue(trk) }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Rounded.AddCircleOutline, str.t("הוסף לתור", "Add to Queue"), tint = SpotifyWhite, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
