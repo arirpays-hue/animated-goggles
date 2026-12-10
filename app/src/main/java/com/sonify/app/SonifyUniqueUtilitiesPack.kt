@@ -75,37 +75,12 @@ enum class CoinFace { HEADS, TAILS }
 
 fun isCoinTossSearchQuery(rawQuery: String): Boolean {
     val q = rawQuery.trim().lowercase().replace(Regex("\\s+"), " ")
-    if (q.length < 3) return false
-    return q == "עץ או פלי" ||
-        q == "עץ/פלי" ||
-        q == "עץ פלי" ||
-        q == "עץ ופלי" ||
-        q == "הטלת מטבע" ||
-        q == "הטל מטבע" ||
-        q == "מטבע" ||
-        q.contains("עץ או פלי") ||
-        q.contains("הטלת מטבע") ||
-        q == "heads or tails" ||
-        q == "flip a coin" ||
-        q == "coin flip" ||
-        q == "coin toss" ||
-        q == "toss a coin" ||
-        q.contains("heads or tails") ||
-        q.contains("coin flip")
+    return q == "עץ או פלי" || q == "heads or tails"
 }
 
 fun isRouletteSearchQuery(rawQuery: String): Boolean {
     val q = rawQuery.trim().lowercase().replace(Regex("\\s+"), " ")
-    if (q.length < 4) return false
-    return q == "גלגל מזל" ||
-        q == "גלגל המזל" ||
-        q == "רולטה" ||
-        q == "תפתיע אותי" ||
-        q == "הגרלת שיר" ||
-        q == "spin wheel" ||
-        q == "spin the wheel" ||
-        q == "surprise me" ||
-        q == "music roulette"
+    return q == "גלגל מזל" || q == "spin wheel"
 }
 
 /**
