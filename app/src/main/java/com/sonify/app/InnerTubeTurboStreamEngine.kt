@@ -1583,11 +1583,15 @@ fun InnerTubeStreamSourcesCard(
     LaunchedEffect(Unit) { InnerTubeStreamPrefsStore.ensureLoaded(context) }
 
     var isProbing by remember { mutableStateOf(false) }
+    val lg = LocalLiquidGlass.current
 
     Card(
-        modifier = modifier.fillMaxWidth().animateContentSize(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = SpotifyDarkSurface)
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 14.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -1640,8 +1644,10 @@ fun InnerTubeStreamSourcesCard(
                     val probe = probeResults[client]
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (idx == 0) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = idx == 0)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (idx == 0) SpotifyGreen.copy(alpha = 0.22f) else SpotifyCard)
+                            )
                             .padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1663,8 +1669,11 @@ fun InnerTubeStreamSourcesCard(
 
             // 2. Turbo Speed & Parallel Download Controls
             Card(
-                colors = CardDefaults.cardColors(containerColor = SpotifyCard),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 16.dp, tintStrength = 0.14f) else Modifier),
+                colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyCard),
+                shape = RoundedCornerShape(if (lg.isActive) 16.dp else 12.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(
@@ -1688,7 +1697,7 @@ fun InnerTubeStreamSourcesCard(
                         Switch(
                             checked = cfg.parallelRaceMode,
                             onCheckedChange = { v -> InnerTubeStreamPrefsStore.update(context) { it.copy(parallelRaceMode = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -1715,7 +1724,7 @@ fun InnerTubeStreamSourcesCard(
                         Switch(
                             checked = cfg.turboParallelDownloads,
                             onCheckedChange = { v -> InnerTubeStreamPrefsStore.update(context) { it.copy(turboParallelDownloads = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -1737,12 +1746,14 @@ fun InnerTubeStreamSourcesCard(
                                     val sel = cfg.downloadThreads == threads
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                            .then(
+                                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyDarkSurface)
+                                            )
                                             .clickable { InnerTubeStreamPrefsStore.update(context) { it.copy(downloadThreads = threads) } }
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
-                                        Text(lbl, color = if (sel) Color.Black else SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(lbl, color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1772,7 +1783,7 @@ fun InnerTubeStreamSourcesCard(
                         Switch(
                             checked = cfg.autoPrefetchQueue,
                             onCheckedChange = { v -> InnerTubeStreamPrefsStore.update(context) { it.copy(autoPrefetchQueue = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -1799,7 +1810,7 @@ fun InnerTubeStreamSourcesCard(
                         Switch(
                             checked = cfg.autoPrewarmPlaylist,
                             onCheckedChange = { v -> InnerTubeStreamPrefsStore.update(context) { it.copy(autoPrewarmPlaylist = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
 
@@ -1826,7 +1837,7 @@ fun InnerTubeStreamSourcesCard(
                         Switch(
                             checked = cfg.autoPrewarmSearchAndBrowse,
                             onCheckedChange = { v -> InnerTubeStreamPrefsStore.update(context) { it.copy(autoPrewarmSearchAndBrowse = v) } },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                            colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                         )
                     }
                 }
@@ -1853,8 +1864,19 @@ fun InnerTubeStreamSourcesCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (enabled) Color(0xFF1A2A22) else SpotifyCard)
+                                .then(
+                                    if (lg.isActive) {
+                                        Modifier.liquidGlassCard(
+                                            cornerRadius = 16.dp,
+                                            tintColor = if (enabled) lgAccent() else Color.White,
+                                            tintStrength = if (enabled) 0.22f else 0.08f
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (enabled) Color(0xFF1A2A22) else SpotifyCard)
+                                    }
+                                )
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1911,7 +1933,7 @@ fun InnerTubeStreamSourcesCard(
                                         vm.notifyStatus(str.t("חובה להשאיר לפחות מקור סטרים פעיל אחד", "At least one stream source must remain enabled"))
                                     }
                                 },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = SpotifyGreen)
+                                colors = SwitchDefaults.colors(checkedThumbColor = lgOnAccent(), checkedTrackColor = lgAccent())
                             )
                         }
                     }
