@@ -1139,6 +1139,7 @@ private fun SpotifyAnimatedLyricLine(
     translationFontSp: Float,
     palette: LyricsContrastPalette,
     isPodcastTranscript: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val lineHasRtl = remember(line.text) {
@@ -1191,7 +1192,7 @@ private fun SpotifyAnimatedLyricLine(
                     scaleY = lineScale
                     translationY = nudgeY
                 }
-                .clickable(onClick = onClick)
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(top = if (isPodcastTranscript) 8.dp else 7.dp, bottom = if (isPodcastTranscript) 8.dp else 7.dp, end = 8.dp)
         ) {
             if (isPodcastTranscript) {
@@ -1713,6 +1714,8 @@ fun NowPlayingScreen(
     var showSleepSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showFullLyrics by remember { mutableStateOf(false) }
+    var showFullScreenCover by remember(track.id) { mutableStateOf(false) }
+    var showQueueAddSongsSheet by remember { mutableStateOf(false) }
     var showLyricsCardShare by remember { mutableStateOf(false) }
     var showAllCreditsSheet by remember { mutableStateOf(false) }
     var showPodcastCommentsSheet by remember { mutableStateOf(false) }
@@ -2226,6 +2229,9 @@ fun NowPlayingScreen(
                             }
                             .pointerInput(track.id, audioLabPrefs.doubleTapCoverSeekEnabled, audioLabPrefs.customSeekJumpSec, isLiked) {
                                 detectTapGestures(
+                                    onLongPress = {
+                                        showFullScreenCover = true
+                                    },
                                     onDoubleTap = { offset ->
                                         val w = size.width.toFloat().coerceAtLeast(1f)
                                         val relX = offset.x / w
@@ -3237,7 +3243,29 @@ fun NowPlayingScreen(
                                             val isPast = playbackStarted && idx < activeRowIdx
                                             when (row) {
                                                 is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, false, contrastPalette) { vm.seekTo(row.timeMs) }
-                                                is LyricDisplayRow.TextLine -> SpotifyAnimatedLyricLine(row.line, isCurrent, isPast, state.showTranslatedLyrics, state.lyricsFontScale, 18.5f, 20.5f, 12.5f, contrastPalette) { vm.seekTo(row.timeMs) }
+                                                is LyricDisplayRow.TextLine -> {
+                                                    val inlineClip = LocalClipboardManager.current
+                                                    val inlineHaptic = LocalHapticFeedback.current
+                                                    SpotifyAnimatedLyricLine(
+                                                        line = row.line,
+                                                        isCurrent = isCurrent,
+                                                        isPast = isPast,
+                                                        showTranslation = state.showTranslatedLyrics,
+                                                        fontScale = state.lyricsFontScale,
+                                                        baseFontSp = 18.5f,
+                                                        activeFontSp = 20.5f,
+                                                        translationFontSp = 12.5f,
+                                                        palette = contrastPalette,
+                                                        onLongClick = {
+                                                            inlineHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            val txt = if (state.showTranslatedLyrics && !row.line.translatedText.isNullOrBlank()) {
+                                                                "${row.line.text}\n${row.line.translatedText}"
+                                                            } else row.line.text
+                                                            inlineClip.setText(AnnotatedString(txt))
+                                                            vm.notifyStatus(str.t("השורה הועתקה ללוח", "Lyric line copied"))
+                                                        }
+                                                    ) { vm.seekTo(row.timeMs) }
+                                                }
                                             }
                                         }
                                     }
@@ -4288,6 +4316,13 @@ fun NowPlayingScreen(
             var queueTab by remember { mutableIntStateOf(0) } // 0=Up Next, 1=Previously Played
             var showQueueSearch by remember { mutableStateOf(false) }
             var queueSearchQuery by remember { mutableStateOf("") }
+            var undoClearedQueue by remember { mutableStateOf<Pair<List<Track>, Int>?>(null) }
+            LaunchedEffect(undoClearedQueue) {
+                if (undoClearedQueue != null) {
+                    delay(6_000L)
+                    undoClearedQueue = null
+                }
+            }
             val remainingQueueMs = remember(localQueue, state.currentIndex, state.positionMs, state.durationMs) {
                 if (localQueue.isEmpty()) 0L
                 else {
@@ -4375,6 +4410,18 @@ fun NowPlayingScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        OutlinedButton(
+                            onClick = { showQueueAddSongsSheet = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, lgAccent().copy(alpha = 0.75f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("הוסף שירים", "Add Songs"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
                     item {
                         OutlinedButton(
                             onClick = {
@@ -4478,7 +4525,12 @@ fun NowPlayingScreen(
                     }
                     item {
                         OutlinedButton(
-                            onClick = { vm.clearUpcomingQueue() },
+                            onClick = {
+                                if (localQueue.size > 1) {
+                                    undoClearedQueue = localQueue.toList() to localCurrentIndex
+                                }
+                                vm.clearUpcomingQueue()
+                            },
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -4503,6 +4555,21 @@ fun NowPlayingScreen(
                         }
                     }
                 }
+                UndoActionBanner(
+                    visible = undoClearedQueue != null,
+                    message = str.t("השירים הבאים בתור נוקו", "Upcoming queue cleared"),
+                    undoLabel = str.t("בטל ניקוי", "Undo"),
+                    onUndo = {
+                        undoClearedQueue?.let { (savedQ, savedIdx) ->
+                            undoClearedQueue = null
+                            localQueue = savedQ
+                            localCurrentIndex = savedIdx
+                            vm.restoreQueueSnapshot(savedQ, savedIdx)
+                        }
+                    },
+                    onDismiss = { undoClearedQueue = null },
+                    modifier = Modifier.padding(top = 8.dp)
+                )
                 if (showQueueSearch) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -5044,14 +5111,27 @@ fun NowPlayingScreen(
             lyricDisplayRows.indexOfLast { it.timeMs <= syncPosMs }.coerceAtLeast(0)
         }
         val lyricsListState = rememberLazyListState()
+        val lyricsScope = rememberCoroutineScope()
+        val lyricsHaptic = LocalHapticFeedback.current
         val density = LocalDensity.current
         val fullTopOffsetPx = remember(density) { with(density) { 120.dp.roundToPx() } }
         var hasJumpedInitialFull by remember(lyricsRevisionKey, state.isLoadingLyrics) { mutableStateOf(false) }
+        var userPausedLyricsSync by remember(track.id) { mutableStateOf(false) }
+        var isProgrammaticLyricScroll by remember(track.id) { mutableStateOf(false) }
 
-        LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted, powerPrefs.autoSnapMidSongLyrics) {
-            if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices) {
+        LaunchedEffect(lyricsListState) {
+            snapshotFlow { lyricsListState.isScrollInProgress }.collect { scrolling ->
+                if (scrolling && !isProgrammaticLyricScroll) {
+                    userPausedLyricsSync = true
+                }
+            }
+        }
+
+        LaunchedEffect(activeRowIdx, lyricsRevisionKey, state.isLoadingLyrics, playbackStarted, powerPrefs.autoSnapMidSongLyrics, userPausedLyricsSync) {
+            if (!state.isLoadingLyrics && lyricDisplayRows.isNotEmpty() && activeRowIdx in lyricDisplayRows.indices && !userPausedLyricsSync) {
                 val needSnap = !hasJumpedInitialFull && powerPrefs.autoSnapMidSongLyrics
                 if (playbackStarted || needSnap) {
+                    isProgrammaticLyricScroll = true
                     runCatching {
                         syncLyricsListToCurrentLine(
                             listState = lyricsListState,
@@ -5061,6 +5141,7 @@ fun NowPlayingScreen(
                         )
                         hasJumpedInitialFull = true
                     }
+                    isProgrammaticLyricScroll = false
                 }
             }
         }
@@ -5215,15 +5296,95 @@ fun NowPlayingScreen(
                                 val isCurrent = trimmedFilter.isBlank() && playbackStarted && idx == activeRowIdx && syncPosMs >= row.timeMs
                                 val isPast = trimmedFilter.isBlank() && playbackStarted && idx < activeRowIdx
                                 when (row) {
-                                    is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, true, contrastPalette) { vm.seekTo(row.timeMs) }
-                                    is LyricDisplayRow.TextLine -> SpotifyAnimatedLyricLine(row.line, isCurrent, isPast, state.showTranslatedLyrics, state.lyricsFontScale, if (isPodcast) 19f else 22f, if (isPodcast) 21f else 25.5f, 14.5f, contrastPalette, isPodcastTranscript = isPodcast) { vm.seekTo(row.timeMs) }
+                                    is LyricDisplayRow.MelodyRow -> SpotifyMelodyRowItem(isCurrent, isPast, state.isPlaying, true, contrastPalette) {
+                                        userPausedLyricsSync = false
+                                        vm.seekTo(row.timeMs)
+                                    }
+                                    is LyricDisplayRow.TextLine -> SpotifyAnimatedLyricLine(
+                                        line = row.line,
+                                        isCurrent = isCurrent,
+                                        isPast = isPast,
+                                        showTranslation = state.showTranslatedLyrics,
+                                        fontScale = state.lyricsFontScale,
+                                        baseFontSp = if (isPodcast) 19f else 22f,
+                                        activeFontSp = if (isPodcast) 21f else 25.5f,
+                                        translationFontSp = 14.5f,
+                                        palette = contrastPalette,
+                                        isPodcastTranscript = isPodcast,
+                                        onLongClick = {
+                                            lyricsHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val lineCopy = if (state.showTranslatedLyrics && !row.line.translatedText.isNullOrBlank()) {
+                                                "${row.line.text}\n${row.line.translatedText}"
+                                            } else row.line.text
+                                            lyricsClipboard.setText(AnnotatedString(lineCopy))
+                                            vm.notifyStatus(str.t("השורה הועתקה ללוח", "Lyric line copied"))
+                                        }
+                                    ) {
+                                        userPausedLyricsSync = false
+                                        vm.seekTo(row.timeMs)
+                                    }
                                 }
+                            }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = userPausedLyricsSync && trimmedFilter.isBlank() && playbackStarted,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(160)),
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.78f))
+                                    .border(1.dp, lgAccent().copy(alpha = 0.65f), RoundedCornerShape(50))
+                                    .clickable {
+                                        userPausedLyricsSync = false
+                                        lyricsScope.launch {
+                                            isProgrammaticLyricScroll = true
+                                            runCatching {
+                                                syncLyricsListToCurrentLine(
+                                                    listState = lyricsListState,
+                                                    targetIndex = activeRowIdx,
+                                                    topOffsetPx = fullTopOffsetPx,
+                                                    forceInstantSnap = true
+                                                )
+                                            }
+                                            isProgrammaticLyricScroll = false
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.MyLocation, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = str.t("חזור לשורה המתנגנת", "Sync to Playing Line"),
+                                    color = SpotifyWhite,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showFullScreenCover) {
+        FullScreenArtworkDialog(
+            track = track,
+            str = str,
+            onDismiss = { showFullScreenCover = false }
+        )
+    }
+
+    if (showQueueAddSongsSheet) {
+        QueueAddSongsSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showQueueAddSongsSheet = false }
+        )
     }
 
     if (showLyricsCardShare && state.lyrics.isNotEmpty()) {
