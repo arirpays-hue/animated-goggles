@@ -6,6 +6,10 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
 import android.os.Process
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -64,28 +68,35 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
+import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tanh
 import kotlin.random.Random
 
 // =====================================================================
-// MAGIC TILES PRO — REAL-TIME STREAMING POLYPHONIC SYNTH + SONG BEATMAP
+// MAGIC TILES PRO — REAL PCM WAVEFORM + YIN PITCH-LOCKED SYNTH ENGINE
 // (APPEARS ONLY ON 2 EXACT SEARCH QUERIES: "תווי השיר" OR "magic tiles")
 // =====================================================================
 
@@ -98,11 +109,12 @@ private enum class TilesSpeedMode(
     val labelHe: String,
     val labelEn: String,
     val approachWindowMs: Float,
-    val densityFactor: Float
+    val minOnsetGapMs: Long,
+    val fluxThresholdMult: Float
 ) {
-    NORMAL("רגיל", "Normal", 1580f, 1.00f),
-    FAST("מהיר", "Fast", 1220f, 1.28f),
-    INSANE("מטורף", "Insane", 940f, 1.58f);
+    NORMAL("רגיל", "Normal", 1560f, 270L, 1.52f),
+    FAST("מהיר", "Fast", 1220f, 195L, 1.35f),
+    INSANE("מטורף", "Insane", 950f, 140L, 1.20f);
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
@@ -125,9 +137,9 @@ private enum class SynthMixLevel(
     val labelEn: String,
     val gainScale: Float
 ) {
-    LEAD("מוביל", "Lead", 1.38f),
-    BALANCED("מאוזן", "Balanced", 0.92f),
-    SUBTLE("עדין", "Subtle", 0.52f),
+    BALANCED("מאוזן", "Balanced", 0.78f),
+    LEAD("מוביל", "Lead", 1.15f),
+    SUBTLE("עדין", "Subtle", 0.45f),
     OFF("מושתק", "Muted", 0f);
 
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
@@ -149,24 +161,43 @@ private data class SongRhythmProfile(
     val bpm: Float,
     val hasStudioBpm: Boolean,
     val vocalLines: List<SongVocalLine>,
-    val rootMidi: Int,
-    val isMinorScale: Boolean,
-    val progressionIndex: Int,
     val syncLabelHe: String,
     val syncLabelEn: String
 ) {
     fun syncLabel(isEn: Boolean): String = if (isEn) syncLabelEn else syncLabelHe
 }
 
+/**
+ * A single REAL musical onset extracted directly from the song's decoded PCM audio!
+ */
+private data class RealAudioOnsetEvent(
+    val timeMs: Long,
+    val durationMs: Long,       // > 0 if energy remains sustained (LONG_HOLD)
+    val strength: Float,        // 0..1 relative onset peak loudness
+    val pitchHz: Double,        // 0.0 if purely percussive, else EXACT YIN-detected f0 quantized to semitone!
+    val midiNote: Int,          // -1 if percussive, else true MIDI note (42..84)
+    val pitchConfidence: Float, // 0..1 YIN periodicity confidence
+    val isHeavyPeak: Boolean    // True on loud chorus/bass drops -> GOLDEN tile
+)
+
+private data class RealAudioAnalysisSnapshot(
+    val trackId: String,
+    val onsets: List<RealAudioOnsetEvent>,
+    val energyTimeline: FloatArray, // 50 Hz (every 20 ms) normalized real song energy for live equalizer!
+    val timelineStartMs: Long,
+    val decodedUpToMs: Long,
+    val isComplete: Boolean
+)
+
 private class SyncedBeatTile(
     val id: Long,
-    val lane: Int,              // 0..3
-    val hitTimeMs: Long,        // Exact song millisecond when tile hits laser line
-    val durationMs: Long,       // > 0 for LONG_HOLD tiles
+    val lane: Int,                // 0..3 mapped directly from real pitch height!
+    val hitTimeMs: Long,          // Exact millisecond of the real onset in the song
+    val durationMs: Long,         // Exact sustain duration for LONG_HOLD tiles
     val kind: TileKind,
-    val melodyFreqHz: Double,   // Expressive melody pitch following song's chord progression
-    val harmonyFreqHz: Double,  // Optional chord companion pitch (> 0 on downbeats/hooks)
-    val lyricSnippet: String = "",
+    val melodyFreqHz: Double,     // EXACT real frequency from the song (0.0 if percussive/unpitched!)
+    val pitchConfidence: Float,   // >= 0.42f -> play real pitch-matched synth; < 0.42f -> tactile percussion only!
+    val noteLabel: String = "",   // e.g. "לה" / "A4" on confirmed melodic hits
     var isHit: Boolean = false,
     var isHolding: Boolean = false,
     var holdProgress: Float = 0f,
@@ -194,7 +225,7 @@ private class TileShockwaveRing(
 private class WarpStar(
     var xNorm: Float,
     var yNorm: Float,
-    var depth: Float, // 0.3..1.0 (closer = faster + brighter)
+    var depth: Float,
     val tintIdx: Int
 )
 
@@ -230,17 +261,36 @@ private object MagicTilesHighScoreStore {
     }
 }
 
+private fun midiToHzGlobal(midi: Int): Double = 440.0 * 2.0.pow((midi - 69) / 12.0)
+
+private fun hzToNearestMidi(freqHz: Double): Int {
+    if (freqHz <= 40.0) return -1
+    val raw = 69.0 + 12.0 * (ln(freqHz / 440.0) / ln(2.0))
+    return raw.roundToInt().coerceIn(36, 92)
+}
+
+private fun formatMidiLabel(midi: Int, isEn: Boolean): String {
+    if (midi < 0) return ""
+    val enNames = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+    val heNames = arrayOf("דו", "דו♯", "רה", "רה♯", "מי", "פה", "פה♯", "סול", "סול♯", "לה", "לה♯", "סי")
+    val pc = ((midi % 12) + 12) % 12
+    val oct = (midi / 12) - 1
+    return if (isEn) "${enNames[pc]}$oct" else heNames[pc]
+}
+
 // =====================================================================
-// 1. ZERO-LATENCY STREAMING POLYPHONIC SYNTHESIZER WITH REVERB & SUSTAIN
-//    Feels like genuinely playing a live concert instrument over the song!
+// 1. ZERO-LATENCY STREAMING POLYPHONIC SYNTHESIZER
+//    - Plays ONLY REAL EXTRACTED PITCHES (zero random out-of-key notes!)
+//    - Plays crisp non-pitched tactile percussion on drums/unpitched hits
+//    - Fires unmistakable sour off-key detune ("זיוף") on mistakes!
 // =====================================================================
 
 private class MagicTilesPolySynthEngine {
     companion object {
         private const val SAMPLE_RATE = 24000
         private const val MAX_VOICES = 18
-        private const val CHUNK_FRAMES = 256 // ~10.6 ms ultra-low latency per mix chunk!
-        private const val REVERB_LEN = 5800  // ~240 ms lush concert-hall feedback delay
+        private const val CHUNK_FRAMES = 256
+        private const val REVERB_LEN = 5400
     }
 
     private class SynthVoice {
@@ -249,11 +299,12 @@ private class MagicTilesPolySynthEngine {
         var instrument = TilesSynthInstrument.GRAND_PIANO
         var isSour = false
         var isCrash = false
+        var isTactileClick = false
         var sustained = false
         var released = false
 
         var freqHz = 440.0
-        var gain = 0.25f
+        var gain = 0.20f
         var phase1 = 0.0
         var phase2 = 0.0
         var phase3 = 0.0
@@ -261,7 +312,7 @@ private class MagicTilesPolySynthEngine {
         var ageSec = 0.0
         var releaseAgeSec = 0.0
         var releaseStartEnv = 0.0
-        var maxDurationSec = 0.65
+        var maxDurationSec = 0.50
         var noiseSeed = 1234567
     }
 
@@ -273,7 +324,7 @@ private class MagicTilesPolySynthEngine {
     private var reverbIdx = 0
 
     @Volatile var currentInstrument: TilesSynthInstrument = TilesSynthInstrument.GRAND_PIANO
-    @Volatile var masterGainScale: Float = SynthMixLevel.LEAD.gainScale
+    @Volatile var masterGainScale: Float = SynthMixLevel.BALANCED.gainScale
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -328,7 +379,22 @@ private class MagicTilesPolySynthEngine {
                                 v.ageSec += dt
 
                                 val env: Double
-                                if (v.isSour) {
+                                if (v.isTactileClick) {
+                                    // Ultra-clean pitch-neutral rhythmic snap (blends with ANY song & key!)
+                                    val p = (v.ageSec / v.maxDurationSec).coerceIn(0.0, 1.0)
+                                    env = min(1.0, p / 0.05) * (1.0 - p).pow(2.4)
+                                    if (p >= 1.0) {
+                                        v.active = false
+                                        continue
+                                    }
+                                    v.noiseSeed = v.noiseSeed * 1664525 + 1013904223
+                                    val n = ((v.noiseSeed ushr 16) and 0xFFFF) / 32768.0 - 1.0
+                                    val bodyF = 180.0 * (1.0 - 0.55 * p)
+                                    v.phase1 += twoPi * bodyF * dt
+                                    val clickSample = 0.55 * sin(v.phase1) + 0.45 * n * exp(-v.ageSec * 85.0)
+                                    mix += clickSample * env * v.gain
+                                    continue
+                                } else if (v.isSour) {
                                     val p = (v.ageSec / v.maxDurationSec).coerceIn(0.0, 1.0)
                                     val att = min(1.0, p / 0.02)
                                     val dec = (1.0 - p).pow(if (v.isCrash) 1.2 else 1.45)
@@ -345,8 +411,7 @@ private class MagicTilesPolySynthEngine {
                                     }
                                     if (!v.released) {
                                         val att = min(1.0, v.ageSec / attTime)
-                                        // Gentle natural hold decay + soft swell
-                                        val holdBody = 0.72 + 0.28 * kotlin.math.exp(-v.ageSec * 2.2)
+                                        val holdBody = 0.70 + 0.30 * exp(-v.ageSec * 2.4)
                                         env = att * holdBody
                                         if (v.ageSec > 3.2) {
                                             v.released = true
@@ -355,8 +420,7 @@ private class MagicTilesPolySynthEngine {
                                         }
                                     } else {
                                         v.releaseAgeSec += dt
-                                        val relDur = 0.24
-                                        val rp = (v.releaseAgeSec / relDur).coerceIn(0.0, 1.0)
+                                        val rp = (v.releaseAgeSec / 0.22).coerceIn(0.0, 1.0)
                                         env = v.releaseStartEnv * (1.0 - rp) * (1.0 - rp)
                                         if (rp >= 1.0) {
                                             v.active = false
@@ -368,9 +432,9 @@ private class MagicTilesPolySynthEngine {
                                     val att = min(1.0, v.ageSec / 0.006)
                                     val decPower = when (v.instrument) {
                                         TilesSynthInstrument.CRYSTAL_HARP -> 2.1
-                                        TilesSynthInstrument.GRAND_PIANO -> 1.75
+                                        TilesSynthInstrument.GRAND_PIANO -> 1.80
                                         TilesSynthInstrument.LOFI_KEYS -> 1.55
-                                        TilesSynthInstrument.NEON_LEAD -> 1.35
+                                        TilesSynthInstrument.NEON_LEAD -> 1.40
                                     }
                                     env = att * (1.0 - p).pow(decPower)
                                     if (p >= 1.0) {
@@ -380,12 +444,11 @@ private class MagicTilesPolySynthEngine {
                                 }
 
                                 val sampleVal: Double = if (v.isSour) {
-                                    // Expressive off-key sour detune cluster + pitch sag droop!
                                     val p = (v.ageSec / v.maxDurationSec).coerceIn(0.0, 1.0)
-                                    val sag = if (v.isCrash) (1.0 - 0.30 * p * p) else (1.0 - 0.12 * p + 0.018 * sin(twoPi * 15.0 * p))
-                                    val f1 = v.freqHz * 1.079 * sag
-                                    val f2 = v.freqHz * 1.138 * sag
-                                    val f3 = v.freqHz * 1.438 * sag
+                                    val sag = if (v.isCrash) (1.0 - 0.30 * p * p) else (1.0 - 0.13 * p + 0.02 * sin(twoPi * 15.0 * p))
+                                    val f1 = v.freqHz * 1.082 * sag
+                                    val f2 = v.freqHz * 1.142 * sag
+                                    val f3 = v.freqHz * 1.442 * sag
                                     val fSub = v.freqHz * 0.525 * sag
                                     v.phase1 += twoPi * f1 * dt
                                     v.phase2 += twoPi * f2 * dt
@@ -398,59 +461,52 @@ private class MagicTilesPolySynthEngine {
                                         0.18 * sin(v.phaseSub)
                                     tanh(rawSour * 1.55)
                                 } else {
-                                    // Expressive instrument synthesis!
-                                    val vibrato = if (v.sustained && v.ageSec > 0.12) {
-                                        1.0 + 0.0055 * sin(twoPi * 5.6 * v.ageSec)
+                                    val vibrato = if (v.sustained && v.ageSec > 0.14) {
+                                        1.0 + 0.0048 * sin(twoPi * 5.4 * v.ageSec)
                                     } else 1.0
                                     val f = v.freqHz * vibrato
                                     when (v.instrument) {
                                         TilesSynthInstrument.GRAND_PIANO -> {
                                             v.phase1 += twoPi * f * dt
-                                            v.phase2 += twoPi * (f * 2.0012) * dt // authentic slight piano string stretch!
-                                            v.phase3 += twoPi * (f * 3.0035) * dt
-                                            v.phaseSub += twoPi * (f * 0.5) * dt
-                                            val brightDecay = kotlin.math.exp(-v.ageSec * 5.5)
-                                            // Crisp felt-hammer strike transient during first 14ms
+                                            v.phase2 += twoPi * (f * 2.001) * dt
+                                            v.phase3 += twoPi * (f * 3.003) * dt
+                                            val brightDecay = exp(-v.ageSec * 6.0)
                                             var hammer = 0.0
-                                            if (v.ageSec < 0.014) {
+                                            if (v.ageSec < 0.012) {
                                                 v.noiseSeed = v.noiseSeed * 1664525 + 1013904223
                                                 val n = ((v.noiseSeed ushr 16) and 0xFFFF) / 32768.0 - 1.0
-                                                hammer = n * (1.0 - v.ageSec / 0.014) * 0.24
+                                                hammer = n * (1.0 - v.ageSec / 0.012) * 0.22
                                             }
-                                            0.60 * sin(v.phase1) +
-                                                0.24 * sin(v.phase2) * (0.45 + 0.55 * brightDecay) +
-                                                0.11 * sin(v.phase3) * brightDecay +
-                                                0.09 * sin(v.phaseSub) * 0.65 +
+                                            0.64 * sin(v.phase1) +
+                                                0.24 * sin(v.phase2) * (0.42 + 0.58 * brightDecay) +
+                                                0.10 * sin(v.phase3) * brightDecay +
                                                 hammer
                                         }
                                         TilesSynthInstrument.NEON_LEAD -> {
-                                            // Lush detuned unison synth lead (two slightly detuned warm saws + sub)
-                                            v.phase1 += twoPi * (f * 0.996) * dt
-                                            v.phase2 += twoPi * (f * 1.004) * dt
+                                            v.phase1 += twoPi * (f * 0.9965) * dt
+                                            v.phase2 += twoPi * (f * 1.0035) * dt
                                             v.phase3 += twoPi * (f * 2.0) * dt
-                                            val saw1 = sin(v.phase1) + 0.45 * sin(v.phase1 * 2.0) + 0.22 * sin(v.phase1 * 3.0)
-                                            val saw2 = sin(v.phase2) + 0.45 * sin(v.phase2 * 2.0) + 0.22 * sin(v.phase2 * 3.0)
-                                            val sweep = 0.45 + 0.55 * kotlin.math.exp(-v.ageSec * 4.2)
-                                            0.36 * (saw1 + saw2) * sweep + 0.22 * sin(v.phase3) * sweep
+                                            val s1 = sin(v.phase1) + 0.42 * sin(v.phase1 * 2.0) + 0.18 * sin(v.phase1 * 3.0)
+                                            val s2 = sin(v.phase2) + 0.42 * sin(v.phase2 * 2.0) + 0.18 * sin(v.phase2 * 3.0)
+                                            val sweep = 0.45 + 0.55 * exp(-v.ageSec * 4.5)
+                                            0.36 * (s1 + s2) * sweep + 0.20 * sin(v.phase3) * sweep
                                         }
                                         TilesSynthInstrument.CRYSTAL_HARP -> {
-                                            // Bell-crystal harp with glittering upper harmonic
                                             v.phase1 += twoPi * f * dt
                                             v.phase2 += twoPi * (f * 2.0) * dt
                                             v.phase3 += twoPi * (f * 4.0) * dt
-                                            val sparkle = kotlin.math.exp(-v.ageSec * 7.5)
-                                            0.66 * sin(v.phase1) +
-                                                0.24 * sin(v.phase2) * (0.35 + 0.65 * sparkle) +
-                                                0.12 * sin(v.phase3) * sparkle
+                                            val sparkle = exp(-v.ageSec * 8.0)
+                                            0.68 * sin(v.phase1) +
+                                                0.22 * sin(v.phase2) * (0.35 + 0.65 * sparkle) +
+                                                0.10 * sin(v.phase3) * sparkle
                                         }
                                         TilesSynthInstrument.LOFI_KEYS -> {
-                                            // Silky Rhodes electric piano with gentle stereo-style tremolo
                                             v.phase1 += twoPi * f * dt
                                             v.phase2 += twoPi * (f * 2.0) * dt
-                                            v.phase3 += twoPi * (f * 7.0) * dt // Rhodes tine bell ping
-                                            val tine = kotlin.math.exp(-v.ageSec * 18.0)
-                                            val trem = 0.86 + 0.14 * sin(twoPi * 5.2 * v.ageSec)
-                                            (0.74 * sin(v.phase1) + 0.18 * sin(v.phase2) + 0.16 * sin(v.phase3) * tine) * trem
+                                            v.phase3 += twoPi * (f * 7.0) * dt
+                                            val tine = exp(-v.ageSec * 18.0)
+                                            val trem = 0.88 + 0.12 * sin(twoPi * 5.0 * v.ageSec)
+                                            (0.76 * sin(v.phase1) + 0.16 * sin(v.phase2) + 0.14 * sin(v.phase3) * tine) * trem
                                         }
                                     }
                                 }
@@ -459,15 +515,13 @@ private class MagicTilesPolySynthEngine {
                             }
                         }
 
-                        // Lush concert-hall feedback reverb tail
                         val delayed = reverbBuf[reverbIdx].toDouble()
-                        val wet = mix + delayed * 0.26
-                        reverbBuf[reverbIdx] = (mix * 0.44 + delayed * 0.36).toFloat().coerceIn(-1.2f, 1.2f)
+                        val wet = mix + delayed * 0.24
+                        reverbBuf[reverbIdx] = (mix * 0.40 + delayed * 0.34).toFloat().coerceIn(-1.2f, 1.2f)
                         reverbIdx = (reverbIdx + 1) % REVERB_LEN
 
-                        // Warm analog soft-clipping limiter so chords never clip harshly!
-                        val limited = tanh(wet * 0.92)
-                        pcmChunk[s] = (limited * 0.88 * Short.MAX_VALUE).roundToInt()
+                        val limited = tanh(wet * 0.90)
+                        pcmChunk[s] = (limited * 0.86 * Short.MAX_VALUE).roundToInt()
                             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                             .toShort()
                     }
@@ -496,24 +550,51 @@ private class MagicTilesPolySynthEngine {
     }
 
     private fun allocateVoice(): SynthVoice {
-        // Reuse free voice, or steal the oldest released/active voice
         for (v in voices) {
             if (!v.active) return v
         }
         return voices.maxByOrNull { it.ageSec } ?: voices[0]
     }
 
-    fun playNote(
-        freqHz: Double,
-        harmonyFreqHz: Double = 0.0,
+    /**
+     * Plays an authentic note locked to the REAL extracted pitch of the song,
+     * OR a crisp pitch-neutral rhythmic snap when the hit is purely percussive / unpitched!
+     */
+    fun playRealMatchedHit(
+        realPitchHz: Double,
+        pitchConfidence: Float,
         isGolden: Boolean = false,
         sustainTagId: Long = 0L
     ) {
         val scale = masterGainScale
         if (scale <= 0.01f) return
+
+        // If no confident real pitch was extracted (drum hit or un-analyzed stream), play ONLY a crisp
+        // non-pitched tactile percussion accent so it NEVER clashes with the real song's melody!
+        if (realPitchHz <= 80.0 || pitchConfidence < 0.42f) {
+            synchronized(voiceLock) {
+                val clk = allocateVoice()
+                clk.active = true
+                clk.tagId = 0L
+                clk.isSour = false
+                clk.isCrash = false
+                clk.isTactileClick = true
+                clk.sustained = false
+                clk.released = false
+                clk.gain = (if (isGolden) 0.24f else 0.17f) * scale
+                clk.phase1 = 0.0
+                clk.ageSec = 0.0
+                clk.maxDurationSec = if (isGolden) 0.075 else 0.055
+                clk.noiseSeed = (System.nanoTime() and 0x7FFFFFFFL).toInt()
+            }
+            return
+        }
+
         val inst = currentInstrument
-        val baseGain = (if (isGolden) 0.30f else 0.23f) * scale
-        val dur = if (isGolden) 0.85 else 0.56
+        // Blend smoothly by pitch confidence so stronger vocal/melody notes ring clearer
+        val confWeight = ((pitchConfidence - 0.35f) / 0.65f).coerceIn(0.45f, 1.0f)
+        val baseGain = (if (isGolden) 0.25f else 0.19f) * scale * confWeight
+        val dur = if (isGolden) 0.72 else 0.46
 
         synchronized(voiceLock) {
             val main = allocateVoice()
@@ -522,9 +603,10 @@ private class MagicTilesPolySynthEngine {
             main.instrument = inst
             main.isSour = false
             main.isCrash = false
+            main.isTactileClick = false
             main.sustained = sustainTagId != 0L
             main.released = false
-            main.freqHz = freqHz.coerceIn(110.0, 1760.0)
+            main.freqHz = realPitchHz.coerceIn(110.0, 1320.0)
             main.gain = baseGain
             main.phase1 = 0.0
             main.phase2 = 0.0
@@ -535,47 +617,32 @@ private class MagicTilesPolySynthEngine {
             main.maxDurationSec = dur
             main.noiseSeed = (System.nanoTime() and 0x7FFFFFFFL).toInt()
 
-            if (harmonyFreqHz > 60.0) {
-                val harm = allocateVoice()
-                harm.active = true
-                harm.tagId = sustainTagId
-                harm.instrument = inst
-                harm.isSour = false
-                harm.isCrash = false
-                harm.sustained = sustainTagId != 0L
-                harm.released = false
-                harm.freqHz = harmonyFreqHz.coerceIn(80.0, 1400.0)
-                harm.gain = baseGain * (if (isGolden) 0.62f else 0.45f)
-                harm.phase1 = 0.0
-                harm.phase2 = 0.0
-                harm.phase3 = 0.0
-                harm.phaseSub = 0.0
-                harm.ageSec = 0.0
-                harm.releaseAgeSec = 0.0
-                harm.maxDurationSec = dur * 1.1
-                harm.noiseSeed = (System.nanoTime().toInt() xor 0x5A5A5A)
-            }
-
-            // Golden chorus tiles add a sparkling upper octave bell voice!
+            // Golden hits add a pure octave shimmer (always 100% consonant with ANY chord!)
             if (isGolden) {
-                val shimmer = allocateVoice()
-                shimmer.active = true
-                shimmer.tagId = 0L
-                shimmer.instrument = TilesSynthInstrument.CRYSTAL_HARP
-                shimmer.isSour = false
-                shimmer.isCrash = false
-                shimmer.sustained = false
-                shimmer.released = false
-                shimmer.freqHz = (freqHz * 2.0).coerceAtMost(2093.0)
-                shimmer.gain = baseGain * 0.34f
-                shimmer.phase1 = 0.0
-                shimmer.phase2 = 0.0
-                shimmer.phase3 = 0.0
-                shimmer.phaseSub = 0.0
-                shimmer.ageSec = 0.0
-                shimmer.maxDurationSec = 0.62
+                val oct = allocateVoice()
+                oct.active = true
+                oct.tagId = 0L
+                oct.instrument = TilesSynthInstrument.CRYSTAL_HARP
+                oct.isSour = false
+                oct.isCrash = false
+                oct.isTactileClick = false
+                oct.sustained = false
+                oct.released = false
+                oct.freqHz = (realPitchHz * 2.0).coerceAtMost(2093.0)
+                oct.gain = baseGain * 0.32f
+                oct.phase1 = 0.0
+                oct.phase2 = 0.0
+                oct.phase3 = 0.0
+                oct.phaseSub = 0.0
+                oct.ageSec = 0.0
+                oct.maxDurationSec = 0.52
             }
         }
+    }
+
+    fun playInstrumentPreview(inst: TilesSynthInstrument) {
+        currentInstrument = inst
+        playRealMatchedHit(realPitchHz = 440.0, pitchConfidence = 0.95f, isGolden = true)
     }
 
     fun releaseHeldNote(tagId: Long) {
@@ -585,7 +652,7 @@ private class MagicTilesPolySynthEngine {
                 if (v.active && v.sustained && v.tagId == tagId && !v.released) {
                     v.released = true
                     v.releaseAgeSec = 0.0
-                    v.releaseStartEnv = 0.78
+                    v.releaseStartEnv = 0.72
                 }
             }
         }
@@ -597,7 +664,7 @@ private class MagicTilesPolySynthEngine {
                 if (v.active && v.sustained && !v.released) {
                     v.released = true
                     v.releaseAgeSec = 0.0
-                    v.releaseStartEnv = 0.65
+                    v.releaseStartEnv = 0.60
                 }
             }
         }
@@ -605,12 +672,11 @@ private class MagicTilesPolySynthEngine {
 
     fun triggerSourClunker(refFreqHz: Double, isGameOverCrash: Boolean) {
         synchronized(voiceLock) {
-            // Immediately cut any cleanly sustaining notes so the sour clunker dominates!
             for (v in voices) {
                 if (v.active && v.sustained && !v.isSour) {
                     v.released = true
                     v.releaseAgeSec = 0.0
-                    v.releaseStartEnv = 0.3
+                    v.releaseStartEnv = 0.25
                 }
             }
             val sour = allocateVoice()
@@ -618,28 +684,538 @@ private class MagicTilesPolySynthEngine {
             sour.tagId = 0L
             sour.isSour = true
             sour.isCrash = isGameOverCrash
+            sour.isTactileClick = false
             sour.sustained = false
             sour.released = false
-            sour.freqHz = refFreqHz.coerceIn(185.0, 520.0)
-            sour.gain = if (isGameOverCrash) 0.56f else 0.44f
+            sour.freqHz = (if (refFreqHz > 90.0) refFreqHz else 293.66).coerceIn(170.0, 520.0)
+            sour.gain = if (isGameOverCrash) 0.54f else 0.42f
             sour.phase1 = 0.0
             sour.phase2 = 0.0
             sour.phase3 = 0.0
             sour.phaseSub = 0.0
             sour.ageSec = 0.0
-            sour.maxDurationSec = if (isGameOverCrash) 0.56 else 0.35
+            sour.maxDurationSec = if (isGameOverCrash) 0.56 else 0.34
         }
     }
 }
 
 // =====================================================================
-// 2. REAL SONG RHYTHM, CHORD PROGRESSION & VOCAL SYNC ENGINE
+// 2. REAL PCM AUDIO WAVEFORM & YIN PITCH ANALYZER (MediaExtractor + MediaCodec)
+//    Decodes the ACTUAL playing audio into exact onset times, sustain durations,
+//    real YIN fundamental pitches (Hz/MIDI), and real 50Hz energy envelope!
 // =====================================================================
 
-private object RealSongBeatmapEngine {
-    private val profileCache = ConcurrentHashMap<String, SongRhythmProfile>()
+private object RealAudioWaveAnalyzer {
+    private val completedCache = ConcurrentHashMap<String, RealAudioAnalysisSnapshot>()
 
-    private fun midiToHz(midi: Int): Double = 440.0 * 2.0.pow((midi - 69) / 12.0)
+    fun getCached(trackId: String): RealAudioAnalysisSnapshot? = completedCache[trackId]
+
+    private fun findLocalOfflineAudioFile(context: Context, trackId: String): File? {
+        if (trackId.isBlank()) return null
+        val dirs = listOf(context.filesDir, context.cacheDir)
+        for (root in dirs) {
+            val found = runCatching {
+                root.walkTopDown().maxDepth(3).firstOrNull { f ->
+                    f.isFile &&
+                        f.length() > 32_768L &&
+                        f.name.startsWith(trackId) &&
+                        (f.name.endsWith(".m4a", true) ||
+                            f.name.endsWith(".mp3", true) ||
+                            f.name.endsWith(".opus", true) ||
+                            f.name.endsWith(".webm", true) ||
+                            f.name.endsWith(".ogg", true) ||
+                            f.name.endsWith(".aac", true) ||
+                            f.name.endsWith(".wav", true))
+                }
+            }.getOrNull()
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /**
+     * Fast YIN autocorrelation pitch detector with parabolic sub-sample interpolation.
+     * Returns Pair(quantizedFreqHz, confidence 0..1) directly from the real song PCM!
+     */
+    private fun detectYinPitchHz(samples: FloatArray, sampleRate: Int): Pair<Double, Float> {
+        val dsLen = samples.size / 2
+        if (dsLen < 256) return 0.0 to 0f
+        val ds = FloatArray(dsLen) { samples[it * 2] }
+        val fs = sampleRate / 2.0
+        val lagMin = max(4, (fs / 880.0).toInt())
+        val lagMax = min(dsLen / 2 - 1, (fs / 98.0).toInt())
+        if (lagMax <= lagMin + 2) return 0.0 to 0f
+        val window = dsLen / 2
+
+        // Check signal energy first so silent gaps never invent bogus pitch
+        var energy = 0.0
+        for (i in 0 until window) energy += ds[i] * ds[i]
+        if (energy / window < 0.00025) return 0.0 to 0f
+
+        val diff = DoubleArray(lagMax + 1)
+        for (tau in 1..lagMax) {
+            var sum = 0.0
+            for (j in 0 until window) {
+                val d = ds[j] - ds[j + tau]
+                sum += d * d
+            }
+            diff[tau] = sum
+        }
+
+        val cmnd = DoubleArray(lagMax + 1) { 1.0 }
+        var running = 0.0
+        for (tau in 1..lagMax) {
+            running += diff[tau]
+            cmnd[tau] = if (running > 1e-9) (diff[tau] * tau / running) else 1.0
+        }
+
+        var bestTau = -1
+        var bestVal = 1.0
+        var tau = lagMin
+        while (tau < lagMax) {
+            if (cmnd[tau] < 0.36) {
+                while (tau + 1 < lagMax && cmnd[tau + 1] < cmnd[tau]) tau++
+                bestTau = tau
+                bestVal = cmnd[tau]
+                break
+            }
+            tau++
+        }
+        if (bestTau < 0) {
+            for (k in lagMin until lagMax) {
+                if (cmnd[k] < bestVal) {
+                    bestVal = cmnd[k]
+                    bestTau = k
+                }
+            }
+        }
+        if (bestTau <= 0 || bestVal > 0.56) return 0.0 to 0f
+
+        var refined = bestTau.toDouble()
+        if (bestTau in 2 until lagMax) {
+            val s0 = cmnd[bestTau - 1]
+            val s1 = cmnd[bestTau]
+            val s2 = cmnd[bestTau + 1]
+            val denom = 2.0 * (2.0 * s1 - s2 - s0)
+            if (abs(denom) > 1e-9) {
+                refined += (s2 - s0) / denom
+            }
+        }
+        val rawFreq = fs / refined
+        if (rawFreq !in 95.0..920.0) return 0.0 to 0f
+        val midi = hzToNearestMidi(rawFreq)
+        val quantizedHz = midiToHzGlobal(midi)
+        val conf = (1.0 - bestVal).toFloat().coerceIn(0f, 1f)
+        return quantizedHz to conf
+    }
+
+    /**
+     * Progressively decodes the ACTUAL audio stream/file from [startFromMs] onward,
+     * invoking [onSnapshot] every ~6 seconds of audio analyzed so tiles lock onto the real song
+     * within a fraction of a second!
+     */
+    suspend fun analyzeAudioProgressively(
+        context: Context,
+        track: Track,
+        activePlayerUri: Uri?,
+        startFromMs: Long,
+        onSnapshot: (RealAudioAnalysisSnapshot) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        completedCache[track.id]?.let { cached ->
+            if (cached.timelineStartMs <= startFromMs + 1000L && cached.onsets.size >= 12) {
+                onSnapshot(cached)
+                return@withContext
+            }
+        }
+
+        // Resolve best local or streaming URI for MediaExtractor
+        val offlineFile = findLocalOfflineAudioFile(context, track.id)
+        val resolvedUri: Uri? = when {
+            offlineFile != null -> Uri.fromFile(offlineFile)
+            !track.localUri.isNullOrBlank() -> runCatching { Uri.parse(track.localUri) }.getOrNull()
+            activePlayerUri != null -> activePlayerUri
+            else -> null
+        }
+        if (resolvedUri == null) return@withContext
+
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            val scheme = resolvedUri.scheme.orEmpty().lowercase()
+            if (scheme == "http" || scheme == "https") {
+                val headers = mapOf(
+                    "User-Agent" to "com.google.android.youtube/19.29.37 (Linux; U; Android 14)",
+                    "Accept" to "*/*"
+                )
+                extractor.setDataSource(resolvedUri.toString(), headers)
+            } else {
+                extractor.setDataSource(context, resolvedUri, null)
+            }
+
+            var audioTrackIdx = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrackIdx = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIdx < 0 || audioFormat == null) return@withContext
+
+            extractor.selectTrack(audioTrackIdx)
+            val seekUs = (startFromMs - 400L).coerceAtLeast(0L) * 1000L
+            if (seekUs > 0L) {
+                extractor.seekTo(seekUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            val mime = audioFormat.getString(MediaFormat.KEY_MIME) ?: return@withContext
+            val sampleRate = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 96000)
+            } else 44100
+            val channels = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+            } else 2
+
+            codec = MediaCodec.createDecoderByType(mime).apply {
+                configure(audioFormat, null, null, 0)
+                start()
+            }
+
+            val hopSamples = max(128, sampleRate / 50) // 20ms frame resolution (50 Hz)
+            val pitchWindowSize = min(2048, max(1024, (sampleRate * 0.036).toInt()))
+
+            // Frame feature buffers (each entry = 20ms of REAL decoded song!)
+            val frameTimesMs = ArrayList<Long>(8000)
+            val frameRms = ArrayList<Float>(8000)
+            val frameFlux = ArrayList<Float>(8000)
+            val framePitchHz = ArrayList<Double>(8000)
+            val framePitchConf = ArrayList<Float>(8000)
+
+            val monoAccum = FloatArray(hopSamples)
+            var monoCount = 0
+            val pitchRing = FloatArray(pitchWindowSize)
+            var pitchRingPos = 0
+            var prevSample = 0f
+            var prevRms = 0f
+            var prevHf = 0f
+            var currentPcmTimeMs = max(0L, extractor.sampleTime / 1000L)
+            var firstFrameTimeMs = -1L
+
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var lastEmitFrameCount = 0
+            val maxAnalyzeEndMs = startFromMs + 300_000L // Up to 5 minutes of real audio
+
+            fun extractOnsetsFromFrames(isFinal: Boolean): RealAudioAnalysisSnapshot {
+                val n = frameTimesMs.size
+                val energyArr = FloatArray(n) { frameRms[it] }
+                if (n < 16) {
+                    return RealAudioAnalysisSnapshot(
+                        trackId = track.id,
+                        onsets = emptyList(),
+                        energyTimeline = energyArr,
+                        timelineStartMs = if (firstFrameTimeMs >= 0L) firstFrameTimeMs else startFromMs,
+                        decodedUpToMs = frameTimesMs.lastOrNull() ?: startFromMs,
+                        isComplete = isFinal
+                    )
+                }
+
+                // Compute global peak RMS for loudness normalization
+                var globalMaxRms = 0.05f
+                for (i in 0 until n) if (frameRms[i] > globalMaxRms) globalMaxRms = frameRms[i]
+
+                val detected = ArrayList<RealAudioOnsetEvent>(n / 10)
+                var lastOnsetMs = -1000L
+
+                // Local adaptive peak picking (110ms minimum resolution so fast/insane modes can slice cleanly)
+                for (i in 4 until (n - 3)) {
+                    val f = frameFlux[i]
+                    if (f < 0.008f) continue
+                    // Must be a strict local maximum in a 5-frame window
+                    if (f < frameFlux[i - 1] || f < frameFlux[i + 1] || f < frameFlux[i - 2] || f < frameFlux[i + 2]) continue
+
+                    // Adaptive local mean over surrounding ~400ms (20 frames)
+                    val wStart = max(0, i - 10)
+                    val wEnd = min(n - 1, i + 10)
+                    var localSum = 0f
+                    for (k in wStart..wEnd) localSum += frameFlux[k]
+                    val localMean = localSum / (wEnd - wStart + 1).toFloat()
+
+                    val rmsNorm = (frameRms[i] / globalMaxRms).coerceIn(0f, 1f)
+                    if (f < localMean * 1.28f + 0.006f || rmsNorm < 0.14f) continue
+
+                    val tMs = frameTimesMs[i]
+                    if (tMs - lastOnsetMs < 115L) continue
+                    lastOnsetMs = tMs
+
+                    // Pick the strongest pitch confidence in [i..i+2] (skipping initial 20ms drum transient)
+                    var bestPitch = 0.0
+                    var bestConf = 0f
+                    for (k in i..min(n - 1, i + 2)) {
+                        if (framePitchConf[k] > bestConf) {
+                            bestConf = framePitchConf[k]
+                            bestPitch = framePitchHz[k]
+                        }
+                    }
+
+                    // Measure real sustain duration after onset!
+                    val peakRms = max(frameRms[i], frameRms[min(n - 1, i + 1)])
+                    var holdFrames = 0
+                    for (k in (i + 2) until min(n, i + 65)) {
+                        if (frameRms[k] >= peakRms * 0.58f && frameFlux[k] < f * 0.85f) {
+                            holdFrames++
+                        } else {
+                            break
+                        }
+                    }
+                    val sustainMs = if (holdFrames >= 19) (holdFrames * 20L).coerceIn(380L, 1450L) else 0L
+                    val strength = ((f / (localMean + 0.02f)) * 0.35f + rmsNorm * 0.55f).coerceIn(0f, 1f)
+                    val midi = if (bestPitch > 80.0 && bestConf >= 0.42f) hzToNearestMidi(bestPitch) else -1
+
+                    detected.add(
+                        RealAudioOnsetEvent(
+                            timeMs = tMs,
+                            durationMs = sustainMs,
+                            strength = strength,
+                            pitchHz = if (midi >= 0) bestPitch else 0.0,
+                            midiNote = midi,
+                            pitchConfidence = bestConf,
+                            isHeavyPeak = rmsNorm >= 0.78f && strength >= 0.76f
+                        )
+                    )
+                }
+
+                return RealAudioAnalysisSnapshot(
+                    trackId = track.id,
+                    onsets = detected,
+                    energyTimeline = energyArr,
+                    timelineStartMs = if (firstFrameTimeMs >= 0L) firstFrameTimeMs else startFromMs,
+                    decodedUpToMs = frameTimesMs.lastOrNull() ?: startFromMs,
+                    isComplete = isFinal
+                )
+            }
+
+            while (!outputDone && currentCoroutineContext().isActive) {
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(5_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                extractor.advance()
+                                if (ptsUs / 1000L > maxAnalyzeEndMs) {
+                                    inputDone = true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
+                if (outIdx >= 0) {
+                    val outBuf = codec.getOutputBuffer(outIdx)
+                    if (outBuf != null && info.size > 0) {
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val totalShorts = shortBuf.remaining()
+                        val frameStartPtsMs = info.presentationTimeUs / 1000L
+                        if (frameTimesMs.isEmpty()) currentPcmTimeMs = frameStartPtsMs
+
+                        var sIdx = 0
+                        while (sIdx + channels <= totalShorts) {
+                            var mono = 0f
+                            for (ch in 0 until channels) {
+                                mono += shortBuf.get(sIdx + ch).toFloat() / 32768f
+                            }
+                            mono /= channels.toFloat()
+                            sIdx += channels
+
+                            monoAccum[monoCount++] = mono
+                            pitchRing[pitchRingPos] = mono
+                            pitchRingPos = (pitchRingPos + 1) % pitchWindowSize
+
+                            if (monoCount >= hopSamples) {
+                                // Compute 20ms frame RMS + high-frequency attack energy
+                                var sumSq = 0f
+                                var sumHf = 0f
+                                for (k in 0 until hopSamples) {
+                                    val x = monoAccum[k]
+                                    sumSq += x * x
+                                    sumHf += abs(x - prevSample)
+                                    prevSample = x
+                                }
+                                val rms = sqrt((sumSq / hopSamples).toDouble()).toFloat()
+                                val hf = sumHf / hopSamples
+                                val dRms = max(0f, rms - prevRms)
+                                val dHf = max(0f, hf - prevHf)
+                                val flux = dRms + 0.65f * dHf
+                                prevRms = prevRms * 0.55f + rms * 0.45f
+                                prevHf = prevHf * 0.55f + hf * 0.45f
+
+                                // Run fast YIN pitch only on frames with meaningful onset or loudness!
+                                var pHz = 0.0
+                                var pConf = 0f
+                                if (rms > 0.045f && (flux > 0.008f || frameTimesMs.size % 3 == 0)) {
+                                    val orderedWin = FloatArray(pitchWindowSize)
+                                    val tailLen = pitchWindowSize - pitchRingPos
+                                    System.arraycopy(pitchRing, pitchRingPos, orderedWin, 0, tailLen)
+                                    if (pitchRingPos > 0) {
+                                        System.arraycopy(pitchRing, 0, orderedWin, tailLen, pitchRingPos)
+                                    }
+                                    val (hz, cf) = detectYinPitchHz(orderedWin, sampleRate)
+                                    pHz = hz
+                                    pConf = cf
+                                }
+
+                                if (firstFrameTimeMs < 0L) firstFrameTimeMs = currentPcmTimeMs
+                                frameTimesMs.add(currentPcmTimeMs)
+                                frameRms.add(rms)
+                                frameFlux.add(flux)
+                                framePitchHz.add(pHz)
+                                framePitchConf.add(pConf)
+
+                                currentPcmTimeMs += 20L
+                                monoCount = 0
+                            }
+                        }
+
+                        // Progressive emission: first chunk after ~6s decoded (300 frames), then every ~12s (600 frames)!
+                        val nextEmitThreshold = if (lastEmitFrameCount == 0) 300 else lastEmitFrameCount + 600
+                        if (frameTimesMs.size >= nextEmitThreshold) {
+                            lastEmitFrameCount = frameTimesMs.size
+                            val snap = extractOnsetsFromFrames(isFinal = false)
+                            onSnapshot(snap)
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 || currentPcmTimeMs > maxAnalyzeEndMs) {
+                        outputDone = true
+                    }
+                } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone) {
+                    outputDone = true
+                }
+            }
+
+            if (frameTimesMs.size >= 25 && currentCoroutineContext().isActive) {
+                val finalSnap = extractOnsetsFromFrames(isFinal = true)
+                if (startFromMs <= 2000L && finalSnap.onsets.size >= 12) {
+                    completedCache[track.id] = finalSnap
+                }
+                onSnapshot(finalSnap)
+            }
+        } catch (_: Throwable) {
+            // Gracefully fall back to BPM+Lyrics engine without crashing or playing fake notes
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    /**
+     * Converts REAL audio onsets into playable 4-lane Magic Tiles where:
+     * - Lane 0..3 mirrors the ACTUAL rising/falling pitch contour of the song!
+     * - Each melodic tile carries its REAL extracted pitch Hz & note name!
+     * - Long sustained energy segments become REAL LONG_HOLD tiles!
+     */
+    fun buildTilesFromRealAudio(
+        snapshot: RealAudioAnalysisSnapshot,
+        startFromMs: Long,
+        speedMode: TilesSpeedMode,
+        isEn: Boolean,
+        idSeedStart: Long
+    ): List<SyncedBeatTile> {
+        val raw = snapshot.onsets.filter { it.timeMs >= startFromMs }
+        if (raw.isEmpty()) return emptyList()
+
+        // Find real pitch bounds of this song for natural 4-lane melodic mapping
+        val pitchedMidis = raw.mapNotNull { it.midiNote.takeIf { m -> m >= 0 } }.sorted()
+        val lowMidi = if (pitchedMidis.size >= 6) pitchedMidis[(pitchedMidis.size * 0.12).toInt()] else 52
+        val highMidi = if (pitchedMidis.size >= 6) pitchedMidis[(pitchedMidis.size * 0.88).toInt()].coerceAtLeast(lowMidi + 6) else 72
+
+        val out = ArrayList<SyncedBeatTile>(raw.size)
+        var nextId = idSeedStart
+        var lastHitMs = -1000L
+        var lastLane = 1
+
+        for (ev in raw) {
+            // Filter density cleanly by chosen speed mode
+            val minGap = speedMode.minOnsetGapMs
+            val neededStrength = when (speedMode) {
+                TilesSpeedMode.NORMAL -> 0.42f
+                TilesSpeedMode.FAST -> 0.28f
+                TilesSpeedMode.INSANE -> 0.18f
+            }
+            if (ev.timeMs - lastHitMs < minGap) continue
+            if (ev.strength < neededStrength && !ev.isHeavyPeak && ev.durationMs < 380L) continue
+
+            // Map REAL song pitch height -> Lane 0 (low) .. Lane 3 (high)!
+            var lane = if (ev.midiNote >= 0) {
+                val frac = ((ev.midiNote - lowMidi).toFloat() / (highMidi - lowMidi).coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                (frac * 3.99f).toInt().coerceIn(0, 3)
+            } else {
+                // Percussive beat: alternate ergonomically between adjacent lanes
+                val step = if (ev.isHeavyPeak) 0 else (lastLane + if (ev.timeMs % 2L == 0L) 1 else 3) % 4
+                step
+            }
+
+            // Avoid impossible rapid double-taps in the same lane if < 320ms apart
+            if (lane == lastLane && ev.timeMs - lastHitMs < 320L) {
+                lane = (lane + if (lane < 3) 1 else -1).coerceIn(0, 3)
+            }
+
+            val lastSameLane = out.lastOrNull { it.lane == lane }
+            if (lastSameLane != null && ev.timeMs < lastSameLane.hitTimeMs + max(200L, lastSameLane.durationMs + 120L)) {
+                val alt = (0..3).firstOrNull { cand ->
+                    val prev = out.lastOrNull { it.lane == cand }
+                    prev == null || ev.timeMs >= prev.hitTimeMs + max(200L, prev.durationMs + 120L)
+                } ?: continue
+                lane = alt
+            }
+
+            val kind = when {
+                ev.durationMs >= 380L -> TileKind.LONG_HOLD
+                ev.isHeavyPeak -> TileKind.GOLDEN
+                else -> TileKind.NORMAL
+            }
+            val noteLbl = if (ev.midiNote >= 0 && ev.pitchConfidence >= 0.48f) formatMidiLabel(ev.midiNote, isEn) else ""
+
+            out.add(
+                SyncedBeatTile(
+                    id = nextId++,
+                    lane = lane,
+                    hitTimeMs = ev.timeMs,
+                    durationMs = if (kind == TileKind.LONG_HOLD) ev.durationMs else 0L,
+                    kind = kind,
+                    melodyFreqHz = ev.pitchHz,
+                    pitchConfidence = ev.pitchConfidence,
+                    noteLabel = noteLbl
+                )
+            )
+            lastHitMs = ev.timeMs
+            lastLane = lane
+        }
+        return out
+    }
+}
+
+// =====================================================================
+// 3. FALLBACK STUDIO BPM + SYNCED LYRICS ENGINE (ZERO FAKE MELODY NOTES!)
+// =====================================================================
+
+private object FallbackSongRhythmEngine {
+    private val profileCache = ConcurrentHashMap<String, SongRhythmProfile>()
 
     private fun cleanTitle(raw: String): String = raw
         .replace(Regex("(?i)\\((official|video|audio|lyrics|hd|4k|live|remix|feat[^)]*|ft[^)]*)[^)]*\\)"), "")
@@ -670,8 +1246,7 @@ private object RealSongBeatmapEngine {
                     3 -> fracStr.toLongOrNull() ?: 0L
                     else -> 0L
                 }
-                val totalMs = min * 60_000L + sec * 1000L + ms
-                out.add(totalMs to text)
+                out.add((min * 60_000L + sec * 1000L + ms) to text)
             }
         }
         return out.sortedBy { it.first }
@@ -682,14 +1257,11 @@ private object RealSongBeatmapEngine {
         val normCounts = HashMap<String, Int>()
         for ((_, txt) in rawLines) {
             val norm = txt.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
-            if (norm.length >= 6) {
-                normCounts[norm] = (normCounts[norm] ?: 0) + 1
-            }
+            if (norm.length >= 6) normCounts[norm] = (normCounts[norm] ?: 0) + 1
         }
         return rawLines.map { (ts, txt) ->
             val norm = txt.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
-            val isHook = (normCounts[norm] ?: 0) >= 2
-            SongVocalLine(timeMs = ts, text = txt, isChorusHook = isHook)
+            SongVocalLine(timeMs = ts, text = txt, isChorusHook = (normCounts[norm] ?: 0) >= 2)
         }
     }
 
@@ -702,8 +1274,7 @@ private object RealSongBeatmapEngine {
             }
             if (diffs.size >= 4) {
                 diffs.sort()
-                val medianBarMs = diffs[diffs.size / 2].toFloat()
-                var bpm = (4f * 60_000f) / medianBarMs
+                var bpm = (4f * 60_000f) / diffs[diffs.size / 2].toFloat()
                 while (bpm < 78f) bpm *= 2f
                 while (bpm > 158f) bpm /= 2f
                 return bpm.coerceIn(76f, 158f)
@@ -714,10 +1285,7 @@ private object RealSongBeatmapEngine {
             low.contains("remix") || low.contains("club") || low.contains("dance") || low.contains("phonk") -> 128f
             low.contains("acoustic") || low.contains("ballad") || low.contains("piano") || low.contains("slow") -> 84f
             low.contains("rap") || low.contains("hip hop") || low.contains("trap") -> 96f
-            else -> {
-                val h = abs("${track.title}|${track.artist}".hashCode())
-                92f + (h % 44).toFloat()
-            }
+            else -> 114f
         }
     }
 
@@ -725,24 +1293,17 @@ private object RealSongBeatmapEngine {
         profileCache[track.id]?.let { cached ->
             if (cached.vocalLines.isNotEmpty() || existingLyrics.isEmpty()) return cached
         }
-        val rawLyricPairs = existingLyrics
-            .filter { it.timeMs >= 0L && it.text.isNotBlank() }
-            .map { it.timeMs to it.text.trim() }
-        val vocalLines = markChorusLines(rawLyricPairs)
+        val vocalLines = markChorusLines(
+            existingLyrics.filter { it.timeMs >= 0L && it.text.isNotBlank() }.map { it.timeMs to it.text.trim() }
+        )
         val estBpm = inferFallbackBpm(track, vocalLines)
-        val seedHash = abs("${track.title.lowercase()}|${track.artist.lowercase()}".hashCode())
-        val rootMidi = 57 + (seedHash % 12) // A3..G#4 warm melodic range
-        val isMinor = (seedHash % 3) != 0
         return SongRhythmProfile(
             trackId = track.id,
             bpm = estBpm,
             hasStudioBpm = false,
             vocalLines = vocalLines,
-            rootMidi = rootMidi,
-            isMinorScale = isMinor,
-            progressionIndex = seedHash % 4,
-            syncLabelHe = if (vocalLines.isNotEmpty()) "${estBpm.roundToInt()} BPM • מסונכרן למילים" else "${estBpm.roundToInt()} BPM • מנתח קצב...",
-            syncLabelEn = if (vocalLines.isNotEmpty()) "${estBpm.roundToInt()} BPM • Lyrics Synced" else "${estBpm.roundToInt()} BPM • Syncing..."
+            syncLabelHe = "מנתח גל קול ותווים אמיתיים...",
+            syncLabelEn = "Analyzing real song audio & pitch..."
         )
     }
 
@@ -751,40 +1312,29 @@ private object RealSongBeatmapEngine {
         existingLyrics: List<LyricLine>,
         httpClient: OkHttpClient
     ): SongRhythmProfile = withContext(Dispatchers.IO) {
-        val cached = profileCache[track.id]
-        if (cached != null && cached.hasStudioBpm && (cached.vocalLines.isNotEmpty() || existingLyrics.isEmpty())) {
-            return@withContext cached
-        }
-
         val cTitle = cleanTitle(track.title)
         val cArtist = cleanArtist(track.artist)
 
         var studioBpm: Float? = null
         runCatching {
             val q = URLEncoder.encode("$cArtist $cTitle".trim(), "UTF-8")
-            val searchUrl = "https://api.deezer.com/search/track?q=$q&limit=3"
             val req = Request.Builder()
-                .url(searchUrl)
+                .url("https://api.deezer.com/search/track?q=$q&limit=3")
                 .header("User-Agent", "Sonify/12.2 (Android)")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val data = JSONObject(resp.body?.string() ?: "{}").optJSONArray("data")
-                    if (data != null && data.length() > 0) {
-                        val trackId = data.optJSONObject(0)?.optLong("id", 0L) ?: 0L
-                        if (trackId > 0L) {
-                            val detailReq = Request.Builder()
-                                .url("https://api.deezer.com/track/$trackId")
-                                .header("User-Agent", "Sonify/12.2 (Android)")
-                                .build()
-                            httpClient.newCall(detailReq).execute().use { dResp ->
-                                if (dResp.isSuccessful) {
-                                    val detailObj = JSONObject(dResp.body?.string() ?: "{}")
-                                    val rawBpm = detailObj.optDouble("bpm", 0.0).toFloat()
-                                    if (rawBpm in 58f..210f) {
-                                        studioBpm = rawBpm
-                                    }
-                                }
+                    val id = data?.optJSONObject(0)?.optLong("id", 0L) ?: 0L
+                    if (id > 0L) {
+                        val dReq = Request.Builder()
+                            .url("https://api.deezer.com/track/$id")
+                            .header("User-Agent", "Sonify/12.2 (Android)")
+                            .build()
+                        httpClient.newCall(dReq).execute().use { dResp ->
+                            if (dResp.isSuccessful) {
+                                val rawBpm = JSONObject(dResp.body?.string() ?: "{}").optDouble("bpm", 0.0).toFloat()
+                                if (rawBpm in 58f..210f) studioBpm = rawBpm
                             }
                         }
                     }
@@ -792,24 +1342,18 @@ private object RealSongBeatmapEngine {
             }
         }
 
-        var rawVocals = existingLyrics
-            .filter { it.timeMs >= 0L && it.text.isNotBlank() }
-            .map { it.timeMs to it.text.trim() }
-
+        var rawVocals = existingLyrics.filter { it.timeMs >= 0L && it.text.isNotBlank() }.map { it.timeMs to it.text.trim() }
         if (rawVocals.size < 4) {
             runCatching {
                 val encA = URLEncoder.encode(cArtist, "UTF-8")
                 val encT = URLEncoder.encode(cTitle, "UTF-8")
-                val lrcUrl = "https://lrclib.net/api/get?artist_name=$encA&track_name=$encT"
                 val req = Request.Builder()
-                    .url(lrcUrl)
+                    .url("https://lrclib.net/api/get?artist_name=$encA&track_name=$encT")
                     .header("User-Agent", "Sonify/12.2 (Android)")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val obj = JSONObject(resp.body?.string() ?: "{}")
-                        val synced = obj.optString("syncedLyrics").orEmpty()
-                        val parsed = parseLrcTimestamps(synced)
+                        val parsed = parseLrcTimestamps(JSONObject(resp.body?.string() ?: "{}").optString("syncedLyrics").orEmpty())
                         if (parsed.size >= 4) rawVocals = parsed
                     }
                 }
@@ -818,283 +1362,72 @@ private object RealSongBeatmapEngine {
 
         val vocalLines = markChorusLines(rawVocals)
         val finalBpm = (studioBpm ?: inferFallbackBpm(track, vocalLines)).coerceIn(66f, 188f)
-        val hasRealBpm = studioBpm != null
-        val seedHash = abs("${cTitle.lowercase()}|${cArtist.lowercase()}".hashCode())
-        val rootMidi = 57 + (seedHash % 12)
-        val isMinor = (seedHash % 3) != 0
-
-        val (lblHe, lblEn) = when {
-            hasRealBpm && vocalLines.isNotEmpty() ->
-                "${finalBpm.roundToInt()} BPM • מסונכרן לקצב ומילות השיר" to "${finalBpm.roundToInt()} BPM • Studio BPM + Lyrics"
-            hasRealBpm ->
-                "${finalBpm.roundToInt()} BPM • קצב אולפן אמיתי" to "${finalBpm.roundToInt()} BPM • Real Studio BPM"
-            vocalLines.isNotEmpty() ->
-                "${finalBpm.roundToInt()} BPM • מסונכרן למילות השיר" to "${finalBpm.roundToInt()} BPM • Synced to Vocals"
-            else ->
-                "${finalBpm.roundToInt()} BPM • קצב מותאם לשיר" to "${finalBpm.roundToInt()} BPM • Song Beat Grid"
-        }
-
-        val result = SongRhythmProfile(
+        val res = SongRhythmProfile(
             trackId = track.id,
             bpm = finalBpm,
-            hasStudioBpm = hasRealBpm,
+            hasStudioBpm = studioBpm != null,
             vocalLines = vocalLines,
-            rootMidi = rootMidi,
-            isMinorScale = isMinor,
-            progressionIndex = seedHash % 4,
-            syncLabelHe = lblHe,
-            syncLabelEn = lblEn
+            syncLabelHe = "${finalBpm.roundToInt()} BPM • קצב ומילות השיר",
+            syncLabelEn = "${finalBpm.roundToInt()} BPM • Song Beat & Vocals"
         )
-        profileCache[track.id] = result
-        result
+        profileCache[track.id] = res
+        res
     }
 
     /**
-     * Generates a complete song-locked beatmap with true 4-bar harmonic chord progressions!
-     * Tapping across lanes 0..3 plays rising/falling chord arpeggios & melodies that match the
-     * song's phrase energy, downbeats, and chorus hooks!
+     * Generates clean rhythmic fallback tiles (with pitchConfidence = 0f so they NEVER play a fake
+     * random-key melody over the real song — only crisp tactile percussion + Beatstar song gating!).
      */
-    fun generateSyncedTiles(
+    fun generateRhythmicFallbackTiles(
         profile: SongRhythmProfile,
         startFromMs: Long,
         totalDurationMs: Long,
         speedMode: TilesSpeedMode,
         idSeedStart: Long
     ): List<SyncedBeatTile> {
-        val safeDuration = max(totalDurationMs, startFromMs + 240_000L).coerceAtMost(900_000L)
+        val safeDuration = max(totalDurationMs, startFromMs + 180_000L).coerceAtMost(900_000L)
         val beatMs = (60_000.0 / profile.bpm.coerceIn(66f, 188f)).toLong().coerceIn(320L, 900L)
-        val halfBeatMs = (beatMs / 2L).coerceAtLeast(170L)
-
-        // Real iconic pop/rock 4-bar chord progressions (scale degrees 0..6)
-        val scale = if (profile.isMinorScale) {
-            intArrayOf(0, 2, 3, 5, 7, 8, 10)
-        } else {
-            intArrayOf(0, 2, 4, 5, 7, 9, 11)
+        val stepMs = when (speedMode) {
+            TilesSpeedMode.NORMAL -> beatMs
+            TilesSpeedMode.FAST -> (beatMs * 0.75).toLong().coerceAtLeast(240L)
+            TilesSpeedMode.INSANE -> (beatMs / 2L).coerceAtLeast(180L)
         }
-        val progressions = if (profile.isMinorScale) {
-            arrayOf(
-                intArrayOf(0, 5, 2, 6), // i - VI - III - VII (epic modern pop)
-                intArrayOf(0, 3, 6, 2), // i - iv - VII - III
-                intArrayOf(0, 5, 3, 4), // i - VI - iv - v
-                intArrayOf(0, 6, 5, 6)  // i - VII - VI - VII (driving anthem)
-            )
-        } else {
-            arrayOf(
-                intArrayOf(0, 4, 5, 3), // I - V - vi - IV (classic pop)
-                intArrayOf(5, 3, 0, 4), // vi - IV - I - V (emotional anthem)
-                intArrayOf(0, 3, 5, 4), // I - IV - vi - V
-                intArrayOf(0, 5, 3, 4)  // I - vi - IV - V
-            )
-        }
-        val prog = progressions[profile.progressionIndex % progressions.size]
-
-        fun scaleMidi(degree: Int): Int {
-            val oct = degree / 7
-            val rem = ((degree % 7) + 7) % 7
-            return profile.rootMidi + oct * 12 + scale[rem]
-        }
-
-        // Returns Pair(melodyFreqHz, harmonyFreqHz) for a musical chord voicing in the current bar!
-        fun chordNotePair(lane: Int, barIndex: Int, isDownbeatOrHook: Boolean): Pair<Double, Double> {
-            val chordDeg = prog[((barIndex % 4) + 4) % 4]
-            // Lane 0 = root/lower chord tone, Lane 1 = 3rd, Lane 2 = 5th, Lane 3 = octave/9th melodic peak!
-            val melodyDeg = when (lane) {
-                0 -> chordDeg
-                1 -> chordDeg + 2
-                2 -> chordDeg + 4
-                else -> chordDeg + if (isDownbeatOrHook) 7 else 5
-            }
-            val melMidi = scaleMidi(melodyDeg) + if (isDownbeatOrHook && lane >= 2) 12 else 0
-            val melHz = midiToHz(melMidi.coerceIn(55, 86))
-            val harmHz = if (isDownbeatOrHook) {
-                // Rich accompanying bass/chord root one octave below the melody
-                midiToHz((scaleMidi(chordDeg) - 12).coerceIn(43, 64))
-            } else 0.0
-            return melHz to harmHz
-        }
-
         val out = mutableListOf<SyncedBeatTile>()
         var nextId = idSeedStart
-        val rng = Random(profile.trackId.hashCode().toLong() * 31L + (profile.bpm * 10f).toLong())
-        var prevLane = rng.nextInt(0, 4)
-
-        fun pickMusicalLane(contourBias: Int): Int {
-            val candidates = (0..3).filter { it != prevLane }
-            val step = when {
-                contourBias > 0 && prevLane < 3 -> prevLane + 1
-                contourBias < 0 && prevLane > 0 -> prevLane - 1
-                else -> {
-                    val adj = candidates.filter { abs(it - prevLane) == 1 }
-                    if (adj.isNotEmpty() && rng.nextFloat() < 0.74f) adj.random(rng) else candidates.random(rng)
-                }
+        val rng = Random(profile.trackId.hashCode().toLong())
+        var prevLane = 1
+        var t = max(startFromMs, 500L)
+        var beatIdx = 0
+        while (t < safeDuration - 500L) {
+            val lane = (0..3).filter { it != prevLane }.random(rng)
+            prevLane = lane
+            val isHold = (beatIdx % 8 == 7)
+            val holdDur = if (isHold) (beatMs * 1.25).toLong().coerceIn(380L, 1100L) else 0L
+            val kind = when {
+                isHold -> TileKind.LONG_HOLD
+                beatIdx % 8 == 0 -> TileKind.GOLDEN
+                else -> TileKind.NORMAL
             }
-            prevLane = step.coerceIn(0, 3)
-            return prevLane
-        }
-
-        fun addTile(
-            hitTimeMs: Long,
-            lane: Int,
-            durationMs: Long,
-            kind: TileKind,
-            barIdx: Int,
-            isDownbeatOrHook: Boolean,
-            lyricSnippet: String = ""
-        ) {
-            if (hitTimeMs < startFromMs || hitTimeMs > safeDuration - 500L) return
-            val lastSameLane = out.lastOrNull { it.lane == lane }
-            if (lastSameLane != null && hitTimeMs < lastSameLane.hitTimeMs + max(210L, lastSameLane.durationMs + 135L)) {
-                return
-            }
-            val (melHz, harmHz) = chordNotePair(lane, barIdx, isDownbeatOrHook || kind == TileKind.GOLDEN)
             out.add(
                 SyncedBeatTile(
                     id = nextId++,
                     lane = lane,
-                    hitTimeMs = hitTimeMs,
-                    durationMs = durationMs,
+                    hitTimeMs = t,
+                    durationMs = holdDur,
                     kind = kind,
-                    melodyFreqHz = melHz,
-                    harmonyFreqHz = harmHz,
-                    lyricSnippet = lyricSnippet
+                    melodyFreqHz = 0.0,
+                    pitchConfidence = 0f // ZERO fake melody! Pure rhythmic snap + real song gating!
                 )
             )
+            t += if (isHold) holdDur + (beatMs / 2L) else stepMs
+            beatIdx++
         }
-
-        fun fillInstrumentalBeats(fromMs: Long, toMs: Long, highEnergy: Boolean) {
-            if (toMs - fromMs < beatMs) return
-            val stepMs = when {
-                speedMode == TilesSpeedMode.INSANE -> halfBeatMs
-                speedMode == TilesSpeedMode.FAST && highEnergy -> halfBeatMs
-                else -> beatMs
-            }
-            var t = ((fromMs + stepMs - 1) / stepMs) * stepMs
-            if (t < fromMs + 160L) t += stepMs
-            var beatIdx = 0
-            while (t < toMs - 240L) {
-                val barIdx = (t / (beatMs * 4L)).toInt()
-                val onDownbeat = (beatIdx % 4 == 0)
-                val contour = when (beatIdx % 4) {
-                    0 -> -1
-                    1, 2 -> 1
-                    else -> 0
-                }
-                val lane = pickMusicalLane(contour)
-                val isHold = !onDownbeat && (beatIdx % 4 == 3) && (toMs - t) > beatMs + 280L && rng.nextFloat() < 0.38f
-                val holdDur = if (isHold) (beatMs * 1.2).toLong().coerceIn(360L, 1150L) else 0L
-                val kind = when {
-                    isHold -> TileKind.LONG_HOLD
-                    onDownbeat && highEnergy && rng.nextFloat() < 0.28f -> TileKind.GOLDEN
-                    else -> TileKind.NORMAL
-                }
-                addTile(t, lane, holdDur, kind, barIdx, onDownbeat || highEnergy)
-                t += if (isHold) holdDur + halfBeatMs else stepMs
-                beatIdx++
-            }
-        }
-
-        val vocals = profile.vocalLines
-        if (vocals.size >= 4) {
-            val firstVocalMs = vocals.first().timeMs
-            if (firstVocalMs > startFromMs + beatMs) {
-                fillInstrumentalBeats(max(startFromMs, 450L), firstVocalMs - 180L, highEnergy = false)
-            }
-
-            for (i in vocals.indices) {
-                val line = vocals[i]
-                val nextLineMs = vocals.getOrNull(i + 1)?.timeMs ?: (line.timeMs + beatMs * 4L)
-                val lineSpanMs = (nextLineMs - line.timeMs).coerceIn(beatMs, beatMs * 16L)
-                val words = line.text.split(Regex("\\s+")).filter { it.isNotBlank() }
-                val barIdx = (line.timeMs / (beatMs * 4L)).toInt()
-
-                val maxNotesBySpan = (lineSpanMs / (if (speedMode == TilesSpeedMode.NORMAL) (beatMs * 0.78).toLong() else halfBeatMs)).toInt().coerceAtLeast(1)
-                val desiredNotes = ((words.size.coerceIn(1, 8) * speedMode.densityFactor).roundToInt())
-                    .coerceIn(1, min(maxNotesBySpan, 8))
-
-                val vocalPortionMs = min(lineSpanMs - 220L, max(beatMs, desiredNotes * beatMs))
-                val stepMs = (vocalPortionMs / desiredNotes.coerceAtLeast(1)).coerceAtLeast(if (speedMode == TilesSpeedMode.NORMAL) 245L else 185L)
-
-                for (k in 0 until desiredNotes) {
-                    val noteTime = line.timeMs + k * stepMs
-                    val isPhraseStart = (k == 0)
-                    val isPhraseEnd = (k == desiredNotes - 1)
-                    val gapAfterEnd = nextLineMs - noteTime
-                    val isSustainedEnd = isPhraseEnd && gapAfterEnd >= (beatMs * 1.45).toLong() && rng.nextFloat() < 0.64f
-                    val contour = when {
-                        isPhraseStart && line.isChorusHook -> 1
-                        k % 2 == 1 -> 1
-                        else -> -1
-                    }
-                    val lane = pickMusicalLane(contour)
-                    val holdDur = if (isSustainedEnd) {
-                        min(gapAfterEnd - 240L, (beatMs * 1.85).toLong()).coerceIn(380L, 1400L)
-                    } else 0L
-                    val kind = when {
-                        isSustainedEnd -> TileKind.LONG_HOLD
-                        isPhraseStart && line.isChorusHook -> TileKind.GOLDEN
-                        else -> TileKind.NORMAL
-                    }
-                    val wordHint = if (isPhraseStart) line.text else ""
-                    addTile(noteTime, lane, holdDur, kind, barIdx, isPhraseStart || line.isChorusHook, lyricSnippet = wordHint)
-
-                    if (isPhraseStart && line.isChorusHook && !isSustainedEnd &&
-                        (speedMode != TilesSpeedMode.NORMAL || i % 3 == 0)
-                    ) {
-                        addTile(noteTime, (lane + 2) % 4, 0L, TileKind.NORMAL, barIdx, true)
-                    }
-                }
-
-                val vocalEndMs = line.timeMs + vocalPortionMs
-                if (nextLineMs - vocalEndMs >= beatMs * 2L) {
-                    fillInstrumentalBeats(vocalEndMs + halfBeatMs, nextLineMs - 200L, highEnergy = line.isChorusHook)
-                }
-            }
-
-            val lastVocalEnd = vocals.last().timeMs + beatMs * 3L
-            if (safeDuration - lastVocalEnd > beatMs * 2L) {
-                fillInstrumentalBeats(lastVocalEnd, safeDuration, highEnergy = true)
-            }
-        } else {
-            var t = max(startFromMs, 500L)
-            var beatIdx = 0
-            while (t < safeDuration - 500L) {
-                val barIdx = beatIdx / 4
-                val inChorus = (barIdx % 12) in 4..9
-                val onDownbeat = (beatIdx % 4 == 0)
-                val stepMs = when {
-                    speedMode == TilesSpeedMode.INSANE -> halfBeatMs
-                    speedMode == TilesSpeedMode.FAST && inChorus -> halfBeatMs
-                    inChorus && beatIdx % 4 == 2 -> halfBeatMs
-                    else -> beatMs
-                }
-                val contour = when (beatIdx % 4) {
-                    0 -> -1
-                    1, 2 -> 1
-                    else -> 0
-                }
-                val lane = pickMusicalLane(contour)
-                val isHold = (beatIdx % 8 == 7) && rng.nextFloat() < 0.58f
-                val holdDur = if (isHold) (beatMs * 1.4).toLong().coerceIn(380L, 1200L) else 0L
-                val kind = when {
-                    isHold -> TileKind.LONG_HOLD
-                    inChorus && beatIdx % 8 == 0 -> TileKind.GOLDEN
-                    else -> TileKind.NORMAL
-                }
-                addTile(t, lane, holdDur, kind, barIdx, onDownbeat || inChorus)
-                if (inChorus && beatIdx % 8 == 0 && !isHold && speedMode != TilesSpeedMode.NORMAL) {
-                    addTile(t, (lane + 2) % 4, 0L, TileKind.NORMAL, barIdx, true)
-                }
-                t += if (isHold) holdDur + halfBeatMs else stepMs
-                beatIdx++
-            }
-        }
-
-        return out.sortedBy { it.hitTimeMs }
+        return out
     }
 }
 
 // =====================================================================
-// 3. SEARCH HERO CARD FOR MAGIC TILES PRO
+// 4. SEARCH HERO CARD FOR MAGIC TILES PRO
 // =====================================================================
 
 @Composable
@@ -1129,7 +1462,7 @@ fun SearchGamesDiscoveryCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Rounded.SportsEsports, null, tint = Color(0xFF38C6FF), modifier = Modifier.size(18.dp))
                 Text(
-                    text = str.t("Magic Tiles Pro • נגן את השירים שאהבת", "Magic Tiles Pro • Play Your Liked Songs"),
+                    text = str.t("Magic Tiles Pro • גל קול ותווים אמיתיים", "Magic Tiles Pro • Real Audio Pitch"),
                     color = SpotifyWhite,
                     fontWeight = FontWeight.Black,
                     fontSize = 15.5.sp
@@ -1200,13 +1533,13 @@ fun SearchGamesDiscoveryCard(
                                     strokeWidth = 1f
                                 )
                             }
-                            val tiles = listOf(
+                            val previewTiles = listOf(
                                 Triple(0, 0.56f, Color(0xFF38C6FF)),
                                 Triple(2, 0.22f, Color(0xFFC084FC)),
                                 Triple(1, 0.04f, Color(0xFFFF52B5)),
                                 Triple(3, 0.44f, Color(0xFF2EE6A6))
                             )
-                            tiles.forEach { (lane, yFrac, col) ->
+                            previewTiles.forEach { (lane, yFrac, col) ->
                                 drawRoundRect(
                                     brush = Brush.verticalGradient(listOf(col, col.copy(alpha = 0.55f))),
                                     topLeft = Offset(lane * lw + 1.5f, size.height * yFrac),
@@ -1228,13 +1561,13 @@ fun SearchGamesDiscoveryCard(
                         Text(
                             text = if (likedCount > 0) {
                                 str.t(
-                                    "סינתיסייזר חי ב-4 כלים + אריחים מסונכרנים ל-$likedCount השירים שאהבת וזיוף חי בפספוס!",
-                                    "Live 4-instrument synth + beatmap synced to your $likedCount Liked Songs!"
+                                    "מפיק תווים אמיתיים מגל הקול של $likedCount השירים שאהבת + זיוף חי בפספוס!",
+                                    "Extracts real pitches & beats directly from your $likedCount Liked Songs!"
                                 )
                             } else {
                                 str.t(
-                                    "סינתיסייזר חי ב-4 כלים + אריחים מסונכרנים לקצב השיר וזיוף חי בפספוס!",
-                                    "Live 4-instrument synth + song-synced tiles with live sour detune!"
+                                    "מפיק תווים וקצב אמיתי ישירות מגל הקול של השיר + זיוף חי בפספוס!",
+                                    "Extracts real pitches & beats directly from the playing audio!"
                                 )
                             },
                             color = Color(0xFFC4DAFA),
@@ -1271,7 +1604,7 @@ fun SearchGamesDiscoveryCard(
 }
 
 // =====================================================================
-// 4. FULL-SCREEN MAGIC TILES PRO STAGE (60 FPS + LIVE CONCERT SYNTH)
+// 5. FULL-SCREEN MAGIC TILES PRO STAGE (REAL PCM AUDIO SYNC + PITCH LOCK)
 // =====================================================================
 
 @Composable
@@ -1302,10 +1635,9 @@ fun MagicTilesLikedSongsDialog(
     val latestState by rememberUpdatedState(state)
     val latestPool by rememberUpdatedState(likedPool)
 
-    // Persistent zero-latency streaming synthesizer instance
     val synthEngine = remember { MagicTilesPolySynthEngine() }
     var instrument by remember { mutableStateOf(TilesSynthInstrument.GRAND_PIANO) }
-    var synthMix by remember { mutableStateOf(SynthMixLevel.LEAD) }
+    var synthMix by remember { mutableStateOf(SynthMixLevel.BALANCED) }
     var endlessPracticeMode by remember { mutableStateOf(false) }
 
     var phase by remember { mutableStateOf(TilesGamePhase.READY) }
@@ -1322,6 +1654,8 @@ fun MagicTilesLikedSongsDialog(
     var musicWaitingForTap by remember { mutableStateOf(false) }
 
     var rhythmProfile by remember { mutableStateOf<SongRhythmProfile?>(null) }
+    var realAudioSnapshot by remember { mutableStateOf<RealAudioAnalysisSnapshot?>(null) }
+    var hasRealAudioLock by remember { mutableStateOf(false) }
     var currentLyricBanner by remember { mutableStateOf("") }
     var sourGlitchIntensity by remember { mutableFloatStateOf(0f) }
 
@@ -1341,7 +1675,7 @@ fun MagicTilesLikedSongsDialog(
     }
     val laneFlash = remember { FloatArray(4) }
     val laneErrorFlash = remember { FloatArray(4) }
-    val laneKeyPress = remember { FloatArray(4) } // Smooth 3D depression of bottom piano keys!
+    val laneKeyPress = remember { FloatArray(4) }
     val activePointerToTileId = remember { HashMap<Long, Long>() }
     val activePointerToLane = remember { HashMap<Long, Int>() }
 
@@ -1402,7 +1736,6 @@ fun MagicTilesLikedSongsDialog(
         runCatching { vm.audioEngine.player.volume = 1f }
     }
 
-    // Start live streaming synthesizer on enter, release cleanly & restore pitch on exit
     DisposableEffect(Unit) {
         synthEngine.start()
         onDispose {
@@ -1411,7 +1744,6 @@ fun MagicTilesLikedSongsDialog(
         }
     }
 
-    // Pause music initially when entering READY phase so tapping START launches the song!
     LaunchedEffect(Unit) {
         if (latestState.isPlaying) {
             vm.togglePlayPause()
@@ -1426,65 +1758,90 @@ fun MagicTilesLikedSongsDialog(
         }
     }
 
-    fun rebuildFutureTilesForProfile(profile: SongRhythmProfile, fromSongMs: Long, replaceAll: Boolean) {
-        val totalDur = max(
-            latestState.durationMs,
-            activeTrack?.durationMs ?: 240_000L
-        ).coerceAtLeast(180_000L)
-
+    fun applyTilesUpgrade(newTiles: List<SyncedBeatTile>, replaceAll: Boolean) {
         if (replaceAll) {
             tiles.clear()
             activePointerToTileId.clear()
             synthEngine.releaseAllHeld()
-            val generated = RealSongBeatmapEngine.generateSyncedTiles(
-                profile = profile,
-                startFromMs = fromSongMs,
-                totalDurationMs = totalDur,
-                speedMode = speedMode,
-                idSeedStart = nextTileId
-            )
-            tiles.addAll(generated)
-            nextTileId += generated.size + 10L
+            tiles.addAll(newTiles)
         } else {
-            val cutoffMs = (visualSongPosMs + speedMode.approachWindowMs + 280f).toLong()
+            // Upgrade ONLY future tiles that haven't entered the screen yet — zero visual jumping!
+            val cutoffMs = (visualSongPosMs + speedMode.approachWindowMs + 220f).toLong()
             tiles.removeAll { it.hitTimeMs >= cutoffMs && !it.isHit && !it.isHolding }
-            val generated = RealSongBeatmapEngine.generateSyncedTiles(
-                profile = profile,
-                startFromMs = cutoffMs,
-                totalDurationMs = totalDur,
-                speedMode = speedMode,
-                idSeedStart = nextTileId
-            )
-            tiles.addAll(generated)
-            nextTileId += generated.size + 10L
+            tiles.addAll(newTiles.filter { it.hitTimeMs >= cutoffMs })
+            tiles.sortBy { it.hitTimeMs }
         }
     }
 
-    LaunchedEffect(activeTrack?.id, state.lyrics.size, speedMode) {
+    // 1. Real PCM Audio Wave Analyzer: decodes ACTUAL song audio whenever activeTrack or its stream URI becomes ready!
+    val currentMediaUri = remember(activeTrack?.id, state.isPlaying, state.isBusyLoading) {
+        if (!state.isUsingWebEngine) {
+            runCatching { vm.audioEngine.player.currentMediaItem?.localConfiguration?.uri }.getOrNull()
+        } else null
+    }
+
+    LaunchedEffect(activeTrack?.id, currentMediaUri, speedMode, isEn) {
         val trk = activeTrack ?: return@LaunchedEffect
-        val immediate = RealSongBeatmapEngine.buildImmediateProfile(trk, state.lyrics)
-        rhythmProfile = immediate
-        val trackChanged = chartTrackId != trk.id
-        if (trackChanged) {
+        val isNewTrack = chartTrackId != trk.id
+        if (isNewTrack) {
             chartTrackId = trk.id
-            if (phase == TilesGamePhase.PLAYING) {
-                val curMs = readRealSongPositionMs()
-                visualSongPosMs = curMs.toFloat()
-                rebuildFutureTilesForProfile(immediate, curMs + 650L, replaceAll = true)
-            }
-        } else if (phase == TilesGamePhase.PLAYING) {
-            rebuildFutureTilesForProfile(immediate, (visualSongPosMs + speedMode.approachWindowMs).toLong(), replaceAll = false)
+            realAudioSnapshot = null
+            hasRealAudioLock = false
         }
 
-        val liveProfile = RealSongBeatmapEngine.fetchLiveRhythmProfile(
+        // Fast fallback profile (BPM + lyrics, ZERO fake notes!)
+        val immediateProf = FallbackSongRhythmEngine.buildImmediateProfile(trk, state.lyrics)
+        rhythmProfile = immediateProf
+        if (isNewTrack && phase == TilesGamePhase.PLAYING) {
+            val curMs = readRealSongPositionMs()
+            visualSongPosMs = curMs.toFloat()
+            val fb = FallbackSongRhythmEngine.generateRhythmicFallbackTiles(
+                profile = immediateProf,
+                startFromMs = curMs + 650L,
+                totalDurationMs = max(state.durationMs, trk.durationMs),
+                speedMode = speedMode,
+                idSeedStart = nextTileId
+            )
+            nextTileId += fb.size + 10L
+            applyTilesUpgrade(fb, replaceAll = true)
+        }
+
+        // Launch live Deezer BPM + LRCLIB lyrics in parallel for lyric banner & beat glow
+        launch {
+            val liveProf = FallbackSongRhythmEngine.fetchLiveRhythmProfile(trk, state.lyrics, vm.videoStreamHttp)
+            if (activeTrack?.id == trk.id) {
+                rhythmProfile = liveProf
+            }
+        }
+
+        // Decode REAL PCM waveform + YIN pitch directly from the actual playing track!
+        val startDecodeMs = if (phase == TilesGamePhase.PLAYING) readRealSongPositionMs() else 0L
+        RealAudioWaveAnalyzer.analyzeAudioProgressively(
+            context = context,
             track = trk,
-            existingLyrics = state.lyrics,
-            httpClient = vm.videoStreamHttp
-        )
-        if (activeTrack?.id == trk.id) {
-            rhythmProfile = liveProfile
-            if (phase == TilesGamePhase.PLAYING) {
-                rebuildFutureTilesForProfile(liveProfile, (visualSongPosMs + speedMode.approachWindowMs).toLong(), replaceAll = false)
+            activePlayerUri = currentMediaUri,
+            startFromMs = startDecodeMs
+        ) { snap ->
+            if (activeTrack?.id != trk.id) return@analyzeAudioProgressively
+            scope.launch(Dispatchers.Main) {
+                realAudioSnapshot = snap
+                if (snap.onsets.size >= 4) {
+                    hasRealAudioLock = true
+                    val fromMs = if (phase == TilesGamePhase.PLAYING) {
+                        (visualSongPosMs + speedMode.approachWindowMs + 220f).toLong()
+                    } else 450L
+                    val realTiles = RealAudioWaveAnalyzer.buildTilesFromRealAudio(
+                        snapshot = snap,
+                        startFromMs = fromMs,
+                        speedMode = speedMode,
+                        isEn = isEn,
+                        idSeedStart = nextTileId
+                    )
+                    nextTileId += realTiles.size + 10L
+                    if (phase == TilesGamePhase.PLAYING) {
+                        applyTilesUpgrade(realTiles, replaceAll = false)
+                    }
+                }
             }
         }
     }
@@ -1495,9 +1852,9 @@ fun MagicTilesLikedSongsDialog(
         if (pool.isEmpty()) return
         val cur = latestState.currentTrack
         val inPool = cur != null && pool.any { it.id == cur.id }
-        // Keep backing song slightly sculpted (~0.84) when Lead synth is active so YOUR playing shines on top!
-        val targetSongVol = if (synthMix == SynthMixLevel.LEAD) 0.86f else 1f
-        runCatching { vm.audioEngine.player.volume = targetSongVol }
+        // Keep real song loud & clear (only subtle 8% tuck if synth is in LEAD mode)
+        val songVol = if (synthMix == SynthMixLevel.LEAD) 0.92f else 1f
+        runCatching { vm.audioEngine.player.volume = songVol }
         if (inPool) {
             if (!latestState.isPlaying) {
                 vm.togglePlayPause()
@@ -1531,12 +1888,8 @@ fun MagicTilesLikedSongsDialog(
             )
         }
         shockwaves.add(TileShockwaveRing(x = cx, y = cy, progress = 0f, color = color))
-        if (particles.size > 180) {
-            particles.subList(0, particles.size - 180).clear()
-        }
-        if (shockwaves.size > 28) {
-            shockwaves.subList(0, shockwaves.size - 28).clear()
-        }
+        if (particles.size > 180) particles.subList(0, particles.size - 180).clear()
+        if (shockwaves.size > 28) shockwaves.subList(0, shockwaves.size - 28).clear()
     }
 
     fun pushJudgement(label: String, subLabel: String, color: Color) {
@@ -1565,9 +1918,6 @@ fun MagicTilesLikedSongsDialog(
         }
     }
 
-    /**
-     * Injects a real sour off-key detune ("זיוף") directly into BOTH the playing song & streaming synth!
-     */
     fun injectSourMistakeIntoSong(lane: Int, refFreqHz: Double, labelHe: String, labelEn: String) {
         if (phase != TilesGamePhase.PLAYING) return
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1586,14 +1936,14 @@ fun MagicTilesLikedSongsDialog(
             Color(0xFFFF4D6D)
         )
 
-        // 1. Instant 0ms sour clunker directly inside the streaming polyphonic synthesizer!
+        // 1. Instant 0ms sour clunker bent off-key from the REAL measured pitch of the song!
         synthEngine.triggerSourClunker(refFreqHz, isGameOverCrash = isFatal)
 
-        // 2. Real-time pitch-bend warp directly on the playing Liked Song!
+        // 2. Real-time off-key pitch warp directly on the playing song via SonifyPitchEngine!
         val basePitch = SonifyAudioLabStore.ensureLoaded(context).pitchMultiplier
         val baseSpeed = latestState.settings.playbackSpeed
         val goFlat = isFatal || Random.nextBoolean()
-        val sourFactor = if (goFlat) 0.896f else 1.102f
+        val sourFactor = if (goFlat) 0.892f else 1.106f
 
         sourWarpJob?.cancel()
         if (isFatal) {
@@ -1681,15 +2031,34 @@ fun MagicTilesLikedSongsDialog(
         } else 0L
         visualSongPosMs = startPosMs.toFloat()
 
-        val prof = rhythmProfile ?: curTrack?.let { RealSongBeatmapEngine.buildImmediateProfile(it, latestState.lyrics) }
-        if (prof != null) {
-            chartTrackId = prof.trackId
-            rebuildFutureTilesForProfile(prof, startPosMs + 650L, replaceAll = true)
+        // Use REAL decoded audio tiles immediately if already analyzed; else rhythmic non-clashing tiles until PCM locks!
+        val snap = realAudioSnapshot
+        if (snap != null && snap.trackId == curTrack?.id && snap.onsets.size >= 4) {
+            val realTiles = RealAudioWaveAnalyzer.buildTilesFromRealAudio(
+                snapshot = snap,
+                startFromMs = startPosMs + 650L,
+                speedMode = speedMode,
+                isEn = isEn,
+                idSeedStart = nextTileId
+            )
+            nextTileId += realTiles.size + 10L
+            applyTilesUpgrade(realTiles, replaceAll = true)
+        } else if (curTrack != null) {
+            val prof = rhythmProfile ?: FallbackSongRhythmEngine.buildImmediateProfile(curTrack, latestState.lyrics)
+            val fb = FallbackSongRhythmEngine.generateRhythmicFallbackTiles(
+                profile = prof,
+                startFromMs = startPosMs + 650L,
+                totalDurationMs = max(latestState.durationMs, curTrack.durationMs),
+                speedMode = speedMode,
+                idSeedStart = nextTileId
+            )
+            nextTileId += fb.size + 10L
+            applyTilesUpgrade(fb, replaceAll = true)
         }
 
         phase = TilesGamePhase.PLAYING
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        synthEngine.playNote(freqHz = 523.25, harmonyFreqHz = 261.63, isGolden = true)
+        synthEngine.playRealMatchedHit(realPitchHz = 0.0, pitchConfidence = 0f, isGolden = true)
         val laneW = boardWidthPx / 4f
         laneFlash[startLane.coerceIn(0, 3)] = 1f
         laneKeyPress[startLane.coerceIn(0, 3)] = 1f
@@ -1701,12 +2070,12 @@ fun MagicTilesLikedSongsDialog(
         )
         pushJudgement(
             if (isEn) "PLAY!" else "מנגנים!",
-            instrument.label(isEn),
+            if (hasRealAudioLock) str.t("תווים אמיתיים פעילים", "Real Pitch Locked") else instrument.label(isEn),
             instrument.accentColor
         )
     }
 
-    // 60 FPS Song-Timeline-Locked Physics, Starfield Warp & Particle Loop
+    // 60 FPS Song-Timeline-Locked Physics, Starfield & Real-Energy Visualizer Loop
     LaunchedEffect(phase, speedMode) {
         if (phase != TilesGamePhase.PLAYING) return@LaunchedEffect
         var lastFrameNs = 0L
@@ -1724,7 +2093,6 @@ fun MagicTilesLikedSongsDialog(
                 val audioPlayingNow = latestState.isPlaying && !latestState.isBusyLoading
                 val realPosMs = readRealSongPositionMs()
 
-                // Lock visualSongPosMs tightly to the REAL playing song!
                 if (audioPlayingNow) {
                     visualSongPosMs += dt * 1000f * curPlaybackSpeed
                     if (realPosMs > 0L) {
@@ -1739,7 +2107,6 @@ fun MagicTilesLikedSongsDialog(
                     visualSongPosMs += dt * 1000f
                 }
 
-                // Animate hyperspace starfield speed (rushes dramatically in FEVER / HYPER!)
                 val starVelBase = if (audioPlayingNow) (0.20f + feverLevel * 0.24f) else 0.04f
                 for (st in warpStars) {
                     st.yNorm += dt * starVelBase * st.depth
@@ -1761,13 +2128,21 @@ fun MagicTilesLikedSongsDialog(
                     }
                 }
 
+                // Extend fallback rhythmic tiles ONLY if real audio hasn't decoded past songMsNow + 5s
                 val lastTileMs = tiles.maxOfOrNull { it.hitTimeMs } ?: 0L
                 val curProf = rhythmProfile
-                if (curProf != null && lastTileMs < songMsNow + 6000L && audioPlayingNow) {
-                    rebuildFutureTilesForProfile(curProf, max(songMsNow + 1200L, lastTileMs + 350L), replaceAll = false)
+                if (curProf != null && lastTileMs < songMsNow + 5000L && audioPlayingNow) {
+                    val fb = FallbackSongRhythmEngine.generateRhythmicFallbackTiles(
+                        profile = curProf,
+                        startFromMs = max(songMsNow + 1100L, lastTileMs + 320L),
+                        totalDurationMs = songMsNow + 45_000L,
+                        speedMode = speedMode,
+                        idSeedStart = nextTileId
+                    )
+                    nextTileId += fb.size + 10L
+                    tiles.addAll(fb)
                 }
 
-                // Update tiles against the REAL song timeline
                 var missedTileThisFrame: SyncedBeatTile? = null
                 val tileIter = tiles.iterator()
                 while (tileIter.hasNext()) {
@@ -1804,9 +2179,7 @@ fun MagicTilesLikedSongsDialog(
 
                     if (t.isHit) {
                         t.hitFade = (t.hitFade - dt * 4.4f).coerceAtLeast(0f)
-                        if (t.hitFade <= 0.01f) {
-                            tileIter.remove()
-                        }
+                        if (t.hitFade <= 0.01f) tileIter.remove()
                     } else if (!t.missed && msUntilHit < -(approachMs * 0.24f).toLong().coerceAtLeast(280L)) {
                         t.missed = true
                         if (missedTileThisFrame == null) missedTileThisFrame = t
@@ -1819,7 +2192,6 @@ fun MagicTilesLikedSongsDialog(
                     injectSourMistakeIntoSong(mt.lane, mt.melodyFreqHz, "זיוף! פספוס", "SOUR MISS!")
                 }
 
-                // Smoothly decay flashes, piano key depressions & sour glitch vignette
                 for (i in 0..3) {
                     if (laneFlash[i] > 0f) laneFlash[i] = (laneFlash[i] - dt * 4.4f).coerceAtLeast(0f)
                     if (laneErrorFlash[i] > 0f) laneErrorFlash[i] = (laneErrorFlash[i] - dt * 2.5f).coerceAtLeast(0f)
@@ -1832,7 +2204,6 @@ fun MagicTilesLikedSongsDialog(
                     sourGlitchIntensity = (sourGlitchIntensity - dt * 2.3f).coerceAtLeast(0f)
                 }
 
-                // Update spark particles
                 val pIter = particles.iterator()
                 while (pIter.hasNext()) {
                     val p = pIter.next()
@@ -1843,7 +2214,6 @@ fun MagicTilesLikedSongsDialog(
                     if (p.life <= 0f) pIter.remove()
                 }
 
-                // Update shockwaves
                 val swIter = shockwaves.iterator()
                 while (swIter.hasNext()) {
                     val sw = swIter.next()
@@ -1878,12 +2248,12 @@ fun MagicTilesLikedSongsDialog(
             .minByOrNull { abs(it.hitTimeMs - songMsNow) }
 
         if (candidate == null) {
-            val refFreq = tiles.firstOrNull { !it.isHit && it.hitTimeMs >= songMsNow }?.melodyFreqHz ?: 330.0
+            val refFreq = tiles.firstOrNull { !it.isHit && it.melodyFreqHz > 80.0 && it.hitTimeMs >= songMsNow - 300L }?.melodyFreqHz ?: 293.66
             injectSourMistakeIntoSong(lane, refFreq, "זיוף! תו שגוי", "SOUR NOTE!")
             return
         }
 
-        // Hit! Restore clean song groove & fire the expressive in-key live synthesizer voice!
+        // Hit! Restore clean song groove & play ONLY the real extracted pitch of the song (or crisp percussion)!
         ensureLikedMusicPlaying()
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         laneFlash[lane] = 1f
@@ -1892,9 +2262,9 @@ fun MagicTilesLikedSongsDialog(
         val isGolden = candidate.kind == TileKind.GOLDEN
         val isLongHold = candidate.kind == TileKind.LONG_HOLD && candidate.durationMs >= 300L
 
-        synthEngine.playNote(
-            freqHz = candidate.melodyFreqHz,
-            harmonyFreqHz = candidate.harmonyFreqHz,
+        synthEngine.playRealMatchedHit(
+            realPitchHz = candidate.melodyFreqHz,
+            pitchConfidence = candidate.pitchConfidence,
             isGolden = isGolden,
             sustainTagId = if (isLongHold) candidate.id else 0L
         )
@@ -1913,12 +2283,10 @@ fun MagicTilesLikedSongsDialog(
         combo++
         if (combo > maxCombo) maxCombo = combo
 
-        // Heart Recovery Reward every 25x Combo!
         val restoredHeart = !endlessPracticeMode && combo > 0 && combo % 25 == 0 && lives < 3
-        if (restoredHeart) {
-            lives = (lives + 1).coerceAtMost(3)
-        }
+        if (restoredHeart) lives = (lives + 1).coerceAtMost(3)
 
+        val noteTag = if (candidate.noteLabel.isNotBlank()) " • ${candidate.noteLabel}" else ""
         val burstColor: Color
         val pts: Int
         when {
@@ -1926,51 +2294,31 @@ fun MagicTilesLikedSongsDialog(
                 perfectCount++
                 pts = 50 * feverMult
                 burstColor = Color(0xFFFF4D6D)
-                pushJudgement(
-                    if (isEn) "HEART RESTORED! +❤" else "לב שוחזר! +❤",
-                    "+$pts",
-                    burstColor
-                )
+                pushJudgement(if (isEn) "HEART RESTORED! +❤" else "לב שוחזר! +❤", "+$pts$noteTag", burstColor)
             }
             isGolden -> {
                 perfectCount++
                 pts = 65 * feverMult * goldMult
                 burstColor = Color(0xFFFFD54F)
-                pushJudgement(
-                    if (isEn) "GOLDEN CHORD!" else "אקורד זהב!",
-                    "+$pts",
-                    burstColor
-                )
+                pushJudgement(if (isEn) "GOLDEN!" else "זהב!", "+$pts$noteTag", burstColor)
             }
             timingErrMs <= 145L -> {
                 perfectCount++
                 pts = 40 * feverMult
                 burstColor = instrument.accentColor
-                pushJudgement(
-                    if (isEn) "PERFECT!" else "מושלם!",
-                    "+$pts",
-                    burstColor
-                )
+                pushJudgement(if (isEn) "PERFECT!" else "מושלם!", "+$pts$noteTag", burstColor)
             }
             timingErrMs <= 265L -> {
                 greatCount++
                 pts = 24 * feverMult
                 burstColor = Color(0xFF2EE6A6)
-                pushJudgement(
-                    if (isEn) "GREAT!" else "מעולה!",
-                    "+$pts",
-                    burstColor
-                )
+                pushJudgement(if (isEn) "GREAT!" else "מעולה!", "+$pts$noteTag", burstColor)
             }
             else -> {
                 greatCount++
                 pts = 14 * feverMult
                 burstColor = Color(0xFFC084FC)
-                pushJudgement(
-                    if (isEn) "GOOD" else "טוב",
-                    "+$pts",
-                    burstColor
-                )
+                pushJudgement(if (isEn) "GOOD" else "טוב", "+$pts$noteTag", burstColor)
             }
         }
 
@@ -2005,12 +2353,8 @@ fun MagicTilesLikedSongsDialog(
         }
     }
 
-    val latestHandleDown by rememberUpdatedState<(Long, Int) -> Unit> { pid, ln ->
-        handleLaneTapDown(pid, ln)
-    }
-    val latestHandleRelease by rememberUpdatedState<(Long) -> Unit> { pid ->
-        handlePointerRelease(pid)
-    }
+    val latestHandleDown by rememberUpdatedState<(Long, Int) -> Unit> { pid, ln -> handleLaneTapDown(pid, ln) }
+    val latestHandleRelease by rememberUpdatedState<(Long) -> Unit> { pid -> handlePointerRelease(pid) }
 
     val startPulse by rememberInfiniteTransition(label = "mt_start_pulse").animateFloat(
         initialValue = 0.94f,
@@ -2033,7 +2377,7 @@ fun MagicTilesLikedSongsDialog(
                 .graphicsLayer { translationX = screenShakeX.value }
         ) {
             // =========================================================
-            // FULL-SCREEN 60 FPS GPU STAGE + HYPERSPACE + 3D PIANO DECK
+            // FULL-SCREEN 60 FPS GPU STAGE DRIVEN BY REAL AUDIO ENERGY
             // =========================================================
             Canvas(
                 modifier = Modifier
@@ -2079,9 +2423,19 @@ fun MagicTilesLikedSongsDialog(
                 val songMsNow = visualSongPosMs
                 val approachMs = speedMode.approachWindowMs
                 val sourGlitch = sourGlitchIntensity.coerceIn(0f, 1f)
-                val bpmNow = rhythmProfile?.bpm ?: 116f
-                val beatPhase = ((songMsNow / (60_000f / bpmNow)) % 1f).coerceIn(0f, 1f)
-                val beatPulse = (1f - beatPhase).pow(2.4f)
+
+                // Read REAL audio energy directly from decoded PCM timeline if available!
+                val snap = realAudioSnapshot
+                val realAudioPulse: Float = if (snap != null && snap.energyTimeline.isNotEmpty() && phase == TilesGamePhase.PLAYING && !musicWaitingForTap) {
+                    val idx = ((songMsNow.toLong() - snap.timelineStartMs) / 20L).toInt()
+                    if (idx in snap.energyTimeline.indices) {
+                        (snap.energyTimeline[idx] * 3.2f).coerceIn(0f, 1f)
+                    } else 0.25f
+                } else {
+                    val bpmNow = rhythmProfile?.bpm ?: 116f
+                    val beatPhase = ((songMsNow / (60_000f / bpmNow)) % 1f).coerceIn(0f, 1f)
+                    (1f - beatPhase).pow(2.4f)
+                }
 
                 val feverTint = when {
                     sourGlitch > 0.25f -> Color(0xFFFF2A5F)
@@ -2096,34 +2450,33 @@ fun MagicTilesLikedSongsDialog(
                     else -> Color(0xFF7B52FF)
                 }
 
-                // 1. Deep Cosmic Aurora Backdrop pulsing on real BPM beats
+                // 1. Deep Cosmic Aurora pulsing directly to real audio energy!
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0f to lerp(Color(0xFF090E24), feverTint, 0.16f + 0.10f * beatPulse),
+                        0f to lerp(Color(0xFF090E24), feverTint, 0.14f + 0.14f * realAudioPulse),
                         0.44f to Color(0xFF070A18),
-                        0.80f to lerp(Color(0xFF0C142D), secondaryTint, 0.15f + 0.08f * beatPulse),
+                        0.80f to lerp(Color(0xFF0C142D), secondaryTint, 0.13f + 0.10f * realAudioPulse),
                         1f to Color(0xFF03050C)
                     )
                 )
 
-                // Drifting beat-reactive nebula clouds
                 val orb1X = w * (0.26f + 0.18f * sin(tSec * 0.65f))
                 val orb1Y = h * (0.24f + 0.06f * cos(tSec * 0.52f))
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0f to feverTint.copy(alpha = (0.22f + 0.14f * beatPulse + 0.08f * feverLevel).coerceAtMost(0.46f)),
+                        0f to feverTint.copy(alpha = (0.20f + 0.18f * realAudioPulse + 0.08f * feverLevel).coerceAtMost(0.48f)),
                         1f to Color.Transparent,
                         center = Offset(orb1X, orb1Y),
-                        radius = w * (0.76f + 0.08f * beatPulse)
+                        radius = w * (0.74f + 0.10f * realAudioPulse)
                     ),
-                    radius = w * (0.76f + 0.08f * beatPulse),
+                    radius = w * (0.74f + 0.10f * realAudioPulse),
                     center = Offset(orb1X, orb1Y)
                 )
                 val orb2X = w * (0.76f - 0.18f * cos(tSec * 0.58f))
                 val orb2Y = h * (0.62f + 0.05f * sin(tSec * 0.78f))
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0f to secondaryTint.copy(alpha = (0.18f + 0.12f * beatPulse + 0.07f * feverLevel).coerceAtMost(0.42f)),
+                        0f to secondaryTint.copy(alpha = (0.16f + 0.15f * realAudioPulse + 0.07f * feverLevel).coerceAtMost(0.44f)),
                         1f to Color.Transparent,
                         center = Offset(orb2X, orb2Y),
                         radius = w * 0.72f
@@ -2132,8 +2485,8 @@ fun MagicTilesLikedSongsDialog(
                     center = Offset(orb2X, orb2Y)
                 )
 
-                // 2. Parallax Hyperspace Starfield (trails stretch in FEVER / HYPER!)
-                val trailLenPx = (2f + feverLevel * 9f + beatPulse * 4f).dp.toPx()
+                // 2. Parallax Hyperspace Starfield
+                val trailLenPx = (2f + feverLevel * 9f + realAudioPulse * 5f).dp.toPx()
                 for (st in warpStars) {
                     val sx = st.xNorm * w
                     val sy = st.yNorm * hitY
@@ -2159,17 +2512,23 @@ fun MagicTilesLikedSongsDialog(
                     }
                 }
 
-                // 3. Real-BPM Spectrum Equalizer Horizon Behind Hit-Line
+                // 3. Real-Audio Waveform Equalizer Horizon Behind Hit-Line
                 val barCount = 28
                 val barW = w / barCount
                 for (b in 0 until barCount) {
                     val glitchJitter = if (sourGlitch > 0.05f) (sin(b * 3.7f + tSec * 44f) * 0.48f * sourGlitch) else 0f
-                    val wave = (0.22f + 0.52f * beatPulse + 0.28f * abs(sin(tSec * 4.0f + b * 0.50f)) + glitchJitter).coerceIn(0.08f, 1.25f)
-                    val barH = (16.dp.toPx() + 64.dp.toPx() * wave) * (if (phase == TilesGamePhase.PLAYING && !musicWaitingForTap) 1f else 0.22f)
+                    val barEnergy = if (snap != null && snap.energyTimeline.isNotEmpty()) {
+                        val centerIdx = ((songMsNow.toLong() - snap.timelineStartMs) / 20L).toInt()
+                        val offsetIdx = (centerIdx + (b - barCount / 2)).coerceIn(0, snap.energyTimeline.lastIndex)
+                        (snap.energyTimeline[offsetIdx] * 3.4f + glitchJitter).coerceIn(0.08f, 1.25f)
+                    } else {
+                        (0.22f + 0.52f * realAudioPulse + 0.28f * abs(sin(tSec * 4.0f + b * 0.50f)) + glitchJitter).coerceIn(0.08f, 1.25f)
+                    }
+                    val barH = (14.dp.toPx() + 68.dp.toPx() * barEnergy) * (if (phase == TilesGamePhase.PLAYING && !musicWaitingForTap) 1f else 0.20f)
                     val bx = b * barW + barW * 0.22f
                     drawRoundRect(
                         brush = Brush.verticalGradient(
-                            0f to feverTint.copy(alpha = 0.30f + 0.16f * beatPulse),
+                            0f to feverTint.copy(alpha = 0.30f + 0.18f * realAudioPulse),
                             1f to Color.Transparent,
                             startY = hitY - barH,
                             endY = hitY
@@ -2223,7 +2582,7 @@ fun MagicTilesLikedSongsDialog(
                     }
                 }
 
-                // 5. Render Falling 3D Liquid-Glass Piano Tiles with Sweeping Prismatic Shimmer
+                // 5. Render Falling 3D Liquid-Glass Piano Tiles
                 val tilePadX = 5.dp.toPx()
                 val tileCorner = CornerRadius(15.dp.toPx(), 15.dp.toPx())
                 for (t in tiles) {
@@ -2272,7 +2631,6 @@ fun MagicTilesLikedSongsDialog(
                         }
                     }
 
-                    // Outer neon halo
                     drawRoundRect(
                         color = rimCol.copy(alpha = (if (t.isHolding || t.kind == TileKind.GOLDEN) 0.44f else 0.22f) * alpha),
                         topLeft = Offset(tx - 2.5.dp.toPx(), ty - 2.5.dp.toPx()),
@@ -2280,7 +2638,6 @@ fun MagicTilesLikedSongsDialog(
                         cornerRadius = CornerRadius(17.dp.toPx(), 17.dp.toPx())
                     )
 
-                    // Glossy 3D tile body
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             0f to primaryCol.copy(alpha = 0.96f * alpha),
@@ -2294,7 +2651,6 @@ fun MagicTilesLikedSongsDialog(
                         cornerRadius = tileCorner
                     )
 
-                    // Sweeping diagonal liquid-glass sheen across tile
                     val sheenY = ty + th * (((tSec * 1.1f + t.lane * 0.23f) % 1.4f) - 0.2f)
                     drawRoundRect(
                         brush = Brush.linearGradient(
@@ -2310,7 +2666,6 @@ fun MagicTilesLikedSongsDialog(
                         cornerRadius = CornerRadius(13.dp.toPx(), 13.dp.toPx())
                     )
 
-                    // Upper frosted glass highlight cap
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             0f to Color.White.copy(alpha = 0.36f * alpha),
@@ -2358,16 +2713,14 @@ fun MagicTilesLikedSongsDialog(
                         )
                         drawCircle(
                             color = instrument.accentColor.copy(alpha = 0.78f * alpha),
-                            radius = (15.5f + 3f * beatPulse).dp.toPx(),
+                            radius = (15.5f + 3f * realAudioPulse).dp.toPx(),
                             center = Offset(centerX, headY),
                             style = Stroke(width = 2.dp.toPx())
                         )
                     } else {
-                        // Crisp glowing musical note emblem / diamond inside tile
                         val cx = tx + tw / 2f
                         val cy = ty + th * 0.56f
-                        val noteCol = (if (t.kind == TileKind.GOLDEN) Color.White else rimCol).copy(alpha = 0.75f * alpha)
-                        // Mini stylized eighth-note glyph drawn cleanly on Canvas
+                        val noteCol = (if (t.kind == TileKind.GOLDEN) Color.White else rimCol).copy(alpha = 0.78f * alpha)
                         drawCircle(color = noteCol, radius = 4.6.dp.toPx(), center = Offset(cx - 3.dp.toPx(), cy + 5.dp.toPx()))
                         drawLine(
                             color = noteCol,
@@ -2383,7 +2736,6 @@ fun MagicTilesLikedSongsDialog(
                         drawPath(flag, color = noteCol, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
                     }
 
-                    // Razor neon liquid-glass rim
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             0f to Color.White.copy(alpha = 0.88f * alpha),
@@ -2424,7 +2776,6 @@ fun MagicTilesLikedSongsDialog(
                         size = Size(kw, kH),
                         cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
                     )
-                    // Specular top bevel of each piano key
                     drawRoundRect(
                         brush = Brush.verticalGradient(
                             0f to Color.White.copy(alpha = 0.28f + 0.45f * press),
@@ -2438,7 +2789,6 @@ fun MagicTilesLikedSongsDialog(
                         cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
                         style = Stroke(width = (1.1f + 1.2f * press).dp.toPx())
                     )
-                    // Subtle glowing indicator bar inside each piano key
                     val indW = kw * (0.36f + 0.22f * press)
                     drawRoundRect(
                         color = (if (press > 0.1f) Color.White else feverTint).copy(alpha = 0.30f + 0.65f * press),
@@ -2448,11 +2798,11 @@ fun MagicTilesLikedSongsDialog(
                     )
                 }
 
-                // 7. Luminous Crystal Laser Hit-Line (pulses on every real BPM beat!)
+                // 7. Luminous Crystal Laser Hit-Line pulsing on real audio energy!
                 drawRect(
                     brush = Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.5f to feverTint.copy(alpha = 0.34f + 0.24f * beatPulse),
+                        0.5f to feverTint.copy(alpha = 0.32f + 0.28f * realAudioPulse),
                         1f to Color.Transparent,
                         startY = hitY - 16.dp.toPx(),
                         endY = hitY + 16.dp.toPx()
@@ -2472,11 +2822,11 @@ fun MagicTilesLikedSongsDialog(
                     ),
                     start = Offset(0f, hitY),
                     end = Offset(w, hitY),
-                    strokeWidth = (2.4f + 1.1f * beatPulse).dp.toPx()
+                    strokeWidth = (2.4f + 1.2f * realAudioPulse).dp.toPx()
                 )
                 for (lane in 0..3) {
                     val cx = (lane + 0.5f) * laneW
-                    val nodeR = (5.4f + 5.0f * laneFlash[lane] + 1.8f * beatPulse).dp.toPx()
+                    val nodeR = (5.4f + 5.0f * laneFlash[lane] + 2.0f * realAudioPulse).dp.toPx()
                     drawCircle(
                         color = Color.White.copy(alpha = 0.74f + 0.26f * laneFlash[lane]),
                         radius = nodeR,
@@ -2512,7 +2862,7 @@ fun MagicTilesLikedSongsDialog(
 
                 // 9. Fever Side-Edge Aura Glow + Sour Chromatic Glitch Scanlines
                 if (feverLevel > 0 && sourGlitch < 0.1f) {
-                    val edgeAlpha = (0.14f + 0.12f * beatPulse) * feverLevel
+                    val edgeAlpha = (0.14f + 0.12f * realAudioPulse) * feverLevel
                     drawRect(
                         brush = Brush.horizontalGradient(
                             0f to feverTint.copy(alpha = edgeAlpha),
@@ -2531,7 +2881,6 @@ fun MagicTilesLikedSongsDialog(
                             radius = max(w, h) * 0.72f
                         )
                     )
-                    // Horizontal chromatic glitch tear bars on sour miss
                     for (g in 0 until 5) {
                         val gy = h * ((0.18f + g * 0.17f + sin(tSec * 30f + g) * 0.03f).coerceIn(0.05f, 0.92f))
                         drawRect(
@@ -2544,7 +2893,7 @@ fun MagicTilesLikedSongsDialog(
             }
 
             // =========================================================
-            // FLOATING TOP HUD: SONG PILL, INSTRUMENT, PROGRESS, SCORE & LIVES
+            // FLOATING TOP HUD
             // =========================================================
             Column(
                 modifier = Modifier
@@ -2576,7 +2925,11 @@ fun MagicTilesLikedSongsDialog(
                             .padding(horizontal = 6.dp)
                             .clip(RoundedCornerShape(50))
                             .background(Color.Black.copy(alpha = 0.52f))
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                            .border(
+                                1.dp,
+                                if (hasRealAudioLock) Color(0xFF2EE6A6).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
+                                RoundedCornerShape(50)
+                            )
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2598,10 +2951,14 @@ fun MagicTilesLikedSongsDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val syncSub = rhythmProfile?.syncLabel(isEn) ?: nowPlayingTrack.artist
+                                val syncSub = if (hasRealAudioLock) {
+                                    str.t("מסונכרן לגל הקול והתווים האמיתיים", "Real Audio Wave & Pitch Locked")
+                                } else {
+                                    rhythmProfile?.syncLabel(isEn) ?: nowPlayingTrack.artist
+                                }
                                 Text(
                                     text = syncSub,
-                                    color = instrument.accentColor,
+                                    color = if (hasRealAudioLock) Color(0xFF2EE6A6) else instrument.accentColor,
                                     fontSize = 10.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -2653,7 +3010,6 @@ fun MagicTilesLikedSongsDialog(
                                 )
                             }
                         }
-                        // Quick Synth Mix Level Cycle Pill (Lead -> Balanced -> Subtle -> Muted)
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -2662,7 +3018,7 @@ fun MagicTilesLikedSongsDialog(
                                 .clickable {
                                     synthMix = synthMix.next()
                                     if (phase == TilesGamePhase.PLAYING && !musicWaitingForTap) {
-                                        val vol = if (synthMix == SynthMixLevel.LEAD) 0.86f else 1f
+                                        val vol = if (synthMix == SynthMixLevel.LEAD) 0.92f else 1f
                                         runCatching { vm.audioEngine.player.volume = vol }
                                     }
                                 }
@@ -2686,7 +3042,7 @@ fun MagicTilesLikedSongsDialog(
                     }
                 }
 
-                // Live Song Progress & Milestone Bar
+                // Live Song Progress Bar
                 val totalDurMs = max(state.durationMs, activeTrack?.durationMs ?: 180_000L).coerceAtLeast(1L)
                 val songProgress = (visualSongPosMs / totalDurMs.toFloat()).coerceIn(0f, 1f)
                 if (phase == TilesGamePhase.PLAYING || phase == TilesGamePhase.PAUSED) {
@@ -2813,7 +3169,6 @@ fun MagicTilesLikedSongsDialog(
                     }
                 }
 
-                // Live Synced Lyric Phrase Pill
                 if (phase == TilesGamePhase.PLAYING && currentLyricBanner.isNotBlank() && !musicWaitingForTap) {
                     Text(
                         text = currentLyricBanner,
@@ -2872,7 +3227,7 @@ fun MagicTilesLikedSongsDialog(
                 }
             }
 
-            // Floating Judgement Popup ("מושלם! +40", "אקורד זהב!", "זיוף! ♯♭")
+            // Floating Judgement Popup (shows REAL extracted note name on hit!)
             val activePopup = judgementPopup
             if (activePopup != null && (elapsedSec - activePopup.createdAtSec) < 0.62f && phase == TilesGamePhase.PLAYING) {
                 val age = ((elapsedSec - activePopup.createdAtSec) / 0.62f).coerceIn(0f, 1f)
@@ -2908,7 +3263,7 @@ fun MagicTilesLikedSongsDialog(
             }
 
             // =========================================================
-            // READY OVERLAY: INSTRUMENT PICKER + LIKED SONG PICKER + SPEED + START
+            // READY OVERLAY
             // =========================================================
             if (phase == TilesGamePhase.READY) {
                 Column(
@@ -2929,13 +3284,13 @@ fun MagicTilesLikedSongsDialog(
                     Text(
                         text = if (usingLikedPlaylist) {
                             str.t(
-                                "בחר כלי נגינה ושיר מהאהובים — הסינתיסייזר מנגן איתך חי!",
-                                "Pick your lead instrument & Liked Song — play live with the music!"
+                                "האפליקציה מפענחת את גל הקול והתווים האמיתיים של ${likedPool.size} השירים שאהבת!",
+                                "Decodes the real audio waveform & exact pitches of your ${likedPool.size} Liked Songs!"
                             )
                         } else {
                             str.t(
-                                "בחר כלי נגינה — הסינתיסייזר מנגן איתך חי ומזייף בפספוס!",
-                                "Pick your lead instrument — live synth harmony & sour detune on miss!"
+                                "האפליקציה מפענחת בזמן אמת את גל הקול והתווים האמיתיים של השיר!",
+                                "Decodes the real audio waveform & exact pitches of your music!"
                             )
                         },
                         color = Color(0xFFBBD6FA),
@@ -2945,7 +3300,6 @@ fun MagicTilesLikedSongsDialog(
 
                     Spacer(Modifier.height(14.dp))
 
-                    // 4 Expressive Lead Instrument Chips (tapping plays a live preview chord!)
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         contentPadding = PaddingValues(horizontal = 4.dp)
@@ -2960,8 +3314,7 @@ fun MagicTilesLikedSongsDialog(
                                     .border(1.dp, if (sel) Color.White else inst.accentColor.copy(alpha = 0.45f), RoundedCornerShape(50))
                                     .clickable {
                                         instrument = inst
-                                        synthEngine.currentInstrument = inst
-                                        synthEngine.playNote(523.25, 329.63, isGolden = true)
+                                        synthEngine.playInstrumentPreview(inst)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2983,7 +3336,6 @@ fun MagicTilesLikedSongsDialog(
                         }
                     }
 
-                    // Liked Songs Quick Picker (pick any Liked Song to play right now!)
                     if (likedPool.size >= 2) {
                         Spacer(Modifier.height(10.dp))
                         LazyRow(
@@ -3037,7 +3389,6 @@ fun MagicTilesLikedSongsDialog(
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Speed Mode + Endless Practice Mode Row
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                         TilesSpeedMode.entries.forEach { mode ->
                             val sel = speedMode == mode
@@ -3077,7 +3428,6 @@ fun MagicTilesLikedSongsDialog(
 
                     Spacer(Modifier.height(26.dp))
 
-                    // Signature Glowing "START / התחל" Tile
                     Box(
                         modifier = Modifier
                             .width(126.dp)
@@ -3114,7 +3464,7 @@ fun MagicTilesLikedSongsDialog(
             }
 
             // =========================================================
-            // PAUSED OVERLAY (ALLOWS SWITCHING INSTRUMENT MID-SONG!)
+            // PAUSED OVERLAY
             // =========================================================
             AnimatedVisibility(
                 visible = phase == TilesGamePhase.PAUSED,
@@ -3143,8 +3493,7 @@ fun MagicTilesLikedSongsDialog(
                                     selected = sel,
                                     onClick = {
                                         instrument = inst
-                                        synthEngine.currentInstrument = inst
-                                        synthEngine.playNote(523.25, 329.63)
+                                        synthEngine.playInstrumentPreview(inst)
                                     },
                                     label = { Text(inst.label(isEn), fontSize = 11.5.sp) }
                                 )
