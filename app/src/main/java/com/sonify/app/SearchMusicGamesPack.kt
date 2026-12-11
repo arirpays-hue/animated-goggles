@@ -112,8 +112,7 @@ import kotlin.random.Random
 // =====================================================================
 
 fun isMusicGamesSearchQuery(rawQuery: String): Boolean {
-    val q = rawQuery.trim().lowercase().replace(Regex("\\s+"), " ")
-    return q == "תווי השיר" || q == "magic tiles"
+    return resolveSearchSecretTarget(rawQuery) != null
 }
 
 private enum class SongAudioLayer(
@@ -1298,6 +1297,11 @@ fun SearchGamesDiscoveryCard(
     vm: AppViewModel,
     modifier: Modifier = Modifier
 ) {
+    val secretTarget = resolveSearchSecretTarget(state.searchQuery) ?: return
+    if (secretTarget != SearchSecretTarget.MAGIC_TILES) {
+        SearchArcadeSecretHostCard(target = secretTarget, state = state, vm = vm, modifier = modifier)
+        return
+    }
     val str = state.strings
     val lg = LocalLiquidGlass.current
     val context = LocalContext.current
