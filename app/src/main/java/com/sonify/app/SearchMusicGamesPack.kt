@@ -2312,8 +2312,8 @@ fun MagicTilesLikedSongsDialog(
                             hitBursts.add(
                                 HitTileBurst(
                                     lane = t.lane,
-                                    topPx = hitPxY - 70.dp.toPx(),
-                                    heightPx = 74.dp.toPx(),
+                                    topPx = hitPxY - with(density) { 70.dp.toPx() },
+                                    heightPx = with(density) { 74.dp.toPx() },
                                     color = lyr.color,
                                     isGolden = true
                                 )
@@ -2578,8 +2578,8 @@ fun MagicTilesLikedSongsDialog(
                 hitBursts.add(
                     HitTileBurst(
                         lane = tile.lane,
-                        topPx = hitPxY - 56.dp.toPx(),
-                        heightPx = 56.dp.toPx(),
+                        topPx = hitPxY - with(density) { 56.dp.toPx() },
+                        heightPx = with(density) { 56.dp.toPx() },
                         color = Color(0xFFFF9800),
                         isGolden = false,
                         isEarlyBreak = true
