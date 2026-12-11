@@ -4,6 +4,7 @@ package com.sonify.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.LinearGradient
@@ -2693,9 +2694,29 @@ private object NavalTextureAtlas {
     lateinit var oceanDeepShader: BitmapShader
     lateinit var oceanSheenShader: BitmapShader
 
+    // Nano Banana Pro 3 HD Sprites loaded from assets/naval_hd/ (nullable -> graceful fallback)
+    var fighterJetSprite: Bitmap? = null
+    var seaMineSprite: Bitmap? = null
+    var supplyCrateSprite: Bitmap? = null
+    var explosionSprite: Bitmap? = null
+    var islandSprite: Bitmap? = null
+    var usingHdOceanTex: Boolean = false
+
     private val shipBitmaps = HashMap<WarshipClass, Bitmap>()
 
     fun shipBitmap(cls: WarshipClass): Bitmap? = if (ready) shipBitmaps[cls] else null
+
+    private fun loadAssetBitmap(context: Context, assetPath: String, maxDim: Int): Bitmap? = runCatching {
+        val raw = context.assets.open(assetPath).use { BitmapFactory.decodeStream(it) } ?: return null
+        val largest = max(raw.width, raw.height)
+        if (largest <= maxDim) return raw
+        val scale = maxDim.toFloat() / largest.toFloat()
+        val dstW = max(1, (raw.width * scale).toInt())
+        val dstH = max(1, (raw.height * scale).toInt())
+        Bitmap.createScaledBitmap(raw, dstW, dstH, true).also {
+            if (it !== raw) raw.recycle()
+        }
+    }.getOrNull()
 
     private fun packArgb(a: Int, r: Int, g: Int, b: Int): Int =
         ((a.coerceIn(0, 255)) shl 24) or ((r.coerceIn(0, 255)) shl 16) or ((g.coerceIn(0, 255)) shl 8) or b.coerceIn(0, 255)
@@ -2727,21 +2748,37 @@ private object NavalTextureAtlas {
             tileNoise(fx * 32f, fy * 32f, 32) * 0.10f
     }
 
-    fun ensureBuilt() {
+    fun ensureBuilt(context: Context) {
         if (ready) return
         synchronized(this) {
             if (ready) return
-            oceanDeepBmp = buildOrganicOceanTexture(256)
+            val hdOcean = loadAssetBitmap(context, "naval_hd/tex_ocean_deep.jpg", 512)
+            usingHdOceanTex = (hdOcean != null)
+            oceanDeepBmp = hdOcean ?: buildOrganicOceanTexture(256)
             oceanSheenBmp = buildOceanSheenTexture(256)
             smokeCloudSprite = buildSoftSmokeSprite(96)
-            splashPlumeSprite = buildFrothySplashSprite(96)
+            splashPlumeSprite = loadAssetBitmap(context, "naval_hd/vfx_water_splash.png", 256) ?: buildFrothySplashSprite(96)
             fireFrames = Array(3) { idx -> buildOrganicFireFrame(96, idx * 4.7f) }
+
+            fighterJetSprite = loadAssetBitmap(context, "naval_hd/vfx_fighter_jet.png", 256)
+            seaMineSprite = loadAssetBitmap(context, "naval_hd/obj_sea_mine.png", 160)
+            supplyCrateSprite = loadAssetBitmap(context, "naval_hd/obj_supply_crate.png", 160)
+            explosionSprite = loadAssetBitmap(context, "naval_hd/vfx_explosion.png", 256)
+            islandSprite = loadAssetBitmap(context, "naval_hd/obj_island.png", 240)
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
 
+            val shipAssetMap = mapOf(
+                WarshipClass.CARRIER to ("naval_hd/ship_carrier.png" to 680),
+                WarshipClass.BATTLESHIP to ("naval_hd/ship_battleship.png" to 600),
+                WarshipClass.DESTROYER to ("naval_hd/ship_destroyer.png" to 480),
+                WarshipClass.SUBMARINE to ("naval_hd/ship_submarine.png" to 480),
+                WarshipClass.CORVETTE to ("naval_hd/ship_corvette.png" to 360)
+            )
             for (cls in WarshipClass.entries) {
-                shipBitmaps[cls] = buildStudioWarshipSprite(cls)
+                val (path, maxW) = shipAssetMap.getValue(cls)
+                shipBitmaps[cls] = loadAssetBitmap(context, path, maxW) ?: buildStudioWarshipSprite(cls)
             }
             ready = true
         }
@@ -3390,8 +3427,8 @@ fun NavalBattleshipGameDialog(
 
     LaunchedEffect(Unit) {
         ArcadeOfflineSoundBank.warmUp(ctx)
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            NavalTextureAtlas.ensureBuilt()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            NavalTextureAtlas.ensureBuilt(ctx.applicationContext)
         }
     }
 
@@ -4124,9 +4161,11 @@ fun NavalBattleshipGameDialog(
 
                         // 1. FULL-BLEED ORGANIC fBM LIVING OCEAN!
                         if (NavalTextureAtlas.ready) {
+                            val texPeriod = NavalTextureAtlas.oceanDeepBmp.width.toFloat().coerceAtLeast(128f)
+                            val baseScale = if (NavalTextureAtlas.usingHdOceanTex) 0.92f else 1.65f
                             oceanMatA.reset()
-                            oceanMatA.setScale(1.65f, 1.65f)
-                            oceanMatA.postTranslate((radarTimeSec * 16f) % 256f, (radarTimeSec * 11f) % 256f)
+                            oceanMatA.setScale(baseScale, baseScale)
+                            oceanMatA.postTranslate((radarTimeSec * 16f) % texPeriod, (radarTimeSec * 11f) % texPeriod)
                             NavalTextureAtlas.oceanDeepShader.setLocalMatrix(oceanMatA)
                             texPaint.shader = NavalTextureAtlas.oceanDeepShader; texPaint.alpha = 255
                             nc.drawRect(0f, 0f, w, h, texPaint)
@@ -4136,7 +4175,7 @@ fun NavalBattleshipGameDialog(
                             oceanMatB.postTranslate((-radarTimeSec * 13f) % 256f, (radarTimeSec * 19f) % 256f)
                             NavalTextureAtlas.oceanSheenShader.setLocalMatrix(oceanMatB)
                             texPaint.shader = NavalTextureAtlas.oceanSheenShader
-                            texPaint.alpha = if (atmosphere == NavalSeaAtmosphere.NIGHT_OPS) 85 else 165
+                            texPaint.alpha = if (atmosphere == NavalSeaAtmosphere.NIGHT_OPS) 55 else 110
                             nc.drawRect(0f, 0f, w, h, texPaint)
                             texPaint.shader = null; texPaint.alpha = 255
                         } else {
@@ -4191,18 +4230,26 @@ fun NavalBattleshipGameDialog(
                             Triple(w * 0.12f, h * 0.86f, 24.dp.toPx()),
                             Triple(w * 0.88f, h * 0.85f, 30.dp.toPx())
                         )
+                        val islBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.islandSprite else null
                         for ((idx, spot) in islandSpots.withIndex()) {
                             val (ix, iy, ir) = spot
                             val surfPulse = 1.06f + 0.08f * sin(radarTimeSec * 2.8f + idx)
-                            // Animated white breaking surf halo around shoreline
-                            drawCircle(Color.White.copy(alpha = 0.26f), ir * surfPulse, Offset(ix, iy), style = Stroke(2.2.dp.toPx()))
-                            drawCircle(theater.islandShore.copy(alpha = 0.88f), ir, Offset(ix, iy))
-                            drawCircle(theater.islandCore, ir * 0.72f, Offset(ix - 2f, iy - 2f))
+                            drawCircle(Color.White.copy(alpha = 0.24f), ir * surfPulse, Offset(ix, iy), style = Stroke(2.2.dp.toPx()))
+                            if (islBmp != null && !theater.isArcticIce) {
+                                val rad = ir * 1.48f
+                                spritePaint.alpha = 248
+                                spriteRect.set(ix - rad, iy - rad, ix + rad, iy + rad)
+                                nc.save()
+                                nc.rotate(idx * 90f, ix, iy)
+                                nc.drawBitmap(islBmp, null, spriteRect, spritePaint)
+                                nc.restore()
+                            } else {
+                                drawCircle(theater.islandShore.copy(alpha = 0.88f), ir, Offset(ix, iy))
+                                drawCircle(theater.islandCore, ir * 0.72f, Offset(ix - 2f, iy - 2f))
+                            }
                             if (theater.isVolcanic && idx == 1) {
-                                // Glowing magma caldera crater!
                                 drawCircle(Color(0xFFFF5722).copy(alpha = 0.75f + 0.2f * sin(radarTimeSec * 5f)), ir * 0.30f, Offset(ix, iy))
                             }
-                            // Coastal Lighthouse on Top-Right Island with sweeping golden searchlight beam!
                             if (idx == 1) {
                                 val beamDeg = (radarTimeSec * 48f) % 360f
                                 rotate(degrees = beamDeg, pivot = Offset(ix, iy)) {
@@ -4248,30 +4295,43 @@ fun NavalBattleshipGameDialog(
                             drawCircle(radarCol.copy(alpha = buoyBlink), 2.6.dp.toPx(), corner)
                         }
 
-                        // 5. Interactive On-Grid Sea Mines & Supply Drop Crates (Visible on Enemy Sea!)
+                        // 5. Interactive On-Grid Sea Mines & Supply Drop Crates (Nano Banana Pro 3 HD Sprites!)
                         if (!showPlayerBoard) {
+                            val mineBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.seaMineSprite else null
+                            val crateBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.supplyCrateSprite else null
                             for (feat in seaFeatures) {
                                 if (feat.triggered || enemyFog[feat.row][feat.col] == 1 || enemyFog[feat.row][feat.col] == 2) continue
                                 val fpt = p3(feat.col + 0.5f, feat.row + 0.5f, 0f)
                                 val bob = sin(radarTimeSec * 3.5f + feat.col + feat.row) * 2.dp.toPx()
                                 if (feat.kind == 0) {
-                                    // Floating Spiked Sea Mine Buoy (Subtle dark iron orb + blinking warning LED!)
-                                    val mR = cellPx * 0.18f
-                                    drawCircle(Color(0x66000000), mR * 1.15f, Offset(fpt.x + 2f, fpt.y + bob + 3f))
-                                    for (k in 0..5) {
-                                        val a = (k * PI / 3.0).toFloat()
-                                        drawLine(Color(0xFF475569), Offset(fpt.x, fpt.y + bob), Offset(fpt.x + cos(a) * mR * 1.45f, fpt.y + bob + sin(a) * mR * 1.45f), 1.6.dp.toPx(), StrokeCap.Round)
+                                    val mR = cellPx * 0.28f
+                                    drawCircle(Color(0x44000000), mR * 1.05f, Offset(fpt.x + 2f, fpt.y + bob + 3f))
+                                    if (mineBmp != null) {
+                                        spritePaint.alpha = 250
+                                        spriteRect.set(fpt.x - mR, fpt.y + bob - mR, fpt.x + mR, fpt.y + bob + mR)
+                                        nc.drawBitmap(mineBmp, null, spriteRect, spritePaint)
+                                        drawCircle(Color(0xFFFF1744).copy(alpha = 0.45f + 0.55f * sin(radarTimeSec * 7f + feat.col)), mR * 0.22f, Offset(fpt.x, fpt.y + bob))
+                                    } else {
+                                        for (k in 0..5) {
+                                            val a = (k * PI / 3.0).toFloat()
+                                            drawLine(Color(0xFF475569), Offset(fpt.x, fpt.y + bob), Offset(fpt.x + cos(a) * mR * 1.1f, fpt.y + bob + sin(a) * mR * 1.1f), 1.6.dp.toPx(), StrokeCap.Round)
+                                        }
+                                        drawCircle(Color(0xFF334155), mR * 0.7f, Offset(fpt.x, fpt.y + bob))
+                                        drawCircle(Color(0xFFFF1744).copy(alpha = 0.5f + 0.5f * sin(radarTimeSec * 7f + feat.col)), mR * 0.30f, Offset(fpt.x, fpt.y + bob))
                                     }
-                                    drawCircle(Color(0xFF334155), mR, Offset(fpt.x, fpt.y + bob))
-                                    drawCircle(Color(0xFFFF1744).copy(alpha = 0.5f + 0.5f * sin(radarTimeSec * 7f + feat.col)), mR * 0.42f, Offset(fpt.x, fpt.y + bob))
                                 } else {
-                                    // Bobbing Golden Wooden Supply Drop Crate!
-                                    val cs = cellPx * 0.34f
-                                    drawCircle(Color(0x38FFD54F), cs * 0.95f, Offset(fpt.x, fpt.y + bob))
-                                    drawRoundRect(Color(0xFFB45309), Offset(fpt.x - cs * 0.5f, fpt.y + bob - cs * 0.5f), Size(cs, cs), CornerRadius(4f, 4f))
-                                    drawRoundRect(Color(0xFFFDE047), Offset(fpt.x - cs * 0.5f, fpt.y + bob - cs * 0.5f), Size(cs, cs), CornerRadius(4f, 4f), style = Stroke(1.3.dp.toPx()))
-                                    drawLine(Color(0xFFFDE047), Offset(fpt.x - cs * 0.35f, fpt.y + bob), Offset(fpt.x + cs * 0.35f, fpt.y + bob), 1.4.dp.toPx())
-                                    drawLine(Color(0xFFFDE047), Offset(fpt.x, fpt.y + bob - cs * 0.35f), Offset(fpt.x, fpt.y + bob + cs * 0.35f), 1.4.dp.toPx())
+                                    val cw = cellPx * 0.46f
+                                    drawCircle(Color(0x32FFD54F), cw * 0.72f, Offset(fpt.x, fpt.y + bob))
+                                    if (crateBmp != null) {
+                                        val ch = cw * (crateBmp.height.toFloat() / crateBmp.width.toFloat().coerceAtLeast(1f))
+                                        spritePaint.alpha = 252
+                                        spriteRect.set(fpt.x - cw * 0.5f, fpt.y + bob - ch * 0.5f, fpt.x + cw * 0.5f, fpt.y + bob + ch * 0.5f)
+                                        nc.drawBitmap(crateBmp, null, spriteRect, spritePaint)
+                                    } else {
+                                        val cs = cellPx * 0.34f
+                                        drawRoundRect(Color(0xFFB45309), Offset(fpt.x - cs * 0.5f, fpt.y + bob - cs * 0.5f), Size(cs, cs), CornerRadius(4f, 4f))
+                                        drawRoundRect(Color(0xFFFDE047), Offset(fpt.x - cs * 0.5f, fpt.y + bob - cs * 0.5f), Size(cs, cs), CornerRadius(4f, 4f), style = Stroke(1.3.dp.toPx()))
+                                    }
                                 }
                             }
                         }
@@ -4331,11 +4391,13 @@ fun NavalBattleshipGameDialog(
 
                             val bmp = NavalTextureAtlas.shipBitmap(ship.shipClass)
                             if (bmp != null) {
+                                val naturalWid = drawLen * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
+                                val finalWid = naturalWid.coerceIn(localCell * 0.56f, localCell * 1.18f)
                                 nc.save()
                                 nc.rotate(baseAngle + sinkTiltDeg, centerPt.x, centerPt.y + bob)
                                 shipPaint.colorFilter = if (sunk) sunkShipFilter else null
                                 shipPaint.alpha = if (sunk) (245 - (sp * 35f).roundToInt()).coerceIn(200, 245) else 255
-                                spriteRect.set(centerPt.x - drawLen * 0.50f, centerPt.y + bob - drawWid * 0.50f, centerPt.x + drawLen * 0.50f, centerPt.y + bob + drawWid * 0.50f)
+                                spriteRect.set(centerPt.x - drawLen * 0.50f, centerPt.y + bob - finalWid * 0.50f, centerPt.x + drawLen * 0.50f, centerPt.y + bob + finalWid * 0.50f)
                                 nc.drawBitmap(bmp, null, spriteRect, shipPaint)
                                 shipPaint.colorFilter = null; shipPaint.alpha = 255
                                 nc.restore()
@@ -4420,12 +4482,19 @@ fun NavalBattleshipGameDialog(
                                 nc.drawBitmap(NavalTextureAtlas.splashPlumeSprite, null, spriteRect, spritePaint)
                             }
                         }
+                        val expBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.explosionSprite else null
                         for (ex in explosions) {
                             val p = ex.progress.coerceIn(0f, 1f)
                             val ePt = p3(ex.gx, ex.gy, ex.gz + p * 0.15f)
-                            val eRad = cellPx * ex.scale * (0.35f + 0.95f * sin(p * PI * 0.65f).toFloat())
+                            val eRad = cellPx * ex.scale * (0.42f + 1.05f * sin(p * PI * 0.65f).toFloat())
                             val a = (1f - p * p).coerceIn(0f, 1f)
-                            drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = a), Color(0xFFFFEA00).copy(alpha = a * 0.9f), Color(0xFFFF5722).copy(alpha = a * 0.65f), Color.Transparent), ePt, eRad), eRad, ePt)
+                            if (expBmp != null) {
+                                spritePaint.alpha = (a * 255f).roundToInt().coerceIn(0, 255)
+                                spriteRect.set(ePt.x - eRad, ePt.y - eRad, ePt.x + eRad, ePt.y + eRad)
+                                nc.drawBitmap(expBmp, null, spriteRect, spritePaint)
+                            } else {
+                                drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = a), Color(0xFFFFEA00).copy(alpha = a * 0.9f), Color(0xFFFF5722).copy(alpha = a * 0.65f), Color.Transparent), ePt, eRad), eRad, ePt)
+                            }
                         }
 
                         // 10. Spinning Tactical Target Lock-On Crosshair!
@@ -4477,21 +4546,30 @@ fun NavalBattleshipGameDialog(
                             }
                         }
 
-                        // 13. Twin Fighter Jets Airstrike + Orbital Satellite Scan Beam!
+                        // 13. Twin Fighter Jets Airstrike (Nano Banana Pro 3 HD Jet Sprite!) + Orbital Satellite Scan Beam!
+                        val jetBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.fighterJetSprite else null
                         for (sq in jetSquadrons) {
                             val jetGx = -1.5f + sq.progress * (n + 3.0f)
                             for (wingOffset in floatArrayOf(-0.36f, 0.36f)) {
                                 val jgy = sq.rowIndex + 0.5f + wingOffset
                                 val jShadow = p3(jetGx, jgy, 0f); val jAir = p3(jetGx, jgy, 1.1f)
-                                val sh = Path().apply { moveTo(jShadow.x + 14.dp.toPx(), jShadow.y); lineTo(jShadow.x - 10.dp.toPx(), jShadow.y - 12.dp.toPx()); lineTo(jShadow.x - 5.dp.toPx(), jShadow.y); lineTo(jShadow.x - 10.dp.toPx(), jShadow.y + 12.dp.toPx()); close() }
+                                val sh = Path().apply { moveTo(jShadow.x + 16.dp.toPx(), jShadow.y); lineTo(jShadow.x - 12.dp.toPx(), jShadow.y - 14.dp.toPx()); lineTo(jShadow.x - 6.dp.toPx(), jShadow.y); lineTo(jShadow.x - 12.dp.toPx(), jShadow.y + 14.dp.toPx()); close() }
                                 drawPath(sh, Color.Black.copy(alpha = 0.34f))
-                                drawLine(Color.White.copy(alpha = 0.34f), Offset(jAir.x - 11.dp.toPx(), jAir.y - 15.dp.toPx()), Offset(jAir.x - 54.dp.toPx(), jAir.y - 15.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
-                                drawLine(Color.White.copy(alpha = 0.34f), Offset(jAir.x - 11.dp.toPx(), jAir.y + 15.dp.toPx()), Offset(jAir.x - 54.dp.toPx(), jAir.y + 15.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
-                                drawOval(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF38BDF8), Color(0xFFFEF08A)), jAir.x - 36.dp.toPx(), jAir.x - 6.dp.toPx()), Offset(jAir.x - 36.dp.toPx(), jAir.y - 4.dp.toPx()), Size(30.dp.toPx(), 8.dp.toPx()))
-                                val jetP = Path().apply { moveTo(jAir.x + 18.dp.toPx(), jAir.y); lineTo(jAir.x - 11.dp.toPx(), jAir.y - 15.dp.toPx()); lineTo(jAir.x - 6.dp.toPx(), jAir.y); lineTo(jAir.x - 11.dp.toPx(), jAir.y + 15.dp.toPx()); close() }
-                                drawPath(jetP, Brush.verticalGradient(listOf(Color(0xFFF8FAFC), Color(0xFF94A3B8)), jAir.y - 15.dp.toPx(), jAir.y + 15.dp.toPx()))
-                                drawPath(jetP, Color(0xFF1E293B), style = Stroke(1.2.dp.toPx()))
-                                drawCircle(Color(0xFF38BDF8), 3.dp.toPx(), Offset(jAir.x + 4.dp.toPx(), jAir.y))
+                                drawLine(Color.White.copy(alpha = 0.34f), Offset(jAir.x - 14.dp.toPx(), jAir.y - 16.dp.toPx()), Offset(jAir.x - 62.dp.toPx(), jAir.y - 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
+                                drawLine(Color.White.copy(alpha = 0.34f), Offset(jAir.x - 14.dp.toPx(), jAir.y + 16.dp.toPx()), Offset(jAir.x - 62.dp.toPx(), jAir.y + 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
+                                if (jetBmp != null) {
+                                    val jw = cellPx * 1.18f
+                                    val jh = jw * (jetBmp.height.toFloat() / jetBmp.width.toFloat().coerceAtLeast(1f))
+                                    spritePaint.alpha = 255
+                                    spriteRect.set(jAir.x - jw * 0.55f, jAir.y - jh * 0.50f, jAir.x + jw * 0.45f, jAir.y + jh * 0.50f)
+                                    nc.drawBitmap(jetBmp, null, spriteRect, spritePaint)
+                                } else {
+                                    drawOval(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFF38BDF8), Color(0xFFFEF08A)), jAir.x - 36.dp.toPx(), jAir.x - 6.dp.toPx()), Offset(jAir.x - 36.dp.toPx(), jAir.y - 4.dp.toPx()), Size(30.dp.toPx(), 8.dp.toPx()))
+                                    val jetP = Path().apply { moveTo(jAir.x + 18.dp.toPx(), jAir.y); lineTo(jAir.x - 11.dp.toPx(), jAir.y - 15.dp.toPx()); lineTo(jAir.x - 6.dp.toPx(), jAir.y); lineTo(jAir.x - 11.dp.toPx(), jAir.y + 15.dp.toPx()); close() }
+                                    drawPath(jetP, Brush.verticalGradient(listOf(Color(0xFFF8FAFC), Color(0xFF94A3B8)), jAir.y - 15.dp.toPx(), jAir.y + 15.dp.toPx()))
+                                    drawPath(jetP, Color(0xFF1E293B), style = Stroke(1.2.dp.toPx()))
+                                    drawCircle(Color(0xFF38BDF8), 3.dp.toPx(), Offset(jAir.x + 4.dp.toPx(), jAir.y))
+                                }
                             }
                         }
 
