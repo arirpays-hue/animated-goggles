@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -283,6 +284,32 @@ private object NavalTextureAtlas {
     var enemyAerialBombSprite: Bitmap? = null
     var enemyFlareBeaconSprite: Bitmap? = null
 
+    // V8 Transparent Ocean & Rich Animated Biome Seabed World (assets/naval_hd/)
+    private val seabedShaders = HashMap<BiomeRegion, BitmapShader>()
+    private val seabedTexSizes = HashMap<BiomeRegion, Float>()
+    var seabedPropSeagrass: Bitmap? = null
+    var seabedPropCoral: Bitmap? = null
+    var seabedPropRuins: Bitmap? = null
+    var seabedPropStarfish: Bitmap? = null
+    var seabedPropVent: Bitmap? = null
+    var seabedPropBiolum: Bitmap? = null
+    var seabedPropArcticRock: Bitmap? = null
+    var seabedPropAnchor: Bitmap? = null
+
+    fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
+    fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
+
+    fun seabedPropBitmap(kind: Int): Bitmap? = if (!ready) null else when (kind) {
+        0 -> seabedPropSeagrass
+        1 -> seabedPropCoral
+        2 -> seabedPropRuins
+        3 -> seabedPropStarfish
+        4 -> seabedPropVent
+        5 -> seabedPropBiolum
+        6 -> seabedPropArcticRock
+        else -> seabedPropAnchor
+    }
+
     var usingHdOceanTex: Boolean = false
 
     private val shipBitmaps = HashMap<WarshipClass, Bitmap>()
@@ -460,6 +487,32 @@ private object NavalTextureAtlas {
             enemySonarBuoySprite = loadAssetBitmap(context, "naval_hd/enemy_sonar_buoy.png", 112)
             enemyAerialBombSprite = loadAssetBitmap(context, "naval_hd/enemy_aerial_bomb.png", 112)
             enemyFlareBeaconSprite = loadAssetBitmap(context, "naval_hd/enemy_flare_beacon.png", 112)
+
+            // Load V8 Biome Seabed Textures & Animated Underwater Floor Props (gracefully optional)
+            val seabedPaths = mapOf(
+                BiomeRegion.TROPICAL to "naval_hd/seabed_tropical.jpg",
+                BiomeRegion.MEDITERRANEAN to "naval_hd/seabed_mediterranean.jpg",
+                BiomeRegion.DESERT to "naval_hd/seabed_desert.jpg",
+                BiomeRegion.ARCTIC to "naval_hd/seabed_arctic.jpg",
+                BiomeRegion.FJORD to "naval_hd/seabed_fjord.jpg",
+                BiomeRegion.ATLANTIC to "naval_hd/seabed_atlantic.jpg",
+                BiomeRegion.BIOLUMINESCENT to "naval_hd/seabed_biolum.jpg",
+                BiomeRegion.VOLCANIC to "naval_hd/seabed_volcanic.jpg"
+            )
+            for ((reg, path) in seabedPaths) {
+                loadAssetBitmap(context, path, 512)?.let { bmp ->
+                    seabedShaders[reg] = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                    seabedTexSizes[reg] = bmp.width.toFloat().coerceAtLeast(128f)
+                }
+            }
+            seabedPropSeagrass = loadAssetBitmap(context, "naval_hd/seabed_prop_seagrass.png", 160)
+            seabedPropCoral = loadAssetBitmap(context, "naval_hd/seabed_prop_coral.png", 160)
+            seabedPropRuins = loadAssetBitmap(context, "naval_hd/seabed_prop_ruins.png", 180)
+            seabedPropStarfish = loadAssetBitmap(context, "naval_hd/seabed_prop_starfish.png", 150)
+            seabedPropVent = loadAssetBitmap(context, "naval_hd/seabed_prop_vent.png", 180)
+            seabedPropBiolum = loadAssetBitmap(context, "naval_hd/seabed_prop_biolum.png", 160)
+            seabedPropArcticRock = loadAssetBitmap(context, "naval_hd/seabed_prop_arctic_rock.png", 170)
+            seabedPropAnchor = loadAssetBitmap(context, "naval_hd/seabed_prop_anchor.png", 160)
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -876,6 +929,714 @@ private class AmbientMistBank(
     val widthFrac: Float,
     val alphaScale: Float
 )
+
+private class AmbientSeabedProp(
+    val xNorm: Float,
+    val yNorm: Float,
+    val kind: Int, // 0=Seagrass, 1=Coral, 2=Ruins, 3=Starfish/Clam, 4=MagmaVent, 5=BiolumCoral, 6=ArcticRock, 7=Anchor
+    val sizeDp: Float,
+    val baseRotDeg: Float,
+    val phase: Float,
+    val swayAmp: Float
+)
+
+private class AmbientSeabedBubble(
+    var xNorm: Float,
+    var yNorm: Float,
+    val riseSpeed: Float,
+    val radiusDp: Float,
+    val phase: Float,
+    val warmTint: Boolean
+)
+
+private fun buildBiomeSeabedProps(region: BiomeRegion, seed: Long): List<AmbientSeabedProp> {
+    val rng = Random(seed xor 0x61C88647L)
+    val pool: IntArray = when (region) {
+        BiomeRegion.TROPICAL -> intArrayOf(1, 1, 1, 0, 0, 3, 3, 7)
+        BiomeRegion.MEDITERRANEAN -> intArrayOf(0, 0, 0, 2, 2, 3, 7)
+        BiomeRegion.DESERT -> intArrayOf(1, 1, 3, 3, 0, 7)
+        BiomeRegion.ARCTIC -> intArrayOf(6, 6, 6, 6, 7)
+        BiomeRegion.FJORD -> intArrayOf(0, 0, 6, 6, 6, 7)
+        BiomeRegion.VOLCANIC -> intArrayOf(4, 4, 4, 6, 6, 7)
+        BiomeRegion.BIOLUMINESCENT -> intArrayOf(5, 5, 5, 5, 4, 7)
+        BiomeRegion.ATLANTIC -> intArrayOf(6, 6, 0, 0, 7, 7)
+    }
+    val out = ArrayList<AmbientSeabedProp>(28)
+    // Stratified 7x4 placement with natural jitter so seabed looks richly populated without clumping
+    for (gy in 0 until 7) {
+        for (gx in 0 until 4) {
+            if (rng.nextFloat() < 0.14f) continue
+            val kind = pool[rng.nextInt(pool.size)]
+            val xN = ((gx + 0.18f + rng.nextFloat() * 0.64f) / 4f).coerceIn(0.05f, 0.95f)
+            val yN = ((gy + 0.18f + rng.nextFloat() * 0.64f) / 7f).coerceIn(0.05f, 0.95f)
+            val baseSz = when (kind) {
+                2 -> 42f + rng.nextFloat() * 18f // Ancient marble ruins
+                4 -> 38f + rng.nextFloat() * 18f // Hydrothermal magma vent
+                6 -> 34f + rng.nextFloat() * 18f // Arctic/Atlantic rocky outcrop
+                7 -> 30f + rng.nextFloat() * 12f // Sunken naval anchor
+                3 -> 24f + rng.nextFloat() * 12f // Starfish + clam
+                else -> 28f + rng.nextFloat() * 18f // Swaying seagrass / coral / biolum
+            }
+            val sway = when (kind) {
+                0 -> 1.0f // Seagrass sways most visibly in underwater currents
+                1, 5 -> 0.42f // Coral/anemones breathe & ripple gently
+                else -> 0.08f // Heavy stone/ruins/anchors stay anchored with tiny water-refraction shimmer
+            }
+            out.add(
+                AmbientSeabedProp(
+                    xNorm = xN,
+                    yNorm = yN,
+                    kind = kind,
+                    sizeDp = baseSz,
+                    baseRotDeg = rng.nextFloat() * 360f,
+                    phase = rng.nextFloat() * 6.283f,
+                    swayAmp = sway
+                )
+            )
+        }
+    }
+    return out
+}
+
+private fun buildBiomeSeabedBubbles(region: BiomeRegion, seed: Long): List<AmbientSeabedBubble> {
+    val rng = Random(seed xor 0x3D1F9A21L)
+    val warm = (region == BiomeRegion.VOLCANIC)
+    return List(24) {
+        AmbientSeabedBubble(
+            xNorm = 0.06f + rng.nextFloat() * 0.88f,
+            yNorm = rng.nextFloat(),
+            riseSpeed = 0.024f + rng.nextFloat() * 0.032f,
+            radiusDp = 1.2f + rng.nextFloat() * 2.1f,
+            phase = rng.nextFloat() * 6.283f,
+            warmTint = warm
+        )
+    }
+}
+
+private fun DrawScope.drawCrossfadedBitmapFrames(
+    nc: AndroidCanvas,
+    frames: List<Bitmap>,
+    phase: Float,
+    loop: Boolean,
+    rect: RectF,
+    baseAlpha: Int,
+    paint: Paint
+) {
+    val sz = frames.size
+    if (sz == 0) return
+    if (sz == 1) {
+        paint.alpha = baseAlpha.coerceIn(0, 255)
+        nc.drawBitmap(frames[0], null, rect, paint)
+        return
+    }
+    val clamped = if (loop) ((phase % sz) + sz) % sz else phase.coerceIn(0f, (sz - 1).toFloat())
+    val idxA = kotlin.math.floor(clamped).toInt().coerceIn(0, sz - 1)
+    val idxB = if (loop) (idxA + 1) % sz else (idxA + 1).coerceAtMost(sz - 1)
+    val blend = (clamped - kotlin.math.floor(clamped)).coerceIn(0f, 1f)
+    val aA = ((1f - blend) * baseAlpha).roundToInt().coerceIn(0, 255)
+    val aB = (blend * baseAlpha).roundToInt().coerceIn(0, 255)
+    if (aA > 2) {
+        paint.alpha = aA
+        nc.drawBitmap(frames[idxA], null, rect, paint)
+    }
+    if (aB > 2 && idxB != idxA) {
+        paint.alpha = aB
+        nc.drawBitmap(frames[idxB], null, rect, paint)
+    }
+}
+
+/**
+ * Top-level non-@Composable Crystal-Clear Transparent Water + Animated Biome Seabed Renderer!
+ * Moving this out of the @Composable Canvas lambda both unlocks multi-layer underwater depth
+ * AND dramatically cuts Kotlin Compose IR compiler heap usage!
+ */
+private fun DrawScope.drawTransparentSeabedAndOcean(
+    nc: AndroidCanvas,
+    w: Float,
+    h: Float,
+    sim: NavalSim60Fps,
+    theater: NavalTheaterBiome,
+    envProfile: StageEnvProfile,
+    seabedProps: List<AmbientSeabedProp>,
+    seabedBubbles: List<AmbientSeabedBubble>,
+    marineLife: List<AmbientMarineCreature>,
+    whitecaps: List<AmbientWhitecap>,
+    kelpPatches: List<AmbientDriftingKelp>,
+    texPaint: Paint,
+    spritePaint: Paint,
+    oceanMatA: AndroidMatrix,
+    oceanMatB: AndroidMatrix,
+    spriteRect: RectF,
+    atmoFilter: PorterDuffColorFilter?
+) {
+    // 1. LAYER 0: ANCHORED PHOTOREALISTIC BIOME SEABED FLOOR (with subtle water-refraction shimmer!)
+    val seabedShader = if (NavalTextureAtlas.ready) NavalTextureAtlas.seabedShaderFor(theater.region) else null
+    if (seabedShader != null) {
+        val sbPeriod = NavalTextureAtlas.seabedSizeFor(theater.region)
+        val refractX = sin(sim.timeSec * 0.95f) * 3.2f * sim.waveAmp
+        val refractY = cos(sim.timeSec * 0.80f) * 2.6f * sim.waveAmp
+        val sbScale = max(w, h) / (sbPeriod * 1.45f)
+        oceanMatA.reset()
+        oceanMatA.setScale(sbScale, sbScale)
+        oceanMatA.postTranslate(refractX, refractY)
+        seabedShader.setLocalMatrix(oceanMatA)
+        texPaint.shader = seabedShader
+        texPaint.colorFilter = atmoFilter
+        texPaint.alpha = 255
+        nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
+        texPaint.shader = null
+        texPaint.colorFilter = null
+    } else {
+        drawRect(Brush.verticalGradient(listOf(Color(0xFF0A3D5C), Color(0xFF03192B))))
+    }
+
+    // 2. LAYER 1: ANIMATED BIOME SEABED PROPS (Swaying Seagrass, Breathing Corals, Ancient Ruins, Magma Vents, Glowing Anemones, Anchors!)
+    spritePaint.colorFilter = atmoFilter
+    if (NavalTextureAtlas.ready) {
+        for (prop in seabedProps) {
+            val bmp = NavalTextureAtlas.seabedPropBitmap(prop.kind) ?: continue
+            val px = prop.xNorm * w
+            val py = prop.yNorm * h
+            val sz = prop.sizeDp.dp.toPx()
+            val curWave = sin(sim.timeSec * 1.85f + prop.phase) * sim.waveAmp
+            val swayRot = prop.baseRotDeg + curWave * (prop.swayAmp * 9.5f)
+            val pulseScale = when (prop.kind) {
+                0 -> 1f + sin(sim.timeSec * 2.2f + prop.phase) * 0.045f
+                1, 5 -> 1f + sin(sim.timeSec * 1.6f + prop.phase) * 0.038f
+                4 -> 1f + sin(sim.timeSec * 2.6f + prop.phase) * 0.025f
+                else -> 1f
+            }
+            val refOffX = curWave * (1.2f + prop.swayAmp * 1.8f).dp.toPx()
+            val refOffY = cos(sim.timeSec * 1.45f + prop.phase) * 1.0.dp.toPx()
+
+            // Warm volcanic magma vent glow OR bioluminescent coral glow on seabed floor
+            if (prop.kind == 4) {
+                val gPulse = 0.58f + 0.42f * sin(sim.timeSec * 2.8f + prop.phase)
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(Color(0xFFFF6D00).copy(alpha = 0.34f * gPulse), Color(0xFFFF3D00).copy(alpha = 0.14f * gPulse), Color.Transparent),
+                        Offset(px, py), sz * 0.92f
+                    ),
+                    sz * 0.92f, Offset(px, py)
+                )
+            } else if (prop.kind == 5) {
+                val bPulse = 0.55f + 0.45f * sin(sim.timeSec * 2.1f + prop.phase)
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(Color(0xFF00E5FF).copy(alpha = 0.30f * bPulse), Color(0xFF8B5CF6).copy(alpha = 0.14f * bPulse), Color.Transparent),
+                        Offset(px, py), sz * 0.95f
+                    ),
+                    sz * 0.95f, Offset(px, py)
+                )
+            }
+
+            val drawW = sz * pulseScale
+            val drawH = drawW * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
+            nc.save()
+            nc.rotate(swayRot, px + refOffX, py + refOffY)
+            if (prop.kind == 4 || prop.kind == 5) spritePaint.colorFilter = null
+            spritePaint.alpha = when (prop.kind) {
+                4, 5 -> 225
+                0 -> 205
+                else -> 196
+            }
+            spriteRect.set(px + refOffX - drawW * 0.5f, py + refOffY - drawH * 0.5f, px + refOffX + drawW * 0.5f, py + refOffY + drawH * 0.5f)
+            nc.drawBitmap(bmp, null, spriteRect, spritePaint)
+            if (prop.kind == 4 || prop.kind == 5) spritePaint.colorFilter = atmoFilter
+            nc.restore()
+        }
+    }
+
+    // Rising underwater oxygen & hydrothermal vent bubbles drifting from the seabed toward the surface
+    for (bb in seabedBubbles) {
+        val bx = (bb.xNorm * w) + sin(sim.timeSec * 2.4f + bb.phase) * 5.dp.toPx()
+        val by = bb.yNorm * h
+        val fade = sin((1f - bb.yNorm).coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f)
+        val bAlpha = fade * lerpF(0.42f, 0.24f, sim.nightAmt)
+        if (bAlpha > 0.03f) {
+            val col = if (bb.warmTint) Color(0xFFFDE68A) else Color(0xFFE0F2FE)
+            val rad = bb.radiusDp.dp.toPx()
+            drawCircle(col.copy(alpha = bAlpha * 0.45f), rad, Offset(bx, by))
+            drawCircle(col.copy(alpha = bAlpha), rad, Offset(bx, by), style = Stroke(0.75.dp.toPx()))
+        }
+    }
+
+    // 3. LAYER 2: UNDERWATER WILDLIFE SWIMMING CLEARLY ABOVE THE SEABED (casting soft depth shadows on the ocean floor!)
+    val activeFishBmp = if (NavalTextureAtlas.ready) {
+        if (theater.region == BiomeRegion.TROPICAL || theater.region == BiomeRegion.DESERT) {
+            NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.fishSchoolSprite
+        } else {
+            NavalTextureAtlas.fishSchoolSprite
+        }
+    } else null
+    if (activeFishBmp != null) {
+        val pods = if (envProfile.fishPodCount > 1) listOf(
+            Triple(sim.fishXNorm, sim.fishYNorm, sim.fishHeadingRad),
+            Triple(sim.fish2XNorm, sim.fish2YNorm, sim.fish2HeadingRad)
+        ) else listOf(Triple(sim.fishXNorm, sim.fishYNorm, sim.fishHeadingRad))
+        for ((fxN, fyN, fHead) in pods) {
+            val fx = fxN * w; val fy = fyN * h
+            val fw = 48.dp.toPx()
+            val fh = fw * (activeFishBmp.height.toFloat() / activeFishBmp.width.toFloat().coerceAtLeast(1f))
+            nc.save()
+            nc.rotate((fHead * 180.0 / PI).toFloat(), fx, fy)
+            spritePaint.alpha = lerpF(175f, 108f, sim.nightAmt).roundToInt()
+            spriteRect.set(fx - fw * 0.5f, fy - fh * 0.5f, fx + fw * 0.5f, fy + fh * 0.5f)
+            nc.drawBitmap(activeFishBmp, null, spriteRect, spritePaint)
+            nc.restore()
+        }
+    }
+
+    for (ml in marineLife) {
+        val mx = ml.xNorm * w; val my = ml.yNorm * h
+        val angDeg = (ml.headingRad * 180.0 / PI).toFloat()
+        val frames = if (NavalTextureAtlas.ready) {
+            when (ml.species) {
+                0 -> NavalTextureAtlas.whaleFrames
+                1 -> NavalTextureAtlas.mantaFrames
+                2 -> NavalTextureAtlas.sharkFrames
+                3 -> NavalTextureAtlas.turtleFrames
+                4 -> NavalTextureAtlas.orcaFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
+                5 -> NavalTextureAtlas.jellyFrames.ifEmpty { NavalTextureAtlas.mantaFrames }
+                else -> NavalTextureAtlas.penguinFrames.ifEmpty { NavalTextureAtlas.turtleFrames }
+            }
+        } else emptyList()
+        if (frames.isNotEmpty()) {
+            val depthScale = 1.04f - ml.depth * 0.20f
+            val isJelly = (ml.species == 5)
+            val depthAlpha = if (isJelly) (198f - ml.depth * 55f).roundToInt().coerceIn(115, 238)
+                else (176f - ml.depth * 76f).roundToInt().coerceIn(72, 184)
+            val boxSz = (when (ml.species) {
+                0 -> 72.dp.toPx()
+                1 -> 50.dp.toPx()
+                2 -> 48.dp.toPx()
+                3 -> 20.dp.toPx() // Compact realistic sea turtle
+                4 -> 62.dp.toPx() // Arctic Orca
+                5 -> 24.dp.toPx() // Glowing Jellyfish
+                else -> 18.dp.toPx() // Swift swimming Arctic Penguin
+            }) * ml.scale * depthScale
+
+            // Soft underwater shadow projected onto the seabed floor below each swimming creature!
+            if (!isJelly) {
+                val shDist = (1.0f - ml.depth) * 11.dp.toPx()
+                val shX = mx + shDist * 0.65f; val shY = my + shDist
+                rotate(degrees = angDeg, pivot = Offset(shX, shY)) {
+                    drawOval(Color(0x26010B14), Offset(shX - boxSz * 0.38f, shY - boxSz * 0.16f), Size(boxSz * 0.76f, boxSz * 0.32f))
+                }
+            }
+
+            nc.save()
+            nc.rotate(if (isJelly) (sim.timeSec * 12f + ml.phase * 40f) else angDeg, mx, my)
+            if (isJelly) spritePaint.colorFilter = null
+            spriteRect.set(mx - boxSz * 0.5f, my - boxSz * 0.5f, mx + boxSz * 0.5f, my + boxSz * 0.5f)
+            drawCrossfadedBitmapFrames(nc, frames, ml.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = depthAlpha, paint = spritePaint)
+            if (isJelly) spritePaint.colorFilter = atmoFilter
+            nc.restore()
+        }
+    }
+
+    // 4. LAYER 3: CRYSTAL-CLEAR TRANSPARENT LIVING WATER SURFACE + SUNLIGHT CAUSTIC WEB!
+    if (NavalTextureAtlas.ready) {
+        val texPeriod = NavalTextureAtlas.oceanDeepBmp.width.toFloat().coerceAtLeast(128f)
+        val swellX = 1f + 0.018f * sin(sim.timeSec * 0.85f) * sim.waveAmp
+        val swellY = 1f + 0.016f * cos(sim.timeSec * 0.72f) * sim.waveAmp
+        val baseScale = if (NavalTextureAtlas.usingHdOceanTex) 0.92f else 1.65f
+        oceanMatA.reset()
+        oceanMatA.setScale(baseScale * swellX, baseScale * swellY)
+        oceanMatA.postTranslate(
+            (sim.timeSec * 14.5f + sin(sim.timeSec * 0.55f) * 8f) % texPeriod,
+            (sim.timeSec * 9.2f + cos(sim.timeSec * 0.48f) * 5f) % texPeriod
+        )
+        NavalTextureAtlas.oceanDeepShader.setLocalMatrix(oceanMatA)
+        texPaint.shader = NavalTextureAtlas.oceanDeepShader
+        // Biome-calibrated transparency: shallow tropical/Red Sea/Med water is crystal clear; arctic/deep sea is richly translucent!
+        val surfaceAlpha = if (seabedShader != null) {
+            when (theater.region) {
+                BiomeRegion.TROPICAL -> 94
+                BiomeRegion.DESERT -> 102
+                BiomeRegion.MEDITERRANEAN -> 108
+                BiomeRegion.VOLCANIC -> 114
+                BiomeRegion.BIOLUMINESCENT -> 112
+                BiomeRegion.FJORD -> 122
+                BiomeRegion.ARCTIC -> 126
+                BiomeRegion.ATLANTIC -> 132
+            }
+        } else 255
+        texPaint.alpha = (surfaceAlpha + (sim.stormAmt * 22f).roundToInt()).coerceIn(84, 255)
+        nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
+
+        // Shimmering sunlight caustic net dancing across the transparent water & seabed!
+        oceanMatB.reset()
+        oceanMatB.setScale(1.42f, 1.36f)
+        oceanMatB.postRotate(18f)
+        oceanMatB.postTranslate(
+            (-sim.timeSec * 11.5f + sin(sim.timeSec * 0.9f) * 6f) % 256f,
+            (sim.timeSec * 16.5f) % 256f
+        )
+        NavalTextureAtlas.oceanSheenShader.setLocalMatrix(oceanMatB)
+        texPaint.shader = NavalTextureAtlas.oceanSheenShader
+        val causticPulse = 0.82f + 0.18f * sin(sim.timeSec * 1.4f)
+        texPaint.alpha = (lerpF(112f, 44f, sim.nightAmt) * causticPulse).roundToInt()
+        nc.drawRect(0f, 0f, w, h, texPaint)
+        texPaint.shader = null
+        texPaint.alpha = 255
+    }
+
+    // Translucent biome water color grading & gradual weather overlay
+    val tintAlpha = when (theater.region) {
+        BiomeRegion.TROPICAL, BiomeRegion.DESERT -> 0.18f
+        BiomeRegion.MEDITERRANEAN -> 0.20f
+        else -> 0.24f
+    }
+    drawRect(theater.waterTint.copy(alpha = tintAlpha))
+    drawRect(sim.oceanOverlay.copy(alpha = (sim.oceanOverlayAlpha * 0.85f).coerceIn(0.08f, 0.50f)))
+    drawRect(
+        Brush.radialGradient(
+            0f to Color.Transparent, 0.72f to Color.Transparent, 1f to Color(0x99010812),
+            center = Offset(w * 0.5f, h * 0.50f), radius = max(w, h) * 0.72f
+        )
+    )
+
+    // Drifting Surface Props (Arctic Sea Ice Floes OR Coastal Kelp & Driftwood riding on top of the water surface!)
+    val iceDrifts = if (NavalTextureAtlas.ready) NavalTextureAtlas.iceDriftSprites else emptyList()
+    val kelpBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.kelpFlotsamSprite else null
+    val drifterCount = envProfile.activeDrifters.coerceAtMost(kelpPatches.size)
+    for (di in 0 until drifterCount) {
+        val kp = kelpPatches[di]
+        val drBmp = if (theater.isArcticIce && iceDrifts.isNotEmpty()) iceDrifts[kp.variant % iceDrifts.size] else kelpBmp
+        if (drBmp != null) {
+            val kx = kp.xNorm * w; val ky = kp.yNorm * h
+            val kw = (if (theater.isArcticIce) 38.dp.toPx() else 26.dp.toPx()) * kp.scale
+            val kh = kw * (drBmp.height.toFloat() / drBmp.width.toFloat().coerceAtLeast(1f))
+            nc.save()
+            nc.rotate(kp.rotDeg, kx, ky)
+            spritePaint.alpha = if (theater.isArcticIce) 225 else 172
+            spriteRect.set(kx - kw * 0.5f, ky - kh * 0.5f, kx + kw * 0.5f, ky + kh * 0.5f)
+            nc.drawBitmap(drBmp, null, spriteRect, spritePaint)
+            nc.restore()
+        }
+    }
+
+    // Soft Aurora Borealis Northern Lights reflection on polar/abyssal waters!
+    if (sim.auroraAmt > 0.04f) {
+        for (band in 0..2) {
+            val ay = h * (0.14f + band * 0.24f) + sin(sim.timeSec * 0.45f + band * 1.7f) * 28.dp.toPx()
+            val ax = w * (0.25f + band * 0.26f) + cos(sim.timeSec * 0.32f + band) * 42.dp.toPx()
+            val rad = w * (0.42f + band * 0.08f)
+            val colA = if (band % 2 == 0) Color(0xFF2EE6A6) else Color(0xFF38BDF8)
+            val colB = if (band == 1) Color(0xFFA855F7) else Color(0xFF2DD4BF)
+            drawOval(
+                Brush.radialGradient(
+                    listOf(colA.copy(alpha = 0.14f * sim.auroraAmt), colB.copy(alpha = 0.07f * sim.auroraAmt), Color.Transparent),
+                    Offset(ax, ay), rad
+                ),
+                Offset(ax - rad, ay - rad * 0.38f),
+                Size(rad * 2f, rad * 0.76f)
+            )
+        }
+    }
+
+    // Organic wind-driven sea whitecaps forming & dissolving along the ocean swell
+    for (wc in whitecaps) {
+        val u = (wc.life / wc.maxLife).coerceIn(0f, 1f)
+        val wAlpha = sin(u * PI).toFloat() * lerpF(0.17f, 0.34f, sim.stormAmt)
+        if (wAlpha > 0.02f) {
+            val wx = wc.xNorm * w; val wy = wc.yNorm * h
+            val ww = wc.widthDp.dp.toPx() * (0.65f + 0.45f * sin(u * PI).toFloat())
+            drawLine(
+                sim.glintColor.copy(alpha = wAlpha),
+                Offset(wx - ww * 0.5f, wy - ww * 0.12f),
+                Offset(wx + ww * 0.5f, wy + ww * 0.14f),
+                (1.5f * sim.waveAmp).dp.toPx(),
+                StrokeCap.Round
+            )
+        }
+    }
+
+    if (theater.isBioluminescent) {
+        for (bio in 0..30) {
+            val bx = ((bio * 0.137f + sin(sim.timeSec * 0.42f + bio * 0.8f) * 0.045f + sim.timeSec * 0.008f) % 1f) * w
+            val by = ((bio * 0.213f + cos(sim.timeSec * 0.36f + bio) * 0.03f + sim.timeSec * 0.012f) % 1f) * h
+            val ba = (0.14f + 0.28f * max(0f, sin(sim.timeSec * 2.8f + bio * 1.3f))) * (0.65f + 0.35f * sim.nightAmt)
+            val bCol = if (bio % 3 == 0) Color(0xFF7C3AED) else Color(0xFF00E5FF)
+            drawCircle(bCol.copy(alpha = ba), (1.8f + (bio % 3) * 0.75f).dp.toPx(), Offset(bx, by))
+        }
+    }
+}
+
+/**
+ * Top-level non-@Composable Ambient World Physics Stepper (extracted from LaunchedEffect to minimize Compose IR RAM!).
+ */
+private fun stepNavalAmbientEcosystem(
+    dt: Float,
+    sim: NavalSim60Fps,
+    theater: NavalTheaterBiome,
+    envProfile: StageEnvProfile,
+    boardW: Float,
+    boardH: Float,
+    rhibBoat: AmbientPatrolBoat,
+    kelpPatches: List<AmbientDriftingKelp>,
+    seabedBubbles: List<AmbientSeabedBubble>,
+    snowFlakes: List<AmbientSnowFlake>,
+    emberMotes: List<AmbientEmberMote>,
+    mistBanks: List<AmbientMistBank>,
+    seaBirds: List<AmbientSeaBird>,
+    jumpingDolphins: List<AmbientJumpingDolphin>,
+    surfaceSplashes: MutableList<AmbientSurfaceSplash>,
+    marineLife: List<AmbientMarineCreature>,
+    heliState: HeliPatrolState,
+    whitecaps: List<AmbientWhitecap>,
+    clouds: List<AmbientCloud>,
+    smokePuffs: MutableList<SmokePuff3D>
+) {
+    // Update perimeter naval/civilian vessel
+    val rhibWps = arrayOf(0.18f to 0.90f, 0.78f to 0.90f, 0.93f to 0.52f, 0.78f to 0.10f, 0.22f to 0.10f, 0.07f to 0.48f)
+    val (rWx, rWy) = rhibWps[rhibBoat.wpIndex % rhibWps.size]
+    val rDx = rWx - rhibBoat.xNorm; val rDy = rWy - rhibBoat.yNorm
+    if (hypot(rDx, rDy) < 0.05f) rhibBoat.wpIndex = (rhibBoat.wpIndex + 1) % rhibWps.size
+    val rDes = atan2((rDy * 1.45f).toDouble(), rDx.toDouble()).toFloat()
+    var rDiff = (rDes - rhibBoat.headingRad) % (2f * PI.toFloat())
+    if (rDiff > PI.toFloat()) rDiff -= 2f * PI.toFloat()
+    if (rDiff < -PI.toFloat()) rDiff += 2f * PI.toFloat()
+    rhibBoat.headingRad += rDiff.coerceIn(-1.1f, 1.1f) * dt
+    rhibBoat.xNorm = (rhibBoat.xNorm + cos(rhibBoat.headingRad) * 0.028f * dt).coerceIn(0.04f, 0.96f)
+    rhibBoat.yNorm = (rhibBoat.yNorm + sin(rhibBoat.headingRad) * 0.028f * 0.62f * dt).coerceIn(0.04f, 0.96f)
+
+    // Update ambient underwater fish schools, drifting surface kelp/ice & rising seabed bubbles
+    sim.fishHeadingRad += sin(sim.timeSec * 0.45f) * 0.18f * dt
+    sim.fishXNorm = (sim.fishXNorm + cos(sim.fishHeadingRad) * 0.022f * dt + 1.0f) % 1.0f
+    sim.fishYNorm = (sim.fishYNorm + sin(sim.fishHeadingRad) * 0.014f * dt + 1.0f) % 1.0f
+    sim.fish2HeadingRad -= cos(sim.timeSec * 0.38f) * 0.16f * dt
+    sim.fish2XNorm = (sim.fish2XNorm + cos(sim.fish2HeadingRad) * 0.018f * dt + 1.0f) % 1.0f
+    sim.fish2YNorm = (sim.fish2YNorm + sin(sim.fish2HeadingRad) * 0.012f * dt + 1.0f) % 1.0f
+
+    val windDx = cos(envProfile.windAngleRad) * 0.0034f * sim.waveAmp
+    val windDy = sin(envProfile.windAngleRad) * 0.0024f * sim.waveAmp
+    for (kp in kelpPatches) {
+        kp.xNorm = (kp.xNorm + windDx * dt + 1.0f) % 1.0f
+        kp.yNorm = (kp.yNorm + windDy * dt + 1.0f) % 1.0f
+        kp.rotDeg = (kp.rotDeg + (if (theater.isArcticIce) 1.4f else 2.6f) * dt) % 360f
+    }
+    for (bb in seabedBubbles) {
+        bb.yNorm -= bb.riseSpeed * dt
+        bb.xNorm = (bb.xNorm + windDx * 0.4f * dt + 1.0f) % 1.0f
+        if (bb.yNorm < 0.02f) {
+            bb.yNorm = 0.96f
+            bb.xNorm = 0.06f + Random.nextFloat() * 0.88f
+        }
+    }
+    if (sim.snowAmt > 0.02f) {
+        for (sf in snowFlakes) {
+            sf.yNorm += sf.fallSpeed * (0.75f + sim.snowAmt * 0.55f) * dt
+            sf.xNorm += (sin(sim.timeSec * 1.6f + sf.driftPhase) * 0.028f + 0.020f * sim.waveAmp) * dt
+            if (sf.yNorm > 1.04f) { sf.yNorm = -0.04f; sf.xNorm = Random.nextFloat() }
+            if (sf.xNorm > 1.04f) sf.xNorm = -0.04f
+            if (sf.xNorm < -0.04f) sf.xNorm = 1.04f
+        }
+    }
+    if (sim.emberAmt > 0.02f) {
+        for (em in emberMotes) {
+            em.yNorm -= em.riseSpeed * dt
+            em.xNorm += (sin(sim.timeSec * 2.1f + em.phase) * 0.024f + 0.016f) * dt
+            if (em.yNorm < -0.04f) { em.yNorm = 1.04f; em.xNorm = Random.nextFloat() }
+            if (em.xNorm > 1.04f) em.xNorm = -0.04f
+        }
+    }
+    if (sim.fogAmt > 0.02f) {
+        for (mb in mistBanks) {
+            mb.xNorm += mb.speedX * envProfile.windSpeedMult * dt
+            if (mb.xNorm > 1.38f) mb.xNorm = -0.38f
+        }
+    }
+
+    // 1) Birds
+    for (b in seaBirds) {
+        b.turnTimerSec -= dt
+        if (b.turnTimerSec <= 0f) {
+            b.turnTimerSec = 1.8f + Random.nextFloat() * 2.8f
+            b.targetTurnRate = (Random.nextFloat() - 0.5f) * 0.95f
+        }
+        if (b.xNorm < 0.08f || b.xNorm > 0.92f || b.yNorm < 0.07f || b.yNorm > 0.93f) {
+            val toCenter = atan2((0.50f - b.yNorm).toDouble(), (0.50f - b.xNorm).toDouble()).toFloat()
+            var diff = (toCenter - b.headingRad) % (2f * PI.toFloat())
+            if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
+            if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
+            b.targetTurnRate = diff.coerceIn(-1.1f, 1.1f)
+        }
+        b.turnRate += (b.targetTurnRate - b.turnRate) * (dt * 2.2f).coerceAtMost(1f)
+        b.headingRad += b.turnRate * dt
+        if (b.flapBurstSec > 0f) {
+            b.flapBurstSec -= dt
+            b.wingPhase = (b.wingPhase + dt * 11.2f) % 8f
+            b.speed += (0.076f - b.speed) * (dt * 2.5f).coerceAtMost(1f)
+            b.altitude = (b.altitude + dt * 0.06f).coerceAtMost(1.22f)
+            if (b.flapBurstSec <= 0f) b.glideTimerSec = 1.8f + Random.nextFloat() * 2.6f
+        } else {
+            b.glideTimerSec -= dt
+            val distToZero = if (b.wingPhase > 4f) (8f - b.wingPhase) else -b.wingPhase
+            b.wingPhase = (b.wingPhase + distToZero * (dt * 7.5f).coerceAtMost(1f) + 8f) % 8f
+            b.speed += (0.052f - b.speed) * (dt * 1.4f).coerceAtMost(1f)
+            b.altitude = (b.altitude - dt * 0.035f).coerceAtLeast(0.80f)
+            if (b.glideTimerSec <= 0f) b.flapBurstSec = 1.2f + Random.nextFloat() * 1.4f
+        }
+        b.xNorm += cos(b.headingRad) * b.speed * dt
+        b.yNorm += sin(b.headingRad) * b.speed * 0.62f * dt
+    }
+
+    // 2) Surfacing Dolphins
+    for (dp in jumpingDolphins) {
+        if (dp.jumpTimer < -0.35f) {
+            dp.cooldownSec -= dt
+            if (dp.cooldownSec <= 0f) {
+                dp.jumpTimer = -0.35f
+                dp.exitSplashed = false; dp.entrySplashed = false
+                dp.dirX = if (Random.nextBoolean()) 1f else -1f
+                dp.xNorm = if (dp.dirX > 0f) (0.20f + Random.nextFloat() * 0.42f) else (0.38f + Random.nextFloat() * 0.42f)
+                dp.baseYNorm = if (Random.nextBoolean()) (0.11f + Random.nextFloat() * 0.08f) else (0.81f + Random.nextFloat() * 0.08f)
+                dp.yNorm = dp.baseYNorm
+                dp.vx = dp.dirX * (0.074f + Random.nextFloat() * 0.022f)
+                dp.vy = (Random.nextFloat() - 0.5f) * 0.012f
+            }
+        } else if (dp.jumpTimer < 0f) {
+            dp.jumpTimer += dt * 0.75f
+            dp.xNorm += dp.vx * dt * 0.85f
+            dp.baseYNorm += dp.vy * dt
+            dp.yNorm = dp.baseYNorm
+            if (dp.jumpTimer >= 0f && !dp.exitSplashed) {
+                dp.exitSplashed = true
+                surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm, dp.baseYNorm, sizeDp = 44f * dp.scale, progress = 0f, speed = 1.15f, rotDeg = Random.nextFloat() * 360f))
+            }
+        } else {
+            val apexHang = 1f - 0.24f * sin(dp.jumpTimer * PI).toFloat()
+            dp.jumpTimer += dt * 0.62f * apexHang
+            dp.xNorm += dp.vx * dt
+            dp.baseYNorm += dp.vy * dt
+            dp.yNorm = dp.baseYNorm
+            if (dp.jumpTimer >= 0.82f && !dp.entrySplashed) {
+                dp.entrySplashed = true
+                surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm + dp.dirX * 0.018f, dp.baseYNorm, sizeDp = 50f * dp.scale, progress = 0f, speed = 1.05f, rotDeg = Random.nextFloat() * 360f))
+            }
+            if (dp.jumpTimer >= 1f) {
+                dp.jumpTimer = -1f
+                dp.cooldownSec = 3.2f + Random.nextFloat() * 4.5f
+            }
+        }
+    }
+    val ssIt = surfaceSplashes.iterator()
+    while (ssIt.hasNext()) {
+        val ss = ssIt.next()
+        ss.progress += dt * ss.speed
+        if (ss.progress >= 1f) ssIt.remove()
+    }
+    if (surfaceSplashes.size > 16) surfaceSplashes.subList(0, surfaceSplashes.size - 16).clear()
+
+    // 3) Marine Wildlife
+    val islandCenters = arrayOf(0.08f to 0.07f, 0.91f to 0.08f, 0.11f to 0.92f, 0.89f to 0.91f)
+    for (m in marineLife) {
+        m.steerTimerSec -= dt
+        if (m.steerTimerSec <= 0f) {
+            m.steerTimerSec = 2.4f + Random.nextFloat() * 3.2f
+            val maxTurn = when (m.species) { 0 -> 0.24f; 1 -> 0.42f; 2 -> 0.56f; else -> 0.36f }
+            m.targetTurnRate = (Random.nextFloat() - 0.5f) * maxTurn * 2f
+            m.targetDepth = 0.18f + Random.nextFloat() * 0.62f
+        }
+        var avoidX = 0f; var avoidY = 0f
+        if (m.xNorm < 0.10f) avoidX += (0.10f - m.xNorm) * 4f
+        if (m.xNorm > 0.90f) avoidX -= (m.xNorm - 0.90f) * 4f
+        if (m.yNorm < 0.09f) avoidY += (0.09f - m.yNorm) * 4f
+        if (m.yNorm > 0.91f) avoidY -= (m.yNorm - 0.91f) * 4f
+        for ((ix, iy) in islandCenters) {
+            val dx = m.xNorm - ix; val dy = m.yNorm - iy
+            val dist = hypot(dx, dy)
+            if (dist < 0.17f && dist > 0.001f) {
+                val push = (0.17f - dist) / 0.17f
+                avoidX += (dx / dist) * push * 2.4f
+                avoidY += (dy / dist) * push * 2.4f
+            }
+        }
+        if (avoidX != 0f || avoidY != 0f) {
+            val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
+            var diff = (wantH - m.headingRad) % (2f * PI.toFloat())
+            if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
+            if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
+            m.targetTurnRate = diff.coerceIn(-0.95f, 0.95f)
+        }
+        m.turnRate += (m.targetTurnRate - m.turnRate) * (dt * 1.8f).coerceAtMost(1f)
+        m.headingRad += m.turnRate * dt
+        m.depth += (m.targetDepth - m.depth) * (dt * 0.45f).coerceAtMost(1f)
+        val surge = when (m.species) {
+            3 -> 0.65f + 0.55f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
+            2 -> 0.85f + 0.30f * sin(sim.timeSec * 1.1f + m.phase)
+            else -> 0.92f + 0.12f * sin(sim.timeSec * 0.8f + m.phase)
+        }
+        m.speed = m.baseSpeed * surge
+        val animRate = when (m.species) { 0 -> 2.1f; 1 -> 2.8f; 2 -> 4.6f * surge; else -> 3.0f }
+        m.swimAnimPhase = (m.swimAnimPhase + dt * animRate) % 4f
+        m.xNorm = (m.xNorm + cos(m.headingRad) * m.speed * dt).coerceIn(0.03f, 0.97f)
+        m.yNorm = (m.yNorm + sin(m.headingRad) * m.speed * 0.60f * dt).coerceIn(0.03f, 0.97f)
+    }
+
+    // 4) Patrolling Recon Helicopter
+    val heliWaypoints = arrayOf(
+        0.82f to 0.18f, 0.22f to 0.16f, 0.14f to 0.50f,
+        0.24f to 0.84f, 0.78f to 0.83f, 0.88f to 0.50f
+    )
+    val (wpX, wpY) = heliWaypoints[heliState.wpIndex % heliWaypoints.size]
+    val hDx = wpX - heliState.xNorm; val hDy = wpY - heliState.yNorm
+    val hDist = hypot(hDx, hDy)
+    if (heliState.loiterSec > 0f) {
+        heliState.loiterSec -= dt
+        heliState.speed += (0.012f - heliState.speed) * (dt * 2.5f).coerceAtMost(1f)
+        heliState.headingRad += 0.35f * dt
+        heliState.altitude += (0.86f - heliState.altitude) * (dt * 1.5f).coerceAtMost(1f)
+    } else {
+        if (hDist < 0.06f) {
+            heliState.wpIndex = (heliState.wpIndex + 1) % heliWaypoints.size
+            if (heliState.wpIndex % 3 == 0) heliState.loiterSec = 1.6f
+        }
+        val desiredH = atan2((hDy * 1.45f).toDouble(), hDx.toDouble()).toFloat()
+        var hDiff = (desiredH - heliState.headingRad) % (2f * PI.toFloat())
+        if (hDiff > PI.toFloat()) hDiff -= 2f * PI.toFloat()
+        if (hDiff < -PI.toFloat()) hDiff += 2f * PI.toFloat()
+        heliState.headingRad += hDiff.coerceIn(-1.45f, 1.45f) * dt
+        val targetSpd = if (abs(hDiff) > 0.65f) 0.055f else 0.105f
+        heliState.speed += (targetSpd - heliState.speed) * (dt * 2.2f).coerceAtMost(1f)
+        heliState.altitude += (1.06f - heliState.altitude) * (dt * 1.2f).coerceAtMost(1f)
+    }
+    heliState.xNorm = (heliState.xNorm + cos(heliState.headingRad) * heliState.speed * dt).coerceIn(0.05f, 0.95f)
+    heliState.yNorm = (heliState.yNorm + sin(heliState.headingRad) * heliState.speed * 0.62f * dt).coerceIn(0.05f, 0.95f)
+
+    // 5) Whitecaps, Clouds & Volcanic Caldera Smoke
+    for (wc in whitecaps) {
+        wc.life += dt
+        wc.xNorm += wc.driftSpeed * sim.waveAmp * dt
+        wc.yNorm += wc.driftSpeed * 0.62f * sim.waveAmp * dt
+        if (wc.life >= wc.maxLife || wc.xNorm > 1.05f || wc.yNorm > 1.05f) {
+            wc.life = 0f; wc.xNorm = Random.nextFloat(); wc.yNorm = Random.nextFloat()
+        }
+    }
+    for (cl in clouds) {
+        cl.xNorm += cl.speedX * dt
+        cl.yNorm += cl.speedY * dt
+        if (cl.xNorm > 1.32f) cl.xNorm = -0.32f
+        if (cl.yNorm > 1.25f) cl.yNorm = -0.25f
+    }
+    if (theater.isVolcanic && Random.nextFloat() < 0.14f && boardW > 50f) {
+        val vSpot = (boardW * 0.09f) to (boardH * 0.07f)
+        smokePuffs.add(
+            SmokePuff3D(
+                x = vSpot.first + (Random.nextFloat() - 0.5f) * 10f,
+                y = vSpot.second + (Random.nextFloat() - 0.5f) * 10f,
+                vx = 18f + Random.nextFloat() * 14f,
+                vy = -(16f + Random.nextFloat() * 14f),
+                sizePx = 18f + Random.nextFloat() * 16f,
+                rotationDeg = Random.nextFloat() * 360f,
+                rotSpeed = (Random.nextFloat() - 0.5f) * 28f,
+                life = 0.78f
+            )
+        )
+    }
+}
 
 private data class StageEnvProfile(
     val windAngleRad: Float,
@@ -1495,6 +2256,8 @@ fun NavalBattleshipGameDialog(
         NAVAL_THEATERS[(sessionBiomeOffset + (st - 1).coerceAtLeast(0)) % NAVAL_THEATERS.size]
     val theater = remember(stage, sessionBiomeOffset) { biomeForBattle(stage) }
     val envProfile = remember(stage, battleSeed) { buildStageEnvProfile(stage, biomeForBattle(stage), battleSeed) }
+    val seabedProps = remember(stage, battleSeed) { buildBiomeSeabedProps(biomeForBattle(stage).region, battleSeed) }
+    val seabedBubbles = remember(stage, battleSeed) { buildBiomeSeabedBubbles(biomeForBattle(stage).region, battleSeed) }
     var liveWeatherLabel by remember(stage, isEn) { mutableStateOf(biomeForBattle(stage).weatherCycle.first().label(isEn)) }
     var hudSkyTop by remember { mutableStateOf(NavalSeaAtmosphere.DAYLIGHT.skyTop) }
     var hudSkyBot by remember { mutableStateOf(NavalSeaAtmosphere.DAYLIGHT.skyBot) }
@@ -2254,56 +3017,29 @@ fun NavalBattleshipGameDialog(
                 if (missiles.isEmpty() && torpedoes.isEmpty() && jetSquadrons.isEmpty()) {
                     if (sim.reticleFade > 0f) sim.reticleFade = (sim.reticleFade - dt * 0.85f).coerceAtLeast(0f)
                 }
-                // Update RHIB perimeter patrol boat
-                val rhibWps = arrayOf(0.18f to 0.90f, 0.78f to 0.90f, 0.93f to 0.52f, 0.78f to 0.10f, 0.22f to 0.10f, 0.07f to 0.48f)
-                val (rWx, rWy) = rhibWps[rhibBoat.wpIndex % rhibWps.size]
-                val rDx = rWx - rhibBoat.xNorm; val rDy = rWy - rhibBoat.yNorm
-                if (hypot(rDx, rDy) < 0.05f) rhibBoat.wpIndex = (rhibBoat.wpIndex + 1) % rhibWps.size
-                val rDes = atan2((rDy * 1.45f).toDouble(), rDx.toDouble()).toFloat()
-                var rDiff = (rDes - rhibBoat.headingRad) % (2f * PI.toFloat())
-                if (rDiff > PI.toFloat()) rDiff -= 2f * PI.toFloat()
-                if (rDiff < -PI.toFloat()) rDiff += 2f * PI.toFloat()
-                rhibBoat.headingRad += rDiff.coerceIn(-1.1f, 1.1f) * dt
-                rhibBoat.xNorm = (rhibBoat.xNorm + cos(rhibBoat.headingRad) * 0.028f * dt).coerceIn(0.04f, 0.96f)
-                rhibBoat.yNorm = (rhibBoat.yNorm + sin(rhibBoat.headingRad) * 0.028f * 0.62f * dt).coerceIn(0.04f, 0.96f)
-
-                // Update ambient underwater fish schools & biome drifting ice/kelp
-                sim.fishHeadingRad += sin(sim.timeSec * 0.45f) * 0.18f * dt
-                sim.fishXNorm = (sim.fishXNorm + cos(sim.fishHeadingRad) * 0.022f * dt + 1.0f) % 1.0f
-                sim.fishYNorm = (sim.fishYNorm + sin(sim.fishHeadingRad) * 0.014f * dt + 1.0f) % 1.0f
-                sim.fish2HeadingRad -= cos(sim.timeSec * 0.38f) * 0.16f * dt
-                sim.fish2XNorm = (sim.fish2XNorm + cos(sim.fish2HeadingRad) * 0.018f * dt + 1.0f) % 1.0f
-                sim.fish2YNorm = (sim.fish2YNorm + sin(sim.fish2HeadingRad) * 0.012f * dt + 1.0f) % 1.0f
-                val windDx = cos(envProfile.windAngleRad) * 0.0034f * sim.waveAmp
-                val windDy = sin(envProfile.windAngleRad) * 0.0024f * sim.waveAmp
-                for (kp in kelpPatches) {
-                    kp.xNorm = (kp.xNorm + windDx * dt + 1.0f) % 1.0f
-                    kp.yNorm = (kp.yNorm + windDy * dt + 1.0f) % 1.0f
-                    kp.rotDeg = (kp.rotDeg + (if (theater.isArcticIce) 1.4f else 2.6f) * dt) % 360f
-                }
-                if (sim.snowAmt > 0.02f) {
-                    for (sf in snowFlakes) {
-                        sf.yNorm += sf.fallSpeed * (0.75f + sim.snowAmt * 0.55f) * dt
-                        sf.xNorm += (sin(sim.timeSec * 1.6f + sf.driftPhase) * 0.028f + 0.020f * sim.waveAmp) * dt
-                        if (sf.yNorm > 1.04f) { sf.yNorm = -0.04f; sf.xNorm = Random.nextFloat() }
-                        if (sf.xNorm > 1.04f) sf.xNorm = -0.04f
-                        if (sf.xNorm < -0.04f) sf.xNorm = 1.04f
-                    }
-                }
-                if (sim.emberAmt > 0.02f) {
-                    for (em in emberMotes) {
-                        em.yNorm -= em.riseSpeed * dt
-                        em.xNorm += (sin(sim.timeSec * 2.1f + em.phase) * 0.024f + 0.016f) * dt
-                        if (em.yNorm < -0.04f) { em.yNorm = 1.04f; em.xNorm = Random.nextFloat() }
-                        if (em.xNorm > 1.04f) em.xNorm = -0.04f
-                    }
-                }
-                if (sim.fogAmt > 0.02f) {
-                    for (mb in mistBanks) {
-                        mb.xNorm += mb.speedX * envProfile.windSpeedMult * dt
-                        if (mb.xNorm > 1.38f) mb.xNorm = -0.38f
-                    }
-                }
+                // Step full living maritime ecosystem (vessels, wildlife, birds, dolphins, seabed bubbles, snow, embers, mist, clouds)
+                stepNavalAmbientEcosystem(
+                    dt = dt,
+                    sim = sim,
+                    theater = theater,
+                    envProfile = envProfile,
+                    boardW = boardW,
+                    boardH = boardH,
+                    rhibBoat = rhibBoat,
+                    kelpPatches = kelpPatches,
+                    seabedBubbles = seabedBubbles,
+                    snowFlakes = snowFlakes,
+                    emberMotes = emberMotes,
+                    mistBanks = mistBanks,
+                    seaBirds = seaBirds,
+                    jumpingDolphins = jumpingDolphins,
+                    surfaceSplashes = surfaceSplashes,
+                    marineLife = marineLife,
+                    heliState = heliState,
+                    whitecaps = whitecaps,
+                    clouds = clouds,
+                    smokePuffs = smokePuffs
+                )
                 wakeRings.clear()
                 val clIt = cellLocks.iterator(); while (clIt.hasNext()) { val cl = clIt.next(); cl.progress += dt * 2.4f; if (cl.progress >= 1f) clIt.remove() }
 
@@ -2314,209 +3050,6 @@ fun NavalBattleshipGameDialog(
                 for (key in playerSinkAnims.keys.toList()) {
                     val cur = playerSinkAnims[key] ?: 0f
                     if (cur < 1f) playerSinkAnims[key] = (cur + dt * 0.16f).coerceAtMost(1f)
-                }
-
-                // 1) REALISTIC COASTAL SEAGULLS: Lazy curving thermal arcs + flap-burst then wide-wing glide!
-                for (b in seaBirds) {
-                    b.turnTimerSec -= dt
-                    if (b.turnTimerSec <= 0f) {
-                        b.turnTimerSec = 1.8f + Random.nextFloat() * 2.8f
-                        b.targetTurnRate = (Random.nextFloat() - 0.5f) * 0.95f
-                    }
-                    // Gentle boundary steer back over the sea theater so they soar naturally without jarring teleports
-                    if (b.xNorm < 0.08f || b.xNorm > 0.92f || b.yNorm < 0.07f || b.yNorm > 0.93f) {
-                        val toCenter = atan2((0.50f - b.yNorm).toDouble(), (0.50f - b.xNorm).toDouble()).toFloat()
-                        var diff = (toCenter - b.headingRad) % (2f * PI.toFloat())
-                        if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
-                        if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
-                        b.targetTurnRate = diff.coerceIn(-1.1f, 1.1f)
-                    }
-                    b.turnRate += (b.targetTurnRate - b.turnRate) * (dt * 2.2f).coerceAtMost(1f)
-                    b.headingRad += b.turnRate * dt
-
-                    // Alternate between 3-4 wingbeats and serene wide-wing thermal gliding
-                    if (b.flapBurstSec > 0f) {
-                        b.flapBurstSec -= dt
-                        b.wingPhase = (b.wingPhase + dt * 11.2f) % 8f
-                        b.speed += (0.076f - b.speed) * (dt * 2.5f).coerceAtMost(1f)
-                        b.altitude = (b.altitude + dt * 0.06f).coerceAtMost(1.22f)
-                        if (b.flapBurstSec <= 0f) b.glideTimerSec = 1.8f + Random.nextFloat() * 2.6f
-                    } else {
-                        b.glideTimerSec -= dt
-                        // Ease wings smoothly to frame 0 (wide outstretched glide!)
-                        val distToZero = if (b.wingPhase > 4f) (8f - b.wingPhase) else -b.wingPhase
-                        b.wingPhase = (b.wingPhase + distToZero * (dt * 7.5f).coerceAtMost(1f) + 8f) % 8f
-                        b.speed += (0.052f - b.speed) * (dt * 1.4f).coerceAtMost(1f)
-                        b.altitude = (b.altitude - dt * 0.035f).coerceAtLeast(0.80f)
-                        if (b.glideTimerSec <= 0f) b.flapBurstSec = 1.2f + Random.nextFloat() * 1.4f
-                    }
-                    b.xNorm += cos(b.headingRad) * b.speed * dt
-                    b.yNorm += sin(b.headingRad) * b.speed * 0.62f * dt
-                }
-
-                // 2) REALISTIC JUMPING DOLPHINS: Submerged approach -> fixed exit splash -> ballistic leap -> fixed plunge splash!
-                for (dp in jumpingDolphins) {
-                    if (dp.jumpTimer < -0.35f) {
-                        dp.cooldownSec -= dt
-                        if (dp.cooldownSec <= 0f) {
-                            dp.jumpTimer = -0.35f
-                            dp.exitSplashed = false
-                            dp.entrySplashed = false
-                            dp.dirX = if (Random.nextBoolean()) 1f else -1f
-                            dp.xNorm = if (dp.dirX > 0f) (0.20f + Random.nextFloat() * 0.42f) else (0.38f + Random.nextFloat() * 0.42f)
-                            dp.baseYNorm = if (Random.nextBoolean()) (0.11f + Random.nextFloat() * 0.08f) else (0.81f + Random.nextFloat() * 0.08f)
-                            dp.yNorm = dp.baseYNorm
-                            dp.vx = dp.dirX * (0.074f + Random.nextFloat() * 0.022f)
-                            dp.vy = (Random.nextFloat() - 0.5f) * 0.012f
-                        }
-                    } else if (dp.jumpTimer < 0f) {
-                        // Submerged dark shadow gliding quickly just before breaking the surface
-                        dp.jumpTimer += dt * 0.75f
-                        dp.xNorm += dp.vx * dt * 0.85f
-                        dp.baseYNorm += dp.vy * dt
-                        dp.yNorm = dp.baseYNorm
-                        if (dp.jumpTimer >= 0f && !dp.exitSplashed) {
-                            dp.exitSplashed = true
-                            surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm, dp.baseYNorm, sizeDp = 44f * dp.scale, progress = 0f, speed = 1.15f, rotDeg = Random.nextFloat() * 360f))
-                        }
-                    } else {
-                        // Active ballistic breach! Slight natural hang-time near apex (0.35..0.65)
-                        val apexHang = 1f - 0.24f * sin(dp.jumpTimer * PI).toFloat()
-                        dp.jumpTimer += dt * 0.62f * apexHang
-                        dp.xNorm += dp.vx * dt
-                        dp.baseYNorm += dp.vy * dt
-                        dp.yNorm = dp.baseYNorm
-                        if (dp.jumpTimer >= 0.82f && !dp.entrySplashed) {
-                            dp.entrySplashed = true
-                            surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm + dp.dirX * 0.018f, dp.baseYNorm, sizeDp = 50f * dp.scale, progress = 0f, speed = 1.05f, rotDeg = Random.nextFloat() * 360f))
-                        }
-                        if (dp.jumpTimer >= 1f) {
-                            dp.jumpTimer = -1f
-                            dp.cooldownSec = 3.2f + Random.nextFloat() * 4.5f
-                        }
-                    }
-                }
-                val ssIt = surfaceSplashes.iterator()
-                while (ssIt.hasNext()) {
-                    val ss = ssIt.next()
-                    ss.progress += dt * ss.speed
-                    if (ss.progress >= 1f) ssIt.remove()
-                }
-                if (surfaceSplashes.size > 16) surfaceSplashes.subList(0, surfaceSplashes.size - 16).clear()
-
-                // 3) REALISTIC UNDERWATER MARINE WILDLIFE: Curving wander, island avoidance & natural depth diving/surfacing!
-                val islandCenters = arrayOf(0.08f to 0.07f, 0.91f to 0.08f, 0.11f to 0.92f, 0.89f to 0.91f)
-                for (m in marineLife) {
-                    m.steerTimerSec -= dt
-                    if (m.steerTimerSec <= 0f) {
-                        m.steerTimerSec = 2.4f + Random.nextFloat() * 3.2f
-                        val maxTurn = when (m.species) { 0 -> 0.24f; 1 -> 0.42f; 2 -> 0.56f; else -> 0.36f }
-                        m.targetTurnRate = (Random.nextFloat() - 0.5f) * maxTurn * 2f
-                        m.targetDepth = 0.18f + Random.nextFloat() * 0.62f
-                    }
-                    // Soft steering away from edges & all 4 corner islands (never clips through solid rock!)
-                    var avoidX = 0f; var avoidY = 0f
-                    if (m.xNorm < 0.10f) avoidX += (0.10f - m.xNorm) * 4f
-                    if (m.xNorm > 0.90f) avoidX -= (m.xNorm - 0.90f) * 4f
-                    if (m.yNorm < 0.09f) avoidY += (0.09f - m.yNorm) * 4f
-                    if (m.yNorm > 0.91f) avoidY -= (m.yNorm - 0.91f) * 4f
-                    for ((ix, iy) in islandCenters) {
-                        val dx = m.xNorm - ix; val dy = m.yNorm - iy
-                        val dist = hypot(dx, dy)
-                        if (dist < 0.17f && dist > 0.001f) {
-                            val push = (0.17f - dist) / 0.17f
-                            avoidX += (dx / dist) * push * 2.4f
-                            avoidY += (dy / dist) * push * 2.4f
-                        }
-                    }
-                    if (avoidX != 0f || avoidY != 0f) {
-                        val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
-                        var diff = (wantH - m.headingRad) % (2f * PI.toFloat())
-                        if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
-                        if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
-                        m.targetTurnRate = diff.coerceIn(-0.95f, 0.95f)
-                    }
-                    m.turnRate += (m.targetTurnRate - m.turnRate) * (dt * 1.8f).coerceAtMost(1f)
-                    m.headingRad += m.turnRate * dt
-                    m.depth += (m.targetDepth - m.depth) * (dt * 0.45f).coerceAtMost(1f)
-
-                    // Species-authentic propulsion surge (turtle row-and-coast, shark tail bursts, whale steady cruise)
-                    val surge = when (m.species) {
-                        3 -> 0.65f + 0.55f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
-                        2 -> 0.85f + 0.30f * sin(sim.timeSec * 1.1f + m.phase)
-                        else -> 0.92f + 0.12f * sin(sim.timeSec * 0.8f + m.phase)
-                    }
-                    m.speed = m.baseSpeed * surge
-                    val animRate = when (m.species) { 0 -> 2.1f; 1 -> 2.8f; 2 -> 4.6f * surge; else -> 3.0f }
-                    m.swimAnimPhase = (m.swimAnimPhase + dt * animRate) % 4f
-                    m.xNorm = (m.xNorm + cos(m.headingRad) * m.speed * dt).coerceIn(0.03f, 0.97f)
-                    m.yNorm = (m.yNorm + sin(m.headingRad) * m.speed * 0.60f * dt).coerceIn(0.03f, 0.97f)
-                }
-
-                // 4) REALISTIC PATROLLING HELICOPTER: Organic waypoint flight, smooth banking & brief recon loiters!
-                val heliWaypoints = arrayOf(
-                    0.82f to 0.18f, 0.22f to 0.16f, 0.14f to 0.50f,
-                    0.24f to 0.84f, 0.78f to 0.83f, 0.88f to 0.50f
-                )
-                val (wpX, wpY) = heliWaypoints[heliState.wpIndex % heliWaypoints.size]
-                val hDx = wpX - heliState.xNorm; val hDy = wpY - heliState.yNorm
-                val hDist = hypot(hDx, hDy)
-                if (heliState.loiterSec > 0f) {
-                    heliState.loiterSec -= dt
-                    heliState.speed += (0.012f - heliState.speed) * (dt * 2.5f).coerceAtMost(1f)
-                    heliState.headingRad += 0.35f * dt
-                    heliState.altitude += (0.86f - heliState.altitude) * (dt * 1.5f).coerceAtMost(1f)
-                } else {
-                    if (hDist < 0.06f) {
-                        heliState.wpIndex = (heliState.wpIndex + 1) % heliWaypoints.size
-                        if (heliState.wpIndex % 3 == 0) heliState.loiterSec = 1.6f
-                    }
-                    val desiredH = atan2((hDy * 1.45f).toDouble(), hDx.toDouble()).toFloat()
-                    var hDiff = (desiredH - heliState.headingRad) % (2f * PI.toFloat())
-                    if (hDiff > PI.toFloat()) hDiff -= 2f * PI.toFloat()
-                    if (hDiff < -PI.toFloat()) hDiff += 2f * PI.toFloat()
-                    heliState.headingRad += hDiff.coerceIn(-1.45f, 1.45f) * dt
-                    val targetSpd = if (abs(hDiff) > 0.65f) 0.055f else 0.105f
-                    heliState.speed += (targetSpd - heliState.speed) * (dt * 2.2f).coerceAtMost(1f)
-                    heliState.altitude += (1.06f - heliState.altitude) * (dt * 1.2f).coerceAtMost(1f)
-                }
-                heliState.xNorm = (heliState.xNorm + cos(heliState.headingRad) * heliState.speed * dt).coerceIn(0.05f, 0.95f)
-                heliState.yNorm = (heliState.yNorm + sin(heliState.headingRad) * heliState.speed * 0.62f * dt).coerceIn(0.05f, 0.95f)
-                // Helicopter flies cleanly overhead without triggering artificial water-explosion splashes
-
-                // 5) WIND-DRIVEN OCEAN WHITECAPS & PARALLAX CLOUD SHADOWS
-                for (wc in whitecaps) {
-                    wc.life += dt
-                    wc.xNorm += wc.driftSpeed * sim.waveAmp * dt
-                    wc.yNorm += wc.driftSpeed * 0.62f * sim.waveAmp * dt
-                    if (wc.life >= wc.maxLife || wc.xNorm > 1.05f || wc.yNorm > 1.05f) {
-                        wc.life = 0f
-                        wc.xNorm = Random.nextFloat()
-                        wc.yNorm = Random.nextFloat()
-                    }
-                }
-                for (cl in clouds) {
-                    cl.xNorm += cl.speedX * dt
-                    cl.yNorm += cl.speedY * dt
-                    if (cl.xNorm > 1.32f) cl.xNorm = -0.32f
-                    if (cl.yNorm > 1.25f) cl.yNorm = -0.25f
-                }
-
-                // 6) VOLCANIC ISLAND CALDERA RISING SMOKE WISPS (only from the single volcanic island in corner 0!)
-                if (theater.isVolcanic && Random.nextFloat() < 0.14f && boardW > 50f) {
-                    val vSpot = (boardW * 0.09f) to (boardH * 0.07f)
-                    smokePuffs.add(
-                        SmokePuff3D(
-                            x = vSpot.first + (Random.nextFloat() - 0.5f) * 10f,
-                            y = vSpot.second + (Random.nextFloat() - 0.5f) * 10f,
-                            vx = 18f + Random.nextFloat() * 14f,
-                            vy = -(16f + Random.nextFloat() * 14f),
-                            sizePx = 18f + Random.nextFloat() * 16f,
-                            rotationDeg = Random.nextFloat() * 360f,
-                            rotSpeed = (Random.nextFloat() - 0.5f) * 28f,
-                            life = 0.78f
-                        )
-                    )
                 }
 
                 // Gradual storm rain & branching fractal lightning (ramps naturally with sim.rainAmt / sim.stormAmt!)
@@ -2985,207 +3518,31 @@ fun NavalBattleshipGameDialog(
                             if (zoom > 1.0005f) scale(zoom, zoom, Offset(w * 0.5f, h * 0.50f))
                             if (sim.camShakeX != 0f || sim.camShakeY != 0f) translate(sim.camShakeX, sim.camShakeY)
                         }) {
-                        // 1. FULL-BLEED 60 FPS GERSTNER MULTI-DIRECTIONAL LIVING OCEAN + WHITECAPS!
-                        if (NavalTextureAtlas.ready) {
-                            val texPeriod = NavalTextureAtlas.oceanDeepBmp.width.toFloat().coerceAtLeast(128f)
-                            val swellX = 1f + 0.018f * sin(sim.timeSec * 0.85f) * sim.waveAmp
-                            val swellY = 1f + 0.016f * cos(sim.timeSec * 0.72f) * sim.waveAmp
-                            val baseScale = if (NavalTextureAtlas.usingHdOceanTex) 0.92f else 1.65f
-                            oceanMatA.reset()
-                            oceanMatA.setScale(baseScale * swellX, baseScale * swellY)
-                            oceanMatA.postTranslate(
-                                (sim.timeSec * 14.5f + sin(sim.timeSec * 0.55f) * 8f) % texPeriod,
-                                (sim.timeSec * 9.2f + cos(sim.timeSec * 0.48f) * 5f) % texPeriod
-                            )
-                            NavalTextureAtlas.oceanDeepShader.setLocalMatrix(oceanMatA)
-                            texPaint.shader = NavalTextureAtlas.oceanDeepShader; texPaint.alpha = 255
-                            nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
-
-                            // Secondary cross-wind caustic sheen drifting at realistic angle
-                            oceanMatB.reset()
-                            oceanMatB.setScale(1.42f, 1.36f)
-                            oceanMatB.postRotate(18f)
-                            oceanMatB.postTranslate(
-                                (-sim.timeSec * 10.5f + sin(sim.timeSec * 0.9f) * 5f) % 256f,
-                                (sim.timeSec * 15.5f) % 256f
-                            )
-                            NavalTextureAtlas.oceanSheenShader.setLocalMatrix(oceanMatB)
-                            texPaint.shader = NavalTextureAtlas.oceanSheenShader
-                            val causticPulse = 0.80f + 0.20f * sin(sim.timeSec * 1.4f)
-                            texPaint.alpha = (lerpF(98f, 46f, sim.nightAmt) * causticPulse).roundToInt()
-                            nc.drawRect(0f, 0f, w, h, texPaint)
-                            texPaint.shader = null; texPaint.alpha = 255
-                        } else {
-                            drawRect(Brush.verticalGradient(listOf(Color(0xFF0A3D5C), Color(0xFF03192B))))
-                        }
-
-                        drawRect(theater.waterTint.copy(alpha = 0.22f))
-                        drawRect(sim.oceanOverlay.copy(alpha = sim.oceanOverlayAlpha))
-                        drawRect(
-                            Brush.radialGradient(
-                                0f to Color.Transparent, 0.72f to Color.Transparent, 1f to Color(0xAA010812),
-                                center = Offset(w * 0.5f, h * 0.50f), radius = max(w, h) * 0.72f
-                            )
-                        )
-
-                        // Soft Aurora Borealis Northern Lights reflection on polar/abyssal waters!
-                        if (sim.auroraAmt > 0.04f) {
-                            for (band in 0..2) {
-                                val ay = h * (0.14f + band * 0.24f) + sin(sim.timeSec * 0.45f + band * 1.7f) * 28.dp.toPx()
-                                val ax = w * (0.25f + band * 0.26f) + cos(sim.timeSec * 0.32f + band) * 42.dp.toPx()
-                                val rad = w * (0.42f + band * 0.08f)
-                                val colA = if (band % 2 == 0) Color(0xFF2EE6A6) else Color(0xFF38BDF8)
-                                val colB = if (band == 1) Color(0xFFA855F7) else Color(0xFF2DD4BF)
-                                drawOval(
-                                    Brush.radialGradient(
-                                        listOf(colA.copy(alpha = 0.14f * sim.auroraAmt), colB.copy(alpha = 0.07f * sim.auroraAmt), Color.Transparent),
-                                        Offset(ax, ay), rad
-                                    ),
-                                    Offset(ax - rad, ay - rad * 0.38f),
-                                    Size(rad * 2f, rad * 0.76f)
-                                )
-                            }
-                        }
-
-                        // Organic wind-driven sea whitecaps forming & dissolving along the ocean swell
-                        for (wc in whitecaps) {
-                            val u = (wc.life / wc.maxLife).coerceIn(0f, 1f)
-                            val wAlpha = sin(u * PI).toFloat() * lerpF(0.17f, 0.34f, sim.stormAmt)
-                            if (wAlpha > 0.02f) {
-                                val wx = wc.xNorm * w; val wy = wc.yNorm * h
-                                val ww = wc.widthDp.dp.toPx() * (0.65f + 0.45f * sin(u * PI).toFloat())
-                                drawLine(
-                                    sim.glintColor.copy(alpha = wAlpha),
-                                    Offset(wx - ww * 0.5f, wy - ww * 0.12f),
-                                    Offset(wx + ww * 0.5f, wy + ww * 0.14f),
-                                    (1.5f * sim.waveAmp).dp.toPx(),
-                                    StrokeCap.Round
-                                )
-                            }
-                        }
-
-                        if (theater.isBioluminescent) {
-                            for (bio in 0..30) {
-                                val bx = ((bio * 0.137f + sin(sim.timeSec * 0.42f + bio * 0.8f) * 0.045f + sim.timeSec * 0.008f) % 1f) * w
-                                val by = ((bio * 0.213f + cos(sim.timeSec * 0.36f + bio) * 0.03f + sim.timeSec * 0.012f) % 1f) * h
-                                val ba = (0.14f + 0.28f * max(0f, sin(sim.timeSec * 2.8f + bio * 1.3f))) * (0.65f + 0.35f * sim.nightAmt)
-                                val bCol = if (bio % 3 == 0) Color(0xFF7C3AED) else Color(0xFF00E5FF)
-                                drawCircle(bCol.copy(alpha = ba), (1.8f + (bio % 3) * 0.75f).dp.toPx(), Offset(bx, by))
-                            }
-                        }
-
-                        // Helper: 60 FPS Smooth Bilinear Crossfade Renderer for Uniform-Canvas Sprite Sequences
-                        fun drawCrossfadedAnim(frames: List<Bitmap>, phase: Float, loop: Boolean, rect: RectF, baseAlpha: Int) {
-                            val sz = frames.size
-                            if (sz == 0) return
-                            if (sz == 1) {
-                                spritePaint.alpha = baseAlpha.coerceIn(0, 255)
-                                nc.drawBitmap(frames[0], null, rect, spritePaint)
-                                return
-                            }
-                            val clamped = if (loop) ((phase % sz) + sz) % sz else phase.coerceIn(0f, (sz - 1).toFloat())
-                            val idxA = kotlin.math.floor(clamped).toInt().coerceIn(0, sz - 1)
-                            val idxB = if (loop) (idxA + 1) % sz else (idxA + 1).coerceAtMost(sz - 1)
-                            val blend = (clamped - kotlin.math.floor(clamped)).coerceIn(0f, 1f)
-                            val aA = ((1f - blend) * baseAlpha).roundToInt().coerceIn(0, 255)
-                            val aB = (blend * baseAlpha).roundToInt().coerceIn(0, 255)
-                            if (aA > 2) {
-                                spritePaint.alpha = aA
-                                nc.drawBitmap(frames[idxA], null, rect, spritePaint)
-                            }
-                            if (aB > 2 && idxB != idxA) {
-                                spritePaint.alpha = aB
-                                nc.drawBitmap(frames[idxB], null, rect, spritePaint)
-                            }
-                        }
-
-                        // Dynamic Real-Time Smoothly Interpolated Atmospheric Lighting ColorFilter!
+                        // 1 & 2. CRYSTAL-CLEAR TRANSPARENT OCEAN + ANIMATED BIOME SEABED + UNDERWATER WILDLIFE!
                         val atmoFilter: PorterDuffColorFilter? = sim.cachedAtmoFilter
+                        fun drawCrossfadedAnim(frames: List<Bitmap>, phase: Float, loop: Boolean, rect: RectF, baseAlpha: Int) =
+                            drawCrossfadedBitmapFrames(nc, frames, phase, loop, rect, baseAlpha, spritePaint)
+
+                        drawTransparentSeabedAndOcean(
+                            nc = nc,
+                            w = w,
+                            h = h,
+                            sim = sim,
+                            theater = theater,
+                            envProfile = envProfile,
+                            seabedProps = seabedProps,
+                            seabedBubbles = seabedBubbles,
+                            marineLife = marineLife,
+                            whitecaps = whitecaps,
+                            kelpPatches = kelpPatches,
+                            texPaint = texPaint,
+                            spritePaint = spritePaint,
+                            oceanMatA = oceanMatA,
+                            oceanMatB = oceanMatB,
+                            spriteRect = spriteRect,
+                            atmoFilter = atmoFilter
+                        )
                         spritePaint.colorFilter = atmoFilter
-
-                        // 2. BIOME-SPECIFIC UNDERWATER WILDLIFE & DRIFTING SURFACE PROPS (Arctic Ice/Orcas/Penguins, Tropical Reef Fish/Turtles, Abyssal Glowing Jellyfish!)
-                        val activeFishBmp = if (NavalTextureAtlas.ready) {
-                            if (theater.region == BiomeRegion.TROPICAL || theater.region == BiomeRegion.DESERT) {
-                                NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.fishSchoolSprite
-                            } else {
-                                NavalTextureAtlas.fishSchoolSprite
-                            }
-                        } else null
-                        if (activeFishBmp != null) {
-                            val pods = if (envProfile.fishPodCount > 1) listOf(
-                                Triple(sim.fishXNorm, sim.fishYNorm, sim.fishHeadingRad),
-                                Triple(sim.fish2XNorm, sim.fish2YNorm, sim.fish2HeadingRad)
-                            ) else listOf(Triple(sim.fishXNorm, sim.fishYNorm, sim.fishHeadingRad))
-                            for ((fxN, fyN, fHead) in pods) {
-                                val fx = fxN * w; val fy = fyN * h
-                                val fw = 48.dp.toPx()
-                                val fh = fw * (activeFishBmp.height.toFloat() / activeFishBmp.width.toFloat().coerceAtLeast(1f))
-                                nc.save()
-                                nc.rotate((fHead * 180.0 / PI).toFloat(), fx, fy)
-                                spritePaint.alpha = lerpF(140f, 84f, sim.nightAmt).roundToInt()
-                                spriteRect.set(fx - fw * 0.5f, fy - fh * 0.5f, fx + fw * 0.5f, fy + fh * 0.5f)
-                                nc.drawBitmap(activeFishBmp, null, spriteRect, spritePaint)
-                                nc.restore()
-                            }
-                        }
-
-                        // Drifting Arctic Sea Ice Floes OR Coastal Kelp & Driftwood
-                        val iceDrifts = if (NavalTextureAtlas.ready) NavalTextureAtlas.iceDriftSprites else emptyList()
-                        val kelpBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.kelpFlotsamSprite else null
-                        val drifterCount = envProfile.activeDrifters.coerceAtMost(kelpPatches.size)
-                        for (di in 0 until drifterCount) {
-                            val kp = kelpPatches[di]
-                            val drBmp = if (theater.isArcticIce && iceDrifts.isNotEmpty()) iceDrifts[kp.variant % iceDrifts.size] else kelpBmp
-                            if (drBmp != null) {
-                                val kx = kp.xNorm * w; val ky = kp.yNorm * h
-                                val kw = (if (theater.isArcticIce) 38.dp.toPx() else 28.dp.toPx()) * kp.scale
-                                val kh = kw * (drBmp.height.toFloat() / drBmp.width.toFloat().coerceAtLeast(1f))
-                                nc.save()
-                                nc.rotate(kp.rotDeg, kx, ky)
-                                spritePaint.alpha = if (theater.isArcticIce) 220 else 178
-                                spriteRect.set(kx - kw * 0.5f, ky - kh * 0.5f, kx + kw * 0.5f, ky + kh * 0.5f)
-                                nc.drawBitmap(drBmp, null, spriteRect, spritePaint)
-                                nc.restore()
-                            }
-                        }
-
-                        for (ml in marineLife) {
-                            val mx = ml.xNorm * w; val my = ml.yNorm * h
-                            val angDeg = (ml.headingRad * 180.0 / PI).toFloat()
-                            val frames = if (NavalTextureAtlas.ready) {
-                                when (ml.species) {
-                                    0 -> NavalTextureAtlas.whaleFrames
-                                    1 -> NavalTextureAtlas.mantaFrames
-                                    2 -> NavalTextureAtlas.sharkFrames
-                                    3 -> NavalTextureAtlas.turtleFrames
-                                    4 -> NavalTextureAtlas.orcaFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
-                                    5 -> NavalTextureAtlas.jellyFrames.ifEmpty { NavalTextureAtlas.mantaFrames }
-                                    else -> NavalTextureAtlas.penguinFrames.ifEmpty { NavalTextureAtlas.turtleFrames }
-                                }
-                            } else emptyList()
-                            if (frames.isNotEmpty()) {
-                                val depthScale = 1.04f - ml.depth * 0.20f
-                                val isJelly = (ml.species == 5)
-                                val depthAlpha = if (isJelly) (178f - ml.depth * 62f).roundToInt().coerceIn(95, 225)
-                                    else (148f - ml.depth * 84f).roundToInt().coerceIn(50, 152)
-                                val boxSz = (when (ml.species) {
-                                    0 -> 72.dp.toPx()
-                                    1 -> 50.dp.toPx()
-                                    2 -> 48.dp.toPx()
-                                    3 -> 20.dp.toPx() // Compact realistic sea turtle
-                                    4 -> 62.dp.toPx() // Arctic Orca
-                                    5 -> 24.dp.toPx() // Glowing Jellyfish
-                                    else -> 18.dp.toPx() // Swift swimming Arctic Penguin
-                                }) * ml.scale * depthScale
-                                nc.save()
-                                nc.rotate(if (isJelly) (sim.timeSec * 12f + ml.phase * 40f) else angDeg, mx, my)
-                                if (isJelly) spritePaint.colorFilter = null
-                                spriteRect.set(mx - boxSz * 0.5f, my - boxSz * 0.5f, mx + boxSz * 0.5f, my + boxSz * 0.5f)
-                                drawCrossfadedAnim(frames, ml.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = depthAlpha)
-                                if (isJelly) spritePaint.colorFilter = atmoFilter
-                                nc.restore()
-                            }
-                        }
 
                         // 2A. STATIONARY ORGANIC SURFACE SPLASHES (Fixed at exact Dolphin Exit/Entry & Heli Downwash points!)
                         val ambSplashFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.splashFrames else emptyList()
@@ -3602,7 +3959,7 @@ fun NavalBattleshipGameDialog(
                                 nc.save()
                                 nc.rotate(baseAngle + waveRollDeg * (1f - seabedBlend * 0.72f), centerPt.x, cyS)
                                 shipPaint.colorFilter = seabedSubmergedFilter
-                                shipPaint.alpha = (seabedBlend * lerpF(158f, 118f, sim.nightAmt)).roundToInt().coerceIn(0, 175)
+                                shipPaint.alpha = (seabedBlend * lerpF(186f, 134f, sim.nightAmt)).roundToInt().coerceIn(0, 195)
                                 spriteRect.set(centerPt.x - sLen * 0.50f, cyS - sFinalWid * 0.50f, centerPt.x + sLen * 0.50f, cyS + sFinalWid * 0.50f)
                                 nc.drawBitmap(seabedBmp, null, spriteRect, shipPaint)
                                 shipPaint.colorFilter = null; shipPaint.alpha = 255
@@ -3614,6 +3971,14 @@ fun NavalBattleshipGameDialog(
                             if (surfaceBmp != null && surfaceAlpha > 2) {
                                 val naturalWid = drawLen * (surfaceBmp.height.toFloat() / surfaceBmp.width.toFloat().coerceAtLeast(1f))
                                 val finalWid = naturalWid.coerceIn(localCell * 0.58f, localCell * 1.18f)
+                                // Deep-water hull shadow projected onto the seabed floor below floating ships!
+                                val shAlpha = if (sunk) ((1f - seabedBlend) * 0.28f) else 0.28f
+                                if (shAlpha > 0.02f) {
+                                    val shX = centerPt.x + 8.dp.toPx(); val shY = cyS + 12.dp.toPx()
+                                    rotate(degrees = baseAngle + waveRollDeg, pivot = Offset(shX, shY)) {
+                                        drawOval(Color(0xFF010A14).copy(alpha = shAlpha), Offset(shX - drawLen * 0.48f, shY - finalWid * 0.44f), Size(drawLen * 0.96f, finalWid * 0.88f))
+                                    }
+                                }
                                 nc.save()
                                 nc.rotate(baseAngle + waveRollDeg, centerPt.x, cyS)
                                 shipPaint.colorFilter = when {
