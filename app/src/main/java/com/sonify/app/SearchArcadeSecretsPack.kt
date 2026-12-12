@@ -2730,6 +2730,8 @@ private object NavalTextureAtlas {
     var seaMineSprite: Bitmap? = null
     var supplyCrateSprite: Bitmap? = null
     var explosionSprite: Bitmap? = null
+    var explosionFrames: List<Bitmap> = emptyList()
+    var splashFrames: List<Bitmap> = emptyList()
     var missRingSprite: Bitmap? = null
     var islandTropicalSprite: Bitmap? = null
     var islandAtollSprite: Bitmap? = null
@@ -2755,8 +2757,8 @@ private object NavalTextureAtlas {
     var seagullFrames: List<Bitmap> = emptyList()
     var whaleFrames: List<Bitmap> = emptyList()
     var mantaFrames: List<Bitmap> = emptyList()
-    var sharkSprite: Bitmap? = null
-    var turtleSprite: Bitmap? = null
+    var sharkFrames: List<Bitmap> = emptyList()
+    var turtleFrames: List<Bitmap> = emptyList()
 
     var usingHdOceanTex: Boolean = false
 
@@ -2831,14 +2833,16 @@ private object NavalTextureAtlas {
             smokeCloudSprite = buildSoftSmokeSprite(96)
             splashPlumeSprite = loadAssetBitmap(context, "naval_hd/vfx_water_splash.png", 256) ?: buildFrothySplashSprite(96)
 
-            // 6-Frame HD Fire & Smoke Animation (fallback to 3-frame procedural fire)
-            val hdFires = (0 until 6).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_fire_$i.png", 144) }
+            // 8-Frame Seamless Looping Organic Fire (fallback to 3-frame procedural fire)
+            val hdFires = (0 until 8).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_fire_$i.png", 144) }
             fireFrames = if (hdFires.size >= 3) hdFires.toTypedArray() else Array(3) { idx -> buildOrganicFireFrame(96, idx * 4.7f) }
 
             fighterJetSprite = loadAssetBitmap(context, "naval_hd/vfx_fighter_jet.png", 220)
             seaMineSprite = loadAssetBitmap(context, "naval_hd/obj_sea_mine.png", 140)
             supplyCrateSprite = loadAssetBitmap(context, "naval_hd/obj_supply_crate.png", 140)
             explosionSprite = loadAssetBitmap(context, "naval_hd/vfx_explosion.png", 220)
+            explosionFrames = (0 until 8).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_exp_$i.png", 160) }
+            splashFrames = (0 until 8).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_splash_$i.png", 160) }
             missRingSprite = loadAssetBitmap(context, "naval_hd/vfx_miss_ring.png", 128)
 
             islandTropicalSprite = loadAssetBitmap(context, "naval_hd/obj_island.png", 200)
@@ -2861,12 +2865,14 @@ private object NavalTextureAtlas {
             debrisSprite = loadAssetBitmap(context, "naval_hd/obj_debris.png", 120)
             satelliteSprite = loadAssetBitmap(context, "naval_hd/obj_satellite.png", 160)
 
-            dolphinFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/anim_dolphin_$i.png", 144) }
-            seagullFrames = (0 until 6).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/anim_seagull_$i.png", 112) }
-            whaleFrames = (0 until 2).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_whale_$i.png", 160) }
-            mantaFrames = (0 until 2).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_manta_$i.png", 128) }
-            sharkSprite = loadAssetBitmap(context, "naval_hd/wildlife_shark.png", 128)
-            turtleSprite = loadAssetBitmap(context, "naval_hd/wildlife_turtle.png", 96)
+            dolphinFrames = (0 until 8).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/anim_dolphin_$i.png", 160) }
+            seagullFrames = (0 until 8).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/anim_seagull_$i.png", 128) }
+            whaleFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_whale_$i.png", 160) }
+            mantaFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_manta_$i.png", 144) }
+            sharkFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_shark_$i.png", 144) }
+                .ifEmpty { listOfNotNull(loadAssetBitmap(context, "naval_hd/wildlife_shark.png", 144)) }
+            turtleFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_turtle_$i.png", 120) }
+                .ifEmpty { listOfNotNull(loadAssetBitmap(context, "naval_hd/wildlife_turtle.png", 120)) }
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -3616,7 +3622,7 @@ fun NavalBattleshipGameDialog(
 
     // Living Ambient Maritime Ecosystem Entities (ALL rendered with Nano Banana Pro 3 HD Models!)
     val rainDrops = remember { List(55) { StormRainDrop(Random.nextFloat(), Random.nextFloat(), 1.35f + Random.nextFloat() * 1.0f, 14f + Random.nextFloat() * 14f) } }
-    val seaBirds = remember { List(5) { i -> AmbientSeaBird(Random.nextFloat(), 0.08f + Random.nextFloat() * 0.80f, (if (i % 2 == 0) 1f else -1f) * (0.042f + Random.nextFloat() * 0.032f), (Random.nextFloat() - 0.5f) * 0.014f, Random.nextFloat() * 6.28f, 0.82f + Random.nextFloat() * 0.35f) } }
+    val seaBirds = remember { List(4) { i -> AmbientSeaBird(i * 0.27f, 0.14f + i * 0.21f, (if (i % 2 == 0) 1f else -1f) * (0.055f + (i % 2) * 0.018f), (if (i % 2 == 0) 1f else -1f) * 0.008f, i * 1.75f, 0.90f + (i % 2) * 0.18f) } }
     val jumpingDolphins = remember {
         List(3) { i ->
             AmbientJumpingDolphin(
@@ -4222,7 +4228,7 @@ fun NavalBattleshipGameDialog(
                     if (sat.progress >= 1.15f) sim.satelliteSweep = null
                 }
 
-                val exIt = explosions.iterator(); while (exIt.hasNext()) { val e = exIt.next(); e.progress += dt * 2.4f; if (e.progress >= 1f) exIt.remove() }
+                val exIt = explosions.iterator(); while (exIt.hasNext()) { val e = exIt.next(); e.progress += dt * 1.48f; if (e.progress >= 1f) exIt.remove() }
                 val smIt = smokePuffs.iterator()
                 while (smIt.hasNext()) {
                     val sm = smIt.next()
@@ -4230,7 +4236,7 @@ fun NavalBattleshipGameDialog(
                     sm.sizePx += dt * 24f; sm.rotationDeg += sm.rotSpeed * dt; sm.life -= dt * 0.80f
                     if (sm.life <= 0f) smIt.remove()
                 }
-                val gIt = geysers.iterator(); while (gIt.hasNext()) { val g = gIt.next(); g.progress += dt * 1.85f; if (g.progress >= 1f) gIt.remove() }
+                val gIt = geysers.iterator(); while (gIt.hasNext()) { val g = gIt.next(); g.progress += dt * 1.32f; if (g.progress >= 1f) gIt.remove() }
                 val soIt = sonarPulses.iterator(); while (soIt.hasNext()) { val so = soIt.next(); so.progress += dt * 1.4f; if (so.progress >= 1f) soIt.remove() }
                 val cIt = callouts.iterator(); while (cIt.hasNext()) { val co = cIt.next(); co.progress += dt * 1.15f; if (co.progress >= 1f) cIt.remove() }
                 val sIt = sparks.iterator()
@@ -4372,10 +4378,10 @@ fun NavalBattleshipGameDialog(
 
     val accuracyPct = if (shotsFired > 0) ((totalHits.toFloat() / shotsFired.toFloat()) * 100f).roundToInt().coerceIn(0, 100) else 100
 
-    // Standard DialogProperties (decorFitsSystemWindows = true) guarantees ZERO overlap with Android navigation bar!
+    // Full-screen Dialog with explicit safe-drawing & bottom clearance so all 5 weapon buttons stay 100% above the gesture bar!
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Column(
             modifier = Modifier
@@ -4383,6 +4389,7 @@ fun NavalBattleshipGameDialog(
                 .background(Brush.verticalGradient(listOf(atmosphere.skyTop, atmosphere.skyBot)))
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .padding(bottom = 22.dp)
                 .graphicsLayer { translationX = shakeX.value }
         ) {
             // 1. TOP COMMAND HUD BAR
@@ -4532,51 +4539,74 @@ fun NavalBattleshipGameDialog(
                             }
                         }
 
-                        // 2. REAL PHOTOREALISTIC UNDERWATER MARINE WILDLIFE (2-Frame Whale, 2-Frame Manta, Shark, Sea Turtle!)
+                        // Helper: 60 FPS Smooth Bilinear Crossfade Renderer for Uniform-Canvas Sprite Sequences
+                        fun drawCrossfadedAnim(frames: List<Bitmap>, phase: Float, loop: Boolean, rect: RectF, baseAlpha: Int) {
+                            val sz = frames.size
+                            if (sz == 0) return
+                            if (sz == 1) {
+                                spritePaint.alpha = baseAlpha.coerceIn(0, 255)
+                                nc.drawBitmap(frames[0], null, rect, spritePaint)
+                                return
+                            }
+                            val clamped = if (loop) ((phase % sz) + sz) % sz else phase.coerceIn(0f, (sz - 1).toFloat())
+                            val idxA = kotlin.math.floor(clamped).toInt().coerceIn(0, sz - 1)
+                            val idxB = if (loop) (idxA + 1) % sz else (idxA + 1).coerceAtMost(sz - 1)
+                            val blend = (clamped - kotlin.math.floor(clamped)).coerceIn(0f, 1f)
+                            val aA = ((1f - blend) * baseAlpha).roundToInt().coerceIn(0, 255)
+                            val aB = (blend * baseAlpha).roundToInt().coerceIn(0, 255)
+                            if (aA > 2) {
+                                spritePaint.alpha = aA
+                                nc.drawBitmap(frames[idxA], null, rect, spritePaint)
+                            }
+                            if (aB > 2 && idxB != idxA) {
+                                spritePaint.alpha = aB
+                                nc.drawBitmap(frames[idxB], null, rect, spritePaint)
+                            }
+                        }
+
+                        // 2. 4-FRAME ANIMATED UNDERWATER MARINE WILDLIFE (Whale, Manta, Shark, Sea Turtle — 60 FPS Crossfaded!)
                         for (ml in marineLife) {
                             val mx = ml.xNorm * w; val my = ml.yNorm * h
-                            val ang = if (ml.vx >= 0f) 0f else 180f
-                            val wBmp = if (NavalTextureAtlas.ready) {
+                            val ang = (atan2(ml.vy.toDouble(), ml.vx.toDouble()) * 180.0 / PI).toFloat()
+                            val frames = if (NavalTextureAtlas.ready) {
                                 when (ml.species) {
-                                    0 -> NavalTextureAtlas.whaleFrames.getOrNull(((sim.timeSec * 2.2f + ml.phase).toInt()) % max(1, NavalTextureAtlas.whaleFrames.size))
-                                    1 -> NavalTextureAtlas.mantaFrames.getOrNull(((sim.timeSec * 2.8f + ml.phase).toInt()) % max(1, NavalTextureAtlas.mantaFrames.size))
-                                    2 -> NavalTextureAtlas.sharkSprite
-                                    else -> NavalTextureAtlas.turtleSprite
+                                    0 -> NavalTextureAtlas.whaleFrames
+                                    1 -> NavalTextureAtlas.mantaFrames
+                                    2 -> NavalTextureAtlas.sharkFrames
+                                    else -> NavalTextureAtlas.turtleFrames
                                 }
-                            } else null
-                            if (wBmp != null) {
-                                val mw = (if (ml.species == 0) 54.dp.toPx() else if (ml.species == 3) 28.dp.toPx() else 40.dp.toPx()) * ml.scale
-                                val mh = mw * (wBmp.height.toFloat() / wBmp.width.toFloat().coerceAtLeast(1f))
+                            } else emptyList()
+                            if (frames.isNotEmpty()) {
+                                val boxSz = (when (ml.species) { 0 -> 76.dp.toPx(); 1 -> 56.dp.toPx(); 2 -> 58.dp.toPx(); else -> 42.dp.toPx() }) * ml.scale
+                                val swimRate = when (ml.species) { 0 -> 2.8f; 1 -> 3.6f; 2 -> 5.2f; else -> 3.8f }
                                 nc.save()
-                                nc.rotate(ang + sin(sim.timeSec * 3.0f + ml.phase) * 5f, mx, my)
-                                spritePaint.alpha = 115 // Submerged underwater translucency
-                                spriteRect.set(mx - mw * 0.5f, my - mh * 0.5f, mx + mw * 0.5f, my + mh * 0.5f)
-                                nc.drawBitmap(wBmp, null, spriteRect, spritePaint)
+                                nc.rotate(ang + sin(sim.timeSec * 2.4f + ml.phase) * 3.5f, mx, my)
+                                spriteRect.set(mx - boxSz * 0.5f, my - boxSz * 0.5f, mx + boxSz * 0.5f, my + boxSz * 0.5f)
+                                drawCrossfadedAnim(frames, sim.timeSec * swimRate + ml.phase, loop = true, rect = spriteRect, baseAlpha = 132)
                                 nc.restore()
                             }
                         }
 
-                        // 2B. 4-FRAME ANIMATED JUMPING DOLPHINS BREACHING OUT OF THE OCEAN!
+                        // 2B. 8-FRAME ANIMATED JUMPING DOLPHINS BREACHING OUT OF THE OCEAN (60 FPS Crossfaded!)
                         val dFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.dolphinFrames else emptyList()
                         if (dFrames.isNotEmpty()) {
                             for (dp in jumpingDolphins) {
                                 if (dp.jumpTimer < 0f) continue
                                 val p = dp.jumpTimer.coerceIn(0f, 0.999f)
-                                val fIdx = (p * dFrames.size).toInt().coerceIn(0, dFrames.size - 1)
-                                val dbmp = dFrames[fIdx]
                                 val dx = dp.xNorm * w
-                                val arcLift = sin(p * PI).toFloat() * 16.dp.toPx()
+                                val arcLift = sin(p * PI).toFloat() * 18.dp.toPx()
                                 val dy = dp.yNorm * h - arcLift
-                                val dw = 48.dp.toPx() * dp.scale
-                                val dh = dw * (dbmp.height.toFloat() / dbmp.width.toFloat().coerceAtLeast(1f))
-                                // Expanding white breach splash ring on water surface
-                                drawOval(Color.White.copy(alpha = (1f - p) * 0.52f), Offset(dx - dw * (0.30f + p * 0.45f), dp.yNorm * h - dw * 0.20f), Size(dw * (0.60f + p * 0.90f), dw * 0.40f), style = Stroke(1.4.dp.toPx()))
+                                val dBox = 64.dp.toPx() * dp.scale
+                                // Double concentric white breach splash rings on water surface
+                                val ringAlpha = (sin(p * PI).toFloat() * 0.58f).coerceIn(0f, 0.6f)
+                                drawOval(Color.White.copy(alpha = ringAlpha), Offset(dx - dBox * (0.26f + p * 0.40f), dp.yNorm * h - dBox * 0.16f), Size(dBox * (0.52f + p * 0.80f), dBox * 0.32f), style = Stroke(1.6.dp.toPx()))
+                                drawOval(Color(0xFFBAE6FD).copy(alpha = (1f - p) * 0.36f), Offset(dx - dBox * (0.18f + p * 0.55f), dp.yNorm * h - dBox * 0.22f), Size(dBox * (0.36f + p * 1.10f), dBox * 0.44f), style = Stroke(1.1.dp.toPx()))
                                 nc.save()
                                 nc.translate(dx, dy)
                                 if (dp.dirX < 0f) nc.scale(-1f, 1f)
-                                spritePaint.alpha = (sin(p * PI).toFloat().coerceIn(0.35f, 1f) * 245f).roundToInt().coerceIn(0, 255)
-                                spriteRect.set(-dw * 0.5f, -dh * 0.5f, dw * 0.5f, dh * 0.5f)
-                                nc.drawBitmap(dbmp, null, spriteRect, spritePaint)
+                                val alphaNow = (sin(p * PI).toFloat().pow(0.45f) * 250f).roundToInt().coerceIn(45, 255)
+                                spriteRect.set(-dBox * 0.5f, -dBox * 0.5f, dBox * 0.5f, dBox * 0.5f)
+                                drawCrossfadedAnim(dFrames, p * (dFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = alphaNow)
                                 nc.restore()
                             }
                         }
@@ -4851,23 +4881,18 @@ fun NavalBattleshipGameDialog(
                                     }
                                 }
                                 2 -> {
-                                    // 6-Frame Real Nano Banana Pro 3 Fire & Smoke Crossfade Animation!
+                                    // 8-Frame Seamless Looping Organic Flame (60 FPS Crossfaded — Always Bright & Alive!)
                                     val seed = c * 13 + r * 7
-                                    val fScale = 0.88f + 0.16f * sin(sim.timeSec * 10f + seed)
-                                    val sway = sin(sim.timeSec * 6.5f + seed) * cellPx * 0.06f
-                                    drawCircle(Brush.radialGradient(listOf(Color(0x78FF6D00), Color(0x28FF1744), Color.Transparent), cpt, cellPx * 0.58f * fScale), cellPx * 0.58f * fScale, cpt)
+                                    val fScale = 0.92f + 0.12f * sin(sim.timeSec * 9.5f + seed)
+                                    val sway = sin(sim.timeSec * 6.2f + seed) * cellPx * 0.04f
+                                    drawCircle(Brush.radialGradient(listOf(Color(0x82FF6D00), Color(0x30FF1744), Color.Transparent), cpt, cellPx * 0.62f * fScale), cellPx * 0.62f * fScale, cpt)
                                     if (NavalTextureAtlas.ready && NavalTextureAtlas.fireFrames.isNotEmpty()) {
-                                        val fCount = NavalTextureAtlas.fireFrames.size
-                                        val fPhase = sim.timeSec * 7.5f + seed
-                                        val fIdxA = fPhase.toInt() % fCount
-                                        val fIdxB = (fIdxA + 1) % fCount
-                                        val fBlend = fPhase - kotlin.math.floor(fPhase)
-                                        val fRad = cellPx * 0.44f * fScale
+                                        val fRad = cellPx * 0.48f * fScale
+                                        nc.save()
+                                        nc.rotate(((seed * 47f) + sin(sim.timeSec * 2.5f + seed) * 14f) % 360f, cpt.x + sway, cpt.y)
                                         spriteRect.set(cpt.x + sway - fRad, cpt.y - fRad, cpt.x + sway + fRad, cpt.y + fRad)
-                                        spritePaint.alpha = ((1f - fBlend) * 238f).roundToInt().coerceIn(0, 255)
-                                        nc.drawBitmap(NavalTextureAtlas.fireFrames[fIdxA], null, spriteRect, spritePaint)
-                                        spritePaint.alpha = (fBlend * 238f).roundToInt().coerceIn(0, 255)
-                                        nc.drawBitmap(NavalTextureAtlas.fireFrames[fIdxB], null, spriteRect, spritePaint)
+                                        drawCrossfadedAnim(NavalTextureAtlas.fireFrames.toList(), sim.timeSec * 12.5f + seed, loop = true, rect = spriteRect, baseAlpha = 248)
+                                        nc.restore()
                                     }
                                 }
                                 3 -> {
@@ -4885,31 +4910,41 @@ fun NavalBattleshipGameDialog(
                             }
                         }
 
-                        // 9. Animated Water Splash Plumes & HD Explosion Bursts
+                        // 9. 8-Frame Sequential Ocean Water Splash & 8-Frame Impact Detonation (60 FPS Crossfaded!)
+                        val spFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.splashFrames else emptyList()
                         for (g in geysers) {
-                            val p = g.progress.coerceIn(0f, 1f); val rise = sin(p * PI).toFloat()
-                            val basePt = p3(g.gx, g.gy, 0.01f); val tipPt = p3(g.gx, g.gy, g.maxHeightZ * rise)
-                            if (NavalTextureAtlas.ready) {
+                            val p = g.progress.coerceIn(0f, 0.999f)
+                            val basePt = p3(g.gx, g.gy, 0.01f)
+                            if (spFrames.isNotEmpty()) {
+                                val spRad = cellPx * (0.68f + 0.34f * p)
+                                spriteRect.set(basePt.x - spRad, basePt.y - spRad, basePt.x + spRad, basePt.y + spRad)
+                                drawCrossfadedAnim(spFrames, p * (spFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = ((1f - p * p * 0.55f) * 255f).roundToInt().coerceIn(0, 255))
+                            } else if (NavalTextureAtlas.ready) {
                                 val baseW = cellPx * (0.45f + 0.36f * p)
                                 spritePaint.alpha = ((1f - p * p) * 235f).roundToInt().coerceIn(0, 255)
                                 spriteRect.set(basePt.x - baseW, basePt.y - baseW * 0.65f, basePt.x + baseW, basePt.y + baseW * 0.45f)
                                 nc.drawBitmap(NavalTextureAtlas.splashPlumeSprite, null, spriteRect, spritePaint)
-                                val tipW = baseW * 0.62f
-                                spriteRect.set(tipPt.x - tipW, tipPt.y - tipW, tipPt.x + tipW, tipPt.y + tipW)
-                                nc.drawBitmap(NavalTextureAtlas.splashPlumeSprite, null, spriteRect, spritePaint)
                             }
                         }
+                        val expFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.explosionFrames else emptyList()
                         val expBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.explosionSprite else null
                         for (ex in explosions) {
-                            val p = ex.progress.coerceIn(0f, 1f)
-                            val ePt = p3(ex.gx, ex.gy, ex.gz + p * 0.15f)
-                            val eRad = cellPx * ex.scale * (0.42f + 1.05f * sin(p * PI * 0.65f).toFloat())
-                            val a = (1f - p * p).coerceIn(0f, 1f)
-                            if (expBmp != null) {
+                            val p = ex.progress.coerceIn(0f, 0.999f)
+                            val ePt = p3(ex.gx, ex.gy, ex.gz + p * 0.14f)
+                            if (expFrames.isNotEmpty()) {
+                                val eRad = cellPx * ex.scale * (0.85f + 0.42f * sin(p * PI * 0.72f).toFloat())
+                                val a = ((1f - p * p * 0.45f) * 255f).roundToInt().coerceIn(0, 255)
+                                spriteRect.set(ePt.x - eRad, ePt.y - eRad, ePt.x + eRad, ePt.y + eRad)
+                                drawCrossfadedAnim(expFrames, p * (expFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = a)
+                            } else if (expBmp != null) {
+                                val eRad = cellPx * ex.scale * (0.42f + 1.05f * sin(p * PI * 0.65f).toFloat())
+                                val a = (1f - p * p).coerceIn(0f, 1f)
                                 spritePaint.alpha = (a * 255f).roundToInt().coerceIn(0, 255)
                                 spriteRect.set(ePt.x - eRad, ePt.y - eRad, ePt.x + eRad, ePt.y + eRad)
                                 nc.drawBitmap(expBmp, null, spriteRect, spritePaint)
                             } else {
+                                val eRad = cellPx * ex.scale * (0.42f + 1.05f * sin(p * PI * 0.65f).toFloat())
+                                val a = (1f - p * p).coerceIn(0f, 1f)
                                 drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = a), Color(0xFFFFEA00).copy(alpha = a * 0.9f), Color(0xFFFF5722).copy(alpha = a * 0.65f), Color.Transparent), ePt, eRad), eRad, ePt)
                             }
                         }
@@ -5069,51 +5104,54 @@ fun NavalBattleshipGameDialog(
                             drawOval(Brush.radialGradient(listOf(Color(0x16010812), Color.Transparent), Offset(cx, cy), cr), Offset(cx - cr, cy - cr * 0.55f), Size(cr * 2f, cr * 1.1f))
                         }
 
-                        // Patrolling Recon Seahawk Helicopter (`obj_heli_body.png` + 60 FPS spinning `obj_heli_rotor.png`)!
-                        val heliOrbit = sim.timeSec * 0.34f
-                        val hX = w * 0.5f + cos(heliOrbit) * (w * 0.43f)
-                        val hY = h * 0.50f + sin(heliOrbit) * (h * 0.41f)
-                        val heliHeadDeg = ((heliOrbit + PI * 0.5).toFloat() * 180f / PI.toFloat())
+                        // Patrolling Recon Seahawk Helicopter (True Ellipse Tangent Heading + Exact Forward Rotor Hub!)
+                        val heliOrbit = sim.timeSec * 0.30f
+                        val hRx = w * 0.43f; val hRy = h * 0.41f
+                        val hX = w * 0.5f + cos(heliOrbit) * hRx
+                        val hY = h * 0.50f + sin(heliOrbit) * hRy
+                        val hTanX = -sin(heliOrbit) * hRx
+                        val hTanY = cos(heliOrbit) * hRy
+                        val heliHeadRad = atan2(hTanY.toDouble(), hTanX.toDouble())
+                        val heliHeadDeg = (heliHeadRad * 180.0 / PI).toFloat()
                         val hBody = if (NavalTextureAtlas.ready) NavalTextureAtlas.heliBodySprite else null
                         val hRotor = if (NavalTextureAtlas.ready) NavalTextureAtlas.heliRotorSprite else null
-                        drawCircle(Color(0x36000000), 10.dp.toPx(), Offset(hX + 12.dp.toPx(), hY + 14.dp.toPx()))
+                        val hw = 38.dp.toPx()
+                        drawCircle(Color(0x30000000), 11.dp.toPx(), Offset(hX + 12.dp.toPx(), hY + 15.dp.toPx()))
                         if (hBody != null) {
-                            val hw = 34.dp.toPx()
                             val hh = hw * (hBody.height.toFloat() / hBody.width.toFloat().coerceAtLeast(1f))
                             nc.save()
                             nc.rotate(heliHeadDeg, hX, hY)
-                            spritePaint.alpha = 250
+                            spritePaint.alpha = 252
                             spriteRect.set(hX - hw * 0.5f, hY - hh * 0.5f, hX + hw * 0.5f, hY + hh * 0.5f)
                             nc.drawBitmap(hBody, null, spriteRect, spritePaint)
                             nc.restore()
                         }
                         if (hRotor != null) {
-                            val rr = 16.dp.toPx()
+                            val hubX = hX + (cos(heliHeadRad) * hw * 0.12).toFloat()
+                            val hubY = hY + (sin(heliHeadRad) * hw * 0.12).toFloat()
+                            val rr = 19.dp.toPx()
+                            drawCircle(Color(0x20E0F2FE), rr * 0.92f, Offset(hubX, hubY), style = Stroke(1.2.dp.toPx()))
                             nc.save()
-                            nc.rotate((sim.timeSec * 620f) % 360f, hX, hY)
-                            spritePaint.alpha = 215
-                            spriteRect.set(hX - rr, hY - rr, hX + rr, hY + rr)
+                            nc.rotate((sim.timeSec * 840f) % 360f, hubX, hubY)
+                            spritePaint.alpha = 210
+                            spriteRect.set(hubX - rr, hubY - rr, hubX + rr, hubY + rr)
                             nc.drawBitmap(hRotor, null, spriteRect, spritePaint)
                             nc.restore()
                         }
 
-                        // 6-Frame Animated Photorealistic Coastal Seagulls (`anim_seagull_0..5.png`)!
+                        // 8-Frame Uniform-Canvas Head-Locked Coastal Seagulls (60 FPS Crossfaded — Zero Body Stretching!)
                         val gullFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.seagullFrames else emptyList()
                         for (bird in seaBirds) {
                             val bx = bird.xNorm * w; val by = bird.yNorm * h
                             val bAngle = (atan2(bird.vy.toDouble(), bird.vx.toDouble()) * 180.0 / PI).toFloat()
                             if (gullFrames.isNotEmpty()) {
-                                val gIdx = ((sim.timeSec * 9.5f + bird.wingPhase).toInt()) % gullFrames.size
-                                val gBmp = gullFrames[gIdx]
-                                val gw = 22.dp.toPx() * bird.scale
-                                val gh = gw * (gBmp.height.toFloat() / gBmp.width.toFloat().coerceAtLeast(1f))
+                                val gBox = 38.dp.toPx() * bird.scale
                                 // Soft ocean shadow below seagull
-                                drawOval(Color(0x28000000), Offset(bx + 10.dp.toPx() - gw * 0.35f, by + 15.dp.toPx() - gh * 0.25f), Size(gw * 0.7f, gh * 0.5f))
+                                drawOval(Color(0x24000000), Offset(bx + 11.dp.toPx() - gBox * 0.28f, by + 16.dp.toPx() - gBox * 0.18f), Size(gBox * 0.56f, gBox * 0.36f))
                                 nc.save()
                                 nc.rotate(bAngle, bx, by)
-                                spritePaint.alpha = 242
-                                spriteRect.set(bx - gw * 0.5f, by - gh * 0.5f, bx + gw * 0.5f, by + gh * 0.5f)
-                                nc.drawBitmap(gBmp, null, spriteRect, spritePaint)
+                                spriteRect.set(bx - gBox * 0.5f, by - gBox * 0.5f, bx + gBox * 0.5f, by + gBox * 0.5f)
+                                drawCrossfadedAnim(gullFrames, sim.timeSec * 11.5f + bird.wingPhase, loop = true, rect = spriteRect, baseAlpha = 248)
                                 nc.restore()
                             }
                         }
