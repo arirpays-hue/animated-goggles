@@ -178,9 +178,6 @@ private val NAVAL_THEATERS = listOf(
     NavalTheaterBiome("פיורד הקרח", "Nordic Glacier Fjord", BiomeRegion.FJORD, Color(0xFF0D4456), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT))
 )
 
-private fun theaterForStage(stage: Int): NavalTheaterBiome =
-    NAVAL_THEATERS[(stage - 1).coerceAtLeast(0) % NAVAL_THEATERS.size]
-
 private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
 private fun lerpCol(a: Color, b: Color, t: Float): Color = Color(
@@ -189,16 +186,6 @@ private fun lerpCol(a: Color, b: Color, t: Float): Color = Color(
     blue = lerpF(a.blue, b.blue, t).coerceIn(0f, 1f),
     alpha = lerpF(a.alpha, b.alpha, t).coerceIn(0f, 1f)
 )
-
-private fun admiralRankLabel(stage: Int, isEn: Boolean): String = when {
-    stage < 3 -> if (isEn) "Ensign" else "סגן ימי"
-    stage < 7 -> if (isEn) "Lieutenant" else "סרן ימי"
-    stage < 15 -> if (isEn) "Commander" else "מפקד שייטת"
-    stage < 30 -> if (isEn) "Captain" else "קברניט"
-    stage < 60 -> if (isEn) "Rear Admiral" else "תת-אדמירל"
-    stage < 120 -> if (isEn) "Vice Admiral" else "סגן אדמירל"
-    else -> if (isEn) "Fleet Admiral" else "אדמירל הצי"
-}
 
 /**
  * Full 56-Asset Studio Naval HD Model & Animation Atlas (Loaded ONCE on IO thread).
@@ -286,17 +273,35 @@ private object NavalTextureAtlas {
     var fjordPineRockSprite: Bitmap? = null
     var cargoTankerSprite: Bitmap? = null
 
+    // V6 Hostile Crimson Armada Smart Weapon Sprites (assets/naval_hd/)
+    var enemyJetSprite: Bitmap? = null
+    var enemyTorpedoSprite: Bitmap? = null
+    var enemySalvoRocketSprite: Bitmap? = null
+    var enemyCruiseMissileSprite: Bitmap? = null
+    var enemySatelliteSprite: Bitmap? = null
+    var enemySonarBuoySprite: Bitmap? = null
+    var enemyAerialBombSprite: Bitmap? = null
+    var enemyFlareBeaconSprite: Bitmap? = null
+
     var usingHdOceanTex: Boolean = false
 
     private val shipBitmaps = HashMap<WarshipClass, Bitmap>()
     private val sunkShipBitmaps = HashMap<WarshipClass, Bitmap>()
+    private val enemyShipBitmaps = HashMap<WarshipClass, Bitmap>()
+    private val enemySunkShipBitmaps = HashMap<WarshipClass, Bitmap>()
 
-    fun shipBitmap(cls: WarshipClass, sunk: Boolean = false): Bitmap? {
+    fun shipBitmap(cls: WarshipClass, sunk: Boolean = false, isEnemy: Boolean = false): Bitmap? {
         if (!ready) return null
-        return if (sunk) (sunkShipBitmaps[cls] ?: shipBitmaps[cls]) else shipBitmaps[cls]
+        return if (isEnemy) {
+            if (sunk) (enemySunkShipBitmaps[cls] ?: enemyShipBitmaps[cls] ?: sunkShipBitmaps[cls] ?: shipBitmaps[cls])
+            else (enemyShipBitmaps[cls] ?: shipBitmaps[cls])
+        } else {
+            if (sunk) (sunkShipBitmaps[cls] ?: shipBitmaps[cls]) else shipBitmaps[cls]
+        }
     }
 
-    fun hasDedicatedSunkModel(cls: WarshipClass): Boolean = ready && sunkShipBitmaps.containsKey(cls)
+    fun hasDedicatedSunkModel(cls: WarshipClass, isEnemy: Boolean = false): Boolean =
+        ready && if (isEnemy) enemySunkShipBitmaps.containsKey(cls) else sunkShipBitmaps.containsKey(cls)
 
     fun islandFor(style: IslandStyle): Bitmap? = when (style) {
         IslandStyle.TROPICAL -> islandTropicalSprite
@@ -435,6 +440,16 @@ private object NavalTextureAtlas {
             fjordPineRockSprite = loadAssetBitmap(context, "naval_hd/env_fjord_pine_rock.png", 260)
             cargoTankerSprite = loadAssetBitmap(context, "naval_hd/obj_cargo_tanker.png", 210)
 
+            // Load V6 Hostile Crimson Armada Smart Weapons (gracefully optional)
+            enemyJetSprite = loadAssetBitmap(context, "naval_hd/enemy_jet.png", 220)
+            enemyTorpedoSprite = loadAssetBitmap(context, "naval_hd/enemy_torpedo.png", 140)
+            enemySalvoRocketSprite = loadAssetBitmap(context, "naval_hd/enemy_salvo_rocket.png", 140)
+            enemyCruiseMissileSprite = loadAssetBitmap(context, "naval_hd/enemy_cruise_missile.png", 140)
+            enemySatelliteSprite = loadAssetBitmap(context, "naval_hd/enemy_satellite.png", 160)
+            enemySonarBuoySprite = loadAssetBitmap(context, "naval_hd/enemy_sonar_buoy.png", 112)
+            enemyAerialBombSprite = loadAssetBitmap(context, "naval_hd/enemy_aerial_bomb.png", 112)
+            enemyFlareBeaconSprite = loadAssetBitmap(context, "naval_hd/enemy_flare_beacon.png", 112)
+
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
 
@@ -445,10 +460,21 @@ private object NavalTextureAtlas {
                 WarshipClass.SUBMARINE to Triple("naval_hd/ship_submarine.png", "naval_hd/ship_submarine_sunk.png", 460),
                 WarshipClass.CORVETTE to Triple("naval_hd/ship_corvette.png", "naval_hd/ship_corvette_sunk.png", 350)
             )
+            val enemyShipAssetMap = mapOf(
+                WarshipClass.CARRIER to Triple("naval_hd/enemy_ship_carrier.png", "naval_hd/enemy_ship_carrier_sunk.png", 640),
+                WarshipClass.BATTLESHIP to Triple("naval_hd/enemy_ship_battleship.png", "naval_hd/enemy_ship_battleship_sunk.png", 580),
+                WarshipClass.DESTROYER to Triple("naval_hd/enemy_ship_destroyer.png", "naval_hd/enemy_ship_destroyer_sunk.png", 460),
+                WarshipClass.SUBMARINE to Triple("naval_hd/enemy_ship_submarine.png", "naval_hd/enemy_ship_submarine_sunk.png", 460),
+                WarshipClass.CORVETTE to Triple("naval_hd/enemy_ship_corvette.png", "naval_hd/enemy_ship_corvette_sunk.png", 350)
+            )
             for (cls in WarshipClass.entries) {
                 val (intactPath, sunkPath, maxW) = shipAssetMap.getValue(cls)
                 shipBitmaps[cls] = loadAssetBitmap(context, intactPath, maxW) ?: buildStudioWarshipSprite(cls)
                 loadAssetBitmap(context, sunkPath, maxW)?.let { sunkShipBitmaps[cls] = it }
+
+                val (eIntactPath, eSunkPath, eMaxW) = enemyShipAssetMap.getValue(cls)
+                loadAssetBitmap(context, eIntactPath, eMaxW)?.let { enemyShipBitmaps[cls] = it }
+                loadAssetBitmap(context, eSunkPath, eMaxW)?.let { enemySunkShipBitmaps[cls] = it }
             }
             ready = true
         }
@@ -657,18 +683,21 @@ private class UnderwaterTorpedo(
     val col: Int,
     var currentGy: Float,
     val stopRow: Int,
-    val hitTarget: Boolean
+    val hitTarget: Boolean,
+    val isEnemy: Boolean = false
 )
 
 private class FighterJetSquadron3D(
     val rowIndex: Int,
     val pendingCols: MutableList<Int>,
-    var progress: Float = 0f
+    var progress: Float = 0f,
+    val isEnemy: Boolean = false
 )
 
 private class SatelliteSweepBeam(
     var progress: Float = 0f,
-    var revealedDone: Boolean = false
+    var revealedDone: Boolean = false,
+    val isEnemy: Boolean = false
 )
 
 private class WaterGeyser3D(
@@ -700,7 +729,8 @@ private class SmokePuff3D(
 private class SonarPulse3D(
     val centerGx: Float,
     val centerGy: Float,
-    var progress: Float = 0f
+    var progress: Float = 0f,
+    val isEnemy: Boolean = false
 )
 
 private class CombatCallout3D(
@@ -844,8 +874,8 @@ private data class StageEnvProfile(
     val activeBirds: Int
 )
 
-private fun buildStageEnvProfile(stage: Int, theater: NavalTheaterBiome): StageEnvProfile {
-    val rng = Random(stage.toLong() * 2654435761L + 9187L)
+private fun buildStageEnvProfile(stage: Int, theater: NavalTheaterBiome, seed: Long = stage.toLong() * 2654435761L + 9187L): StageEnvProfile {
+    val rng = Random(seed)
     val vessel = when (theater.region) {
         BiomeRegion.ARCTIC -> if (rng.nextFloat() < 0.78f) 1 else 0
         BiomeRegion.TROPICAL -> if (rng.nextFloat() < 0.76f) 2 else 0
@@ -1075,8 +1105,8 @@ private object BattleshipGenerator {
         return fallback
     }
 
-    fun placeSeaFeatures(stage: Int, gridSize: Int, enemyShips: List<NavalShip>): List<GridSeaFeature> {
-        val rng = Random(stage.toLong() * 7919L + 4099L)
+    fun placeSeaFeatures(stage: Int, gridSize: Int, enemyShips: List<NavalShip>, seed: Long): List<GridSeaFeature> {
+        val rng = Random(seed)
         val occupied = Array(gridSize) { BooleanArray(gridSize) }
         for (s in enemyShips) for ((c, r) in s.cells) occupied[r][c] = true
 
@@ -1099,105 +1129,260 @@ private object BattleshipGenerator {
         return out
     }
 
+    data class EnemyTacticalDecision(
+        val weapon: String, // "CANNON", "SONAR", "TORPEDO", "SALVO", "JETS", "SATELLITE"
+        val targets: List<Pair<Int, Int>>,
+        val focusCol: Int = 0,
+        val focusRow: Int = 0
+    )
+
     /**
-     * 100% FAIR STRATEGIC NAVAL AI (ZERO CHEATING!):
-     * Never inspects hidden playerShips positions! Uses ONLY:
-     * 1. Known `playerHits` board (0=unknown, 1=miss, 2=hit)
-     * 2. Known set of already-sunk ship cells vs remaining unsunk ship lengths
-     * Priority 1 (Axis-Lock Target Mode): Finishes damaged ships along their exact horizontal/vertical axis!
-     * Priority 2 (Probability-Density Hunt Mode): Computes how many legal placements of remaining unsunk
-     * ships overlap each unknown square and strikes high-probability open water (with fair stage-scaled skill).
+     * 100% FAIR ADVANCED ADMIRAL NAVAL AI (ZERO CHEATING!):
+     * Never peeks at hidden playerShips! Uses ONLY observable combat intel:
+     * 1. `playerHits` (0=unknown, 1=miss/cleared, 2=hit, 3=locked by Enemy Sonar/Satellite)
+     * 2. Sunk ship cells + their 8-way exclusion halo (ships legally cannot touch!)
+     * 3. Exact Conditional Bayesian Probability Heatmap over all legal placements of remaining unsunk ships
+     * 4. Parallel-ship disambiguation + adaptive shortest-ship parity + tactical smart-weapon commander!
      */
-    fun pickFairStrategicEnemyShots(
+    fun planAdvancedEnemyTurn(
         gridSize: Int,
         playerHits: Array<IntArray>,
         sunkShipCells: Set<Pair<Int, Int>>,
         remainingShipLengths: List<Int>,
         stage: Int,
-        shotCount: Int
-    ): List<Pair<Int, Int>> {
-        val chosen = mutableListOf<Pair<Int, Int>>()
-        val pickedSet = HashSet<Pair<Int, Int>>()
-
-        fun isUnknown(c: Int, r: Int): Boolean =
-            c in 0 until gridSize && r in 0 until gridSize && playerHits[r][c] == 0 && !pickedSet.contains(c to r)
-
-        // Active unsunk hits on player board
-        val activeHits = mutableListOf<Pair<Int, Int>>()
+        turnIndex: Int,
+        baseShotCount: Int,
+        sonarLeft: Int,
+        torpedoLeft: Int,
+        salvoLeft: Int,
+        jetsLeft: Int,
+        satLeft: Int,
+        specialReady: Boolean
+    ): EnemyTacticalDecision {
+        // Fair rule deduction: ships never touch orthogonally or diagonally, so the 8-way halo around every sunk ship is guaranteed empty water!
+        val forbidden = HashSet<Pair<Int, Int>>()
         for (r in 0 until gridSize) for (c in 0 until gridSize) {
-            if (playerHits[r][c] == 2 && !sunkShipCells.contains(c to r)) activeHits.add(c to r)
+            if (playerHits[r][c] == 1) forbidden.add(c to r)
+        }
+        for ((sc, sr) in sunkShipCells) {
+            for (dr in -1..1) for (dc in -1..1) {
+                val nc = sc + dc; val nr = sr + dr
+                if (nc in 0 until gridSize && nr in 0 until gridSize) forbidden.add(nc to nr)
+            }
         }
 
-        val optimalProb = (0.64f + min(0.32f, (stage - 1) * 0.035f)).coerceIn(0.64f, 0.96f)
+        val activeHits = mutableListOf<Pair<Int, Int>>()
+        val lockedIntel = mutableListOf<Pair<Int, Int>>()
+        for (r in 0 until gridSize) for (c in 0 until gridSize) {
+            if (playerHits[r][c] == 2 && !sunkShipCells.contains(c to r)) activeHits.add(c to r)
+            else if (playerHits[r][c] == 3) lockedIntel.add(c to r)
+        }
 
-        repeat(shotCount) {
+        fun isTargetable(c: Int, r: Int, excluded: Set<Pair<Int, Int>> = emptySet()): Boolean {
+            if (c !in 0 until gridSize || r !in 0 until gridSize) return false
+            val st = playerHits[r][c]
+            return (st == 0 || st == 3) && !excluded.contains(c to r)
+        }
+
+        // Exact Conditional Bayesian Heatmap (weighs placements intersecting active unsunk hits & sonar locks heavily!)
+        val heat = Array(gridSize) { IntArray(gridSize) }
+        val lengths = remainingShipLengths.ifEmpty { listOf(2) }
+        val minRemainingLen = lengths.minOrNull()?.coerceAtLeast(2) ?: 2
+
+        for (len in lengths) {
+            // Horizontal legal placements
+            for (r in 0 until gridSize) for (c0 in 0..(gridSize - len)) {
+                var valid = true
+                var hitOverlap = 0
+                var lockOverlap = 0
+                for (k in 0 until len) {
+                    val cell = (c0 + k) to r
+                    if (forbidden.contains(cell)) { valid = false; break }
+                    val st = playerHits[r][c0 + k]
+                    if (st == 2) hitOverlap++
+                    else if (st == 3) lockOverlap++
+                }
+                if (valid) {
+                    val weight = 1 + hitOverlap * 18 + lockOverlap * 24
+                    for (k in 0 until len) {
+                        val c = c0 + k
+                        if (isTargetable(c, r)) heat[r][c] += weight
+                    }
+                }
+            }
+            // Vertical legal placements
+            for (c in 0 until gridSize) for (r0 in 0..(gridSize - len)) {
+                var valid = true
+                var hitOverlap = 0
+                var lockOverlap = 0
+                for (k in 0 until len) {
+                    val cell = c to (r0 + k)
+                    if (forbidden.contains(cell)) { valid = false; break }
+                    val st = playerHits[r0 + k][c]
+                    if (st == 2) hitOverlap++
+                    else if (st == 3) lockOverlap++
+                }
+                if (valid) {
+                    val weight = 1 + hitOverlap * 18 + lockOverlap * 24
+                    for (k in 0 until len) {
+                        val r = r0 + k
+                        if (isTargetable(c, r)) heat[r][c] += weight
+                    }
+                }
+            }
+        }
+
+        // Add adaptive parity & locked-intel priority
+        for (r in 0 until gridSize) for (c in 0 until gridSize) {
+            if (!isTargetable(c, r)) continue
+            if (forbidden.contains(c to r)) {
+                heat[r][c] = 0
+            } else {
+                if (playerHits[r][c] == 3) heat[r][c] += 220
+                if (activeHits.isEmpty() && (c + r) % minRemainingLen == 0) heat[r][c] += 4
+            }
+        }
+
+        // TACTICAL SMART WEAPON SELECTION (Strictly limited charges + cooldown + stage-scaled smart timing!)
+        if (specialReady && stage >= 2 && turnIndex >= 2) {
+            val weaponChance = (0.34f + min(0.32f, (stage - 2) * 0.045f)).coerceIn(0.34f, 0.68f)
+            if (Random.nextFloat() < weaponChance) {
+                // 1. Orbital Satellite (Hunt mode recon — locks 1-2 cells for next turns!)
+                if (satLeft > 0 && activeHits.isEmpty() && lockedIntel.isEmpty() && turnIndex >= 3) {
+                    return EnemyTacticalDecision("SATELLITE", emptyList())
+                }
+                // 2. Enemy Sonar 3x3 (Hunt mode recon on highest-density unexplored 3x3 sector!)
+                if (sonarLeft > 0 && activeHits.isEmpty() && lockedIntel.isEmpty()) {
+                    var bestC = gridSize / 2; var bestR = gridSize / 2; var bestSum = -1
+                    for (r in 1 until gridSize - 1) for (c in 1 until gridSize - 1) {
+                        var sum = 0; var unknowns = 0
+                        for (dr in -1..1) for (dc in -1..1) {
+                            if (playerHits[r + dr][c + dc] == 0 && !forbidden.contains((c + dc) to (r + dr))) {
+                                sum += heat[r + dr][c + dc] + 1
+                                unknowns++
+                            }
+                        }
+                        if (unknowns >= 4 && sum > bestSum) { bestSum = sum; bestC = c; bestR = r }
+                    }
+                    if (bestSum > 0) return EnemyTacticalDecision("SONAR", listOf(bestC to bestR), bestC, bestR)
+                }
+                // 3. Enemy Twin Fighter Jets (4-cell airstrike along highest-value row or horizontal active hit!)
+                if (jetsLeft > 0) {
+                    val hasHorizHit = activeHits.any { (hc, hr) -> activeHits.any { (oc, or) -> or == hr && abs(oc - hc) == 1 } }
+                    var bestRow = -1; var bestRowScore = 0
+                    for (r in 0 until gridSize) {
+                        val rowTargets = (0 until gridSize).filter { c -> isTargetable(c, r) && !forbidden.contains(c to r) }
+                        if (rowTargets.size >= 2) {
+                            val sc = rowTargets.sumOf { c -> heat[r][c] } + (if (hasHorizHit && activeHits.any { it.second == r }) 80 else 0)
+                            if (sc > bestRowScore) { bestRowScore = sc; bestRow = r }
+                        }
+                    }
+                    if (bestRow >= 0) {
+                        val dropCols = (0 until gridSize)
+                            .filter { c -> isTargetable(c, bestRow) && !forbidden.contains(c to bestRow) }
+                            .sortedByDescending { c -> heat[bestRow][c] }
+                            .take(4)
+                            .sortedDescending() // Right-to-left drop order for enemy jets!
+                        if (dropCols.size >= 2) {
+                            return EnemyTacticalDecision("JETS", dropCols.map { it to bestRow }, dropCols.first(), bestRow)
+                        }
+                    }
+                }
+                // 4. Enemy Salvo (5-rocket cross centered on active hit cluster or peak hotspot!)
+                if (salvoLeft > 0) {
+                    var bestC = -1; var bestR = -1; var bestCross = 0
+                    for (r in 0 until gridSize) for (c in 0 until gridSize) {
+                        val cross = listOf(c to r, (c - 1) to r, (c + 1) to r, c to (r - 1), c to (r + 1))
+                            .filter { (tc, tr) -> isTargetable(tc, tr) && !forbidden.contains(tc to tr) }
+                        if (cross.size >= 3) {
+                            val sc = cross.sumOf { (tc, tr) -> heat[tr][tc] } + (if (activeHits.contains(c to r)) 90 else 0)
+                            if (sc > bestCross) { bestCross = sc; bestC = c; bestR = r }
+                        }
+                    }
+                    if (bestC >= 0) {
+                        val targets = listOf(bestC to bestR, (bestC - 1) to bestR, (bestC + 1) to bestR, bestC to (bestR - 1), bestC to (bestR + 1))
+                            .filter { (tc, tr) -> isTargetable(tc, tr) && !forbidden.contains(tc to tr) }
+                        if (targets.size >= 3) {
+                            return EnemyTacticalDecision("SALVO", targets, bestC, bestR)
+                        }
+                    }
+                }
+                // 5. Enemy Underwater Torpedo (launches down the highest-density column or vertical hit column!)
+                if (torpedoLeft > 0) {
+                    val hasVertHit = activeHits.any { (hc, hr) -> activeHits.any { (oc, or) -> oc == hc && abs(or - hr) == 1 } }
+                    var bestCol = -1; var bestColScore = 0
+                    for (c in 0 until gridSize) {
+                        val colOpen = (0 until gridSize).filter { r -> isTargetable(c, r) && !forbidden.contains(c to r) }
+                        if (colOpen.size >= 2) {
+                            val sc = colOpen.sumOf { r -> heat[r][c] } + (if (hasVertHit && activeHits.any { it.first == c }) 80 else 0)
+                            if (sc > bestColScore) { bestColScore = sc; bestCol = c }
+                        }
+                    }
+                    if (bestCol >= 0) {
+                        return EnemyTacticalDecision("TORPEDO", emptyList(), bestCol, 0)
+                    }
+                }
+            }
+        }
+
+        // STANDARD / PRECISION ARTILLERY TARGET SELECTION
+        val chosen = mutableListOf<Pair<Int, Int>>()
+        val pickedSet = HashSet<Pair<Int, Int>>()
+        val optimalProb = (0.72f + min(0.26f, (stage - 1) * 0.032f)).coerceIn(0.72f, 0.98f)
+
+        repeat(baseShotCount) {
             var nextTarget: Pair<Int, Int>? = null
 
-            // 1. TARGET / AXIS-LOCK MODE
-            if (activeHits.isNotEmpty() && Random.nextFloat() < optimalProb) {
+            // Priority 1: Enemy Sonar / Satellite Locked Intel Cells!
+            val availLocked = lockedIntel.filter { !pickedSet.contains(it) }
+            if (availLocked.isNotEmpty()) {
+                nextTarget = availLocked.maxByOrNull { (c, r) -> heat[r][c] }
+            }
+
+            // Priority 2: Axis-Lock Target Mode + Parallel-Ship Disambiguation!
+            if (nextTarget == null && activeHits.isNotEmpty() && Random.nextFloat() < optimalProb) {
                 val axisTargets = mutableListOf<Pair<Int, Int>>()
                 val orthoTargets = mutableListOf<Pair<Int, Int>>()
-
                 for ((hc, hr) in activeHits) {
-                    val hasHorizNeighbor = activeHits.any { (oc, or) -> or == hr && abs(oc - hc) == 1 }
-                    val hasVertNeighbor = activeHits.any { (oc, or) -> oc == hc && abs(or - hr) == 1 }
-                    if (hasHorizNeighbor) {
-                        if (isUnknown(hc - 1, hr)) axisTargets.add((hc - 1) to hr)
-                        if (isUnknown(hc + 1, hr)) axisTargets.add((hc + 1) to hr)
+                    val hasH = activeHits.any { (oc, or) -> or == hr && abs(oc - hc) == 1 }
+                    val hasV = activeHits.any { (oc, or) -> oc == hc && abs(or - hr) == 1 }
+                    if (hasH) {
+                        if (isTargetable(hc - 1, hr, pickedSet) && !forbidden.contains((hc - 1) to hr)) axisTargets.add((hc - 1) to hr)
+                        if (isTargetable(hc + 1, hr, pickedSet) && !forbidden.contains((hc + 1) to hr)) axisTargets.add((hc + 1) to hr)
                     }
-                    if (hasVertNeighbor) {
-                        if (isUnknown(hc, hr - 1)) axisTargets.add(hc to (hr - 1))
-                        if (isUnknown(hc, hr + 1)) axisTargets.add(hc to (hr + 1))
+                    if (hasV) {
+                        if (isTargetable(hc, hr - 1, pickedSet) && !forbidden.contains(hc to (hr - 1))) axisTargets.add(hc to (hr - 1))
+                        if (isTargetable(hc, hr + 1, pickedSet) && !forbidden.contains(hc to (hr + 1))) axisTargets.add(hc to (hr + 1))
                     }
                     for ((dc, dr) in arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
-                        if (isUnknown(hc + dc, hr + dr)) orthoTargets.add((hc + dc) to (hr + dr))
+                        val nc = hc + dc; val nr = hr + dr
+                        if (isTargetable(nc, nr, pickedSet) && !forbidden.contains(nc to nr)) orthoTargets.add(nc to nr)
                     }
                 }
                 val pool = if (axisTargets.isNotEmpty()) axisTargets else orthoTargets
-                if (pool.isNotEmpty()) nextTarget = pool[Random.nextInt(pool.size)]
+                if (pool.isNotEmpty()) {
+                    nextTarget = pool.maxByOrNull { (c, r) -> heat[r][c] }
+                }
             }
 
-            // 2. PROBABILITY-DENSITY HEATMAP HUNT MODE (100% Fair Deduction!)
+            // Priority 3: Exact Bayesian Probability Heatmap Peak!
             if (nextTarget == null) {
-                val heat = Array(gridSize) { IntArray(gridSize) }
-                val lengths = remainingShipLengths.ifEmpty { listOf(2) }
-                for (len in lengths) {
-                    // Horizontal placements
-                    for (r in 0 until gridSize) for (c0 in 0..(gridSize - len)) {
-                        var valid = true
-                        for (k in 0 until len) {
-                            val st = playerHits[r][c0 + k]
-                            if (st == 1 || (st == 2 && sunkShipCells.contains((c0 + k) to r))) { valid = false; break }
-                        }
-                        if (valid) for (k in 0 until len) if (isUnknown(c0 + k, r)) heat[r][c0 + k]++
-                    }
-                    // Vertical placements
-                    for (c in 0 until gridSize) for (r0 in 0..(gridSize - len)) {
-                        var valid = true
-                        for (k in 0 until len) {
-                            val st = playerHits[r0 + k][c]
-                            if (st == 1 || (st == 2 && sunkShipCells.contains(c to (r0 + k)))) { valid = false; break }
-                        }
-                        if (valid) for (k in 0 until len) if (isUnknown(c, r0 + k)) heat[r0 + k][c]++
-                    }
-                }
-
                 val candidates = mutableListOf<Triple<Int, Int, Int>>()
-                var maxScore = 0
+                var maxScore = -1
                 for (r in 0 until gridSize) for (c in 0 until gridSize) {
-                    if (isUnknown(c, r)) {
-                        val parityBoost = if ((c + r) % 2 == 0) 2 else 0
-                        val sc = heat[r][c] + parityBoost
+                    if (isTargetable(c, r, pickedSet)) {
+                        val sc = heat[r][c]
                         if (sc > maxScore) maxScore = sc
                         candidates.add(Triple(c, r, sc))
                     }
                 }
                 if (candidates.isNotEmpty()) {
                     val useSmart = (Random.nextFloat() < optimalProb)
-                    val bestBand = if (useSmart) {
-                        candidates.filter { it.third >= (maxScore * 0.85f).toInt() }.ifEmpty { candidates }
+                    val threshold = if (stage >= 6) (maxScore * 0.94f).toInt() else (maxScore * 0.85f).toInt()
+                    val bestBand = if (useSmart && maxScore > 0) {
+                        candidates.filter { it.third >= threshold }.ifEmpty { candidates }
                     } else {
-                        candidates
+                        candidates.filter { !forbidden.contains(it.first to it.second) }.ifEmpty { candidates }
                     }
                     val pick = bestBand[Random.nextInt(bestBand.size)]
                     nextTarget = pick.first to pick.second
@@ -1209,7 +1394,7 @@ private object BattleshipGenerator {
                 chosen.add(nextTarget)
             }
         }
-        return chosen
+        return EnemyTacticalDecision("CANNON", chosen)
     }
 
     fun tryRotateShip(ships: List<NavalShip>, shipId: Int, gridSize: Int): List<NavalShip>? {
@@ -1284,12 +1469,17 @@ fun NavalBattleshipGameDialog(
         }
     }
 
-    var stage by remember { mutableIntStateOf(ArcadeProgressStore.getStage(ctx, "battleship")) }
+    // Every entry resets cleanly to Stage 1 with fresh procedural ship layouts & biome rotation!
+    var stage by remember { mutableIntStateOf(1) }
+    val sessionBiomeOffset = remember { Random.nextInt(NAVAL_THEATERS.size) }
+    var battleSeed by remember { mutableLongStateOf(System.nanoTime() xor Random.nextLong()) }
     var sfxOn by remember { mutableStateOf(ArcadeOfflineSoundBank.enabled) }
     var cameraAngle by remember { mutableStateOf(NavalCameraAngle.TACTICAL_TOP) }
-    val theater = remember(stage) { theaterForStage(stage) }
-    val envProfile = remember(stage) { buildStageEnvProfile(stage, theaterForStage(stage)) }
-    var liveWeatherLabel by remember(stage, isEn) { mutableStateOf(theaterForStage(stage).weatherCycle.first().label(isEn)) }
+    fun biomeForBattle(st: Int): NavalTheaterBiome =
+        NAVAL_THEATERS[(sessionBiomeOffset + (st - 1).coerceAtLeast(0)) % NAVAL_THEATERS.size]
+    val theater = remember(stage, sessionBiomeOffset) { biomeForBattle(stage) }
+    val envProfile = remember(stage, battleSeed) { buildStageEnvProfile(stage, biomeForBattle(stage), battleSeed) }
+    var liveWeatherLabel by remember(stage, isEn) { mutableStateOf(biomeForBattle(stage).weatherCycle.first().label(isEn)) }
     var hudSkyTop by remember { mutableStateOf(NavalSeaAtmosphere.DAYLIGHT.skyTop) }
     var hudSkyBot by remember { mutableStateOf(NavalSeaAtmosphere.DAYLIGHT.skyBot) }
 
@@ -1306,13 +1496,22 @@ fun NavalBattleshipGameDialog(
     var playerHits by remember { mutableStateOf(Array(9) { IntArray(9) }) }
     var showPlayerBoard by remember { mutableStateOf(false) }
 
-    // Balanced Hard-Earned 5-Weapon Tactical Arsenal
+    // Balanced Hard-Earned 5-Weapon Tactical Arsenal (Player)
     var sonarCharges by remember { mutableIntStateOf(1) }
     var torpedoCharges by remember { mutableIntStateOf(1) }
     var salvoCharges by remember { mutableIntStateOf(0) }
     var airstrikeCharges by remember { mutableIntStateOf(0) }
     var satelliteCharges by remember { mutableIntStateOf(0) }
     var activeWeapon by remember { mutableStateOf("CANNON") } // CANNON, SONAR, TORPEDO, SALVO, JETS, SATELLITE
+
+    // Hostile Crimson Armada Limited Smart Weapons (unlock progressively as battles advance!)
+    var enemySonarCharges by remember { mutableIntStateOf(0) }
+    var enemyTorpedoCharges by remember { mutableIntStateOf(0) }
+    var enemySalvoCharges by remember { mutableIntStateOf(0) }
+    var enemyJetsCharges by remember { mutableIntStateOf(0) }
+    var enemySatCharges by remember { mutableIntStateOf(0) }
+    var enemySpecialCooldown by remember { mutableIntStateOf(0) }
+    var autoReturnToEnemyBoard by remember { mutableStateOf(false) }
 
     var hitStreak by remember { mutableIntStateOf(0) }
     var turnHitsInRow by remember { mutableIntStateOf(0) } // Max 1 bonus shot per turn so enemy fights back!
@@ -1509,9 +1708,9 @@ fun NavalBattleshipGameDialog(
         }
     }
 
-    fun configureBiomeEcosystem(st: Int) {
-        val th = theaterForStage(st)
-        val prof = buildStageEnvProfile(st, th)
+    fun configureBiomeEcosystem(st: Int, seed: Long) {
+        val th = biomeForBattle(st)
+        val prof = buildStageEnvProfile(st, th, seed)
         sim.weatherPhase = prof.weatherStartOffset * th.weatherCycle.size.toFloat()
         sim.lastTintKey = -1
 
@@ -1545,33 +1744,67 @@ fun NavalBattleshipGameDialog(
 
     fun initCampaign(newStage: Int, fleetSeedOffset: Long = 0L) {
         stage = newStage.coerceIn(1, ARCADE_MAX_STAGES)
-        configureBiomeEcosystem(stage)
+        val freshSeed = (System.nanoTime() xor Random.nextLong()) + fleetSeedOffset
+        battleSeed = freshSeed
+        configureBiomeEcosystem(stage, freshSeed)
         val n = BattleshipGenerator.gridSizeForStage(stage)
         gridSize = n
-        val eShips = BattleshipGenerator.placeFleet(stage, stage.toLong() * 31337L + 77L)
+        val eShips = BattleshipGenerator.placeFleet(stage, freshSeed xor 0x5A17F321L)
         enemyShips = eShips
-        playerShips = BattleshipGenerator.placeFleet(stage, stage.toLong() * 9973L + 555L + fleetSeedOffset)
-        seaFeatures = BattleshipGenerator.placeSeaFeatures(stage, n, eShips)
+        playerShips = BattleshipGenerator.placeFleet(stage, freshSeed xor 0x3C91B445L)
+        seaFeatures = BattleshipGenerator.placeSeaFeatures(stage, n, eShips, freshSeed xor 0x77119933L)
         enemyFog = Array(n) { IntArray(n) }
         playerHits = Array(n) { IntArray(n) }
         enemySinkAnims.clear(); playerSinkAnims.clear()
         missiles.clear(); torpedoes.clear(); jetSquadrons.clear(); sim.satelliteSweep = null
         geysers.clear(); explosions.clear(); smokePuffs.clear(); sonarPulses.clear(); callouts.clear(); sparks.clear(); ripples.clear(); wakeRings.clear(); cellLocks.clear(); surfaceSplashes.clear()
-        enemyAlertBanner = false; myFleetUnderFire = false
-        // Tighter, strategic starting gear as stages advance!
+        enemyAlertBanner = false; myFleetUnderFire = false; autoReturnToEnemyBoard = false
+
+        // Player starting gear
         sonarCharges = 1
         torpedoCharges = if (stage <= 4) 1 else 0
         salvoCharges = 0; airstrikeCharges = 0; satelliteCharges = 0
         activeWeapon = "CANNON"
+
+        // Limited Enemy Smart Weapons (unlock gradually on advanced stages with fair cooldowns!)
+        enemySonarCharges = when { stage >= 6 -> 2; stage >= 2 -> 1; else -> 0 }
+        enemyTorpedoCharges = when { stage >= 8 -> 2; stage >= 3 -> 1; else -> 0 }
+        enemySalvoCharges = when { stage >= 10 -> 2; stage >= 4 -> 1; else -> 0 }
+        enemyJetsCharges = when { stage >= 12 -> 2; stage >= 5 -> 1; else -> 0 }
+        enemySatCharges = if (stage >= 6) 1 else 0
+        enemySpecialCooldown = 1
+
         hitStreak = 0; turnHitsInRow = 0; enemyTurnCounter = 0; shotsFired = 0; totalHits = 0; battleScore = 0
         targetReticleCell = null; sim.blastLightFlash = 0f; sim.enemyTracerFlash = 0f
         playerTurn = true; showPlayerBoard = false; battleStatus = "PLAYING"
-        bannerMsg = if (isEn) "${theaterForStage(stage).title(true)} • Enemy AI armed & hunting — strike smart!" else "${theaterForStage(stage).title(false)} • צי האויב חכם ומגיב במטחים — בהצלחה!"
+        bannerMsg = if (isEn) "Crimson Armada deployed — strike smart!" else "ארמדת האויב ערוכה בים — תורך לתקוף!"
     }
 
     LaunchedEffect(Unit) { initCampaign(stage) }
 
-    fun resolveEnemyImpacts(targets: List<Pair<Int, Int>>) {
+    fun finishEnemyTurnSmoothly(delayMs: Long = 720L) {
+        turnHitsInRow = 0
+        if (autoReturnToEnemyBoard) {
+            scope.launch {
+                delay(delayMs)
+                if (battleStatus == "PLAYING") {
+                    showPlayerBoard = false
+                }
+                autoReturnToEnemyBoard = false
+                playerTurn = true
+            }
+        } else {
+            playerTurn = true
+        }
+    }
+
+    fun resolveEnemyImpacts(
+        targets: List<Pair<Int, Int>>,
+        suppressMissSplashes: Boolean = false,
+        endTurnNow: Boolean = true,
+        weaponNameHe: String? = null,
+        weaponNameEn: String? = null
+    ) {
         val n = gridSize
         sim.enemyTracerFlash = 1.0f
         val nextBoard = Array(n) { r -> playerHits[r].clone() }
@@ -1594,8 +1827,8 @@ fun NavalBattleshipGameDialog(
                 }
                 if (sunk) triggerShipSinkingSequence(hitShip, isEnemy = false)
             } else {
-                if (nextBoard[tr][tc] == 0) nextBoard[tr][tc] = 1
-                if (showPlayerBoard) spawnSeaFx3D(tc, tr, isHit = false, isSink = false)
+                if (nextBoard[tr][tc] == 0 || nextBoard[tr][tc] == 3) nextBoard[tr][tc] = 1
+                if (showPlayerBoard && !suppressMissSplashes) spawnSeaFx3D(tc, tr, isHit = false, isSink = false)
             }
         }
         playerHits = nextBoard
@@ -1606,43 +1839,40 @@ fun NavalBattleshipGameDialog(
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             scope.launch { shakeX.snapTo(-12f); shakeX.animateTo(12f, tween(45)); shakeX.animateTo(0f, spring(0.5f, 460f)) }
             val pAlive = playerShips.count { !isShipSunk(it, nextBoard) }
+            val wLabel = if (isEn) weaponNameEn else weaponNameHe
             bannerMsg = when {
                 sunkPlayerShip != null -> if (isEn) "ALERT! Enemy sunk your ${sunkPlayerShip.nameEn} ($lastCoordStr)! ($pAlive left)" else "אזהרה! האויב הטביע את ה${sunkPlayerShip.nameHe} ב-$lastCoordStr! ($pAlive נותרו)"
+                wLabel != null -> if (isEn) "ENEMY $wLabel HIT YOUR FLEET ($lastCoordStr)!" else "$wLabel של האויב פגע בצי שלך ($lastCoordStr)!"
                 targets.size > 1 -> if (isEn) "ENEMY BARRAGE HIT YOUR FLEET at $lastCoordStr!" else "מטח האויב פגע בצי שלך ב-$lastCoordStr!"
                 else -> if (isEn) "Enemy hit your fleet at $lastCoordStr!" else "האויב פגע בספינה שלך ב-$lastCoordStr!"
             }
             if (playerShips.all { isShipSunk(it, nextBoard) }) battleStatus = "DEFEAT"
         } else {
             ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SPLASH, volume = 0.65f)
-            bannerMsg = if (targets.size > 1) {
-                if (isEn) "Enemy ${targets.size}-shell barrage missed! Your turn!" else "מטח האויב (${targets.size} פגזים) החטיא! תורך!"
-            } else {
-                if (isEn) "Enemy missed at $lastCoordStr! Your turn!" else "האויב החטיא ב-$lastCoordStr! תורך לירות!"
+            val wLabel = if (isEn) weaponNameEn else weaponNameHe
+            bannerMsg = when {
+                wLabel != null -> if (isEn) "Enemy $wLabel missed! Your turn!" else "$wLabel של האויב החטיא! תורך!"
+                targets.size > 1 -> if (isEn) "Enemy ${targets.size}-shell barrage missed! Your turn!" else "מטח האויב (${targets.size} פגזים) החטיא! תורך!"
+                else -> if (isEn) "Enemy missed at $lastCoordStr! Your turn!" else "האויב החטיא ב-$lastCoordStr! תורך לירות!"
             }
         }
-        turnHitsInRow = 0
-        playerTurn = true
+        if (endTurnNow) finishEnemyTurnSmoothly(if (anyEnemyHit) 850L else 620L)
     }
 
     fun runEnemyCounterStrike(extraWarning: String? = null) {
         playerTurn = false
         scope.launch {
-            delay(460L)
+            delay(440L)
             if (battleStatus != "PLAYING") return@launch
             val n = gridSize
             enemyTurnCounter++
+            if (enemySpecialCooldown > 0) enemySpecialCooldown--
 
-            // Fair Escalating Enemy Artillery Barrages (Dual shots every 2–3 turns on Stage 2+, Triple every 5th on Stage 10+!)
             val shotCount = when {
                 stage >= 10 && enemyTurnCounter % 5 == 0 -> 3
                 stage >= 7 && enemyTurnCounter % 2 == 0 -> 2
-                stage >= 2 && enemyTurnCounter % 3 == 0 -> 2
+                stage >= 3 && enemyTurnCounter % 3 == 0 -> 2
                 else -> 1
-            }
-
-            if (shotCount > 1) {
-                bannerMsg = extraWarning ?: (if (isEn) "WARNING! Enemy launching $shotCount-shell barrage!" else "אזהרה! האויב משגר מטח של $shotCount טילים!")
-                delay(280L)
             }
 
             val sunkCells = HashSet<Pair<Int, Int>>()
@@ -1651,16 +1881,114 @@ fun NavalBattleshipGameDialog(
                 if (isShipSunk(s, playerHits)) sunkCells.addAll(s.cells) else remainingLengths.add(s.length)
             }
 
-            val picks = BattleshipGenerator.pickFairStrategicEnemyShots(
+            val plan = BattleshipGenerator.planAdvancedEnemyTurn(
                 gridSize = n,
                 playerHits = playerHits,
                 sunkShipCells = sunkCells,
                 remainingShipLengths = remainingLengths,
                 stage = stage,
-                shotCount = shotCount
+                turnIndex = enemyTurnCounter,
+                baseShotCount = shotCount,
+                sonarLeft = enemySonarCharges,
+                torpedoLeft = enemyTorpedoCharges,
+                salvoLeft = enemySalvoCharges,
+                jetsLeft = enemyJetsCharges,
+                satLeft = enemySatCharges,
+                specialReady = (enemySpecialCooldown <= 0)
             )
-            if (picks.isEmpty()) { playerTurn = true; return@launch }
 
+            // Briefly switch to My Fleet whenever the enemy deploys a Smart Weapon so the player sees the full Crimson Armada strike!
+            if (plan.weapon != "CANNON") {
+                enemySpecialCooldown = 2
+                if (!showPlayerBoard) {
+                    autoReturnToEnemyBoard = true
+                    showPlayerBoard = true
+                }
+                sim.enemyTracerFlash = 1.0f
+                delay(240L)
+                if (battleStatus != "PLAYING") return@launch
+            }
+
+            when (plan.weapon) {
+                "SONAR" -> {
+                    enemySonarCharges = (enemySonarCharges - 1).coerceAtLeast(0)
+                    val sc = plan.focusCol; val sr = plan.focusRow
+                    sonarPulses.add(SonarPulse3D(sc + 0.5f, sr + 0.5f, 0f, isEnemy = true))
+                    ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SONAR, volume = 0.85f, rate = 0.86f)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val nextP = Array(n) { r -> playerHits[r].clone() }
+                    var found = 0
+                    for (dr in -1..1) for (dc in -1..1) {
+                        val nc = sc + dc; val nr = sr + dr
+                        if (nc in 0 until n && nr in 0 until n && nextP[nr][nc] == 0) {
+                            val hasShip = playerShips.any { s -> s.cells.any { it.first == nc && it.second == nr } }
+                            if (hasShip) {
+                                nextP[nr][nc] = 3; found++
+                                callouts.add(CombatCallout3D(nc + 0.5f, nr + 0.5f, if (isEn) "DETECTED!" else "נחשפת!", Color(0xFFFF5252)))
+                            } else {
+                                nextP[nr][nc] = 1
+                            }
+                        }
+                    }
+                    playerHits = nextP
+                    bannerMsg = if (found > 0) {
+                        if (isEn) "ALERT! Enemy Sonar locked onto $found of your hull sections!" else "אזהרה! סונאר האויב זיהה $found נקודות בצי שלך!"
+                    } else {
+                        if (isEn) "Enemy Sonar swept empty sea! Your turn!" else "סונאר האויב סרק מים ריקים! תורך!"
+                    }
+                    finishEnemyTurnSmoothly(950L)
+                    return@launch
+                }
+                "SATELLITE" -> {
+                    enemySatCharges = (enemySatCharges - 1).coerceAtLeast(0)
+                    sim.satelliteSweep = SatelliteSweepBeam(progress = 0f, revealedDone = false, isEnemy = true)
+                    ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SATELLITE, volume = 0.88f, rate = 0.88f)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    bannerMsg = if (isEn) "WARNING! Enemy Orbital Satellite scanning your fleet!" else "אזהרה! לוויין ריגול של האויב סורק את הצי שלך!"
+                    return@launch
+                }
+                "TORPEDO" -> {
+                    enemyTorpedoCharges = (enemyTorpedoCharges - 1).coerceAtLeast(0)
+                    val col = plan.focusCol
+                    var hitRow = -1
+                    for (row in 0 until n) {
+                        val hasUnhit = playerHits[row][col] != 2 && playerShips.any { s -> s.cells.any { it.first == col && it.second == row } }
+                        if (hasUnhit) { hitRow = row; break }
+                    }
+                    torpedoes.add(UnderwaterTorpedo(col = col, currentGy = -0.25f, stopRow = if (hitRow >= 0) hitRow else (n - 1), hitTarget = (hitRow >= 0), isEnemy = true))
+                    ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_TORPEDO, volume = 0.88f, rate = 0.90f)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    bannerMsg = if (isEn) "ALERT! Enemy Torpedo inbound in column ${'A' + col}!" else "אזהרה! טורפדו אויב דוהר בטור ${'A' + col}!"
+                    return@launch
+                }
+                "JETS" -> {
+                    enemyJetsCharges = (enemyJetsCharges - 1).coerceAtLeast(0)
+                    val cols = plan.targets.map { it.first }.toMutableList()
+                    jetSquadrons.add(FighterJetSquadron3D(rowIndex = plan.focusRow, pendingCols = cols, progress = 0f, isEnemy = true))
+                    ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_JET_FLYBY, volume = 0.92f, rate = 0.92f)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    bannerMsg = if (isEn) "AIR RAID! Enemy Stealth Jets bombing row ${plan.focusRow + 1}!" else "תקיפה אווירית! מטוסי קרב של האויב מפציצים שורה ${plan.focusRow + 1}!"
+                    return@launch
+                }
+                "SALVO" -> {
+                    enemySalvoCharges = (enemySalvoCharges - 1).coerceAtLeast(0)
+                    ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.82f, rate = 0.90f)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    bannerMsg = if (isEn) "INCOMING! Enemy 5-Rocket Cross Salvo!" else "אזהרה! האויב משגר מטח צלב של 5 רקטות!"
+                    for ((idx, pt) in plan.targets.withIndex()) {
+                        missiles.add(IncomingMissile3D(n * (0.18f + idx * 0.16f), -1.1f, pt.first + 0.5f, pt.second + 0.5f, pt.first, pt.second, 2.15f, isEnemyShell = true, isSalvo = true))
+                    }
+                    return@launch
+                }
+            }
+
+            // Standard / Multi-Shell Artillery Barrage
+            val picks = plan.targets
+            if (picks.isEmpty()) { playerTurn = true; return@launch }
+            if (picks.size > 1) {
+                bannerMsg = extraWarning ?: (if (isEn) "WARNING! Enemy launching ${picks.size}-missile barrage!" else "אזהרה! האויב משגר מטח של ${picks.size} טילים!")
+                delay(240L)
+            }
             if (showPlayerBoard) {
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.72f)
                 for ((idx, pt) in picks.withIndex()) {
@@ -1756,7 +2084,7 @@ fun NavalBattleshipGameDialog(
         if (enemyShips.all { isShipSunk(it, nextFog) }) {
             sunkShip?.let { triggerShipSinkingSequence(it, isEnemy = true) }
             val finalScore = max(battleScore, 300) + stage * 30
-            ArcadeProgressStore.recordWin(ctx, "battleship", stage, finalScore)
+            ArcadeProgressStore.updateBestScore(ctx, "battleship", finalScore)
             ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.VICTORY, volume = 0.90f)
             scope.launch {
                 delay(1500L)
@@ -2214,16 +2542,17 @@ fun NavalBattleshipGameDialog(
                     }
                 }
 
-                // Update Cruise Missiles & Enemy Barrage Shells
+                // Update Cruise Missiles, Salvo Rockets & Enemy Barrage Shells
                 val mIt = missiles.iterator()
                 val playerLanded = mutableListOf<Pair<Int, Int>>()
                 val playerWasSalvo = missiles.any { !it.isEnemyShell && it.isSalvo }
                 val enemyLanded = mutableListOf<Pair<Int, Int>>()
+                val enemyWasSalvo = missiles.any { it.isEnemyShell && it.isSalvo }
                 while (mIt.hasNext()) {
                     val m = mIt.next()
                     m.progress += dt * 3.8f
                     val p = m.progress.coerceIn(0f, 1f)
-                    if (Random.nextFloat() < 0.85f) {
+                    if (Random.nextFloat() < 0.85f && m.isEnemyShell == showPlayerBoard) {
                         val mgx = m.startGx + (m.targetGx - m.startGx) * p
                         val mgy = m.startGy + (m.targetGy - m.startGy) * p
                         val mgz = 4f * m.peakZ * p * (1f - p)
@@ -2237,66 +2566,119 @@ fun NavalBattleshipGameDialog(
                     }
                 }
                 if (playerLanded.isNotEmpty()) resolvePlayerMissileImpact(playerLanded, fromSpecial = playerWasSalvo)
-                if (enemyLanded.isNotEmpty()) resolveEnemyImpacts(enemyLanded)
+                if (enemyLanded.isNotEmpty()) {
+                    val moreEnemyFlying = missiles.any { it.isEnemyShell }
+                    resolveEnemyImpacts(
+                        targets = enemyLanded,
+                        endTurnNow = !moreEnemyFlying,
+                        weaponNameHe = if (enemyWasSalvo) "מטח רקטות" else null,
+                        weaponNameEn = if (enemyWasSalvo) "SALVO" else null
+                    )
+                }
 
-                // Update Underwater Torpedoes
+                // Update Underwater Torpedoes (Player travels UP; Enemy Crimson Torpedo travels DOWN!)
                 val tIt = torpedoes.iterator()
                 while (tIt.hasNext()) {
                     val tp = tIt.next()
-                    tp.currentGy -= dt * 7.8f
-                    val pt = Battleship3DProjection.project(tp.col + 0.5f, tp.currentGy, 0.01f, gridSize, boardW, boardH, sim.smoothTilt)
-                    if (Random.nextFloat() < 0.80f) {
-                        sparks.add(ArcadeSpark(pt.x + (Random.nextFloat() - 0.5f) * 8f, pt.y, (Random.nextFloat() - 0.5f) * 18f, 20f, 0.55f, 3.2f, Color(0xFFE0F2FE)))
+                    if (tp.isEnemy) tp.currentGy += dt * 7.6f else tp.currentGy -= dt * 7.8f
+                    if (tp.isEnemy == showPlayerBoard) {
+                        val pt = Battleship3DProjection.project(tp.col + 0.5f, tp.currentGy, 0.01f, gridSize, boardW, boardH, sim.smoothTilt)
+                        if (Random.nextFloat() < 0.80f) {
+                            sparks.add(ArcadeSpark(pt.x + (Random.nextFloat() - 0.5f) * 8f, pt.y, (Random.nextFloat() - 0.5f) * 18f, if (tp.isEnemy) -20f else 20f, 0.55f, 3.2f, Color(0xFFE0F2FE)))
+                        }
                     }
-                    if (tp.currentGy <= tp.stopRow + 0.5f) {
+                    val arrived = if (tp.isEnemy) (tp.currentGy >= tp.stopRow + 0.5f) else (tp.currentGy <= tp.stopRow + 0.5f)
+                    if (arrived) {
                         tIt.remove()
-                        if (tp.hitTarget) {
-                            resolvePlayerMissileImpact(listOf(tp.col to tp.stopRow), fromSpecial = true)
+                        if (tp.isEnemy) {
+                            if (tp.hitTarget) {
+                                resolveEnemyImpacts(listOf(tp.col to tp.stopRow), endTurnNow = true, weaponNameHe = "טורפדו", weaponNameEn = "TORPEDO")
+                            } else {
+                                val colMisses = (0 until gridSize).filter { r -> playerHits[r][tp.col] == 0 }.map { r -> tp.col to r }
+                                if (colMisses.isNotEmpty()) {
+                                    if (showPlayerBoard) spawnSeaFx3D(tp.col, gridSize - 1, isHit = false, isSink = false)
+                                    resolveEnemyImpacts(colMisses, suppressMissSplashes = true, endTurnNow = true, weaponNameHe = "טורפדו", weaponNameEn = "TORPEDO")
+                                } else {
+                                    finishEnemyTurnSmoothly(450L)
+                                }
+                            }
                         } else {
-                            val colMisses = (0 until gridSize).filter { r -> enemyFog[r][tp.col] == 0 }.map { r -> tp.col to r }
-                            if (colMisses.isNotEmpty()) {
-                                spawnSeaFx3D(tp.col, 0, isHit = false, isSink = false)
-                                resolvePlayerMissileImpact(colMisses, fromSpecial = true, suppressMissSplashes = true)
+                            if (tp.hitTarget) {
+                                resolvePlayerMissileImpact(listOf(tp.col to tp.stopRow), fromSpecial = true)
+                            } else {
+                                val colMisses = (0 until gridSize).filter { r -> enemyFog[r][tp.col] == 0 }.map { r -> tp.col to r }
+                                if (colMisses.isNotEmpty()) {
+                                    spawnSeaFx3D(tp.col, 0, isHit = false, isSink = false)
+                                    resolvePlayerMissileImpact(colMisses, fromSpecial = true, suppressMissSplashes = true)
+                                }
                             }
                         }
                     }
                 }
 
-                // Update Twin Fighter Jets Airstrike
+                // Update Twin Fighter Jets Airstrike (Player flies L->R; Enemy Crimson Stealth Jets fly R->L!)
                 val jetIt = jetSquadrons.iterator()
                 while (jetIt.hasNext()) {
                     val sq = jetIt.next()
-                    sq.progress += dt * 1.35f
-                    val jetGx = -1.5f + sq.progress * (gridSize + 3.0f)
+                    sq.progress += dt * 1.32f
+                    val jetGx = if (sq.isEnemy) (gridSize + 1.5f) - sq.progress * (gridSize + 3.0f) else -1.5f + sq.progress * (gridSize + 3.0f)
                     val dropIter = sq.pendingCols.iterator()
                     while (dropIter.hasNext()) {
                         val colToHit = dropIter.next()
-                        if (jetGx >= colToHit + 0.5f) {
+                        val passed = if (sq.isEnemy) (jetGx <= colToHit + 0.5f) else (jetGx >= colToHit + 0.5f)
+                        if (passed) {
                             dropIter.remove()
                             val isLastBomb = sq.pendingCols.isEmpty()
-                            resolvePlayerMissileImpact(listOf(colToHit to sq.rowIndex), fromSpecial = isLastBomb)
+                            if (sq.isEnemy) {
+                                resolveEnemyImpacts(
+                                    targets = listOf(colToHit to sq.rowIndex),
+                                    endTurnNow = isLastBomb,
+                                    weaponNameHe = "מטוסי קרב",
+                                    weaponNameEn = "AIRSTRIKE"
+                                )
+                            } else {
+                                resolvePlayerMissileImpact(listOf(colToHit to sq.rowIndex), fromSpecial = isLastBomb)
+                            }
                         }
                     }
                     if (sq.progress >= 1.15f) jetIt.remove()
                 }
 
-                // Update Orbital Satellite Scan Beam
+                // Update Orbital Satellite Scan Beam (Allied Cyan OR Hostile Crimson!)
                 sim.satelliteSweep?.let { sat ->
                     sat.progress += dt * 1.05f
                     if (!sat.revealedDone && sat.progress >= 0.55f) {
                         sat.revealedDone = true
-                        val hiddenShipCells = enemyShips.flatMap { it.cells }.filter { (c, r) -> enemyFog[r][c] == 0 }.shuffled().take(2)
-                        if (hiddenShipCells.isNotEmpty()) {
-                            val nextFog = Array(gridSize) { r -> enemyFog[r].clone() }
-                            for ((hc, hr) in hiddenShipCells) {
-                                nextFog[hr][hc] = 3
-                                callouts.add(CombatCallout3D(hc + 0.5f, hr + 0.5f, if (isEn) "LOCKED!" else "זוהה!", Color(0xFF38BDF8)))
+                        if (sat.isEnemy) {
+                            val lockCount = if (stage >= 10) 2 else 1
+                            val hiddenPlayerCells = playerShips.flatMap { it.cells }.filter { (c, r) -> playerHits[r][c] == 0 }.shuffled().take(lockCount)
+                            if (hiddenPlayerCells.isNotEmpty()) {
+                                val nextP = Array(gridSize) { r -> playerHits[r].clone() }
+                                for ((hc, hr) in hiddenPlayerCells) {
+                                    nextP[hr][hc] = 3
+                                    if (showPlayerBoard) callouts.add(CombatCallout3D(hc + 0.5f, hr + 0.5f, if (isEn) "TARGETED!" else "ננעלת!", Color(0xFFFF5252)))
+                                }
+                                playerHits = nextP
+                                bannerMsg = if (isEn) "ALERT! Enemy Satellite locked onto ${hiddenPlayerCells.size} of your ships!" else "אזהרה! לוויין האויב ננעל על ${hiddenPlayerCells.size} נקודות בצי שלך!"
                             }
-                            enemyFog = nextFog
-                            bannerMsg = if (isEn) "Satellite locked onto ${hiddenShipCells.size} enemy hull targets!" else "הלוויין ננעל על ${hiddenShipCells.size} מטרות אויב!"
+                        } else {
+                            val hiddenShipCells = enemyShips.flatMap { it.cells }.filter { (c, r) -> enemyFog[r][c] == 0 }.shuffled().take(2)
+                            if (hiddenShipCells.isNotEmpty()) {
+                                val nextFog = Array(gridSize) { r -> enemyFog[r].clone() }
+                                for ((hc, hr) in hiddenShipCells) {
+                                    nextFog[hr][hc] = 3
+                                    callouts.add(CombatCallout3D(hc + 0.5f, hr + 0.5f, if (isEn) "LOCKED!" else "זוהה!", Color(0xFF38BDF8)))
+                                }
+                                enemyFog = nextFog
+                                bannerMsg = if (isEn) "Satellite locked onto ${hiddenShipCells.size} enemy hull targets!" else "הלוויין ננעל על ${hiddenShipCells.size} מטרות אויב!"
+                            }
                         }
                     }
-                    if (sat.progress >= 1.15f) sim.satelliteSweep = null
+                    if (sat.progress >= 1.15f) {
+                        val wasEnemySat = sat.isEnemy
+                        sim.satelliteSweep = null
+                        if (wasEnemySat) finishEnemyTurnSmoothly(550L)
+                    }
                 }
 
                 val exIt = explosions.iterator(); while (exIt.hasNext()) { val e = exIt.next(); e.progress += dt * 1.48f; if (e.progress >= 1f) exIt.remove() }
@@ -2464,7 +2846,7 @@ fun NavalBattleshipGameDialog(
                 .padding(bottom = 36.dp)
                 .graphicsLayer { translationX = shakeX.value }
         ) {
-            // 1. TOP COMMAND HUD BAR
+            // 1. TOP COMMAND HUD BAR (Clean tactical header — no stage number or location name!)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2473,13 +2855,12 @@ fun NavalBattleshipGameDialog(
                 IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
                     Icon(Icons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(18.dp))
                 }
-                LockedStagePill(stage = stage, accent = Color(0xFF2EE6A6), isEn = isEn)
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF0E2A3D).copy(alpha = 0.72f)).border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.35f), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 5.dp)
-                    ) { Text("${theater.title(isEn)} • $liveWeatherLabel", color = Color(0xFFBAE6FD), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF0E2A3D).copy(alpha = 0.72f)).border(1.dp, Color(0xFF7DD3FC).copy(alpha = 0.35f), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) { Text(liveWeatherLabel, color = Color(0xFFBAE6FD), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     Box(
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF38C6FF).copy(alpha = 0.20f)).border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.55f), RoundedCornerShape(50)).clickable { cameraAngle = cameraAngle.next(); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }.padding(horizontal = 8.dp, vertical = 5.dp)
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF38C6FF).copy(alpha = 0.20f)).border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.55f), RoundedCornerShape(50)).clickable { cameraAngle = cameraAngle.next(); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }.padding(horizontal = 9.dp, vertical = 5.dp)
                     ) { Text(cameraAngle.label(isEn), color = Color(0xFF7CE8FF), fontSize = 10.sp, fontWeight = FontWeight.Black) }
                     IconButton(onClick = { sfxOn = !sfxOn; ArcadeOfflineSoundBank.enabled = sfxOn }, modifier = Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
                         Icon(if (sfxOn) Icons.Rounded.VolumeUp else Icons.Rounded.DoNotDisturbOn, null, tint = if (sfxOn) Color(0xFF2EE6A6) else SpotifySubtle, modifier = Modifier.size(16.dp))
@@ -2513,11 +2894,11 @@ fun NavalBattleshipGameDialog(
                 ) { Text(if (isEn) "MY FLEET ($playerAlive intact)" else "הצי שלי ($playerAlive שלמות)", color = if (showPlayerBoard) Color(0xFF041016) else Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp) }
             }
 
-            // Admiral Rank + Telemetry + Fleet Hull Pills
+            // Score + Accuracy + Streak + Fleet Hull Pills
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Icon(Icons.Rounded.Star, null, tint = Color(0xFFFFD54F), modifier = Modifier.size(13.dp))
-                    Text("${admiralRankLabel(stage, isEn)} • $battleScore • ${accuracyPct}%${if (hitStreak >= 2) " • ×$hitStreak" else ""}", color = Color(0xFFFFE082), fontSize = 10.sp, fontWeight = FontWeight.Black)
+                    Text("$battleScore • ${accuracyPct}%${if (hitStreak >= 2) " • ×$hitStreak" else ""}", color = Color(0xFFFFE082), fontSize = 10.5.sp, fontWeight = FontWeight.Black)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     enemyShips.forEach { ship ->
@@ -3062,14 +3443,17 @@ fun NavalBattleshipGameDialog(
                             }
                         }
 
-                        // 6. Sonar Wave Domes
+                        // 6. Sonar Wave Domes (Allied Teal vs Hostile Crimson!)
                         for (so in sonarPulses) {
+                            if (so.isEnemy != showPlayerBoard) continue
                             val p = so.progress.coerceIn(0f, 1f)
                             val sc = p3(so.centerGx, so.centerGy, 0.01f)
                             val sEdge = p3(so.centerGx + 0.3f + p * 2.1f, so.centerGy, 0.01f)
                             val rx = abs(sEdge.x - sc.x).coerceAtLeast(8f); val ry = rx * (1f - tilt * 0.45f)
-                            drawOval(Color(0xFF2EE6A6).copy(alpha = (1f - p) * 0.24f), Offset(sc.x - rx, sc.y - ry), Size(rx * 2f, ry * 2f))
-                            drawOval(Color(0xFF6EE7B7).copy(alpha = (1f - p) * 0.85f), Offset(sc.x - rx, sc.y - ry), Size(rx * 2f, ry * 2f), style = Stroke(2.4.dp.toPx()))
+                            val fillCol = if (so.isEnemy) Color(0xFFFF1744) else Color(0xFF2EE6A6)
+                            val rimCol = if (so.isEnemy) Color(0xFFFF8A80) else Color(0xFF6EE7B7)
+                            drawOval(fillCol.copy(alpha = (1f - p) * 0.24f), Offset(sc.x - rx, sc.y - ry), Size(rx * 2f, ry * 2f))
+                            drawOval(rimCol.copy(alpha = (1f - p) * 0.85f), Offset(sc.x - rx, sc.y - ry), Size(rx * 2f, ry * 2f), style = Stroke(2.4.dp.toPx()))
                         }
 
                         // 7. INTACT & DEDICATED BATTLE-DAMAGED SUNK WARSHIP MODELS + HD LIFEBOAT & WRECKAGE DEBRIS!
@@ -3168,15 +3552,16 @@ fun NavalBattleshipGameDialog(
                                 nc.restore()
                             }
 
-                            // Dedicated Intact OR Battle-Damaged Sunk Warship Sprite with Atmospheric Lighting!
-                            val bmp = NavalTextureAtlas.shipBitmap(ship.shipClass, sunk = sunk)
+                            // Dedicated Faction Warship Sprite (Allied Aegis on My Fleet vs Crimson Armada on Enemy Sea!)
+                            val isEnemyShip = !showPlayerBoard
+                            val bmp = NavalTextureAtlas.shipBitmap(ship.shipClass, sunk = sunk, isEnemy = isEnemyShip)
                             if (bmp != null) {
                                 val naturalWid = drawLen * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
                                 val finalWid = naturalWid.coerceIn(localCell * 0.58f, localCell * 1.18f)
                                 nc.save()
                                 nc.rotate(baseAngle + waveRollDeg, centerPt.x, cyS)
                                 shipPaint.colorFilter = when {
-                                    sunk && !NavalTextureAtlas.hasDedicatedSunkModel(ship.shipClass) -> sunkShipFilter
+                                    sunk && !NavalTextureAtlas.hasDedicatedSunkModel(ship.shipClass, isEnemy = isEnemyShip) -> sunkShipFilter
                                     else -> atmoFilter
                                 }
                                 shipPaint.alpha = if (sunk) (248 - (sp * 22f).roundToInt()).coerceIn(220, 248) else 255
@@ -3250,15 +3635,26 @@ fun NavalBattleshipGameDialog(
                                     }
                                 }
                                 3 -> {
-                                    val bp = 0.72f + 0.28f * sin(sim.timeSec * 7f)
-                                    if (sonarBmp != null) {
-                                        val sr = cellPx * 0.40f * bp
-                                        spritePaint.alpha = 240
-                                        spriteRect.set(cpt.x - sr, cpt.y - sr, cpt.x + sr, cpt.y + sr)
-                                        nc.drawBitmap(sonarBmp, null, spriteRect, spritePaint)
+                                    val bp = 0.76f + 0.24f * sin(sim.timeSec * 7f)
+                                    val lockBmp = if (showPlayerBoard) {
+                                        (if (NavalTextureAtlas.ready) (NavalTextureAtlas.enemySonarBuoySprite ?: NavalTextureAtlas.enemyFlareBeaconSprite) else null) ?: sonarBmp
                                     } else {
-                                        drawCircle(Color(0xFFFACC15).copy(alpha = 0.28f * bp), cellPx * 0.40f, cpt)
-                                        drawCircle(Color(0xFFFACC15), cellPx * 0.22f, cpt, style = Stroke(2.dp.toPx()))
+                                        sonarBmp
+                                    }
+                                    if (showPlayerBoard) {
+                                        drawCircle(Color(0x40FF1744).copy(alpha = 0.30f * bp), cellPx * 0.44f, cpt)
+                                    }
+                                    if (lockBmp != null) {
+                                        val sr = cellPx * 0.38f * bp
+                                        spritePaint.colorFilter = null
+                                        spritePaint.alpha = 245
+                                        spriteRect.set(cpt.x - sr, cpt.y - sr, cpt.x + sr, cpt.y + sr)
+                                        nc.drawBitmap(lockBmp, null, spriteRect, spritePaint)
+                                        spritePaint.colorFilter = atmoFilter
+                                    } else {
+                                        val col = if (showPlayerBoard) Color(0xFFFF5252) else Color(0xFFFACC15)
+                                        drawCircle(col.copy(alpha = 0.28f * bp), cellPx * 0.40f, cpt)
+                                        drawCircle(col, cellPx * 0.22f, cpt, style = Stroke(2.dp.toPx()))
                                     }
                                 }
                             }
@@ -3328,40 +3724,46 @@ fun NavalBattleshipGameDialog(
                             }
                         }
 
-                        // 11. Underwater Torpedoes (HD `proj_torpedo.png` + `vfx_torpedo_wake.png` Bubble Stream!)
-                        val torpBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.projTorpedo else null
+                        // 11. Underwater Torpedoes (Allied `proj_torpedo` UP vs Crimson Armada `enemy_torpedo` DOWN!)
                         val torpWakeBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.torpedoWakeSprite else null
                         for (tp in torpedoes) {
+                            if (tp.isEnemy != showPlayerBoard) continue
+                            val torpBmp = if (NavalTextureAtlas.ready) {
+                                if (tp.isEnemy) (NavalTextureAtlas.enemyTorpedoSprite ?: NavalTextureAtlas.projTorpedo) else NavalTextureAtlas.projTorpedo
+                            } else null
                             val tPt = p3(tp.col + 0.5f, tp.currentGy, 0.01f)
-                            val tailPt = p3(tp.col + 0.5f, (tp.currentGy + 1.9f).coerceAtMost(n.toFloat()), 0.01f)
+                            val tailGy = if (tp.isEnemy) (tp.currentGy - 1.9f).coerceAtLeast(0f) else (tp.currentGy + 1.9f).coerceAtMost(n.toFloat())
+                            val tailPt = p3(tp.col + 0.5f, tailGy, 0.01f)
                             if (torpWakeBmp != null) {
-                                val wLen = (tailPt.y - tPt.y).coerceAtLeast(cellPx * 0.7f)
+                                val wLen = abs(tailPt.y - tPt.y).coerceAtLeast(cellPx * 0.7f)
                                 val wWid = cellPx * 0.34f
+                                val midY = (tPt.y + tailPt.y) * 0.5f
                                 nc.save()
-                                nc.rotate(90f, tPt.x, tPt.y + wLen * 0.5f)
+                                nc.rotate(if (tp.isEnemy) -90f else 90f, tPt.x, midY)
                                 spritePaint.alpha = 200
-                                spriteRect.set(tPt.x - wLen * 0.5f, tPt.y + wLen * 0.5f - wWid * 0.5f, tPt.x + wLen * 0.5f, tPt.y + wLen * 0.5f + wWid * 0.5f)
+                                spriteRect.set(tPt.x - wLen * 0.5f, midY - wWid * 0.5f, tPt.x + wLen * 0.5f, midY + wWid * 0.5f)
                                 nc.drawBitmap(torpWakeBmp, null, spriteRect, spritePaint)
                                 nc.restore()
                             } else {
-                                drawLine(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.65f), Color(0xFF7DD3FC).copy(alpha = 0.25f), Color.Transparent), tPt.y, tailPt.y), tPt, tailPt, 4.5.dp.toPx(), StrokeCap.Round)
+                                drawLine(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.65f), Color(0xFF7DD3FC).copy(alpha = 0.25f), Color.Transparent), min(tPt.y, tailPt.y), max(tPt.y, tailPt.y)), tPt, tailPt, 4.5.dp.toPx(), StrokeCap.Round)
                             }
                             if (torpBmp != null) {
-                                val tLen = cellPx * 0.72f
+                                val tLen = cellPx * 0.74f
                                 val tWid = tLen * (torpBmp.height.toFloat() / torpBmp.width.toFloat().coerceAtLeast(1f))
                                 nc.save()
-                                nc.rotate(-90f, tPt.x, tPt.y)
+                                nc.rotate(if (tp.isEnemy) 90f else -90f, tPt.x, tPt.y)
                                 spritePaint.alpha = 255
                                 spriteRect.set(tPt.x - tLen * 0.5f, tPt.y - tWid * 0.5f, tPt.x + tLen * 0.5f, tPt.y + tWid * 0.5f)
                                 nc.drawBitmap(torpBmp, null, spriteRect, spritePaint)
                                 nc.restore()
                             } else {
-                                drawRoundRect(Color(0xFFE2E8F0), Offset(tPt.x - 3.dp.toPx(), tPt.y - 8.dp.toPx()), Size(6.dp.toPx(), 16.dp.toPx()), CornerRadius(4f, 4f))
+                                drawRoundRect(if (tp.isEnemy) Color(0xFFFF5252) else Color(0xFFE2E8F0), Offset(tPt.x - 3.dp.toPx(), tPt.y - 8.dp.toPx()), Size(6.dp.toPx(), 16.dp.toPx()), CornerRadius(4f, 4f))
                             }
                         }
 
-                        // 12. Parabolic Cruise Missiles, Salvo Rockets & Enemy Missiles (HD Projectile Models!)
+                        // 12. Parabolic Cruise Missiles & Salvo Rockets (Allied vs Crimson Armada Ordnance!)
                         for (m in missiles) {
+                            if (m.isEnemyShell != showPlayerBoard) continue
                             val p = m.progress.coerceIn(0f, 1f)
                             val mgx = m.startGx + (m.targetGx - m.startGx) * p
                             val mgy = m.startGy + (m.targetGy - m.startGy) * p
@@ -3374,20 +3776,23 @@ fun NavalBattleshipGameDialog(
 
                             val mBmp = if (NavalTextureAtlas.ready) {
                                 when {
-                                    m.isEnemyShell -> NavalTextureAtlas.projEnemyMissile
+                                    m.isEnemyShell && m.isSalvo -> NavalTextureAtlas.enemySalvoRocketSprite ?: NavalTextureAtlas.projEnemyMissile
+                                    m.isEnemyShell -> NavalTextureAtlas.enemyCruiseMissileSprite ?: NavalTextureAtlas.projEnemyMissile
                                     m.isSalvo -> NavalTextureAtlas.projSalvoRocket
                                     else -> NavalTextureAtlas.projCruiseMissile
                                 }
                             } else null
 
                             if (mBmp != null) {
-                                val mLen = cellPx * (if (m.isSalvo) 0.90f else 0.84f)
+                                val mLen = cellPx * (if (m.isSalvo) 0.92f else 0.86f)
                                 val mWid = mLen * (mBmp.height.toFloat() / mBmp.width.toFloat().coerceAtLeast(1f))
                                 nc.save()
                                 nc.rotate(angDeg, airPt.x, airPt.y)
+                                spritePaint.colorFilter = null
                                 spritePaint.alpha = 255
                                 spriteRect.set(airPt.x - mLen * 0.65f, airPt.y - mWid * 0.5f, airPt.x + mLen * 0.35f, airPt.y + mWid * 0.5f)
                                 nc.drawBitmap(mBmp, null, spriteRect, spritePaint)
+                                spritePaint.colorFilter = atmoFilter
                                 nc.restore()
                             } else {
                                 rotate(degrees = angDeg, pivot = airPt) {
@@ -3397,21 +3802,27 @@ fun NavalBattleshipGameDialog(
                             }
                         }
 
-                        // 13. Twin Fighter Jets Airstrike (`vfx_fighter_jet.png` + `proj_aerial_bomb.png`) + Orbital Satellite (`obj_satellite.png`)!
-                        val jetBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.fighterJetSprite else null
-                        val bombBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.projAerialBomb else null
+                        // 13. Twin Stealth Fighter Jets Airstrike (Allied L->R vs Crimson Armada R->L!) + Orbital Satellite!
                         for (sq in jetSquadrons) {
-                            val bombJetGx = -1.5f + sq.progress * (n + 3.0f)
+                            if (sq.isEnemy != showPlayerBoard) continue
+                            val jetBmp = if (NavalTextureAtlas.ready) {
+                                if (sq.isEnemy) (NavalTextureAtlas.enemyJetSprite ?: NavalTextureAtlas.fighterJetSprite) else NavalTextureAtlas.fighterJetSprite
+                            } else null
+                            val bombBmp = if (NavalTextureAtlas.ready) {
+                                if (sq.isEnemy) (NavalTextureAtlas.enemyAerialBombSprite ?: NavalTextureAtlas.projAerialBomb) else NavalTextureAtlas.projAerialBomb
+                            } else null
+                            val jetGx = if (sq.isEnemy) (n + 1.5f) - sq.progress * (n + 3.0f) else -1.5f + sq.progress * (n + 3.0f)
+                            val dirSign = if (sq.isEnemy) -1f else 1f
                             if (bombBmp != null) {
                                 for (colDrop in sq.pendingCols) {
-                                    val distAhead = (colDrop + 0.5f) - bombJetGx
+                                    val distAhead = if (sq.isEnemy) (jetGx - (colDrop + 0.5f)) else ((colDrop + 0.5f) - jetGx)
                                     if (distAhead in 0.0f..1.4f) {
                                         val bFrac = (1f - distAhead / 1.4f).coerceIn(0f, 1f)
-                                        val bPt = p3(colDrop + 0.5f - (1f - bFrac) * 0.45f, sq.rowIndex + 0.5f, (1f - bFrac) * 1.0f)
-                                        val bLen = cellPx * 0.46f
+                                        val bPt = p3(colDrop + 0.5f - dirSign * (1f - bFrac) * 0.45f, sq.rowIndex + 0.5f, (1f - bFrac) * 1.0f)
+                                        val bLen = cellPx * 0.48f
                                         val bWid = bLen * (bombBmp.height.toFloat() / bombBmp.width.toFloat().coerceAtLeast(1f))
                                         nc.save()
-                                        nc.rotate(45f, bPt.x, bPt.y)
+                                        nc.rotate(if (sq.isEnemy) 135f else 45f, bPt.x, bPt.y)
                                         spritePaint.alpha = 250
                                         spriteRect.set(bPt.x - bLen * 0.5f, bPt.y - bWid * 0.5f, bPt.x + bLen * 0.5f, bPt.y + bWid * 0.5f)
                                         nc.drawBitmap(bombBmp, null, spriteRect, spritePaint)
@@ -3419,37 +3830,54 @@ fun NavalBattleshipGameDialog(
                                     }
                                 }
                             }
-                            val jetGx = -1.5f + sq.progress * (n + 3.0f)
                             for (wingOffset in floatArrayOf(-0.36f, 0.36f)) {
                                 val jgy = sq.rowIndex + 0.5f + wingOffset
                                 val jShadow = p3(jetGx, jgy, 0f); val jAir = p3(jetGx, jgy, 1.1f)
-                                val sh = Path().apply { moveTo(jShadow.x + 16.dp.toPx(), jShadow.y); lineTo(jShadow.x - 12.dp.toPx(), jShadow.y - 14.dp.toPx()); lineTo(jShadow.x - 6.dp.toPx(), jShadow.y); lineTo(jShadow.x - 12.dp.toPx(), jShadow.y + 14.dp.toPx()); close() }
+                                val trailCol = if (sq.isEnemy) Color(0xFFFF8A80).copy(alpha = 0.40f) else Color.White.copy(alpha = 0.34f)
+                                drawLine(trailCol, Offset(jAir.x - dirSign * 14.dp.toPx(), jAir.y - 16.dp.toPx()), Offset(jAir.x - dirSign * 62.dp.toPx(), jAir.y - 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
+                                drawLine(trailCol, Offset(jAir.x - dirSign * 14.dp.toPx(), jAir.y + 16.dp.toPx()), Offset(jAir.x - dirSign * 62.dp.toPx(), jAir.y + 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
+                                val sh = Path().apply {
+                                    moveTo(jShadow.x + dirSign * 16.dp.toPx(), jShadow.y)
+                                    lineTo(jShadow.x - dirSign * 12.dp.toPx(), jShadow.y - 14.dp.toPx())
+                                    lineTo(jShadow.x - dirSign * 6.dp.toPx(), jShadow.y)
+                                    lineTo(jShadow.x - dirSign * 12.dp.toPx(), jShadow.y + 14.dp.toPx())
+                                    close()
+                                }
                                 drawPath(sh, Color.Black.copy(alpha = 0.34f))
-                                drawLine(Color.White.copy(alpha = 0.34f), Offset(jAir.x - 14.dp.toPx(), jAir.y - 16.dp.toPx()), Offset(jAir.x - 62.dp.toPx(), jAir.y - 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
-                                drawLine(Color.White.copy(alpha = 0.34f), Offset(jAir.x - 14.dp.toPx(), jAir.y + 16.dp.toPx()), Offset(jAir.x - 62.dp.toPx(), jAir.y + 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
                                 if (jetBmp != null) {
-                                    val jw = cellPx * 1.18f
+                                    val jw = cellPx * 1.24f
                                     val jh = jw * (jetBmp.height.toFloat() / jetBmp.width.toFloat().coerceAtLeast(1f))
+                                    nc.save()
+                                    if (sq.isEnemy) nc.rotate(180f, jAir.x, jAir.y)
                                     spritePaint.alpha = 255
                                     spriteRect.set(jAir.x - jw * 0.55f, jAir.y - jh * 0.50f, jAir.x + jw * 0.45f, jAir.y + jh * 0.50f)
                                     nc.drawBitmap(jetBmp, null, spriteRect, spritePaint)
+                                    nc.restore()
                                 }
                             }
                         }
 
                         sim.satelliteSweep?.let { sat ->
-                            val spProg = sat.progress.coerceIn(0f, 1f)
-                            val scanY = cNW.y + (cSW.y - cNW.y) * spProg
-                            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0x5538BDF8), Color(0xCC7DD3FC), Color.Transparent), scanY - 24.dp.toPx(), scanY + 24.dp.toPx()), Offset(cNW.x, scanY - 24.dp.toPx()), Size(cNE.x - cNW.x, 48.dp.toPx()))
-                            drawLine(Color.White, Offset(cNW.x, scanY), Offset(cNE.x, scanY), 2.2.dp.toPx())
-                            val satBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.satelliteSprite else null
-                            if (satBmp != null) {
-                                val sw = 76.dp.toPx()
-                                val sh = sw * (satBmp.height.toFloat() / satBmp.width.toFloat().coerceAtLeast(1f))
-                                val sx = w * 0.5f + sin(spProg * PI).toFloat() * 18.dp.toPx()
-                                spritePaint.alpha = 248
-                                spriteRect.set(sx - sw * 0.5f, scanY - sh * 0.5f, sx + sw * 0.5f, scanY + sh * 0.5f)
-                                nc.drawBitmap(satBmp, null, spriteRect, spritePaint)
+                            if (sat.isEnemy == showPlayerBoard) {
+                                val spProg = sat.progress.coerceIn(0f, 1f)
+                                val scanY = cNW.y + (cSW.y - cNW.y) * spProg
+                                val beamOuter = if (sat.isEnemy) Color(0x55FF1744) else Color(0x5538BDF8)
+                                val beamCore = if (sat.isEnemy) Color(0xCCFF5252) else Color(0xCC7DD3FC)
+                                drawRect(Brush.verticalGradient(listOf(Color.Transparent, beamOuter, beamCore, Color.Transparent), scanY - 24.dp.toPx(), scanY + 24.dp.toPx()), Offset(cNW.x, scanY - 24.dp.toPx()), Size(cNE.x - cNW.x, 48.dp.toPx()))
+                                drawLine(if (sat.isEnemy) Color(0xFFFFCDD2) else Color.White, Offset(cNW.x, scanY), Offset(cNE.x, scanY), 2.2.dp.toPx())
+                                val satBmp = if (NavalTextureAtlas.ready) {
+                                    if (sat.isEnemy) (NavalTextureAtlas.enemySatelliteSprite ?: NavalTextureAtlas.satelliteSprite) else NavalTextureAtlas.satelliteSprite
+                                } else null
+                                if (satBmp != null) {
+                                    val sw = 78.dp.toPx()
+                                    val sh = sw * (satBmp.height.toFloat() / satBmp.width.toFloat().coerceAtLeast(1f))
+                                    val sx = w * 0.5f + sin(spProg * PI).toFloat() * 18.dp.toPx()
+                                    spritePaint.colorFilter = null
+                                    spritePaint.alpha = 250
+                                    spriteRect.set(sx - sw * 0.5f, scanY - sh * 0.5f, sx + sw * 0.5f, scanY + sh * 0.5f)
+                                    nc.drawBitmap(satBmp, null, spriteRect, spritePaint)
+                                    spritePaint.colorFilter = atmoFilter
+                                }
                             }
                         }
 
@@ -3639,7 +4067,7 @@ fun NavalBattleshipGameDialog(
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2EE6A6), contentColor = Color(0xFF041016)),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.fillMaxWidth().height(46.dp)
-                            ) { Text(if (battleStatus == "VICTORY") (if (isEn) "Next Campaign (${stage + 1})" else "לקרב הבא (${stage + 1})") else (if (isEn) "Retry Battle" else "נסה שוב"), fontWeight = FontWeight.Black) }
+                            ) { Text(if (battleStatus == "VICTORY") (if (isEn) "Next Battle" else "לקרב הבא") else (if (isEn) "Retry Battle" else "נסה שוב"), fontWeight = FontWeight.Black) }
                         }
                     }
                 }
