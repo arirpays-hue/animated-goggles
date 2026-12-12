@@ -1240,7 +1240,7 @@ fun NavalBattleshipGameDialog(
                 targetDepth = 0.25f + (i % 3) * 0.22f,
                 swimAnimPhase = i * 1.3f,
                 species = i, // 0=Whale, 1=Manta, 2=Shark, 3=Sea Turtle
-                scale = 0.94f + (i % 2) * 0.14f,
+                scale = if (i == 3) 0.90f else (0.94f + (i % 2) * 0.14f),
                 phase = i * 1.9f
             )
         }
@@ -2445,7 +2445,7 @@ fun NavalBattleshipGameDialog(
                             if (frames.isNotEmpty()) {
                                 val depthScale = 1.04f - ml.depth * 0.20f
                                 val depthAlpha = (146f - ml.depth * 84f).roundToInt().coerceIn(48, 148)
-                                val boxSz = (when (ml.species) { 0 -> 74.dp.toPx(); 1 -> 54.dp.toPx(); 2 -> 54.dp.toPx(); else -> 38.dp.toPx() }) * ml.scale * depthScale
+                                val boxSz = (when (ml.species) { 0 -> 74.dp.toPx(); 1 -> 52.dp.toPx(); 2 -> 50.dp.toPx(); else -> 20.dp.toPx() }) * ml.scale * depthScale
                                 nc.save()
                                 nc.rotate(angDeg, mx, my)
                                 spriteRect.set(mx - boxSz * 0.5f, my - boxSz * 0.5f, mx + boxSz * 0.5f, my + boxSz * 0.5f)
