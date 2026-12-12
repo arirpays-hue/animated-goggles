@@ -287,8 +287,10 @@ private object NavalTextureAtlas {
 
     private val shipBitmaps = HashMap<WarshipClass, Bitmap>()
     private val sunkShipBitmaps = HashMap<WarshipClass, Bitmap>()
+    private val seabedShipBitmaps = HashMap<WarshipClass, Bitmap>()
     private val enemyShipBitmaps = HashMap<WarshipClass, Bitmap>()
     private val enemySunkShipBitmaps = HashMap<WarshipClass, Bitmap>()
+    private val enemySeabedShipBitmaps = HashMap<WarshipClass, Bitmap>()
 
     fun shipBitmap(cls: WarshipClass, sunk: Boolean = false, isEnemy: Boolean = false): Bitmap? {
         if (!ready) return null
@@ -297,6 +299,15 @@ private object NavalTextureAtlas {
             else (enemyShipBitmaps[cls] ?: shipBitmaps[cls])
         } else {
             if (sunk) (sunkShipBitmaps[cls] ?: shipBitmaps[cls]) else shipBitmaps[cls]
+        }
+    }
+
+    fun seabedShipBitmap(cls: WarshipClass, isEnemy: Boolean = false): Bitmap? {
+        if (!ready) return null
+        return if (isEnemy) {
+            enemySeabedShipBitmaps[cls] ?: seabedShipBitmaps[cls] ?: enemySunkShipBitmaps[cls] ?: enemyShipBitmaps[cls]
+        } else {
+            seabedShipBitmaps[cls] ?: sunkShipBitmaps[cls] ?: shipBitmaps[cls]
         }
     }
 
@@ -472,9 +483,14 @@ private object NavalTextureAtlas {
                 shipBitmaps[cls] = loadAssetBitmap(context, intactPath, maxW) ?: buildStudioWarshipSprite(cls)
                 loadAssetBitmap(context, sunkPath, maxW)?.let { sunkShipBitmaps[cls] = it }
 
+                val seabedPath = sunkPath.replace("_sunk.png", "_seabed.png")
+                loadAssetBitmap(context, seabedPath, maxW)?.let { seabedShipBitmaps[cls] = it }
+
                 val (eIntactPath, eSunkPath, eMaxW) = enemyShipAssetMap.getValue(cls)
                 loadAssetBitmap(context, eIntactPath, eMaxW)?.let { enemyShipBitmaps[cls] = it }
                 loadAssetBitmap(context, eSunkPath, eMaxW)?.let { enemySunkShipBitmaps[cls] = it }
+                val eSeabedPath = eSunkPath.replace("_sunk.png", "_seabed.png")
+                loadAssetBitmap(context, eSeabedPath, eMaxW)?.let { enemySeabedShipBitmaps[cls] = it }
             }
             ready = true
         }
@@ -1639,6 +1655,7 @@ fun NavalBattleshipGameDialog(
     val texPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val shipPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val sunkShipFilter = remember { PorterDuffColorFilter(0xFFB89898.toInt(), PorterDuff.Mode.MULTIPLY) }
+    val seabedSubmergedFilter = remember { PorterDuffColorFilter(0xFF6BA6BE.toInt(), PorterDuff.Mode.MULTIPLY) }
     // Dynamic atmospheric ColorFilter is smoothly interpolated in sim.cachedAtmoFilter!
     val spritePaint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val oceanMatA = remember { AndroidMatrix() }
@@ -1647,6 +1664,17 @@ fun NavalBattleshipGameDialog(
 
     fun isShipSunk(ship: NavalShip, board: Array<IntArray>): Boolean =
         ship.cells.all { (c, r) -> board[r][c] == 2 }
+
+    // 3-Stage Sinking Lifecycle: 1.0f while burning afloat or freshly sunk -> smoothly fades to 0.0f as the hull plunges onto the ocean floor!
+    fun cellFireIntensity(c: Int, r: Int, onPlayerBoard: Boolean): Float {
+        val ships = if (onPlayerBoard) playerShips else enemyShips
+        val board = if (onPlayerBoard) playerHits else enemyFog
+        val sinkMap = if (onPlayerBoard) playerSinkAnims else enemySinkAnims
+        val owner = ships.firstOrNull { s -> s.cells.any { it.first == c && it.second == r } } ?: return 1f
+        if (!isShipSunk(owner, board)) return 1f
+        val sp = (sinkMap[owner.id] ?: 1f).coerceIn(0f, 1f)
+        return ((0.76f - sp) / 0.28f).coerceIn(0f, 1f)
+    }
 
     fun spawnSeaFx3D(c: Int, r: Int, isHit: Boolean, isSink: Boolean) {
         val pt = Battleship3DProjection.project(c + 0.5f, r + 0.5f, if (isHit) 0.08f else 0.01f, gridSize, boardW, boardH, sim.smoothTilt)
@@ -2281,11 +2309,11 @@ fun NavalBattleshipGameDialog(
 
                 for (key in enemySinkAnims.keys.toList()) {
                     val cur = enemySinkAnims[key] ?: 0f
-                    if (cur < 1f) enemySinkAnims[key] = (cur + dt * 0.36f).coerceAtMost(1f)
+                    if (cur < 1f) enemySinkAnims[key] = (cur + dt * 0.16f).coerceAtMost(1f)
                 }
                 for (key in playerSinkAnims.keys.toList()) {
                     val cur = playerSinkAnims[key] ?: 0f
-                    if (cur < 1f) playerSinkAnims[key] = (cur + dt * 0.36f).coerceAtMost(1f)
+                    if (cur < 1f) playerSinkAnims[key] = (cur + dt * 0.16f).coerceAtMost(1f)
                 }
 
                 // 1) REALISTIC COASTAL SEAGULLS: Lazy curving thermal arcs + flap-burst then wide-wing glide!
@@ -2516,27 +2544,34 @@ fun NavalBattleshipGameDialog(
                     if (sim.lightningFlash <= 0f) sim.activeLightning = null
                 }
 
-                // Rising smoke & embers from burning ship cells
+                // Rising smoke & embers ONLY while fire is active; quenched sinking hulls release underwater air bubbles instead!
                 val activeGrid = if (showPlayerBoard) playerHits else enemyFog
                 val cellPx = Battleship3DProjection.gridSpan(boardW, boardH) / gridSize.toFloat()
                 if (Random.nextFloat() < 0.42f) {
                     for (r in 0 until gridSize) for (c in 0 until gridSize) {
-                        if (activeGrid[r][c] == 2 && Random.nextFloat() < 0.16f) {
-                            val spPt = Battleship3DProjection.project(c + 0.5f, r + 0.5f, 0.12f, gridSize, boardW, boardH, sim.smoothTilt)
-                            smokePuffs.add(
-                                SmokePuff3D(
-                                    x = spPt.x + (Random.nextFloat() - 0.5f) * 8f,
-                                    y = spPt.y - cellPx * 0.20f,
-                                    vx = 14f + (Random.nextFloat() - 0.3f) * 18f,
-                                    vy = -(36f + Random.nextFloat() * 32f),
-                                    sizePx = cellPx * (0.36f + Random.nextFloat() * 0.24f),
-                                    rotationDeg = Random.nextFloat() * 360f,
-                                    rotSpeed = (Random.nextFloat() - 0.5f) * 35f,
-                                    life = 0.90f
+                        if (activeGrid[r][c] == 2) {
+                            val fireInt = cellFireIntensity(c, r, showPlayerBoard)
+                            if (fireInt > 0.06f && Random.nextFloat() < 0.16f * fireInt) {
+                                val spPt = Battleship3DProjection.project(c + 0.5f, r + 0.5f, 0.12f, gridSize, boardW, boardH, sim.smoothTilt)
+                                smokePuffs.add(
+                                    SmokePuff3D(
+                                        x = spPt.x + (Random.nextFloat() - 0.5f) * 8f,
+                                        y = spPt.y - cellPx * 0.20f,
+                                        vx = 14f + (Random.nextFloat() - 0.3f) * 18f,
+                                        vy = -(36f + Random.nextFloat() * 32f),
+                                        sizePx = cellPx * (0.36f + Random.nextFloat() * 0.24f) * (0.6f + 0.4f * fireInt),
+                                        rotationDeg = Random.nextFloat() * 360f,
+                                        rotSpeed = (Random.nextFloat() - 0.5f) * 35f,
+                                        life = 0.90f * fireInt
+                                    )
                                 )
-                            )
-                            if (Random.nextFloat() < 0.35f) {
-                                sparks.add(ArcadeSpark(spPt.x, spPt.y - 6f, (Random.nextFloat() - 0.3f) * 32f, -(65f + Random.nextFloat() * 50f), 0.7f, 2.2f, Color(0xFFFFD54F)))
+                                if (fireInt > 0.35f && Random.nextFloat() < 0.35f * fireInt) {
+                                    sparks.add(ArcadeSpark(spPt.x, spPt.y - 6f, (Random.nextFloat() - 0.3f) * 32f, -(65f + Random.nextFloat() * 50f), 0.7f, 2.2f, Color(0xFFFFD54F)))
+                                }
+                            } else if (fireInt <= 0.06f && Random.nextFloat() < 0.025f) {
+                                // Occasional subtle underwater air bubble ring rising from the sunken seabed wreck
+                                val bPt = Battleship3DProjection.project(c + 0.5f + (Random.nextFloat() - 0.5f) * 0.45f, r + 0.5f + (Random.nextFloat() - 0.5f) * 0.45f, 0f, gridSize, boardW, boardH, sim.smoothTilt)
+                                ripples.add(ArcadeRipple(bPt.x, bPt.y, 0f, cellPx * (0.28f + Random.nextFloat() * 0.20f), Color(0x66BAE6FD)))
                             }
                         }
                     }
@@ -3505,7 +3540,7 @@ fun NavalBattleshipGameDialog(
                                 nc.save()
                                 nc.rotate(baseAngle + waveRollDeg, centerPt.x, cyS)
                                 if (oilBmp != null) {
-                                    spritePaint.alpha = 188
+                                    spritePaint.alpha = lerpF(182f, 96f, ((sp - 0.50f) / 0.50f).coerceIn(0f, 1f)).roundToInt()
                                     spriteRect.set(centerPt.x - drawLen * 0.62f, cyS - drawWid * 0.78f, centerPt.x + drawLen * 0.62f, cyS + drawWid * 0.78f)
                                     nc.drawBitmap(oilBmp, null, spriteRect, spritePaint)
                                 }
@@ -3552,11 +3587,32 @@ fun NavalBattleshipGameDialog(
                                 nc.restore()
                             }
 
-                            // Dedicated Faction Warship Sprite (Allied Aegis on My Fleet vs Crimson Armada on Enemy Sea!)
+                            // Dedicated 3-Stage Faction Warship Sprite: Intact -> Burning Wreck (`*_sunk`) -> Broken Submerged Seabed Wreck (`*_seabed`)!
                             val isEnemyShip = !showPlayerBoard
-                            val bmp = NavalTextureAtlas.shipBitmap(ship.shipClass, sunk = sunk, isEnemy = isEnemyShip)
-                            if (bmp != null) {
-                                val naturalWid = drawLen * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
+                            val seabedBlend = if (sunk) ((sp - 0.50f) / 0.42f).coerceIn(0f, 1f) else 0f
+                            val surfaceBmp = NavalTextureAtlas.shipBitmap(ship.shipClass, sunk = sunk, isEnemy = isEnemyShip)
+                            val seabedBmp = if (sunk && seabedBlend > 0.01f) NavalTextureAtlas.seabedShipBitmap(ship.shipClass, isEnemy = isEnemyShip) else null
+
+                            // 1) Submerged broken-apart seabed wreck resting deep on the ocean floor
+                            if (seabedBmp != null && seabedBlend > 0.01f) {
+                                val subScale = 1f - seabedBlend * 0.06f
+                                val sLen = drawLen * subScale
+                                val sNatWid = sLen * (seabedBmp.height.toFloat() / seabedBmp.width.toFloat().coerceAtLeast(1f))
+                                val sFinalWid = sNatWid.coerceIn(localCell * 0.62f, localCell * 1.24f)
+                                nc.save()
+                                nc.rotate(baseAngle + waveRollDeg * (1f - seabedBlend * 0.72f), centerPt.x, cyS)
+                                shipPaint.colorFilter = seabedSubmergedFilter
+                                shipPaint.alpha = (seabedBlend * lerpF(158f, 118f, sim.nightAmt)).roundToInt().coerceIn(0, 175)
+                                spriteRect.set(centerPt.x - sLen * 0.50f, cyS - sFinalWid * 0.50f, centerPt.x + sLen * 0.50f, cyS + sFinalWid * 0.50f)
+                                nc.drawBitmap(seabedBmp, null, spriteRect, shipPaint)
+                                shipPaint.colorFilter = null; shipPaint.alpha = 255
+                                nc.restore()
+                            }
+
+                            // 2) Surface hull (intact OR burning wreck fading away as it sinks down to the seabed!)
+                            val surfaceAlpha = if (sunk) ((1f - seabedBlend) * 246f).roundToInt().coerceIn(0, 246) else 255
+                            if (surfaceBmp != null && surfaceAlpha > 2) {
+                                val naturalWid = drawLen * (surfaceBmp.height.toFloat() / surfaceBmp.width.toFloat().coerceAtLeast(1f))
                                 val finalWid = naturalWid.coerceIn(localCell * 0.58f, localCell * 1.18f)
                                 nc.save()
                                 nc.rotate(baseAngle + waveRollDeg, centerPt.x, cyS)
@@ -3564,10 +3620,24 @@ fun NavalBattleshipGameDialog(
                                     sunk && !NavalTextureAtlas.hasDedicatedSunkModel(ship.shipClass, isEnemy = isEnemyShip) -> sunkShipFilter
                                     else -> atmoFilter
                                 }
-                                shipPaint.alpha = if (sunk) (248 - (sp * 22f).roundToInt()).coerceIn(220, 248) else 255
+                                shipPaint.alpha = surfaceAlpha
                                 spriteRect.set(centerPt.x - drawLen * 0.50f, cyS - finalWid * 0.50f, centerPt.x + drawLen * 0.50f, cyS + finalWid * 0.50f)
-                                nc.drawBitmap(bmp, null, spriteRect, shipPaint)
+                                nc.drawBitmap(surfaceBmp, null, spriteRect, shipPaint)
                                 shipPaint.colorFilter = null; shipPaint.alpha = 255
+                                nc.restore()
+                            }
+
+                            // Soft quenching foam halo while ship plunges beneath the waves (sp 0.48..0.88)
+                            if (sunk && sp in 0.48f..0.88f) {
+                                val qProg = ((sp - 0.48f) / 0.40f).coerceIn(0f, 1f)
+                                val qAlpha = sin(qProg * PI).toFloat() * 0.30f
+                                nc.save()
+                                nc.rotate(baseAngle, centerPt.x, cyS)
+                                drawOval(
+                                    Color(0xFFE0F2FE).copy(alpha = qAlpha),
+                                    Offset(centerPt.x - drawLen * (0.48f + qProg * 0.10f), cyS - drawWid * (0.42f + qProg * 0.14f)),
+                                    Size(drawLen * (0.96f + qProg * 0.20f), drawWid * (0.84f + qProg * 0.28f))
+                                )
                                 nc.restore()
                             }
 
@@ -3618,20 +3688,29 @@ fun NavalBattleshipGameDialog(
                                     }
                                 }
                                 2 -> {
-                                    // 8-Frame Seamless Looping Organic Flame (60 FPS Crossfaded — Always Bright & Alive!)
-                                    val seed = c * 13 + r * 7
-                                    val fScale = 0.92f + 0.12f * sin(sim.timeSec * 9.5f + seed)
-                                    val sway = sin(sim.timeSec * 6.2f + seed) * cellPx * 0.04f
-                                    drawCircle(Brush.radialGradient(listOf(Color(0x82FF6D00), Color(0x30FF1744), Color.Transparent), cpt, cellPx * 0.62f * fScale), cellPx * 0.62f * fScale, cpt)
-                                    if (NavalTextureAtlas.ready && NavalTextureAtlas.fireFrames.isNotEmpty()) {
-                                        val fRad = cellPx * 0.48f * fScale
-                                        nc.save()
-                                        nc.rotate(((seed * 47f) + sin(sim.timeSec * 2.5f + seed) * 14f) % 360f, cpt.x + sway, cpt.y)
-                                        spritePaint.colorFilter = null
-                                        spriteRect.set(cpt.x + sway - fRad, cpt.y - fRad, cpt.x + sway + fRad, cpt.y + fRad)
-                                        drawCrossfadedAnim(NavalTextureAtlas.fireFrames.toList(), sim.timeSec * 12.5f + seed, loop = true, rect = spriteRect, baseAlpha = 248)
-                                        spritePaint.colorFilter = atmoFilter
-                                        nc.restore()
+                                    // 8-Frame Organic Flame — burns brightly while ship is afloat or sinking, then extinguishes cleanly on seabed!
+                                    val fireInt = cellFireIntensity(c, r, showPlayerBoard)
+                                    if (fireInt > 0.02f) {
+                                        val seed = c * 13 + r * 7
+                                        val fScale = (0.92f + 0.12f * sin(sim.timeSec * 9.5f + seed)) * (0.45f + 0.55f * fireInt)
+                                        val sway = sin(sim.timeSec * 6.2f + seed) * cellPx * 0.04f
+                                        drawCircle(
+                                            Brush.radialGradient(
+                                                listOf(Color(0x82FF6D00).copy(alpha = 0.51f * fireInt), Color(0x30FF1744).copy(alpha = 0.19f * fireInt), Color.Transparent),
+                                                cpt, cellPx * 0.62f * fScale
+                                            ),
+                                            cellPx * 0.62f * fScale, cpt
+                                        )
+                                        if (NavalTextureAtlas.ready && NavalTextureAtlas.fireFrames.isNotEmpty()) {
+                                            val fRad = cellPx * 0.48f * fScale
+                                            nc.save()
+                                            nc.rotate(((seed * 47f) + sin(sim.timeSec * 2.5f + seed) * 14f) % 360f, cpt.x + sway, cpt.y)
+                                            spritePaint.colorFilter = null
+                                            spriteRect.set(cpt.x + sway - fRad, cpt.y - fRad, cpt.x + sway + fRad, cpt.y + fRad)
+                                            drawCrossfadedAnim(NavalTextureAtlas.fireFrames.toList(), sim.timeSec * 12.5f + seed, loop = true, rect = spriteRect, baseAlpha = (248f * fireInt).roundToInt().coerceIn(0, 248))
+                                            spritePaint.colorFilter = atmoFilter
+                                            nc.restore()
+                                        }
                                     }
                                 }
                                 3 -> {
