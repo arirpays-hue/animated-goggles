@@ -279,6 +279,47 @@ private fun AnimatedAddTrackPillButton(
     }
 }
 
+/**
+ * Persistent toggle allowing users to switch between the new Maximum Data-Saving network mode (default)
+ * and the Legacy/Classic full-preload network usage behavior from Settings at any time.
+ */
+object NetworkUsageModeStore {
+    private const val PREF_NAME = "sonify_network_usage_mode_v1"
+    private const val KEY_LEGACY = "use_legacy_network_usage"
+
+    private val _useLegacyNetworkUsage = MutableStateFlow(false)
+    val useLegacyNetworkUsage: StateFlow<Boolean> = _useLegacyNetworkUsage.asStateFlow()
+
+    @Volatile private var loaded = false
+
+    fun ensureLoaded(context: Context): Boolean {
+        if (loaded) return _useLegacyNetworkUsage.value
+        synchronized(this) {
+            if (loaded) return _useLegacyNetworkUsage.value
+            val saved = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LEGACY, false)
+            _useLegacyNetworkUsage.value = saved
+            loaded = true
+            return saved
+        }
+    }
+
+    fun isLegacyEnabled(context: Context): Boolean = ensureLoaded(context)
+
+    fun isLegacyEnabledFast(): Boolean = _useLegacyNetworkUsage.value
+
+    fun setLegacyEnabled(context: Context, enabled: Boolean) {
+        _useLegacyNetworkUsage.value = enabled
+        loaded = true
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LEGACY, enabled)
+            .apply()
+    }
+}
+
 private object QuickSheetDataSaverCache {
     private val searchCache = LinkedHashMap<String, Pair<List<Track>, Long>>()
     private var whatsNewKey: String = ""
@@ -334,6 +375,9 @@ fun InPlaylistAddSongsSheet(
     vm: AppViewModel,
     onDismiss: () -> Unit
 ) {
+    val sheetContext = LocalContext.current
+    val useLegacyNet by NetworkUsageModeStore.useLegacyNetworkUsage.collectAsState()
+    LaunchedEffect(Unit) { NetworkUsageModeStore.ensureLoaded(sheetContext) }
     val str = state.strings
     val isEn = str.isEn
     val haptic = LocalHapticFeedback.current
@@ -353,7 +397,7 @@ fun InPlaylistAddSongsSheet(
             .filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
     }
 
-    LaunchedEffect(query, state.settings.offlineMode) {
+    LaunchedEffect(query, state.settings.offlineMode, useLegacyNet) {
         val clean = query.trim()
         if (clean.length < 2) {
             searchHits = emptyList()
@@ -366,19 +410,21 @@ fun InPlaylistAddSongsSheet(
             return@LaunchedEffect
         }
         val cacheKey = "${clean.lowercase()}|${state.settings.allowExplicit}|${state.settings.streamSource.name}"
-        QuickSheetDataSaverCache.getSearch(cacheKey)?.let { cached ->
-            searchHits = cached
-            isSearchingNow = false
-            return@LaunchedEffect
+        if (!useLegacyNet) {
+            QuickSheetDataSaverCache.getSearch(cacheKey)?.let { cached ->
+                searchHits = cached
+                isSearchingNow = false
+                return@LaunchedEffect
+            }
         }
         isSearchingNow = true
-        delay(480L)
+        delay(if (useLegacyNet) 240L else 480L)
         val found = runCatching {
-            val cap = if (state.settings.dataSaver) 14 else 20
+            val cap = if (!useLegacyNet && state.settings.dataSaver) 14 else 20
             vm.repo.searchTracks(clean, state.settings, maxResults = cap)
         }.getOrDefault(emptyList())
             .filter { state.settings.allowExplicit || !it.isExplicit }
-        if (found.isNotEmpty()) QuickSheetDataSaverCache.putSearch(cacheKey, found)
+        if (!useLegacyNet && found.isNotEmpty()) QuickSheetDataSaverCache.putSearch(cacheKey, found)
         if (query.trim() == clean) {
             searchHits = found
             isSearchingNow = false
@@ -805,14 +851,17 @@ fun WhatsNewBellSheet(
         (followed + topRecent).distinct().take(5)
     }
 
+    val bellContext = LocalContext.current
+    val useLegacyNet by NetworkUsageModeStore.useLegacyNetworkUsage.collectAsState()
+    LaunchedEffect(Unit) { NetworkUsageModeStore.ensureLoaded(bellContext) }
     var refreshNonce by remember { mutableIntStateOf(0) }
     val bellCacheKey = remember(seedArtists, state.settings.allowExplicit, isEn) {
         "${seedArtists.joinToString(",")}|${state.settings.allowExplicit}|$isEn"
     }
 
-    LaunchedEffect(bellCacheKey, refreshNonce) {
+    LaunchedEffect(bellCacheKey, refreshNonce, useLegacyNet) {
         if (state.settings.offlineMode) return@LaunchedEffect
-        if (refreshNonce == 0) {
+        if (refreshNonce == 0 && !useLegacyNet) {
             QuickSheetDataSaverCache.getWhatsNew(bellCacheKey)?.let { cached ->
                 freshTracks = cached
                 isLoading = false
@@ -826,7 +875,7 @@ fun WhatsNewBellSheet(
         } else {
             listOf(if (isEn) "new music release 2026" else "שירים חדשים 2026")
         }
-        val maxQueries = if (state.settings.dataSaver || !vm.repo.isOnWifi()) 2 else 4
+        val maxQueries = if (!useLegacyNet && (state.settings.dataSaver || !vm.repo.isOnWifi())) 2 else 4
         queries.take(maxQueries).forEach { q ->
             val hits = runCatching { vm.repo.searchTracks(q, state.settings, maxResults = 5) }.getOrDefault(emptyList())
             collected.addAll(hits)
@@ -1777,6 +1826,77 @@ fun BlockedArtistsSettingsCard(
     }
 }
 // =====================================================================
+// 12B. LEGACY NETWORK USAGE SETTINGS CARD (החלפה בין חיסכון נתונים לשימוש ברשת הישן)
+// =====================================================================
+
+@Composable
+fun LegacyNetworkUsageSettingsCard(
+    str: AppStrings,
+    vm: AppViewModel
+) {
+    val context = LocalContext.current
+    val useLegacy by NetworkUsageModeStore.useLegacyNetworkUsage.collectAsState()
+    val lg = LocalLiquidGlass.current
+    LaunchedEffect(Unit) { NetworkUsageModeStore.ensureLoaded(context) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else SpotifyDarkSurface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { vm.setUseLegacyNetworkUsage(!useLegacy) }
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (useLegacy) Icons.Rounded.Sync else Icons.Rounded.CloudDone,
+                        contentDescription = null,
+                        tint = lgAccent(),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = str.t("שימוש ברשת הישן (טעינה מלאה מראש)", "Legacy Network Usage (Full Preload)"),
+                        color = SpotifyWhite,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (useLegacy) {
+                        str.t(
+                            "פעיל • מחזיר את השימוש הישן ברשת: טעינה מוקדמת מלאה של השירים הבאים, חיפוש מילים מקבילי מכל הספקים ותמונות ברזולוציה מלאה.",
+                            "ON • Restores classic network behavior: full next-track preloading, parallel multi-provider lyrics race, and full-res images."
+                        )
+                    } else {
+                        str.t(
+                            "כבוי (מצב חיסכון נתונים חכם) • חוסך דאטה ברקע בלי לפגוע באיכות הזרמת האודיו שבחרת בהגדרות.",
+                            "OFF (Smart Data Saver) • Cuts background traffic while keeping your exact selected audio streaming quality."
+                        )
+                    },
+                    color = SpotifySubtle,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
+            Switch(
+                checked = useLegacy,
+                onCheckedChange = { vm.setUseLegacyNetworkUsage(it) }
+            )
+        }
+    }
+}
+
+// =====================================================================
 // 13. TAP-ACTIVE-TAB SCROLL-TO-TOP BUS & PLAYLIST REMOVE UNDO BUS
 // =====================================================================
 
@@ -2175,6 +2295,9 @@ fun QueueAddSongsSheet(
     vm: AppViewModel,
     onDismiss: () -> Unit
 ) {
+    val qContext = LocalContext.current
+    val useLegacyNet by NetworkUsageModeStore.useLegacyNetworkUsage.collectAsState()
+    LaunchedEffect(Unit) { NetworkUsageModeStore.ensureLoaded(qContext) }
     val str = state.strings
     val isEn = str.isEn
     val haptic = LocalHapticFeedback.current
@@ -2210,19 +2333,21 @@ fun QueueAddSongsSheet(
             return@LaunchedEffect
         }
         val cacheKey = "${clean.lowercase()}|${state.settings.allowExplicit}|${state.settings.streamSource.name}"
-        QuickSheetDataSaverCache.getSearch(cacheKey)?.let { cached ->
-            searchHits = cached
-            isSearchingNow = false
-            return@LaunchedEffect
+        if (!useLegacyNet) {
+            QuickSheetDataSaverCache.getSearch(cacheKey)?.let { cached ->
+                searchHits = cached
+                isSearchingNow = false
+                return@LaunchedEffect
+            }
         }
         isSearchingNow = true
-        delay(480L)
+        delay(if (useLegacyNet) 220L else 480L)
         val found = runCatching {
-            val cap = if (state.settings.dataSaver) 14 else 20
+            val cap = if (!useLegacyNet && state.settings.dataSaver) 14 else 20
             vm.repo.searchTracks(clean, state.settings, maxResults = cap)
         }.getOrDefault(emptyList())
             .filter { state.settings.allowExplicit || !it.isExplicit }
-        if (found.isNotEmpty()) QuickSheetDataSaverCache.putSearch(cacheKey, found)
+        if (!useLegacyNet && found.isNotEmpty()) QuickSheetDataSaverCache.putSearch(cacheKey, found)
         if (query.trim() == clean) {
             searchHits = found
             isSearchingNow = false
