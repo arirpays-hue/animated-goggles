@@ -116,6 +116,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showOnlyYouSheet by remember { mutableStateOf(false) }
     var showEatPlaylistFromSettings by remember { mutableStateOf(false) }
     var quickDeckLaunchMode by remember { mutableStateOf<QuickDeckMode?>(null) }
+    var showBookmarksHubSheet by remember { mutableStateOf(false) }
+    var showFreeTextImporterSheet by remember { mutableStateOf(false) }
 
     val searchableIndex = remember {
         listOf(
@@ -266,6 +268,12 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("שיטת הורדת אודיו וחיבורים מקבילים", "Audio Download Method & Parallel Speed", "הורדה שיטת הורדה שיטות הורדה hls turbo micro burst ytdlp proxy הורדות מקבילות download method", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Download, "st_dl_method"),
             SettingsSearchEntry("מצב אופליין, חיסכון בנתונים והורדה בסלולר", "Offline Mode, Data Saver & Cellular Downloads", "אופליין offline חיסכון נתונים data saver סלולר הורדה", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CloudOff, "st_offline_data"),
             SettingsSearchEntry("שימוש ברשת הישן (טעינה מלאה מראש / ביטול חיסכון נתונים חכם)", "Legacy Network Usage (Full Preload / Classic Network)", "שימוש ברשת הישן רשת ישנה טעינה מראש חיסכון נתונים חכם ביטול חיסכון דאטה גלישה legacy network classic preload data saver", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Sync, "st_legacy_network"),
+            SettingsSearchEntry("מד שימוש בנתונים בזמן אמת ותקרת סלולר חודשית", "Live Data Usage Monitor & Monthly Cellular Limit", "מד נתונים שימוש דאטה גלישה סלולר wifi מכסה חודשית תקרה מגה גיגה data usage monitor cellular budget limit", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.NetworkCheck, "st_data_usage"),
+            SettingsSearchEntry("סורק ומנקה כפילויות ושירים חסומים בכל הפלייליסטים", "Global Playlist Health & Duplicate Cleaner", "כפילויות כפול מנקה ניקוי סורק פלייליסטים חסומים duplicate cleaner playlist health remove duplicates", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_playlist_cleaner"),
+            SettingsSearchEntry("ייבוא פלייליסט חופשי מטקסט (הדבק רשימת שירים מווטסאפ/AI)", "Free-Text Playlist Importer (Paste Any Song List)", "ייבוא טקסט הדבק רשימת שירים ווטסאפ פתקים paste text import playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.PlaylistAdd, "st_recover_import"),
+            SettingsSearchEntry("חיתוך פתיח וסיום מותאם לכל שיר (דילוג אוטומטי)", "Per-Track Custom Intro / Outro Trim (Auto-Skip)", "חיתוך פתיח סיום התחלה דילוג אוטומטי אינטרו אאוטרו trim intro outro skip start end", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.SkipNext, "pb_track_trim"),
+            SettingsSearchEntry("כיבוי לילה אוטומטי ועמעום הדרגתי בשינה (שחזור ווליום בבוקר)", "Nightly Bedtime Auto-Stop & Gentle Sleep Fade-Out", "כיבוי לילה שעת שינה עמעום הדרגתי ווליום בוקר bedtime sleep fade out auto stop", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.DarkMode, "pb_bedtime_fade"),
+            SettingsSearchEntry("סימניות זמן ורגעים אהובים בשירים ופודקאסטים", "Multi-Timestamp Bookmarks & Favorite Moments", "סימניות זמן רגע אהוב סולו פודקאסט ציטוט bookmarks timestamps moments", SettingsSection.ROOT, Icons.Rounded.Timer, "feat_track_trim", LocalExtraSettingsPage.FEATURES),
             SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
             SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
@@ -634,6 +642,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
 
                     HomeFeedCacheSettingsCard(state = state, vm = vm)
+
+                    SettingsAnchorBox("FEATURES:feat_track_trim", anchorYMap, highlightedAnchorKey) {
+                        TrackIntroOutroTrimSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_bedtime_fade", anchorYMap, highlightedAnchorKey) {
+                        BedtimeFadeOutSettingsCard(state = state, vm = vm)
+                    }
 
                     LiveTopPillAndHomeFeedCard(
                         state = state,
@@ -1066,7 +1082,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Triple(Icons.Rounded.History, str.t("היסטוריה", "History")) { vm.setShowHistorySheet(true) },
                                 Triple(Icons.Rounded.Tune, "Automix") { showAutomixStudioSheet = true },
                                 Triple(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("צלילי רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes")) { showAmbientSoundscapesSheet = true },
-                                Triple(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer")) { SonifyQuickOverlaysBridge.openFocusTimer() }
+                                Triple(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer")) { SonifyQuickOverlaysBridge.openFocusTimer() },
+                                Triple(Icons.Rounded.PlaylistAdd, str.t("ייבוא מטקסט", "Text Import")) { showFreeTextImporterSheet = true },
+                                Triple(Icons.Rounded.Favorite, str.t("סימניות רגעים", "Moments")) { showBookmarksHubSheet = true }
                             )
                             val quickActionsRow2 = listOf(
                                 Triple(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt")) { showReceiptStreakSheet = true },
@@ -1121,6 +1139,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                     SonifyUsabilityStore.update(context) { it.copy(amoledPureBlackNowPlaying = next) }
                                     vm.notifyStatus(if (next) str.t("AMOLED שחור הופעל", "AMOLED Black ON") else str.t("AMOLED שחור כובה", "AMOLED Black OFF"))
                                 }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.Favorite, str.t("סימניות רגעים", "Moments"), Modifier.weight(1f)) { showBookmarksHubSheet = true }
+                                QuickSettingsChip(Icons.Rounded.PlaylistAdd, str.t("ייבוא מטקסט", "Text Import"), Modifier.weight(1f)) { showFreeTextImporterSheet = true }
+                                QuickSettingsChip(Icons.Rounded.NetworkCheck, str.t("מד נתונים", "Data Usage"), Modifier.weight(1f)) { navigateTo(SettingsSection.STORAGE_OFFLINE, LocalExtraSettingsPage.NONE, "st_data_usage") }
                             }
                         }
 
@@ -1500,6 +1523,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         LegacyNetworkUsageSettingsCard(str = str, vm = vm)
                     }
 
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_data_usage", anchorYMap, highlightedAnchorKey) {
+                        LiveDataUsageMonitorSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_playlist_cleaner", anchorYMap, highlightedAnchorKey) {
+                        PlaylistHealthCleanerSettingsCard(state = state, vm = vm)
+                    }
+
                     SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)"), anchorFullKey = "STORAGE_OFFLINE:st_playback_disk", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         val diskStats = remember(state.storageRefreshKey, s.playbackDiskLimitMb) { vm.getPlaybackDiskStats() }
                         val limitLabel = if (s.playbackDiskLimitMb >= 1024) {
@@ -1607,6 +1638,17 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Button(onClick = { vm.setShowImportSheet(true) }, colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()), shape = RoundedCornerShape(50), modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(5.dp)); Text(str.t("ייבוא", "Import"), fontWeight = FontWeight.Bold)
                             }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showFreeTextImporterSheet = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, lgAccent()),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.PlaylistAdd, null, tint = lgAccent(), modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("ייבוא פלייליסט חופשי מטקסט (הדבק רשימת שירים)", "Import Playlist from Free Text (Paste Song List)"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1860,6 +1902,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsAnchorBox("PLAYBACK_AUDIO:pb_video_clips", anchorYMap, highlightedAnchorKey) {
                         VideoClipsAndWeakSignalSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_track_trim", anchorYMap, highlightedAnchorKey) {
+                        TrackIntroOutroTrimSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_bedtime_fade", anchorYMap, highlightedAnchorKey) {
+                        BedtimeFadeOutSettingsCard(state = state, vm = vm)
                     }
 
                     SettingsAnchorBox("PLAYBACK_AUDIO:pb_official_clip", anchorYMap, highlightedAnchorKey) {
@@ -2317,6 +2367,22 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             vm = vm,
             isEn = isEn,
             onDismiss = { showEatPlaylistFromSettings = false }
+        )
+    }
+
+    if (showBookmarksHubSheet) {
+        MomentBookmarksHubSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showBookmarksHubSheet = false }
+        )
+    }
+
+    if (showFreeTextImporterSheet) {
+        FreeTextPlaylistImporterSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showFreeTextImporterSheet = false }
         )
     }
 
