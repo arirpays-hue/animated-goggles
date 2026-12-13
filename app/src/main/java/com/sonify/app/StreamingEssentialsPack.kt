@@ -1888,9 +1888,11 @@ fun LegacyNetworkUsageSettingsCard(
                     lineHeight = 16.sp
                 )
             }
+            val accent = if (lg.isActive) lg.resolvedAccent else lgAccent()
             Switch(
                 checked = useLegacy,
-                onCheckedChange = { vm.setUseLegacyNetworkUsage(it) }
+                onCheckedChange = { vm.setUseLegacyNetworkUsage(it) },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF070A0F), checkedTrackColor = accent)
             )
         }
     }
