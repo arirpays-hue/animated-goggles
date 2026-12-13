@@ -321,7 +321,7 @@ object TrackTrimStore {
 // FEATURE 3: MULTI-TIMESTAMP BOOKMARKS & FAVORITE MOMENTS
 // =====================================================================
 
-data class TrackMomentBookmark(
+data class SonifyMomentPin(
     val id: String,
     val trackId: String,
     val title: String,
@@ -332,23 +332,23 @@ data class TrackMomentBookmark(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
-object TrackBookmarksStore {
+object SonifyMomentPinsStore {
     private const val PREF_NAME = "sonify_moment_bookmarks_v1"
     private const val KEY_JSON = "bookmarks_json"
 
-    private val _bookmarks = MutableStateFlow<List<TrackMomentBookmark>>(emptyList())
-    val bookmarks: StateFlow<List<TrackMomentBookmark>> = _bookmarks.asStateFlow()
+    private val _bookmarks = MutableStateFlow<List<SonifyMomentPin>>(emptyList())
+    val bookmarks: StateFlow<List<SonifyMomentPin>> = _bookmarks.asStateFlow()
 
     @Volatile private var loaded = false
 
-    fun ensureLoaded(context: Context): List<TrackMomentBookmark> {
+    fun ensureLoaded(context: Context): List<SonifyMomentPin> {
         if (loaded) return _bookmarks.value
         synchronized(this) {
             if (loaded) return _bookmarks.value
             val raw = context.applicationContext
                 .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_JSON, "[]") ?: "[]"
-            val list = mutableListOf<TrackMomentBookmark>()
+            val list = mutableListOf<SonifyMomentPin>()
             runCatching {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
@@ -357,7 +357,7 @@ object TrackBookmarksStore {
                     val tid = o.optString("tid").trim()
                     if (id.isNotBlank() && tid.isNotBlank()) {
                         list.add(
-                            TrackMomentBookmark(
+                            SonifyMomentPin(
                                 id = id,
                                 trackId = tid,
                                 title = o.optString("t", ""),
@@ -377,7 +377,7 @@ object TrackBookmarksStore {
         }
     }
 
-    private fun save(context: Context, list: List<TrackMomentBookmark>) {
+    private fun save(context: Context, list: List<SonifyMomentPin>) {
         val arr = JSONArray()
         list.take(250).forEach { b ->
             arr.put(JSONObject().apply {
@@ -400,9 +400,9 @@ object TrackBookmarksStore {
             .apply()
     }
 
-    fun addBookmark(context: Context, track: Track, positionMs: Long, label: String): TrackMomentBookmark {
+    fun addPin(context: Context, track: Track, positionMs: Long, label: String): SonifyMomentPin {
         val cur = ensureLoaded(context)
-        val item = TrackMomentBookmark(
+        val item = SonifyMomentPin(
             id = "bm_${System.currentTimeMillis()}_${track.id.take(6)}",
             trackId = track.id,
             title = track.title,
@@ -415,7 +415,7 @@ object TrackBookmarksStore {
         return item
     }
 
-    fun deleteBookmark(context: Context, bookmarkId: String) {
+    fun deletePin(context: Context, bookmarkId: String) {
         val cur = ensureLoaded(context)
         save(context, cur.filterNot { it.id == bookmarkId })
     }
@@ -1092,8 +1092,8 @@ fun MomentBookmarksHubSheet(
     val str = state.strings
     val lg = LocalLiquidGlass.current
     val accent = if (lg.isActive) lg.resolvedAccent else lgAccent()
-    val bookmarks by TrackBookmarksStore.bookmarks.collectAsState()
-    LaunchedEffect(Unit) { TrackBookmarksStore.ensureLoaded(context) }
+    val bookmarks by SonifyMomentPinsStore.bookmarks.collectAsState()
+    LaunchedEffect(Unit) { SonifyMomentPinsStore.ensureLoaded(context) }
 
     var labelInput by remember { mutableStateOf("") }
     var searchQ by remember { mutableStateOf("") }
@@ -1227,7 +1227,7 @@ fun MomentBookmarksHubSheet(
                                 modifier = Modifier.size(32.dp)
                             ) { Icon(Icons.Rounded.Share, "Share", tint = SpotifySubtle, modifier = Modifier.size(17.dp)) }
                             IconButton(
-                                onClick = { TrackBookmarksStore.deleteBookmark(context, bm.id) },
+                                onClick = { SonifyMomentPinsStore.deletePin(context, bm.id) },
                                 modifier = Modifier.size(32.dp)
                             ) { Icon(Icons.Rounded.DeleteOutline, "Delete", tint = Color(0xFFFF8A80), modifier = Modifier.size(17.dp)) }
                         }
