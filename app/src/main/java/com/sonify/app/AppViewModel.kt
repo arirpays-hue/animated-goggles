@@ -1032,7 +1032,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         NetworkUsageModeStore.ensureLoaded(getApplication())
         LiveDataUsageStore.ensureLoaded(getApplication())
         TrackTrimStore.ensureLoaded(getApplication())
-        TrackBookmarksStore.ensureLoaded(getApplication())
+        SonifyMomentPinsStore.ensureLoaded(getApplication())
         BedtimeFadeOutStore.ensureLoaded(getApplication())
         BlockedArtistsStore.ensureLoaded(getApplication())
         AutoDownloadPlaylistsStore.ensureLoaded(getApplication())
@@ -2279,7 +2279,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         val cur = st.currentTrack ?: return
         val s = st.strings
-        TrackBookmarksStore.addBookmark(getApplication(), cur, st.positionMs, label)
+        SonifyMomentPinsStore.addPin(getApplication(), cur, st.positionMs, label)
         notifyStatus(s.t("סימנייה נשמרה ב-${formatSonifyTimestamp(st.positionMs)}", "Bookmark saved at ${formatSonifyTimestamp(st.positionMs)}"))
     }
 
@@ -2332,7 +2332,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 showSettings = false,
                 openedPlaylist = pl,
                 selectedTab = MainTab.LIBRARY,
-                statusMessage = s.t("הפלייליסט "$cleanName" נוצר עם ${tracks.size} שירים!", "Created "$cleanName" with ${tracks.size} songs!")
+                statusMessage = s.t("הפלייליסט \"$cleanName\" נוצר עם ${tracks.size} שירים!", "Created \"$cleanName\" with ${tracks.size} songs!")
             )
         }
     }
