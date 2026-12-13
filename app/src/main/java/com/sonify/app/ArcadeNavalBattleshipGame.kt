@@ -13,6 +13,7 @@ import android.graphics.Paint
 import android.graphics.Path as AndroidPath
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -81,7 +82,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 // =====================================================================
-// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V10 — STRICT BIOME ECOLOGY (22 ANIMATED SPECIES, 7 SCHOOLS, 3 CRAWLERS, 4 BIRDS)!
+// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V11.0 — SUNLIT SEABED WAVE CAUSTICS, 1-CELL GUNBOATS & STAGE PROGRESSION
 // - 56 Photorealistic Nano Banana Pro 3 HD Models & Animations (assets/naval_hd/):
 //     * 5 Intact Warships + 5 Dedicated Battle-Damaged Sunk Ship Wrecks
 //     * 4-Frame Animated Jumping Dolphins + 6-Frame Animated Flapping Seagulls
@@ -101,7 +102,10 @@ import kotlin.random.Random
 // - Permanently Fixed Non-Overlapping Bottom 5-Weapon Tactical Arsenal Dock!
 // =====================================================================
 
-private enum class WarshipClass { CARRIER, BATTLESHIP, DESTROYER, SUBMARINE, CORVETTE }
+private enum class WarshipClass { CARRIER, BATTLESHIP, DESTROYER, SUBMARINE, CORVETTE, GUNBOAT }
+
+private val CAUSTICS_SCREEN_MODE = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+private val CAUSTICS_ADD_MODE = PorterDuffXfermode(PorterDuff.Mode.ADD)
 
 private enum class NavalCameraAngle(val tilt: Float, val labelHe: String, val labelEn: String) {
     TACTICAL_TOP(0.0f, "מבט על", "Top View"),
@@ -128,11 +132,12 @@ private enum class NavalSeaAtmosphere(
     val fogAmt: Float = 0f,
     val auroraAmt: Float = 0f,
     val nightAmt: Float = 0f,
-    val stormAmt: Float = 0f
+    val stormAmt: Float = 0f,
+    val sunAmt: Float = 0f
 ) {
-    DAYLIGHT("בהיר", "Clear", Color(0xFF041C2E), Color(0xFF02111D), Color(0xFF0A4D73), 0.13f, Color(0xFFE0F2FE), 1.0f, 1.00f, 1.00f, 1.00f),
-    SUNSET("שקיעה", "Sunset", Color(0xFF281220), Color(0xFF0C0A16), Color(0xFF8C4246), 0.25f, Color(0xFFFDBA74), 1.08f, 1.00f, 0.85f, 0.72f),
-    MIST("ערפל ים", "Sea Mist", Color(0xFF0E1F2A), Color(0xFF061018), Color(0xFF2C4858), 0.24f, Color(0xFFCBD5E1), 0.92f, 0.86f, 0.91f, 0.95f, fogAmt = 0.85f),
+    DAYLIGHT("בהיר", "Clear", Color(0xFF041C2E), Color(0xFF02111D), Color(0xFF0A4D73), 0.13f, Color(0xFFE0F2FE), 1.0f, 1.00f, 1.00f, 1.00f, sunAmt = 1.0f),
+    SUNSET("שקיעה", "Sunset", Color(0xFF281220), Color(0xFF0C0A16), Color(0xFF8C4246), 0.25f, Color(0xFFFDBA74), 1.08f, 1.00f, 0.85f, 0.72f, sunAmt = 0.48f),
+    MIST("ערפל ים", "Sea Mist", Color(0xFF0E1F2A), Color(0xFF061018), Color(0xFF2C4858), 0.24f, Color(0xFFCBD5E1), 0.92f, 0.86f, 0.91f, 0.95f, fogAmt = 0.85f, sunAmt = 0.06f),
     STORM("סערה", "Storm", Color(0xFF08121B), Color(0xFF04080E), Color(0xFF0A1B27), 0.34f, Color(0xFF94A3B8), 1.55f, 0.72f, 0.79f, 0.86f, rainAmt = 1.0f, fogAmt = 0.30f, stormAmt = 1.0f),
     NIGHT_OPS("לילה", "Night", Color(0xFF020714), Color(0xFF01040B), Color(0xFF031022), 0.45f, Color(0xFF38BDF8), 0.90f, 0.50f, 0.62f, 0.76f, nightAmt = 1.0f),
     SNOW("שלג", "Snowfall", Color(0xFF0B1F30), Color(0xFF05111C), Color(0xFF1B3F59), 0.22f, Color(0xFFE0F2FE), 1.18f, 0.86f, 0.93f, 1.00f, snowAmt = 1.0f, fogAmt = 0.35f),
@@ -330,6 +335,10 @@ private object NavalTextureAtlas {
     var whitecapFoamSprite: Bitmap? = null
     var sonarWaveSprite: Bitmap? = null
     var bubbleClusterSprite: Bitmap? = null
+
+    // V11 Real-Life Sunlit Ocean Wave Caustics Lightmap projected onto the seabed!
+    var seabedCausticsBmp: Bitmap? = null
+    var seabedCausticsShader: BitmapShader? = null
 
     fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
     fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
@@ -581,6 +590,10 @@ private object NavalTextureAtlas {
             whitecapFoamSprite = loadAssetBitmap(context, "naval_hd/vfx_whitecap_foam.png", 180)
             sonarWaveSprite = loadAssetBitmap(context, "naval_hd/vfx_sonar_wave.png", 240)
             bubbleClusterSprite = loadAssetBitmap(context, "naval_hd/vfx_bubble_cluster.png", 120)
+            val causticsBmp = loadAssetBitmap(context, "naval_hd/vfx_seabed_caustics.jpg", 512)
+                ?: buildProceduralCausticsTexture(256)
+            seabedCausticsBmp = causticsBmp
+            seabedCausticsShader = BitmapShader(causticsBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -590,14 +603,16 @@ private object NavalTextureAtlas {
                 WarshipClass.BATTLESHIP to Triple("naval_hd/ship_battleship.png", "naval_hd/ship_battleship_sunk.png", 580),
                 WarshipClass.DESTROYER to Triple("naval_hd/ship_destroyer.png", "naval_hd/ship_destroyer_sunk.png", 460),
                 WarshipClass.SUBMARINE to Triple("naval_hd/ship_submarine.png", "naval_hd/ship_submarine_sunk.png", 460),
-                WarshipClass.CORVETTE to Triple("naval_hd/ship_corvette.png", "naval_hd/ship_corvette_sunk.png", 350)
+                WarshipClass.CORVETTE to Triple("naval_hd/ship_corvette.png", "naval_hd/ship_corvette_sunk.png", 350),
+                WarshipClass.GUNBOAT to Triple("naval_hd/ship_gunboat.png", "naval_hd/ship_gunboat_sunk.png", 260)
             )
             val enemyShipAssetMap = mapOf(
                 WarshipClass.CARRIER to Triple("naval_hd/enemy_ship_carrier.png", "naval_hd/enemy_ship_carrier_sunk.png", 640),
                 WarshipClass.BATTLESHIP to Triple("naval_hd/enemy_ship_battleship.png", "naval_hd/enemy_ship_battleship_sunk.png", 580),
                 WarshipClass.DESTROYER to Triple("naval_hd/enemy_ship_destroyer.png", "naval_hd/enemy_ship_destroyer_sunk.png", 460),
                 WarshipClass.SUBMARINE to Triple("naval_hd/enemy_ship_submarine.png", "naval_hd/enemy_ship_submarine_sunk.png", 460),
-                WarshipClass.CORVETTE to Triple("naval_hd/enemy_ship_corvette.png", "naval_hd/enemy_ship_corvette_sunk.png", 350)
+                WarshipClass.CORVETTE to Triple("naval_hd/enemy_ship_corvette.png", "naval_hd/enemy_ship_corvette_sunk.png", 350),
+                WarshipClass.GUNBOAT to Triple("naval_hd/enemy_ship_gunboat.png", "naval_hd/enemy_ship_gunboat_sunk.png", 260)
             )
             for (cls in WarshipClass.entries) {
                 val (intactPath, sunkPath, maxW) = shipAssetMap.getValue(cls)
@@ -724,6 +739,22 @@ private object NavalTextureAtlas {
         return Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888).apply { setPixels(px, 0, sz, 0, 0, sz, sz) }
     }
 
+    private fun buildProceduralCausticsTexture(sz: Int): Bitmap {
+        val px = IntArray(sz * sz)
+        for (y in 0 until sz) {
+            val fy = y.toFloat() / sz
+            for (x in 0 until sz) {
+                val fx = x.toFloat() / sz
+                val w1 = abs(sin((fx * 5f + fy * 3f + tileNoise(fx * 4f, fy * 4f, 4) * 1.4f) * PI.toFloat()))
+                val w2 = abs(sin((fx * 3f - fy * 6f + tileNoise(fx * 5f + 2f, fy * 5f + 1f, 5) * 1.3f) * PI.toFloat()))
+                val ridge = ((1f - w1).pow(6f) + (1f - w2).pow(6f)).coerceIn(0f, 1.35f)
+                val v = (ridge * 225f).roundToInt().coerceIn(0, 255)
+                px[y * sz + x] = packArgb(255, (v * 0.88f).roundToInt(), (v * 0.97f).roundToInt(), v)
+            }
+        }
+        return Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888).apply { setPixels(px, 0, sz, 0, 0, sz, sz) }
+    }
+
     private fun buildStudioWarshipSprite(cls: WarshipClass): Bitmap {
         val bw = when (cls) {
             WarshipClass.CARRIER -> 560
@@ -731,6 +762,7 @@ private object NavalTextureAtlas {
             WarshipClass.DESTROYER -> 420
             WarshipClass.SUBMARINE -> 400
             WarshipClass.CORVETTE -> 300
+            WarshipClass.GUNBOAT -> 220
         }
         val bh = 164
         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -1242,6 +1274,65 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             nc.restore()
         }
 
+        // LAYER 1B: REAL-LIFE SUNLIT WAVE CAUSTICS PROJECTED DIRECTLY ONTO THE SEABED (Sunny weather only!)
+        val causticsShader = NavalTextureAtlas.seabedCausticsShader
+        val sunnyStrength = (sim.sunAmt *
+            (1f - sim.stormAmt * 1.15f) *
+            (1f - sim.rainAmt * 1.05f) *
+            (1f - sim.snowAmt * 0.95f) *
+            (1f - sim.fogAmt * 0.90f)).coerceIn(0f, 1f)
+        if (causticsShader != null && sunnyStrength > 0.02f) {
+            val cPeriod = (NavalTextureAtlas.seabedCausticsBmp?.width ?: 512).toFloat().coerceAtLeast(128f)
+            val biomeClarity = when (theater.region) {
+                BiomeRegion.TROPICAL -> 1.00f
+                BiomeRegion.DESERT -> 0.96f
+                BiomeRegion.MEDITERRANEAN -> 0.92f
+                BiomeRegion.ATLANTIC -> 0.72f
+                BiomeRegion.FJORD -> 0.68f
+                BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 0.62f
+                BiomeRegion.VOLCANIC -> 0.54f
+                BiomeRegion.BIOLUMINESCENT -> 0.52f
+            }
+            val cStrength = sunnyStrength * biomeClarity
+
+            // Pass A: Primary wave-refracted sunlight web dancing across the seabed (SCREEN blend — pure light, zero haze!)
+            val waveScaleA = (max(w, h) / (cPeriod * 1.24f)) * (1f + 0.036f * sin(sim.timeSec * 1.22f) * sim.waveAmp)
+            val waveScaleAY = waveScaleA * (1f + 0.032f * cos(sim.timeSec * 1.04f) * sim.waveAmp)
+            oceanMatA.reset()
+            oceanMatA.setScale(waveScaleA, waveScaleAY)
+            oceanMatA.postSkew(0.045f * sin(sim.timeSec * 0.92f), 0.035f * cos(sim.timeSec * 0.84f))
+            oceanMatA.postTranslate(
+                (sim.timeSec * 19.5f + sin(sim.timeSec * 0.88f) * 10f) % cPeriod,
+                (sim.timeSec * 13.0f + cos(sim.timeSec * 0.74f) * 8f) % cPeriod
+            )
+            causticsShader.setLocalMatrix(oceanMatA)
+            texPaint.shader = causticsShader
+            texPaint.xfermode = CAUSTICS_SCREEN_MODE
+            texPaint.colorFilter = atmoFilter
+            texPaint.alpha = (cStrength * 192f).roundToInt().coerceIn(0, 208)
+            nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
+
+            // Pass B: Cross-wave interference caustic layer creating real-life shimmering focal sunlight nodes!
+            val waveScaleB = (max(w, h) / (cPeriod * 0.92f)) * (1f + 0.030f * cos(sim.timeSec * 1.48f) * sim.waveAmp)
+            val waveScaleBY = waveScaleB * (1f + 0.028f * sin(sim.timeSec * 1.32f) * sim.waveAmp)
+            oceanMatB.reset()
+            oceanMatB.setScale(waveScaleB, waveScaleBY)
+            oceanMatB.postRotate(34f + sin(sim.timeSec * 0.42f) * 3.5f)
+            oceanMatB.postTranslate(
+                (-sim.timeSec * 14.5f + cos(sim.timeSec * 1.06f) * 9f) % cPeriod,
+                (sim.timeSec * 17.5f + sin(sim.timeSec * 0.92f) * 7f) % cPeriod
+            )
+            causticsShader.setLocalMatrix(oceanMatB)
+            texPaint.xfermode = CAUSTICS_ADD_MODE
+            texPaint.alpha = (cStrength * 84f * (0.86f + 0.14f * sin(sim.timeSec * 2.1f))).roundToInt().coerceIn(0, 104)
+            nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
+
+            texPaint.xfermode = null
+            texPaint.shader = null
+            texPaint.colorFilter = null
+            texPaint.alpha = 255
+        }
+
         // Biome-Authentic Seabed Crawlers (Reef Crabs, Spiny Rock Lobsters & Glowing Deep-Sea Chambered Nautiluses!)
         for (cr in seabedCrabs) {
             if (cr.kind < 0) continue
@@ -1461,7 +1552,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         texPaint.alpha = (surfaceAlpha + (sim.stormAmt * 22f).roundToInt()).coerceIn(68, 255)
         nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
 
-        // Shimmering sunlight caustic net dancing across the transparent water & seabed!
+        // Subtle water-surface specular shimmer complementing the crisp sunlit seabed wave caustics below
         oceanMatB.reset()
         oceanMatB.setScale(1.42f, 1.36f)
         oceanMatB.postRotate(18f)
@@ -1472,7 +1563,8 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         NavalTextureAtlas.oceanSheenShader.setLocalMatrix(oceanMatB)
         texPaint.shader = NavalTextureAtlas.oceanSheenShader
         val causticPulse = 0.82f + 0.18f * sin(sim.timeSec * 1.4f)
-        texPaint.alpha = (lerpF(98f, 38f, sim.nightAmt) * causticPulse).roundToInt()
+        val sheenBase = if (NavalTextureAtlas.seabedCausticsShader != null) lerpF(46f, 22f, sim.nightAmt) else lerpF(98f, 38f, sim.nightAmt)
+        texPaint.alpha = (sheenBase * causticPulse).roundToInt()
         nc.drawRect(0f, 0f, w, h, texPaint)
         texPaint.shader = null
         texPaint.alpha = 255
@@ -2044,6 +2136,7 @@ private class NavalSim60Fps(initialTilt: Float) {
     var auroraAmt: Float = 0f
     var nightAmt: Float = 0f
     var stormAmt: Float = 0f
+    var sunAmt: Float = 1.0f
     var emberAmt: Float = 0f
     var lastTintKey: Int = -1
     var cachedAtmoFilter: PorterDuffColorFilter? = null
@@ -2113,19 +2206,29 @@ private object BattleshipGenerator {
             Spec(WarshipClass.CORVETTE, "ספינת טילים", "Corvette", 2),
             Spec(WarshipClass.CORVETTE, "ספינת סיור", "Patrol Boat", 2)
         )
-        stage <= 14 -> listOf(
+        stage <= 9 -> listOf(
             Spec(WarshipClass.CARRIER, "נושאת מטוסים", "Carrier", 4),
             Spec(WarshipClass.DESTROYER, "משחתת", "Destroyer", 3),
             Spec(WarshipClass.SUBMARINE, "צוללת", "Submarine", 3),
             Spec(WarshipClass.CORVETTE, "ספינת טילים", "Corvette", 2),
             Spec(WarshipClass.CORVETTE, "ספינת סיור", "Patrol Boat", 2)
         )
+        stage <= 14 -> listOf(
+            Spec(WarshipClass.CARRIER, "נושאת מטוסים", "Carrier", 4),
+            Spec(WarshipClass.DESTROYER, "משחתת", "Destroyer", 3),
+            Spec(WarshipClass.SUBMARINE, "צוללת", "Submarine", 3),
+            Spec(WarshipClass.CORVETTE, "ספינת טילים", "Corvette", 2),
+            Spec(WarshipClass.GUNBOAT, "סירת תקיפה", "Gunboat", 1),
+            Spec(WarshipClass.GUNBOAT, "סירת יירוט", "Interceptor", 1)
+        )
         else -> listOf(
             Spec(WarshipClass.CARRIER, "נושאת מטוסים", "Carrier", 5),
             Spec(WarshipClass.BATTLESHIP, "אוניית קרב", "Battleship", 4),
             Spec(WarshipClass.DESTROYER, "משחתת", "Destroyer", 3),
             Spec(WarshipClass.SUBMARINE, "צוללת", "Submarine", 3),
-            Spec(WarshipClass.CORVETTE, "ספינת טילים", "Corvette", 2)
+            Spec(WarshipClass.CORVETTE, "ספינת טילים", "Corvette", 2),
+            Spec(WarshipClass.GUNBOAT, "סירת תקיפה", "Gunboat", 1),
+            Spec(WarshipClass.GUNBOAT, "סירת יירוט", "Interceptor", 1)
         )
     }
 
@@ -2183,8 +2286,8 @@ private object BattleshipGenerator {
         free.shuffle(rng)
 
         val out = mutableListOf<GridSeaFeature>()
-        val mineCount = (2 + (stage % 2)).coerceAtMost(free.size)
-        val crateCount = 1.coerceAtMost((free.size - mineCount).coerceAtLeast(0))
+        val mineCount = if (stage >= 30) (2 + (stage % 2)).coerceAtMost(free.size) else 0
+        val crateCount = if (stage >= 55) 1.coerceAtMost((free.size - mineCount).coerceAtLeast(0)) else 0
         var idx = 0
         repeat(mineCount) {
             val (c, r) = free[idx++]
@@ -2254,11 +2357,11 @@ private object BattleshipGenerator {
 
         // Exact Conditional Bayesian Heatmap (weighs placements intersecting active unsunk hits & sonar locks heavily!)
         val heat = Array(gridSize) { IntArray(gridSize) }
-        val lengths = remainingShipLengths.ifEmpty { listOf(2) }
-        val minRemainingLen = lengths.minOrNull()?.coerceAtLeast(2) ?: 2
+        val lengths = remainingShipLengths.ifEmpty { listOf(1) }
+        val minRemainingLen = lengths.minOrNull()?.coerceAtLeast(1) ?: 1
 
         for (len in lengths) {
-            // Horizontal legal placements
+            // Horizontal legal placements (for 1-cell Gunboats, count once without vertical double-count!)
             for (r in 0 until gridSize) for (c0 in 0..(gridSize - len)) {
                 var valid = true
                 var hitOverlap = 0
@@ -2278,6 +2381,7 @@ private object BattleshipGenerator {
                     }
                 }
             }
+            if (len <= 1) continue
             // Vertical legal placements
             for (c in 0 until gridSize) for (r0 in 0..(gridSize - len)) {
                 var valid = true
@@ -2307,13 +2411,13 @@ private object BattleshipGenerator {
                 heat[r][c] = 0
             } else {
                 if (playerHits[r][c] == 3) heat[r][c] += 220
-                if (activeHits.isEmpty() && (c + r) % minRemainingLen == 0) heat[r][c] += 4
+                if (activeHits.isEmpty() && minRemainingLen >= 2 && (c + r) % minRemainingLen == 0) heat[r][c] += 4
             }
         }
 
-        // TACTICAL SMART WEAPON SELECTION (Strictly limited charges + cooldown + stage-scaled smart timing!)
-        if (specialReady && stage >= 2 && turnIndex >= 2) {
-            val weaponChance = (0.34f + min(0.32f, (stage - 2) * 0.045f)).coerceIn(0.34f, 0.68f)
+        // TACTICAL SMART WEAPON SELECTION (Unlocks gradually for Enemy starting at Stage 60+!)
+        if (specialReady && stage >= 60 && turnIndex >= 2) {
+            val weaponChance = (0.36f + min(0.32f, (stage - 60) * 0.025f)).coerceIn(0.36f, 0.68f)
             if (Random.nextFloat() < weaponChance) {
                 // 1. Orbital Satellite (Hunt mode recon — locks 1-2 cells for next turns!)
                 if (satLeft > 0 && activeHits.isEmpty() && lockedIntel.isEmpty() && turnIndex >= 3) {
@@ -2467,6 +2571,9 @@ private object BattleshipGenerator {
 
     fun tryRotateShip(ships: List<NavalShip>, shipId: Int, gridSize: Int): List<NavalShip>? {
         val target = ships.firstOrNull { it.id == shipId } ?: return null
+        if (target.length <= 1) {
+            return ships.map { if (it.id == shipId) it.copy(horizontal = !it.horizontal) else it }
+        }
         val others = ships.filter { it.id != shipId }
         val occupied = Array(gridSize) { BooleanArray(gridSize) }
         for (s in others) for ((c, r) in s.cells) occupied[r][c] = true
@@ -2735,6 +2842,13 @@ private class NavalBattleController(
     val accuracyPct: Int
         get() = if (shotsFired > 0) ((totalHits.toFloat() / shotsFired.toFloat()) * 100f).roundToInt().coerceIn(0, 100) else 100
 
+    // Gradual Player Special Weapon Unlock Milestones (starting at Stage 50!)
+    val hasSonarUnlocked: Boolean get() = stage >= 50
+    val hasTorpedoUnlocked: Boolean get() = stage >= 54
+    val hasSalvoUnlocked: Boolean get() = stage >= 58
+    val hasJetsUnlocked: Boolean get() = stage >= 62
+    val hasSatelliteUnlocked: Boolean get() = stage >= 66
+
     fun isShipSunk(ship: NavalShip, board: Array<IntArray>): Boolean =
         ship.cells.all { (c, r) -> board[r][c] == 2 }
 
@@ -2921,7 +3035,7 @@ private class NavalBattleController(
     }
 
     fun initCampaign(newStage: Int, fleetSeedOffset: Long = 0L) {
-        stage = newStage.coerceIn(1, ARCADE_MAX_STAGES)
+        stage = newStage.coerceIn(1, max(ARCADE_MAX_STAGES, 100))
         val freshSeed = (System.nanoTime() xor Random.nextLong()) + fleetSeedOffset
         battleSeed = freshSeed
         val th = biomeForBattle(stage)
@@ -2944,24 +3058,39 @@ private class NavalBattleController(
         geysers.clear(); explosions.clear(); smokePuffs.clear(); sonarPulses.clear(); callouts.clear(); sparks.clear(); ripples.clear(); wakeRings.clear(); cellLocks.clear(); surfaceSplashes.clear()
         enemyAlertBanner = false; myFleetUnderFire = false; autoReturnToEnemyBoard = false
 
-        // Player starting gear
-        sonarCharges = 1
-        torpedoCharges = if (stage <= 4) 1 else 0
-        salvoCharges = 0; airstrikeCharges = 0; satelliteCharges = 0
+        // Player Special Weapons unlock gradually starting at Stage 50!
+        // 50+ Sonar | 54+ Torpedo | 58+ Salvo | 62+ Fighter Jets | 66+ Orbital Satellite
+        sonarCharges = if (stage >= 50) 1 else 0
+        torpedoCharges = if (stage >= 54) 1 else 0
+        salvoCharges = if (stage >= 58) 1 else 0
+        airstrikeCharges = if (stage >= 62) 1 else 0
+        satelliteCharges = if (stage >= 66) 1 else 0
         activeWeapon = "CANNON"
 
-        // Limited Enemy Smart Weapons (unlock gradually on advanced stages with fair cooldowns!)
-        enemySonarCharges = when { stage >= 6 -> 2; stage >= 2 -> 1; else -> 0 }
-        enemyTorpedoCharges = when { stage >= 8 -> 2; stage >= 3 -> 1; else -> 0 }
-        enemySalvoCharges = when { stage >= 10 -> 2; stage >= 4 -> 1; else -> 0 }
-        enemyJetsCharges = when { stage >= 12 -> 2; stage >= 5 -> 1; else -> 0 }
-        enemySatCharges = if (stage >= 6) 1 else 0
+        // Enemy Smart Weapons unlock gradually starting at Stage 60!
+        // 60+ Sonar | 64+ Torpedo | 68+ Salvo | 72+ Stealth Jets | 76+ Spy Satellite
+        enemySonarCharges = when { stage >= 76 -> 2; stage >= 60 -> 1; else -> 0 }
+        enemyTorpedoCharges = when { stage >= 80 -> 2; stage >= 64 -> 1; else -> 0 }
+        enemySalvoCharges = when { stage >= 84 -> 2; stage >= 68 -> 1; else -> 0 }
+        enemyJetsCharges = when { stage >= 88 -> 2; stage >= 72 -> 1; else -> 0 }
+        enemySatCharges = if (stage >= 76) 1 else 0
         enemySpecialCooldown = 1
 
         hitStreak = 0; turnHitsInRow = 0; enemyTurnCounter = 0; shotsFired = 0; totalHits = 0; battleScore = 0
         targetReticleCell = null; sim.blastLightFlash = 0f; sim.enemyTracerFlash = 0f
         playerTurn = true; showPlayerBoard = false; battleStatus = "PLAYING"
-        bannerMsg = if (isEn) "Crimson Armada deployed — strike smart!" else "ארמדת האויב ערוכה בים — תורך לתקוף!"
+        bannerMsg = when (stage) {
+            10 -> if (isEn) "NEW CLASS: Fast 1-cell Attack Gunboats deployed!" else "סוג ספינה חדש: סירות תקיפה מהירות (משבצת אחת) הצטרפו לקרב!"
+            30 -> if (isEn) "CAUTION: Hidden Underwater Sea Mines active from this sector!" else "זהירות: מוקשים ימיים נסתרים פוזרו החל משלב זה!"
+            50 -> if (isEn) "SPECIAL GEAR UNLOCKED: Tactical Sonar 3×3 online!" else "כלי מיוחד נפתח: סונאר תת-ימי 3×3 זמין!"
+            54 -> if (isEn) "SPECIAL GEAR UNLOCKED: Underwater Torpedo online!" else "כלי מיוחד נפתח: טורפדו תת-ימי זמין!"
+            55 -> if (isEn) "SUPPLY DROPS ACTIVE: Hit floating crates for repair & gear!" else "חבילות אספקה פעילות: פגע בארגזים צפים לתיקון וחימוש!"
+            58 -> if (isEn) "SPECIAL GEAR UNLOCKED: 5-Missile Salvo online!" else "כלי מיוחד נפתח: מטח 5 טילים זמין!"
+            60 -> if (isEn) "WARNING: Enemy Armada has unlocked Smart Weapons!" else "אזהרה: צבא האויב הפעיל נשקים מיוחדים!"
+            62 -> if (isEn) "SPECIAL GEAR UNLOCKED: Twin Fighter Jets online!" else "כלי מיוחד נפתח: גיחת מטוסי קרב זמינה!"
+            66 -> if (isEn) "SPECIAL GEAR UNLOCKED: Orbital Spy Satellite online!" else "כלי מיוחד נפתח: לוויין ריגול מסלולי זמין!"
+            else -> if (isEn) "Crimson Armada deployed — strike smart!" else "ארמדת האויב ערוכה בים — תורך לתקוף!"
+        }
     }
 
 
@@ -3235,11 +3364,20 @@ private class NavalBattleController(
                         repairedHull = true
                         callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 HULL REPAIR!" else "תיקון ספינה!", Color(0xFF2EE6A6)))
                     } else {
-                        when (Random.nextInt(4)) {
-                            0 -> { torpedoCharges = (torpedoCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 TORPEDO!" else "+1 טורפדו!", Color(0xFF38BDF8))) }
-                            1 -> { salvoCharges = (salvoCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SALVO!" else "+1 מטח!", Color(0xFFFF80AB))) }
-                            2 -> { airstrikeCharges = (airstrikeCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 JETS!" else "+1 מטוסים!", Color(0xFFFFD54F))) }
-                            else -> { satelliteCharges = (satelliteCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SATELLITE!" else "+1 לוויין!", Color(0xFFC084FC))) }
+                        val unlockedLoot = buildList {
+                            if (hasSonarUnlocked) add("SONAR")
+                            if (hasTorpedoUnlocked) add("TORPEDO")
+                            if (hasSalvoUnlocked) add("SALVO")
+                            if (hasJetsUnlocked) add("JETS")
+                            if (hasSatelliteUnlocked) add("SATELLITE")
+                        }
+                        when (unlockedLoot.randomOrNull()) {
+                            "SONAR" -> { sonarCharges = (sonarCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SONAR!" else "+1 סונאר!", Color(0xFF2EE6A6))) }
+                            "TORPEDO" -> { torpedoCharges = (torpedoCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 TORPEDO!" else "+1 טורפדו!", Color(0xFF38BDF8))) }
+                            "SALVO" -> { salvoCharges = (salvoCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SALVO!" else "+1 מטח!", Color(0xFFFF80AB))) }
+                            "JETS" -> { airstrikeCharges = (airstrikeCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 JETS!" else "+1 מטוסים!", Color(0xFFFFD54F))) }
+                            "SATELLITE" -> { satelliteCharges = (satelliteCharges + 1).coerceAtMost(2); callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, if (isEn) "+1 SATELLITE!" else "+1 לוויין!", Color(0xFFC084FC))) }
+                            else -> { callouts.add(CombatCallout3D(tc + 0.5f, tr + 0.5f, "+300", Color(0xFFFFD54F))) }
                         }
                     }
                     ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.PAC_UNLOCK_CHIME, volume = 0.85f)
@@ -3281,21 +3419,26 @@ private class NavalBattleController(
                 hitStreak++
                 turnHitsInRow++
                 sunkShip?.let { triggerShipSinkingSequence(it, isEnemy = true) }
-                // Harder-earned tactical streak rewards!
-                if (hitStreak == 4) {
+                // Gradual tactical streak rewards (ONLY awards special weapons already unlocked at current stage!)
+                if (hitStreak == 4 && hasSalvoUnlocked) {
                     salvoCharges = (salvoCharges + 1).coerceAtMost(2)
                     bannerMsg = if (isEn) "4-HIT STREAK! SALVO ARMED!" else "רצף 4 פגיעות! מטח טילים מוכן!"
-                } else if (hitStreak == 5 || (sunkShip != null && sunkShip.length >= 4)) {
+                } else if ((hitStreak == 5 || (sunkShip != null && sunkShip.length >= 4)) && hasJetsUnlocked) {
                     airstrikeCharges = (airstrikeCharges + 1).coerceAtMost(2)
                     bannerMsg = if (isEn) "CAPITAL SHIP SUNK — FIGHTER JETS READY!" else "תקיפת מטוסי קרב מוכנה לשיגור!"
-                } else if (hitStreak >= 6 && hitStreak % 2 == 0) {
+                } else if (hitStreak >= 6 && hitStreak % 2 == 0 && hasSatelliteUnlocked) {
                     satelliteCharges = (satelliteCharges + 1).coerceAtMost(2)
                     bannerMsg = if (isEn) "6-HIT STREAK! ORBITAL SATELLITE ONLINE!" else "רצף 6! לוויין ריגול זמין!"
                 } else if (sunkShip != null) {
-                    torpedoCharges = (torpedoCharges + 1).coerceAtMost(2)
-                    bannerMsg = if (isEn) "SUNK ${sunkShip.nameEn.uppercase()}! (+1 Torpedo)" else "הטבעת ${sunkShip.nameHe}! (+1 טורפדו)"
-                } else if (hitStreak % 3 == 0) {
+                    if (hasTorpedoUnlocked) {
+                        torpedoCharges = (torpedoCharges + 1).coerceAtMost(2)
+                        bannerMsg = if (isEn) "SUNK ${sunkShip.nameEn.uppercase()}! (+1 Torpedo)" else "הטבעת ${sunkShip.nameHe}! (+1 טורפדו)"
+                    } else {
+                        bannerMsg = if (isEn) "SUNK ${sunkShip.nameEn.uppercase()}!" else "הטבעת ${sunkShip.nameHe}!"
+                    }
+                } else if (hitStreak % 3 == 0 && hasSonarUnlocked) {
                     sonarCharges = (sonarCharges + 1).coerceAtMost(2)
+                    bannerMsg = if (isEn) "3-HIT STREAK! (+1 Sonar)" else "רצף 3 פגיעות! (+1 סונאר)"
                 }
             }
             if (anyHit || anyMine) {
@@ -3368,6 +3511,7 @@ private class NavalBattleController(
         sim.auroraAmt = lerpF(wA.auroraAmt, wB.auroraAmt, tBlend)
         sim.nightAmt = lerpF(wA.nightAmt, wB.nightAmt, tBlend)
         sim.stormAmt = lerpF(wA.stormAmt, wB.stormAmt, tBlend)
+        sim.sunAmt = lerpF(wA.sunAmt, wB.sunAmt, tBlend)
         sim.emberAmt = if (theater.isVolcanic) (0.55f + 0.45f * sim.nightAmt) else 0f
 
         // Quantized ColorFilter update (zero per-frame GC allocation!)
@@ -4184,8 +4328,9 @@ private class NavalBattleController(
             val localCell = abs(rightPt.x - centerPt.x).coerceAtLeast(cellPx * 0.65f)
             val bob = if (sunk) 0f else sin(sim.timeSec * 2.6f + ship.id * 1.4f) * 1.6.dp.toPx()
 
-            val drawLen = localCell * ship.length * 0.96f * (1f - sp * 0.04f)
-            val drawWid = localCell * (if (ship.shipClass == WarshipClass.CARRIER) 1.06f else 0.98f) * (1f - sp * 0.06f)
+            val isGunboat = (ship.shipClass == WarshipClass.GUNBOAT)
+            val drawLen = localCell * (if (isGunboat) 0.94f else (ship.length * 0.96f)) * (1f - sp * 0.04f)
+            val drawWid = localCell * (when (ship.shipClass) { WarshipClass.CARRIER -> 1.06f; WarshipClass.GUNBOAT -> 0.56f; else -> 0.98f }) * (1f - sp * 0.06f)
             val baseAngle = if (ship.horizontal) 0f else 90f
             val waveRollDeg = if (sunk) (sin(sp * PI).toFloat() * 7f) else (sin(sim.timeSec * 2.1f + ship.id * 1.9f) * 1.45f * sim.waveAmp)
 
@@ -4200,7 +4345,7 @@ private class NavalBattleController(
                 // Photorealistic turbulent propeller foam wake PNG trailing cleanly behind the stern
                 if (wakeBmp != null) {
                     val wPulse = 0.96f + 0.06f * sin(sim.timeSec * 3.8f + ship.id)
-                    val wakeLen = localCell * 1.25f * wPulse
+                    val wakeLen = localCell * (if (isGunboat) 0.72f else 1.25f) * wPulse
                     val wakeWid = drawWid * 0.82f * wPulse
                     nc.save()
                     nc.rotate(baseAngle + waveRollDeg, centerPt.x, cyS)
@@ -4271,7 +4416,7 @@ private class NavalBattleController(
                 val subScale = 1f - seabedBlend * 0.06f
                 val sLen = drawLen * subScale
                 val sNatWid = sLen * (seabedBmp.height.toFloat() / seabedBmp.width.toFloat().coerceAtLeast(1f))
-                val sFinalWid = sNatWid.coerceIn(localCell * 0.62f, localCell * 1.24f)
+                val sFinalWid = if (isGunboat) sNatWid.coerceIn(localCell * 0.28f, localCell * 0.54f) else sNatWid.coerceIn(localCell * 0.62f, localCell * 1.24f)
                 nc.save()
                 nc.rotate(baseAngle + waveRollDeg * (1f - seabedBlend * 0.72f), centerPt.x, cyS)
                 shipPaint.colorFilter = seabedSubmergedFilter
@@ -4286,7 +4431,7 @@ private class NavalBattleController(
             val surfaceAlpha = if (sunk) ((1f - seabedBlend) * 246f).roundToInt().coerceIn(0, 246) else 255
             if (surfaceBmp != null && surfaceAlpha > 2) {
                 val naturalWid = drawLen * (surfaceBmp.height.toFloat() / surfaceBmp.width.toFloat().coerceAtLeast(1f))
-                val finalWid = naturalWid.coerceIn(localCell * 0.58f, localCell * 1.18f)
+                val finalWid = if (isGunboat) naturalWid.coerceIn(localCell * 0.26f, localCell * 0.50f) else naturalWid.coerceIn(localCell * 0.58f, localCell * 1.18f)
                 // Soft feathered seabed hull shadow projected onto the ocean floor below floating ships
                 val shAlpha = if (sunk) ((1f - seabedBlend) * 0.26f) else 0.26f
                 if (shAlpha > 0.02f) {
@@ -5069,7 +5214,7 @@ fun NavalBattleshipGameDialog(
                             Text(if (ctrl.battleStatus == "VICTORY") (if (isEn) "FLEET DESTROYED!" else "ניצחון ימי מוחץ!") else (if (isEn) "FLEET LOST!" else "הצי שלך טובע!"), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
                             Text(if (isEn) "Score: ${ctrl.battleScore} • Accuracy $accuracyPct%" else "ניקוד: ${ctrl.battleScore} • דיוק $accuracyPct%", color = Color(0xFF2EE6A6), fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             Button(
-                                onClick = { if (ctrl.battleStatus == "VICTORY") ctrl.initCampaign((ctrl.stage + 1).coerceAtMost(ARCADE_MAX_STAGES)) else ctrl.initCampaign(ctrl.stage, fleetSeedOffset = System.nanoTime()) },
+                                onClick = { if (ctrl.battleStatus == "VICTORY") ctrl.initCampaign((ctrl.stage + 1).coerceAtMost(max(ARCADE_MAX_STAGES, 100))) else ctrl.initCampaign(ctrl.stage, fleetSeedOffset = System.nanoTime()) },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2EE6A6), contentColor = Color(0xFF041016)),
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.fillMaxWidth().height(46.dp)
@@ -5079,45 +5224,62 @@ fun NavalBattleshipGameDialog(
                 }
             }
 
-            // 3. DEDICATED NON-OVERLAPPING BOTTOM 5-WEAPON TACTICAL ARSENAL DOCK
+            // 3. DEDICATED NON-OVERLAPPING BOTTOM TACTICAL ARSENAL DOCK (Unlocks gradually from Stage 50+!)
             val canFire = ctrl.battleStatus == "PLAYING" && ctrl.playerTurn
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xEE051422))
-                    .border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.40f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                NavalWeaponChip(ctrl.activeWeapon == "SONAR", canFire && ctrl.sonarCharges > 0, if (isEn) "Sonar" else "סונאר", ctrl.sonarCharges, Color(0xFF2EE6A6), Icons.Rounded.MyLocation) {
-                    ctrl.toggleWeapon("SONAR", "סונאר חמוש — בחר משבצת לסריקת 3×3!", "Sonar armed — tap grid to scan 3×3!")
-                }
-                NavalWeaponChip(ctrl.activeWeapon == "TORPEDO", canFire && ctrl.torpedoCharges > 0, if (isEn) "Torp" else "טורפדו", ctrl.torpedoCharges, Color(0xFF38BDF8), Icons.Rounded.Send) {
-                    ctrl.toggleWeapon("TORPEDO", "טורפדו חמוש — בחר טור לשיגור תת-ימי!", "Torpedo armed — tap column to launch!")
-                }
-                NavalWeaponChip(ctrl.activeWeapon == "SALVO", canFire && ctrl.salvoCharges > 0, if (isEn) "Salvo" else "מטח", ctrl.salvoCharges, Color(0xFFFF5286), Icons.Rounded.Bolt) {
-                    ctrl.toggleWeapon("SALVO", "מטח 5 טילים חמוש — בחר מוקד תקיפה!", "5-Missile Salvo armed — tap target center!")
-                }
-                NavalWeaponChip(ctrl.activeWeapon == "JETS", canFire && ctrl.airstrikeCharges > 0, if (isEn) "Jets" else "מטוסים", ctrl.airstrikeCharges, Color(0xFFFFAB40), Icons.Rounded.AutoAwesome) {
-                    ctrl.toggleWeapon("JETS", "מטוסי קרב חמושים — בחר שורה להפצצה!", "Fighter Jets armed — tap row to bomb!")
-                }
-                NavalWeaponChip(ctrl.activeWeapon == "SATELLITE", canFire && ctrl.satelliteCharges > 0, if (isEn) "Sat" else "לוויין", ctrl.satelliteCharges, Color(0xFFC084FC), Icons.Rounded.Public) {
-                    ctrl.launchSatelliteScan()
-                }
-                if (ctrl.shotsFired == 0) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp, 52.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(Color(0xFF38C6FF).copy(alpha = 0.20f))
-                            .border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.60f), RoundedCornerShape(13.dp))
-                            .clickable { ctrl.initCampaign(ctrl.stage, fleetSeedOffset = System.nanoTime()) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Shuffle, null, tint = Color(0xFF7CE8FF), modifier = Modifier.size(19.dp))
+            if (ctrl.hasSonarUnlocked || ctrl.shotsFired == 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xEE051422))
+                        .border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.40f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (ctrl.hasSonarUnlocked) {
+                        NavalWeaponChip(ctrl.activeWeapon == "SONAR", canFire && ctrl.sonarCharges > 0, if (isEn) "Sonar" else "סונאר", ctrl.sonarCharges, Color(0xFF2EE6A6), Icons.Rounded.MyLocation) {
+                            ctrl.toggleWeapon("SONAR", "סונאר חמוש — בחר משבצת לסריקת 3×3!", "Sonar armed — tap grid to scan 3×3!")
+                        }
+                    }
+                    if (ctrl.hasTorpedoUnlocked) {
+                        NavalWeaponChip(ctrl.activeWeapon == "TORPEDO", canFire && ctrl.torpedoCharges > 0, if (isEn) "Torp" else "טורפדו", ctrl.torpedoCharges, Color(0xFF38BDF8), Icons.Rounded.Send) {
+                            ctrl.toggleWeapon("TORPEDO", "טורפדו חמוש — בחר טור לשיגור תת-ימי!", "Torpedo armed — tap column to launch!")
+                        }
+                    }
+                    if (ctrl.hasSalvoUnlocked) {
+                        NavalWeaponChip(ctrl.activeWeapon == "SALVO", canFire && ctrl.salvoCharges > 0, if (isEn) "Salvo" else "מטח", ctrl.salvoCharges, Color(0xFFFF5286), Icons.Rounded.Bolt) {
+                            ctrl.toggleWeapon("SALVO", "מטח 5 טילים חמוש — בחר מוקד תקיפה!", "5-Missile Salvo armed — tap target center!")
+                        }
+                    }
+                    if (ctrl.hasJetsUnlocked) {
+                        NavalWeaponChip(ctrl.activeWeapon == "JETS", canFire && ctrl.airstrikeCharges > 0, if (isEn) "Jets" else "מטוסים", ctrl.airstrikeCharges, Color(0xFFFFAB40), Icons.Rounded.AutoAwesome) {
+                            ctrl.toggleWeapon("JETS", "מטוסי קרב חמושים — בחר שורה להפצצה!", "Fighter Jets armed — tap row to bomb!")
+                        }
+                    }
+                    if (ctrl.hasSatelliteUnlocked) {
+                        NavalWeaponChip(ctrl.activeWeapon == "SATELLITE", canFire && ctrl.satelliteCharges > 0, if (isEn) "Sat" else "לוויין", ctrl.satelliteCharges, Color(0xFFC084FC), Icons.Rounded.Public) {
+                            ctrl.launchSatelliteScan()
+                        }
+                    }
+                    if (ctrl.shotsFired == 0) {
+                        Box(
+                            modifier = Modifier
+                                .then(if (ctrl.hasSonarUnlocked) Modifier.size(46.dp, 52.dp) else Modifier.weight(1f).height(44.dp))
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(Color(0xFF38C6FF).copy(alpha = 0.20f))
+                                .border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.60f), RoundedCornerShape(13.dp))
+                                .clickable { ctrl.initCampaign(ctrl.stage, fleetSeedOffset = System.nanoTime()) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Rounded.Shuffle, null, tint = Color(0xFF7CE8FF), modifier = Modifier.size(19.dp))
+                                if (!ctrl.hasSonarUnlocked) {
+                                    Text(if (isEn) "Shuffle Fleet Layout" else "ערבב סידור צי", color = Color(0xFF7CE8FF), fontSize = 12.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
                     }
                 }
             }
