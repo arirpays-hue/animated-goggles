@@ -124,6 +124,8 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showTripPlannerSheet by remember { mutableStateOf(false) }
     var showTrackTagsSheet by remember { mutableStateOf(false) }
     var showPlaylistLocatorSheet by remember { mutableStateOf(false) }
+    var showListenLaterSheet by remember { mutableStateOf(false) }
+    var showPlaylistSorterSheet by remember { mutableStateOf(false) }
 
     val searchableIndex = remember {
         listOf(
@@ -288,6 +290,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("איזון עוצמה שמור לכל שיר בנפרד (-6dB עד +6dB)", "Per-Track Volume Gain Memory (-6dB to +6dB)", "עוצמה ווליום לכל שיר חלש חזק הגברה איזון gain db per track volume loudness", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.VolumeUp, "pb_track_gain"),
             SettingsSearchEntry("מגן אחסון אופליין וניקוי חכם לפי מיעוט האזנות", "Smart Offline Storage Cap & Least-Played Cleanup", "תקרת אחסון אופליין ניקוי חכם פחות מושמעים פינוי מקום offline cap cleanup least played storage", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_offline_cap"),
             SettingsSearchEntry("מתכנן נסיעה וזמן מדויק, תגיות אישיות ומאתר/השוואת פלייליסטים", "Exact Duration Trip Planner, Personal Track Tags & Playlist Compare", "מתכנן נסיעה זמן מדויק דקות אימון תגיות אישיות מאתר שירים השוואת פלייליסטים חפיפה trip duration tags locator compare overlap", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Timer, "st_playlist_splitter"),
+            SettingsSearchEntry("פריסטים שמורים אישיים לאקולייזר 10 ערוצים (Custom EQ Presets)", "Custom Saved 10-Band EQ Presets", "אקולייזר פריסט שמור מותאם אישית עקומת סאונד custom eq presets save curve", SettingsSection.EQUALIZER, Icons.Rounded.Equalizer, "eq_custom_presets"),
+            SettingsSearchEntry("המשך אוטומטי למיקסים, סטים של DJ ושירים ארוכים", "Auto-Resume Long Tracks & DJ Mixes", "מיקס ארוך סט dj המשך אוטומטי מיקום שמור long track resume mix concert", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.History, "pb_long_resume"),
+            SettingsSearchEntry("מגן אורך שירים (דילוג קצרים/ארוכים) ומניעת רצף של אותו אמן (Artist Cooldown)", "Track Duration Guard & Artist Cooldown Shield", "אורך שיר קצר ארוך דילוג קטע מעבר מניעת רצף אמן הפרש שירים duration guard skit artist cooldown shuffle", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Shield, "pr_playback_guards"),
+            SettingsSearchEntry("תיבת אשמע אחר כך (Listen Later) ומיון קבוע וניתוח פלייליסטים", "Listen Later Inbox & Permanent Playlist Sorter & Deep Insights", "אשמע אחר כך תיבה לשמוע מאוחר מיון קבוע פלייליסט סידור ניתוח עומק listen later inbox sort playlist stats", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.BarChart, "st_playlist_splitter"),
             SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
             SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
@@ -679,6 +685,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsAnchorBox("FEATURES:feat_track_gain", anchorYMap, highlightedAnchorKey) {
                         PerTrackGainSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_long_resume", anchorYMap, highlightedAnchorKey) {
+                        LongTrackResumeSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_custom_eq", anchorYMap, highlightedAnchorKey) {
+                        CustomEqPresetsSettingsCard(state = state, vm = vm)
                     }
 
                     LiveTopPillAndHomeFeedCard(
@@ -1120,7 +1134,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Triple(Icons.Rounded.Tune, str.t("פיצול וייצוא", "Split & Export")) { showPlaylistSplitterSheet = true },
                                 Triple(Icons.Rounded.Timer, str.t("מתכנן זמן", "Trip Timer")) { showTripPlannerSheet = true },
                                 Triple(Icons.Rounded.Star, str.t("תגיות שירים", "Track Tags")) { showTrackTagsSheet = true },
-                                Triple(Icons.Rounded.Search, str.t("מאתר והשוואה", "Locate & Diff")) { showPlaylistLocatorSheet = true }
+                                Triple(Icons.Rounded.Search, str.t("מאתר והשוואה", "Locate & Diff")) { showPlaylistLocatorSheet = true },
+                                Triple(Icons.Rounded.AccessTime, str.t("אשמע אחר כך", "Listen Later")) { showListenLaterSheet = true },
+                                Triple(Icons.Rounded.BarChart, str.t("מיון פלייליסט", "Sort & Stats")) { showPlaylistSorterSheet = true }
                             )
                             val quickActionsRow2 = listOf(
                                 Triple(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt")) { showReceiptStreakSheet = true },
@@ -1190,6 +1206,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 QuickSettingsChip(Icons.Rounded.Timer, str.t("מתכנן זמן", "Trip Timer"), Modifier.weight(1f)) { showTripPlannerSheet = true }
                                 QuickSettingsChip(Icons.Rounded.Star, str.t("תגיות שירים", "Track Tags"), Modifier.weight(1f)) { showTrackTagsSheet = true }
                                 QuickSettingsChip(Icons.Rounded.Search, str.t("מאתר והשוואה", "Locate & Diff"), Modifier.weight(1f)) { showPlaylistLocatorSheet = true }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.AccessTime, str.t("אשמע אחר כך", "Listen Later"), Modifier.weight(1f)) { showListenLaterSheet = true }
+                                QuickSettingsChip(Icons.Rounded.BarChart, str.t("מיון וניתוח", "Sort & Stats"), Modifier.weight(1f)) { showPlaylistSorterSheet = true }
+                                QuickSettingsChip(Icons.Rounded.Equalizer, str.t("פריסטי EQ", "EQ Presets"), Modifier.weight(1f)) { navigateTo(SettingsSection.EQUALIZER, LocalExtraSettingsPage.NONE, "eq_custom_presets") }
                             }
                         }
 
@@ -1642,6 +1663,19 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("מאתר שירים והשוואת פלייליסטים", "Track Locator & Playlist Compare"), color = SpotifyWhite, fontSize = 12.sp)
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { showListenLaterSheet = true },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(str.t("אשמע אחר כך", "Listen Later"), color = SpotifyWhite, fontSize = 11.5.sp, maxLines = 1) }
+                            OutlinedButton(
+                                onClick = { showPlaylistSorterSheet = true },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(str.t("מיון וניתוח", "Sort & Stats"), color = SpotifyWhite, fontSize = 11.5.sp, maxLines = 1) }
+                        }
                     }
 
                     SettingsAnchorBox("STORAGE_OFFLINE:st_offline_cap", anchorYMap, highlightedAnchorKey) {
@@ -2045,6 +2079,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         PerTrackGainSettingsCard(state = state, vm = vm)
                     }
 
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_long_resume", anchorYMap, highlightedAnchorKey) {
+                        LongTrackResumeSettingsCard(state = state, vm = vm)
+                    }
+
                     SettingsAnchorBox("PLAYBACK_AUDIO:pb_official_clip", anchorYMap, highlightedAnchorKey) {
                         OfficialClipApiSettingsCard(state = state, vm = vm)
                     }
@@ -2126,6 +2164,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             shape = RoundedCornerShape(50),
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(str.t("אפס אקולייזר (Flat)", "Reset Equalizer (Flat)"), color = SpotifyWhite, fontSize = 12.5.sp) }
+                    }
+
+                    SettingsAnchorBox("EQUALIZER:eq_custom_presets", anchorYMap, highlightedAnchorKey) {
+                        CustomEqPresetsSettingsCard(state = state, vm = vm)
                     }
                 }
 
@@ -2264,6 +2306,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                     }
                     SettingsAnchorBox("PRIVACY_TASTE:pr_version_shield", anchorYMap, highlightedAnchorKey) {
                         VersionSkipShieldSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("PRIVACY_TASTE:pr_playback_guards", anchorYMap, highlightedAnchorKey) {
+                        PlaybackGuardsSettingsCard(state = state, vm = vm)
                     }
                     BlockedArtistsSettingsCard(str = str, vm = vm)
                     if (state.excludedArtistsFromTaste.isNotEmpty()) {
@@ -2567,6 +2613,22 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showPlaylistLocatorSheet = false }
+        )
+    }
+
+    if (showListenLaterSheet) {
+        ListenLaterInboxSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showListenLaterSheet = false }
+        )
+    }
+
+    if (showPlaylistSorterSheet) {
+        PlaylistSorterAndStatsSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showPlaylistSorterSheet = false }
         )
     }
 
