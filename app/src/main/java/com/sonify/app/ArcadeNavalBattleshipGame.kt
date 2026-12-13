@@ -146,7 +146,25 @@ private enum class NavalSeaAtmosphere(
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
-private enum class BiomeRegion { ARCTIC, ANTARCTIC, TROPICAL, MEDITERRANEAN, FJORD, DESERT, VOLCANIC, BIOLUMINESCENT, ATLANTIC }
+private enum class BiomeRegion {
+    ARCTIC,
+    ANTARCTIC,
+    TROPICAL,
+    MEDITERRANEAN,
+    FJORD,
+    DESERT,
+    VOLCANIC,
+    BIOLUMINESCENT,
+    ATLANTIC,
+    KELP_FOREST,
+    MANGROVE_DELTA,
+    JAPAN_ARCHIPELAGO,
+    CARIBBEAN_PIRATE,
+    GREAT_BARRIER_REEF,
+    ANCIENT_ATLANTIS,
+    NORTH_SEA_OILFIELD,
+    MARIANA_TRENCH
+}
 
 private enum class IslandStyle { TROPICAL, ATOLL, ICEBERG, VOLCANO, CLIFF }
 
@@ -165,10 +183,19 @@ private data class NavalTheaterBiome(
 ) {
     fun title(isEn: Boolean) = if (isEn) nameEn else nameHe
     val supportsDolphins: Boolean
-        get() = region == BiomeRegion.TROPICAL || region == BiomeRegion.MEDITERRANEAN || region == BiomeRegion.DESERT || region == BiomeRegion.ATLANTIC
+        get() = region == BiomeRegion.TROPICAL ||
+            region == BiomeRegion.MEDITERRANEAN ||
+            region == BiomeRegion.DESERT ||
+            region == BiomeRegion.ATLANTIC ||
+            region == BiomeRegion.CARIBBEAN_PIRATE ||
+            region == BiomeRegion.GREAT_BARRIER_REEF ||
+            region == BiomeRegion.ANCIENT_ATLANTIS ||
+            region == BiomeRegion.JAPAN_ARCHIPELAGO ||
+            region == BiomeRegion.KELP_FOREST
 }
 
 private val NAVAL_THEATERS = listOf(
+    // --- CORE 17 GLOBAL BIOME THEATERS ---
     NavalTheaterBiome("לגונה טרופית", "Tropical Lagoon", BiomeRegion.TROPICAL, Color(0xFF077280), Color(0xFFF4DFB0), Color(0xFF2E7D32), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
     NavalTheaterBiome("ים הפינגווינים האנטארקטי", "Antarctic Penguin Sea", BiomeRegion.ANTARCTIC, Color(0xFF0E4164), Color(0xFFD6F1FF), Color(0xFFF0F9FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("הים התיכון", "Mediterranean", BiomeRegion.MEDITERRANEAN, Color(0xFF0B5884), Color(0xFFE6C88C), Color(0xFF2D6A4F), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST)),
@@ -185,7 +212,64 @@ private val NAVAL_THEATERS = listOf(
     NavalTheaterBiome("אי התוכים הטרופי", "Tropical Macaw Isles", BiomeRegion.TROPICAL, Color(0xFF07798A), Color(0xFFF4DFB0), Color(0xFF2E7D32), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
     NavalTheaterBiome("תעלת המדוזות", "Jellyfish Trench", BiomeRegion.BIOLUMINESCENT, Color(0xFF051C33), Color(0xFF334155), Color(0xFF1E293B), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM)),
     NavalTheaterBiome("פיורד הקרח", "Nordic Glacier Fjord", BiomeRegion.FJORD, Color(0xFF0D4456), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT)),
-    NavalTheaterBiome("מדף הקרח האנטארקטי", "Antarctic Ice Shelf", BiomeRegion.ANTARCTIC, Color(0xFF0C3E5E), Color(0xFFCCF0FF), Color(0xFFE8F7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST))
+    NavalTheaterBiome("מדף הקרח האנטארקטי", "Antarctic Ice Shelf", BiomeRegion.ANTARCTIC, Color(0xFF0C3E5E), Color(0xFFCCF0FF), Color(0xFFE8F7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
+
+    // --- V14 EXPANSION: 38 NEW UNIQUE WORLD LOCATIONS ACROSS 8 BRAND-NEW BIOMES (+ EXPANDED REGIONS)! ---
+    // 1. GIANT KELP FORESTS (Pacific / Patagonian / Tasmanian)
+    NavalTheaterBiome("יער האצות של מונטריי", "Monterey Kelp Bay", BiomeRegion.KELP_FOREST, Color(0xFF0B4E49), Color(0xFF8CA08A), Color(0xFF2A5E46), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("חוף ביג סור", "Big Sur Kelp Coast", BiomeRegion.KELP_FOREST, Color(0xFF0D5652), Color(0xFF94A396), Color(0xFF2F644B), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("ערוץ פטגוניה", "Patagonian Kelp Channel", BiomeRegion.KELP_FOREST, Color(0xFF0A4346), Color(0xFF7A8F99), Color(0xFF264D43), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("יער האצות של טסמניה", "Tasmanian Kelp Reef", BiomeRegion.KELP_FOREST, Color(0xFF0C524E), Color(0xFF839C8E), Color(0xFF2C6049), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("איי התעלה בקליפורניה", "Channel Islands Kelp", BiomeRegion.KELP_FOREST, Color(0xFF0E5C57), Color(0xFF9FB29E), Color(0xFF336B50), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+
+    // 2. TROPICAL MANGROVE DELTAS & ESTUARIES
+    NavalTheaterBiome("דלתת האמזונס", "Amazon Mangrove Delta", BiomeRegion.MANGROVE_DELTA, Color(0xFF155347), Color(0xFF9C9A6E), Color(0xFF265C32), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("ביצות הסונדרבאנס", "Sundarbans Estuary", BiomeRegion.MANGROVE_DELTA, Color(0xFF17584A), Color(0xFFA29E72), Color(0xFF2B6336), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("איי האברגליידס", "Everglades Mangrove Keys", BiomeRegion.MANGROVE_DELTA, Color(0xFF125A50), Color(0xFFA8A67A), Color(0xFF2F693A), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("מפרץ פנג נגה", "Phang Nga Mangroves", BiomeRegion.MANGROVE_DELTA, Color(0xFF0F6056), Color(0xFFB4B084), Color(0xFF2E703E), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+
+    // 3. JAPANESE SAKURA COAST & ARCHIPELAGO
+    NavalTheaterBiome("אי הסאקורה מיאג'ימה", "Miyajima Sakura Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0E4D6B), Color(0xFFCBB8B0), Color(0xFF3B6652), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("הים הפנימי סטו", "Seto Inland Sea", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF105474), Color(0xFFD2C0B8), Color(0xFF3E6C56), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("מצר אוקינאווה", "Okinawa Coral Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0C617D), Color(0xFFE0CFC2), Color(0xFF3B7358), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("חוף הוקאידו", "Hokkaido Northern Sea", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0C425E), Color(0xFFB5B8BE), Color(0xFF32594C), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("מצר צושימה", "Tsushima Strait", BiomeRegion.JAPAN_ARCHIPELAGO, Color(0xFF0D4966), Color(0xFFBFC0C4), Color(0xFF365E50), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET)),
+
+    // 4. CARIBBEAN PIRATE COVES & STAR-FORT CAYS
+    NavalTheaterBiome("מפרץ טורטוגה", "Tortuga Pirate Cove", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF086D82), Color(0xFFF2DCAC), Color(0xFF317A38), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("שונית נסאו", "Nassau Bastion Reef", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF09758A), Color(0xFFF5E2B4), Color(0xFF35823C), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("משולש ברמודה", "Bermuda Shipwreck Sea", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF0A5470), Color(0xFFDDCAA0), Color(0xFF2B6746), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.SUNSET)),
+    NavalTheaterBiome("מבצר פורט רויאל", "Port Royal Harbor", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF08697E), Color(0xFFF0D8A6), Color(0xFF2F7536), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("ארכיפלג קיימן", "Cayman Wreck Shoals", BiomeRegion.CARIBBEAN_PIRATE, Color(0xFF07788C), Color(0xFFF4E0B0), Color(0xFF347E3A), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+
+    // 5. GREAT BARRIER REEF & SOUTH PACIFIC CORAL GARDENS
+    NavalTheaterBiome("שונית המחסום הגדולה", "Great Barrier Reef", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF088094), Color(0xFFF6E7BD), Color(0xFF398C44), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("לגונת בורה בורה", "Bora Bora Lagoon", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF07899C), Color(0xFFF8EBC4), Color(0xFF3B9248), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("איי פיג'י", "Fiji Coral Gardens", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF097B8E), Color(0xFFF4E4B8), Color(0xFF378842), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT)),
+    NavalTheaterBiome("שמורת פלאו", "Palau Crystal Atolls", BiomeRegion.GREAT_BARRIER_REEF, Color(0xFF068496), Color(0xFFF5E6BC), Color(0xFF368E45), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.DAYLIGHT)),
+
+    // 6. SUNKEN ANCIENT ATLANTIS & AEGEAN TEMPLES
+    NavalTheaterBiome("מקדש אטלנטיס השקוע", "Sunken Atlantis", BiomeRegion.ANCIENT_ATLANTIS, Color(0xFF0A5882), Color(0xFFD6D2C4), Color(0xFF3A6A72), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("לוע סנטוריני השקוע", "Santorini Caldera", BiomeRegion.ANCIENT_ATLANTIS, Color(0xFF0C5F8C), Color(0xFFE0DAC8), Color(0xFF3E6F78), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("שערי פוסידון", "Poseidon's Pillars", BiomeRegion.ANCIENT_ATLANTIS, Color(0xFF084F78), Color(0xFFCCC9BC), Color(0xFF325E68), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("עיר השיש הטבועה", "Sunken Marble City", BiomeRegion.ANCIENT_ATLANTIS, Color(0xFF0B5680), Color(0xFFDAD4C4), Color(0xFF386670), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS)),
+
+    // 7. NORTH SEA WIND FARMS & OFFSHORE RIGS
+    NavalTheaterBiome("שדה הים הצפוני", "North Sea Wind Farm", BiomeRegion.NORTH_SEA_OILFIELD, Color(0xFF0D354D), Color(0xFF6B7B8C), Color(0xFF334454), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("תעלת למאנש", "English Channel Rigs", BiomeRegion.NORTH_SEA_OILFIELD, Color(0xFF0E3A54), Color(0xFF728292), Color(0xFF384A5A), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("הים הבלטי", "Baltic Wind Corridor", BiomeRegion.NORTH_SEA_OILFIELD, Color(0xFF0C3850), Color(0xFF6F8090), Color(0xFF344858), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("שונית דוגר", "Dogger Bank Offshore", BiomeRegion.NORTH_SEA_OILFIELD, Color(0xFF0B3148), Color(0xFF667686), Color(0xFF2F4050), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT)),
+
+    // 8. MARIANA TRENCH & ABYSSAL HYDROTHERMAL DEPTHS
+    NavalTheaterBiome("שקע מריאנה", "Mariana Trench Abyss", BiomeRegion.MARIANA_TRENCH, Color(0xFF041428), Color(0xFF1F2B3D), Color(0xFF0F1826), IslandStyle.VOLCANO, isVolcanic = true, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("תהום צ'לנג'ר", "Challenger Deep", BiomeRegion.MARIANA_TRENCH, Color(0xFF031122), Color(0xFF1C2636), Color(0xFF0D1522), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM)),
+    NavalTheaterBiome("שקע טונגה הלוהט", "Tonga Thermal Rift", BiomeRegion.MARIANA_TRENCH, Color(0xFF0B1424), Color(0xFF2A2632), Color(0xFF161824), IslandStyle.VOLCANO, isVolcanic = true, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.SUNSET)),
+
+    // 9. EXPANDED ICONIC REAL-WORLD LOCATIONS FOR EXISTING BIOMES
+    NavalTheaterBiome("מפרץ אילת", "Gulf of Eilat Reef", BiomeRegion.DESERT, Color(0xFF10647A), Color(0xFFE0AF80), Color(0xFF945036), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("חוף אמלפי", "Amalfi Coast", BiomeRegion.MEDITERRANEAN, Color(0xFF0C608E), Color(0xFFEBD096), Color(0xFF307254), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.NIGHT_OPS)),
+    NavalTheaterBiome("פיורד סוואלבארד", "Svalbard Arctic Fjord", BiomeRegion.ARCTIC, Color(0xFF0E4566), Color(0xFFD0F0FF), Color(0xFFEAF7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("טבעת האש באיסלנד", "Icelandic Magma Sea", BiomeRegion.VOLCANIC, Color(0xFF231D28), Color(0xFF425062), Color(0xFF1B2434), IslandStyle.VOLCANO, isVolcanic = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.STORM))
 )
 
 private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
@@ -363,6 +447,16 @@ private object NavalTextureAtlas {
     var missileLaunchFrames: List<Bitmap> = emptyList()
     var missileSmokeFrames: List<Bitmap> = emptyList()
 
+    // V14 Global World Expansion Assets (55 Locations / 17 Biomes!)
+    var mangroveIslandSprite: Bitmap? = null
+    var japanSakuraIslandSprite: Bitmap? = null
+    var windTurbineRigSprite: Bitmap? = null
+    var caribbeanFortIslandSprite: Bitmap? = null
+    var seabedPropGalleon: Bitmap? = null
+    var seabedPropAtlantisTemple: Bitmap? = null
+    var seabedPropKelpCanopy: Bitmap? = null
+    var sailingSchoonerSprite: Bitmap? = null
+
     fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
     fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
 
@@ -374,6 +468,9 @@ private object NavalTextureAtlas {
         4 -> seabedPropVent
         5 -> seabedPropBiolum
         6 -> seabedPropArcticRock
+        8 -> seabedPropGalleon ?: seabedPropAnchor
+        9 -> seabedPropAtlantisTemple ?: seabedPropRuins
+        10 -> seabedPropKelpCanopy ?: seabedPropSeagrass
         else -> seabedPropAnchor
     }
 
@@ -573,7 +670,15 @@ private object NavalTextureAtlas {
                 BiomeRegion.FJORD to "naval_hd/seabed_fjord.jpg",
                 BiomeRegion.ATLANTIC to "naval_hd/seabed_atlantic.jpg",
                 BiomeRegion.BIOLUMINESCENT to "naval_hd/seabed_biolum.jpg",
-                BiomeRegion.VOLCANIC to "naval_hd/seabed_volcanic.jpg"
+                BiomeRegion.VOLCANIC to "naval_hd/seabed_volcanic.jpg",
+                BiomeRegion.KELP_FOREST to "naval_hd/seabed_kelp.jpg",
+                BiomeRegion.MANGROVE_DELTA to "naval_hd/seabed_mangrove.jpg",
+                BiomeRegion.JAPAN_ARCHIPELAGO to "naval_hd/seabed_japan.jpg",
+                BiomeRegion.CARIBBEAN_PIRATE to "naval_hd/seabed_barrier_reef.jpg",
+                BiomeRegion.GREAT_BARRIER_REEF to "naval_hd/seabed_barrier_reef.jpg",
+                BiomeRegion.ANCIENT_ATLANTIS to "naval_hd/seabed_atlantis.jpg",
+                BiomeRegion.NORTH_SEA_OILFIELD to "naval_hd/seabed_north_sea.jpg",
+                BiomeRegion.MARIANA_TRENCH to "naval_hd/seabed_mariana.jpg"
             )
             for ((reg, path) in seabedPaths) {
                 loadAssetBitmap(context, path, 512)?.let { bmp ->
@@ -648,6 +753,16 @@ private object NavalTextureAtlas {
             missileFlameFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_missile_flame_$i.png", 260) }
             missileLaunchFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_missile_launch_$i.png", 220) }
             missileSmokeFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_missile_smoke_$i.png", 128) }
+
+            // Load V14 Global World Expansion Landmarks, Seabed Props & Sailing Schooner
+            mangroveIslandSprite = loadAssetBitmap(context, "naval_hd/env_mangrove_island.png", 300)
+            japanSakuraIslandSprite = loadAssetBitmap(context, "naval_hd/env_japan_sakura_island.png", 300)
+            windTurbineRigSprite = loadAssetBitmap(context, "naval_hd/obj_wind_turbine_rig.png", 280)
+            caribbeanFortIslandSprite = loadAssetBitmap(context, "naval_hd/env_caribbean_fort_island.png", 300)
+            seabedPropGalleon = loadAssetBitmap(context, "naval_hd/seabed_prop_galleon.png", 240)
+            seabedPropAtlantisTemple = loadAssetBitmap(context, "naval_hd/seabed_prop_atlantis_temple.png", 240)
+            seabedPropKelpCanopy = loadAssetBitmap(context, "naval_hd/seabed_prop_kelp_canopy.png", 220)
+            sailingSchoonerSprite = loadAssetBitmap(context, "naval_hd/obj_sailing_schooner.png", 240)
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -1154,17 +1269,32 @@ private fun buildBiomeSeabedProps(region: BiomeRegion, seed: Long): List<Ambient
         BiomeRegion.FJORD -> intArrayOf(0, 0, 6, 6, 6, 7)
         BiomeRegion.VOLCANIC -> intArrayOf(4, 4, 4, 6, 6, 7)
         BiomeRegion.BIOLUMINESCENT -> intArrayOf(5, 5, 5, 5, 4, 7)
-        BiomeRegion.ATLANTIC -> intArrayOf(6, 6, 0, 0, 7, 7)
+        BiomeRegion.ATLANTIC -> intArrayOf(6, 6, 0, 0, 8, 7, 7)
+        BiomeRegion.KELP_FOREST -> intArrayOf(10, 10, 10, 10, 0, 6, 6, 3)
+        BiomeRegion.MANGROVE_DELTA -> intArrayOf(0, 0, 10, 10, 3, 6, 7)
+        BiomeRegion.JAPAN_ARCHIPELAGO -> intArrayOf(6, 6, 10, 1, 3, 7)
+        BiomeRegion.CARIBBEAN_PIRATE -> intArrayOf(8, 1, 1, 0, 3, 7, 7)
+        BiomeRegion.GREAT_BARRIER_REEF -> intArrayOf(1, 1, 1, 1, 0, 3, 3)
+        BiomeRegion.ANCIENT_ATLANTIS -> intArrayOf(9, 2, 2, 5, 0, 3)
+        BiomeRegion.NORTH_SEA_OILFIELD -> intArrayOf(6, 6, 6, 8, 7, 7)
+        BiomeRegion.MARIANA_TRENCH -> intArrayOf(4, 4, 5, 5, 5, 6)
     }
     val out = ArrayList<AmbientSeabedProp>(28)
+    var heroCount = 0 // Cap large hero props (sunken galleons / Atlantis temples) to max 2 per seabed so they feel iconic!
     // Stratified 7x4 placement with natural jitter so seabed looks richly populated without clumping
     for (gy in 0 until 7) {
         for (gx in 0 until 4) {
             if (rng.nextFloat() < 0.14f) continue
-            val kind = pool[rng.nextInt(pool.size)]
+            var kind = pool[rng.nextInt(pool.size)]
+            if (kind == 8 || kind == 9) {
+                if (heroCount >= 2) kind = if (kind == 9) 2 else 7
+                else heroCount++
+            }
             val xN = ((gx + 0.18f + rng.nextFloat() * 0.64f) / 4f).coerceIn(0.05f, 0.95f)
             val yN = ((gy + 0.18f + rng.nextFloat() * 0.64f) / 7f).coerceIn(0.05f, 0.95f)
             val baseSz = when (kind) {
+                8, 9 -> 44f + rng.nextFloat() * 14f // Sunken pirate galleon / Atlantis circular temple
+                10 -> 36f + rng.nextFloat() * 18f // Giant kelp forest canopy
                 2 -> 42f + rng.nextFloat() * 18f // Ancient marble ruins
                 4 -> 38f + rng.nextFloat() * 18f // Hydrothermal magma vent
                 6 -> 34f + rng.nextFloat() * 18f // Arctic/Atlantic rocky outcrop
@@ -1173,9 +1303,9 @@ private fun buildBiomeSeabedProps(region: BiomeRegion, seed: Long): List<Ambient
                 else -> 28f + rng.nextFloat() * 18f // Swaying seagrass / coral / biolum
             }
             val sway = when (kind) {
-                0 -> 1.0f // Seagrass sways most visibly in underwater currents
+                0, 10 -> 1.0f // Seagrass & giant kelp canopies sway visibly in underwater currents
                 1, 5 -> 0.42f // Coral/anemones breathe & ripple gently
-                else -> 0.08f // Heavy stone/ruins/anchors stay anchored with tiny water-refraction shimmer
+                else -> 0.08f // Heavy stone/ruins/wrecks/anchors stay anchored with tiny water-refraction shimmer
             }
             out.add(
                 AmbientSeabedProp(
@@ -1195,7 +1325,7 @@ private fun buildBiomeSeabedProps(region: BiomeRegion, seed: Long): List<Ambient
 
 private fun buildBiomeSeabedBubbles(region: BiomeRegion, seed: Long): List<AmbientSeabedBubble> {
     val rng = Random(seed xor 0x3D1F9A21L)
-    val warm = (region == BiomeRegion.VOLCANIC)
+    val warm = (region == BiomeRegion.VOLCANIC || region == BiomeRegion.MARIANA_TRENCH)
     return List(24) {
         AmbientSeabedBubble(
             xNorm = 0.06f + rng.nextFloat() * 0.88f,
@@ -1301,6 +1431,9 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             // True real-world seabed scale anchored to warship cellPx (starfish/anchors are realistically small!)
             val relJitter = (prop.sizeDp / 36f).coerceIn(0.65f, 1.35f)
             val sz = cellPx * when (prop.kind) {
+                8 -> 1.18f // Ancient sunken wooden pirate galleon (~45m wreck on seabed)
+                9 -> 1.12f // Sunken Atlantis circular marble temple plaza
+                10 -> 0.72f // Lush giant kelp forest canopy cluster
                 2 -> 0.74f // Ancient sunken marble ruins
                 4 -> 0.68f // Hydrothermal magma vent
                 6 -> 0.64f // Arctic / Atlantic seabed rock outcrop
@@ -1313,7 +1446,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val curWave = sin(sim.timeSec * 1.85f + prop.phase) * sim.waveAmp
             val swayRot = prop.baseRotDeg + curWave * (prop.swayAmp * 9.5f)
             val pulseScale = when (prop.kind) {
-                0 -> 1f + sin(sim.timeSec * 2.2f + prop.phase) * 0.048f
+                0, 10 -> 1f + sin(sim.timeSec * 2.2f + prop.phase) * 0.048f
                 1, 5 -> 1f + sin(sim.timeSec * 1.6f + prop.phase) * 0.040f
                 4 -> 1f + sin(sim.timeSec * 2.6f + prop.phase) * 0.025f
                 else -> 1f
@@ -1330,11 +1463,12 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                     ),
                     sz * 0.92f, Offset(px, py)
                 )
-            } else if (prop.kind == 5) {
+            } else if (prop.kind == 5 || prop.kind == 9) {
                 val bPulse = 0.55f + 0.45f * sin(sim.timeSec * 2.1f + prop.phase)
+                val gAlpha = if (prop.kind == 9) 0.22f else 0.30f
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(Color(0xFF00E5FF).copy(alpha = 0.30f * bPulse), Color(0xFF8B5CF6).copy(alpha = 0.14f * bPulse), Color.Transparent),
+                        listOf(Color(0xFF00E5FF).copy(alpha = gAlpha * bPulse), Color(0xFF8B5CF6).copy(alpha = (gAlpha * 0.46f) * bPulse), Color.Transparent),
                         Offset(px, py), sz * 0.95f
                     ),
                     sz * 0.95f, Offset(px, py)
@@ -1345,11 +1479,11 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val drawH = drawW * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
             nc.save()
             nc.rotate(swayRot, px + refOffX, py + refOffY)
-            if (prop.kind == 4 || prop.kind == 5) spritePaint.colorFilter = null
+            if (prop.kind == 4 || prop.kind == 5 || prop.kind == 9) spritePaint.colorFilter = null
             spritePaint.alpha = 248
             spriteRect.set(px + refOffX - drawW * 0.5f, py + refOffY - drawH * 0.5f, px + refOffX + drawW * 0.5f, py + refOffY + drawH * 0.5f)
             nc.drawBitmap(bmp, null, spriteRect, spritePaint)
-            if (prop.kind == 4 || prop.kind == 5) spritePaint.colorFilter = atmoFilter
+            if (prop.kind == 4 || prop.kind == 5 || prop.kind == 9) spritePaint.colorFilter = atmoFilter
             nc.restore()
         }
 
@@ -1363,14 +1497,17 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         if (causticsShader != null && sunnyStrength > 0.02f) {
             val cPeriod = (NavalTextureAtlas.seabedCausticsBmp?.width ?: 512).toFloat().coerceAtLeast(128f)
             val biomeClarity = when (theater.region) {
-                BiomeRegion.TROPICAL -> 1.00f
-                BiomeRegion.DESERT -> 0.96f
+                BiomeRegion.GREAT_BARRIER_REEF -> 1.05f
+                BiomeRegion.TROPICAL, BiomeRegion.CARIBBEAN_PIRATE -> 1.00f
+                BiomeRegion.DESERT, BiomeRegion.ANCIENT_ATLANTIS -> 0.96f
                 BiomeRegion.MEDITERRANEAN -> 0.92f
-                BiomeRegion.ATLANTIC -> 0.72f
+                BiomeRegion.JAPAN_ARCHIPELAGO -> 0.84f
+                BiomeRegion.KELP_FOREST, BiomeRegion.MANGROVE_DELTA -> 0.78f
+                BiomeRegion.ATLANTIC, BiomeRegion.NORTH_SEA_OILFIELD -> 0.70f
                 BiomeRegion.FJORD -> 0.68f
                 BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 0.62f
                 BiomeRegion.VOLCANIC -> 0.54f
-                BiomeRegion.BIOLUMINESCENT -> 0.52f
+                BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> 0.48f
             }
             val cStrength = sunnyStrength * biomeClarity
 
@@ -1620,14 +1757,16 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         // Calibrated crystal-clear surface translucency so solid creatures & seabed shine clearly underneath!
         val surfaceAlpha = if (seabedShader != null) {
             when (theater.region) {
-                BiomeRegion.TROPICAL -> 72
-                BiomeRegion.DESERT -> 78
-                BiomeRegion.MEDITERRANEAN -> 84
+                BiomeRegion.GREAT_BARRIER_REEF -> 64
+                BiomeRegion.TROPICAL, BiomeRegion.CARIBBEAN_PIRATE -> 72
+                BiomeRegion.DESERT, BiomeRegion.ANCIENT_ATLANTIS -> 78
+                BiomeRegion.MEDITERRANEAN, BiomeRegion.JAPAN_ARCHIPELAGO -> 84
+                BiomeRegion.MANGROVE_DELTA, BiomeRegion.KELP_FOREST -> 88
                 BiomeRegion.VOLCANIC -> 92
-                BiomeRegion.BIOLUMINESCENT -> 90
+                BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> 90
                 BiomeRegion.FJORD -> 98
                 BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 102
-                BiomeRegion.ATLANTIC -> 108
+                BiomeRegion.ATLANTIC, BiomeRegion.NORTH_SEA_OILFIELD -> 108
             }
         } else 255
         texPaint.alpha = (surfaceAlpha + (sim.stormAmt * 22f).roundToInt()).coerceIn(68, 255)
@@ -1653,8 +1792,8 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
 
     // Translucent biome water color grading & gradual weather overlay
     val tintAlpha = when (theater.region) {
-        BiomeRegion.TROPICAL, BiomeRegion.DESERT -> 0.13f
-        BiomeRegion.MEDITERRANEAN -> 0.15f
+        BiomeRegion.GREAT_BARRIER_REEF, BiomeRegion.TROPICAL, BiomeRegion.CARIBBEAN_PIRATE, BiomeRegion.DESERT -> 0.13f
+        BiomeRegion.MEDITERRANEAN, BiomeRegion.ANCIENT_ATLANTIS, BiomeRegion.JAPAN_ARCHIPELAGO -> 0.15f
         else -> 0.18f
     }
     drawRect(theater.waterTint.copy(alpha = tintAlpha))
@@ -2118,9 +2257,12 @@ private fun buildStageEnvProfile(stage: Int, theater: NavalTheaterBiome, seed: L
     val rng = Random(seed)
     val vessel = when (theater.region) {
         BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> if (rng.nextFloat() < 0.78f) 1 else 0
-        BiomeRegion.TROPICAL -> if (rng.nextFloat() < 0.76f) 2 else 0
-        BiomeRegion.MEDITERRANEAN -> if (rng.nextFloat() < 0.65f) 2 else 0
-        BiomeRegion.FJORD, BiomeRegion.ATLANTIC -> if (rng.nextFloat() < 0.68f) 3 else 0
+        BiomeRegion.CARIBBEAN_PIRATE, BiomeRegion.ANCIENT_ATLANTIS -> if (rng.nextFloat() < 0.84f) 4 else 2 // Classic Wooden Tall-Ship Schooner!
+        BiomeRegion.TROPICAL, BiomeRegion.GREAT_BARRIER_REEF, BiomeRegion.MANGROVE_DELTA -> if (rng.nextFloat() < 0.76f) 2 else 4
+        BiomeRegion.MEDITERRANEAN -> if (rng.nextFloat() < 0.55f) 4 else 2
+        BiomeRegion.JAPAN_ARCHIPELAGO -> if (rng.nextFloat() < 0.52f) 4 else 3
+        BiomeRegion.NORTH_SEA_OILFIELD -> if (rng.nextFloat() < 0.72f) 3 else 0
+        BiomeRegion.FJORD, BiomeRegion.ATLANTIC, BiomeRegion.KELP_FOREST -> if (rng.nextFloat() < 0.68f) 3 else 0
         else -> if (rng.nextFloat() < 0.50f) 3 else 0
     }
     return StageEnvProfile(
@@ -2134,12 +2276,13 @@ private fun buildStageEnvProfile(stage: Int, theater: NavalTheaterBiome, seed: L
         fishPodCount = if (theater.region == BiomeRegion.ARCTIC || theater.region == BiomeRegion.ANTARCTIC) 1 else (1 + rng.nextInt(2)),
         activeDrifters = when (theater.region) {
             BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 5 + rng.nextInt(3)
+            BiomeRegion.KELP_FOREST, BiomeRegion.MANGROVE_DELTA -> 5 + rng.nextInt(2)
             BiomeRegion.FJORD -> 4 + rng.nextInt(2)
             else -> 3 + rng.nextInt(2)
         },
         activeBirds = when (theater.region) {
-            BiomeRegion.TROPICAL -> 5
-            BiomeRegion.BIOLUMINESCENT -> 2
+            BiomeRegion.TROPICAL, BiomeRegion.MANGROVE_DELTA, BiomeRegion.CARIBBEAN_PIRATE, BiomeRegion.GREAT_BARRIER_REEF -> 5
+            BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> 2
             BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 3 + rng.nextInt(2)
             else -> 4 + rng.nextInt(2)
         }
@@ -2722,13 +2865,13 @@ private class NavalBattleController(
     var isEn: Boolean
 ) {
     var stage by mutableIntStateOf(1)
-    val sessionBiomeOffset: Int = Random.nextInt(NAVAL_THEATERS.size)
+    private val sessionTheaterOrder: List<Int> = NAVAL_THEATERS.indices.shuffled()
     var battleSeed by mutableLongStateOf(System.nanoTime() xor Random.nextLong())
     var sfxOn by mutableStateOf(ArcadeOfflineSoundBank.enabled)
     var cameraAngle by mutableStateOf(NavalCameraAngle.TACTICAL_TOP)
 
     fun biomeForBattle(st: Int): NavalTheaterBiome =
-        NAVAL_THEATERS[(sessionBiomeOffset + (st - 1).coerceAtLeast(0)) % NAVAL_THEATERS.size]
+        NAVAL_THEATERS[sessionTheaterOrder[(st - 1).coerceAtLeast(0) % sessionTheaterOrder.size]]
 
     var theater: NavalTheaterBiome = biomeForBattle(1)
     var envProfile: StageEnvProfile = buildStageEnvProfile(1, theater, battleSeed)
@@ -3085,10 +3228,10 @@ private class NavalBattleController(
         // 0=Coastal Seagull, 1=Scarlet Macaw Parrot (Tropical only!), 2=Keel-Billed Toucan (Tropical only!), 3=Wandering Albatross (Polar/Oceanic/Volcanic!)
         for ((idx, b) in seaBirds.withIndex()) {
             b.birdKind = when (th.region) {
-                BiomeRegion.TROPICAL -> if (idx % 2 == 0) 1 else 2 // Scarlet Macaws & Toucans ONLY in Tropical!
-                BiomeRegion.ANTARCTIC, BiomeRegion.VOLCANIC, BiomeRegion.BIOLUMINESCENT -> 3 // Wandering Albatross
-                BiomeRegion.ARCTIC, BiomeRegion.FJORD, BiomeRegion.ATLANTIC -> if (idx % 2 == 0) 3 else 0 // Albatross + Cold-Water Seagulls
-                BiomeRegion.MEDITERRANEAN, BiomeRegion.DESERT -> 0 // Coastal Seagulls ONLY (zero jungle parrots in Red Sea!)
+                BiomeRegion.TROPICAL, BiomeRegion.MANGROVE_DELTA, BiomeRegion.CARIBBEAN_PIRATE, BiomeRegion.GREAT_BARRIER_REEF -> if (idx % 2 == 0) 1 else 2 // Scarlet Macaws & Toucans in tropical/mangrove/Caribbean skies!
+                BiomeRegion.ANTARCTIC, BiomeRegion.VOLCANIC, BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> 3 // Wandering Albatross
+                BiomeRegion.ARCTIC, BiomeRegion.FJORD, BiomeRegion.ATLANTIC, BiomeRegion.KELP_FOREST, BiomeRegion.NORTH_SEA_OILFIELD, BiomeRegion.JAPAN_ARCHIPELAGO -> if (idx % 2 == 0) 3 else 0 // Albatross + Coastal Seagulls
+                BiomeRegion.MEDITERRANEAN, BiomeRegion.DESERT, BiomeRegion.ANCIENT_ATLANTIS -> 0 // Coastal Seagulls ONLY!
             }
         }
         // Assign strictly geographic biome-authentic marine ecosystem across 34 animated creatures (22 species!):
@@ -3099,39 +3242,71 @@ private class NavalBattleController(
             BiomeRegion.ARCTIC -> intArrayOf(
                 14, 15, 13, 11, 4, 0, 14, 15, 11, 13, 4, 14, 15, 11, 13, 0, 4,
                 14, 15, 11, 13, 4, 14, 15, 11, 13, 0, 4, 14, 15, 11, 13, 4, 14
-            ) // Strictly North Pole: Narwhals, Walruses, Belugas, Orcas, Spotted Seals, Bowhead Whales (ZERO Penguins!)
+            ) // Strictly North Pole: Narwhals, Walruses, Belugas, Orcas, Spotted Seals, Bowhead Whales
             BiomeRegion.ANTARCTIC -> intArrayOf(
                 6, 6, 4, 11, 0, 6, 6, 11, 4, 6, 0, 6, 11, 6, 4, 6, 11,
                 6, 4, 6, 0, 11, 6, 6, 4, 11, 6, 6, 4, 0, 6, 11, 6, 6
-            ) // Strictly South Pole: Emperor Penguins, Orcas, Leopard Seals, Humpback Whales (ZERO Polar Bears/Narwhals/Walruses/Belugas!)
+            ) // Strictly South Pole: Emperor Penguins, Orcas, Leopard Seals, Humpback Whales
             BiomeRegion.TROPICAL -> intArrayOf(
                 16, 17, 18, 3, 1, 9, 17, 8, 19, 10, 3, 17, 18, 9, 1, 2, 16,
                 17, 3, 8, 18, 9, 17, 19, 1, 3, 10, 18, 17, 8, 9, 3, 16, 17
-            ) // Warm Coral Lagoon: Whale Sharks, Lionfish, Moray Eels, Sea Turtles, Mantas, Eagle Rays, Dugongs, Hammerheads, Reef Octopus
+            )
             BiomeRegion.DESERT -> intArrayOf(
                 19, 17, 16, 18, 9, 3, 17, 10, 8, 19, 1, 17, 18, 3, 9, 2, 16,
                 17, 19, 8, 18, 3, 17, 9, 10, 19, 1, 17, 18, 3, 8, 9, 16, 17
-            ) // Red Sea Coast: Dugongs, Lionfish, Whale Sharks, Moray Eels, Eagle Rays, Green Turtles, Hammerheads, Reef Octopus, Mantas
+            )
             BiomeRegion.MEDITERRANEAN -> intArrayOf(
                 8, 3, 7, 18, 9, 2, 8, 3, 0, 7, 18, 9, 8, 3, 7, 2, 18,
                 8, 3, 7, 9, 18, 0, 8, 3, 7, 2, 18, 9, 8, 3, 7, 18, 8
-            ) // Mediterranean: Reef Octopus, Loggerhead Turtles, Swordfish, Moray Eels, Eagle Rays, Fin Whales, Blue/Mako Sharks
+            )
             BiomeRegion.FJORD -> intArrayOf(
                 4, 11, 14, 0, 11, 4, 2, 14, 11, 4, 0, 11, 14, 4, 11, 2, 0,
                 4, 11, 14, 4, 11, 0, 14, 11, 4, 2, 11, 14, 4, 0, 11, 14, 4
-            ) // Nordic Glacier Fjord: Orcas, Harbor Seals, Narwhals, Humpback Whales, Cold-Water Sharks (ZERO Penguins/Tropical species!)
+            )
             BiomeRegion.VOLCANIC -> intArrayOf(
                 20, 21, 12, 18, 10, 5, 8, 2, 20, 21, 12, 18, 10, 5, 20, 8, 12,
                 21, 18, 10, 5, 20, 2, 12, 21, 18, 8, 5, 20, 10, 12, 21, 18, 20
-            ) // Volcanic Magma Vents: Abyssal Anglerfish, Giant Oarfish, Biolum Giant Squid, Lava-Reef Moray Eels, Hammerheads, Glowing Jellyfish
+            )
             BiomeRegion.BIOLUMINESCENT -> intArrayOf(
                 20, 12, 21, 5, 20, 12, 5, 21, 20, 12, 5, 21, 1, 20, 12, 5, 21,
                 20, 12, 5, 21, 0, 20, 12, 5, 21, 20, 12, 5, 21, 20, 12, 5, 21
-            ) // Bioluminescent Abyss: Glowing Anglerfish, Giant Oarfish, Biolum Giant Squid, Luminous Jellyfish, Deep Ghost Mantas & Whales
+            )
             BiomeRegion.ATLANTIC -> intArrayOf(
                 7, 0, 21, 2, 10, 9, 7, 1, 8, 0, 7, 2, 21, 10, 9, 7, 8,
                 0, 7, 2, 10, 21, 1, 7, 9, 8, 0, 7, 2, 10, 21, 7, 9, 8
-            ) // North Atlantic: Swordfish, Blue Whales, Deep Oarfish, Great Whites, Hammerheads, Eagle Rays, Mantas, Deep Octopus
+            )
+            BiomeRegion.KELP_FOREST -> intArrayOf(
+                11, 11, 4, 2, 9, 8, 0, 11, 8, 9, 2, 11, 4, 8, 9, 11, 2,
+                11, 8, 4, 9, 0, 11, 8, 2, 11, 9, 8, 4, 11, 2, 8, 9, 11
+            ) // Pacific Kelp Forest: Harbor Seals, Orcas, Leopard/White Sharks, Giant Octopus, Bat/Eagle Rays, Gray Whales
+            BiomeRegion.MANGROVE_DELTA -> intArrayOf(
+                19, 19, 3, 9, 18, 8, 1, 19, 3, 18, 9, 19, 3, 17, 18, 8, 19,
+                3, 9, 19, 18, 1, 3, 19, 8, 9, 18, 19, 3, 17, 9, 18, 19, 3
+            ) // Mangrove Estuary: Manatees/Dugongs, Green Sea Turtles, Spotted Rays, Moray Eels, Mantas, Reef Octopus
+            BiomeRegion.JAPAN_ARCHIPELAGO -> intArrayOf(
+                7, 21, 8, 0, 1, 2, 7, 8, 21, 9, 3, 7, 8, 10, 21, 0, 8,
+                7, 21, 8, 9, 2, 7, 8, 3, 21, 1, 8, 7, 10, 21, 8, 0, 7
+            ) // Japanese Sea: Swordfish, Giant Oarfish, Giant Pacific Octopus, Fin Whales, Hammerheads, Mantas, Turtles
+            BiomeRegion.CARIBBEAN_PIRATE -> intArrayOf(
+                10, 3, 16, 9, 1, 18, 2, 10, 3, 8, 9, 16, 3, 10, 18, 1, 3,
+                10, 9, 2, 3, 16, 8, 10, 18, 3, 9, 1, 10, 3, 2, 8, 16, 3
+            ) // Caribbean: Hammerhead Sharks, Sea Turtles, Whale Sharks, Eagle Rays, Mantas, Moray Eels, Reef Sharks
+            BiomeRegion.GREAT_BARRIER_REEF -> intArrayOf(
+                16, 17, 3, 1, 19, 9, 18, 17, 8, 3, 16, 17, 1, 9, 19, 3, 17,
+                18, 8, 16, 17, 3, 1, 9, 17, 19, 18, 3, 8, 16, 17, 9, 1, 3
+            ) // Great Barrier Reef: Whale Sharks, Lionfish, Sea Turtles, Giant Mantas, Dugongs, Moray Eels, Eagle Rays
+            BiomeRegion.ANCIENT_ATLANTIS -> intArrayOf(
+                8, 7, 3, 0, 1, 9, 12, 8, 3, 7, 18, 8, 0, 9, 3, 12, 7,
+                8, 1, 3, 7, 18, 8, 9, 0, 3, 12, 8, 7, 1, 3, 18, 8, 7
+            ) // Sunken Atlantis: Ancient Octopus, Swordfish, Sea Turtles, Whales, Mantas, Glowing Deep Squid, Morays
+            BiomeRegion.NORTH_SEA_OILFIELD -> intArrayOf(
+                4, 11, 0, 2, 7, 11, 4, 8, 11, 2, 0, 4, 11, 7, 11, 4, 2,
+                11, 0, 4, 8, 11, 2, 7, 4, 11, 0, 11, 4, 2, 8, 11, 4, 11
+            ) // North Sea: Orcas, Grey/Harbor Seals, Fin/Blue Whales, North Sea Sharks, Swordfish, Deep Octopus
+            BiomeRegion.MARIANA_TRENCH -> intArrayOf(
+                20, 20, 12, 21, 5, 20, 12, 21, 5, 20, 12, 5, 21, 20, 12, 5, 21,
+                20, 12, 21, 5, 20, 12, 5, 21, 20, 12, 21, 5, 20, 12, 5, 21, 20
+            ) // Mariana Trench: Abyssal Anglerfish, Biolum Giant Squid, Giant Oarfish, Deep Luminous Jellyfish
         }
         for ((idx, m) in marineLife.withIndex()) {
             val sp = speciesPool[idx % speciesPool.size]
@@ -3158,14 +3333,18 @@ private class NavalBattleController(
         // Strictly biome-matched Fish Schools (12 schools across 7 species types!)
         // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Sardines, 5=Clownfish & Blue Tang, 6=Cold-Water Herring
         val schoolPool: IntArray = when (th.region) {
-            BiomeRegion.TROPICAL -> intArrayOf(5, 2, 3, 1, 5, 2, 3, 5, 1, 2, 3, 5)
+            BiomeRegion.TROPICAL, BiomeRegion.GREAT_BARRIER_REEF -> intArrayOf(5, 2, 3, 1, 5, 2, 3, 5, 1, 2, 3, 5)
+            BiomeRegion.CARIBBEAN_PIRATE -> intArrayOf(5, 1, 2, 3, 1, 5, 2, 3, 1, 5, 2, 3)
+            BiomeRegion.MANGROVE_DELTA -> intArrayOf(2, 3, 4, 2, 3, 4, 2, 3, 5, 2, 4, 3)
             BiomeRegion.DESERT -> intArrayOf(5, 2, 1, 3, 5, 2, 1, 5, 3, 2, 1, 5)
             BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(6, 6, 4, 6, 6, 4, 6, 6, 4, 6, 6, 4)
-            BiomeRegion.FJORD -> intArrayOf(6, 4, 6, 0, 6, 4, 6, 0, 6, 4, 6, 6)
-            BiomeRegion.MEDITERRANEAN -> intArrayOf(0, 4, 1, 0, 4, 0, 1, 4, 0, 4, 1, 0)
+            BiomeRegion.FJORD, BiomeRegion.NORTH_SEA_OILFIELD -> intArrayOf(6, 4, 6, 0, 6, 4, 6, 0, 6, 4, 6, 6)
+            BiomeRegion.KELP_FOREST -> intArrayOf(6, 4, 2, 6, 4, 0, 6, 4, 2, 6, 4, 0)
+            BiomeRegion.JAPAN_ARCHIPELAGO -> intArrayOf(0, 6, 4, 0, 2, 6, 0, 4, 0, 6, 2, 4)
+            BiomeRegion.MEDITERRANEAN, BiomeRegion.ANCIENT_ATLANTIS -> intArrayOf(0, 4, 1, 0, 4, 0, 1, 4, 0, 4, 1, 0)
             BiomeRegion.ATLANTIC -> intArrayOf(0, 6, 4, 0, 6, 0, 4, 6, 0, 4, 6, 0)
             BiomeRegion.VOLCANIC -> intArrayOf(1, 4, 0, 1, 4, 1, 0, 4, 1, 4, 0, 1)
-            BiomeRegion.BIOLUMINESCENT -> intArrayOf(4, 6, 4, 6, 4, 6, 4, 6, 4, 6, 4, 6)
+            BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> intArrayOf(4, 6, 4, 6, 4, 6, 4, 6, 4, 6, 4, 6)
         }
         for ((idx, fs) in fishSchools.withIndex()) {
             fs.kind = schoolPool[idx % schoolPool.size]
@@ -3174,11 +3353,13 @@ private class NavalBattleController(
         // Strictly biome-matched Seabed Crawlers (10 creatures: -1=None, 0=Giant Crab, 1=Spiny Rock Lobster, 2=Chambered Nautilus)
         val crawlerPool: IntArray = when (th.region) {
             BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(-1) // Icy polar floors: no warm-water reef crabs
-            BiomeRegion.TROPICAL, BiomeRegion.DESERT -> intArrayOf(0, 1, 0, 1, 0, 0, 1, 0, 1, 0)
-            BiomeRegion.MEDITERRANEAN, BiomeRegion.ATLANTIC -> intArrayOf(1, 0, 1, 1, 0, 1, 0, 1, 1, 0)
-            BiomeRegion.FJORD -> intArrayOf(1, 1, 1, 0, 1, 1, 1, 0, 1, 1) // Cold-water spiny lobsters
+            BiomeRegion.TROPICAL, BiomeRegion.DESERT, BiomeRegion.GREAT_BARRIER_REEF, BiomeRegion.CARIBBEAN_PIRATE -> intArrayOf(0, 1, 0, 1, 0, 0, 1, 0, 1, 0)
+            BiomeRegion.MANGROVE_DELTA -> intArrayOf(0, 0, 0, 1, 0, 0, 0, 1, 0, 0) // Mangrove Mud Crabs
+            BiomeRegion.MEDITERRANEAN, BiomeRegion.ATLANTIC, BiomeRegion.JAPAN_ARCHIPELAGO -> intArrayOf(1, 0, 1, 1, 0, 1, 0, 1, 1, 0)
+            BiomeRegion.FJORD, BiomeRegion.KELP_FOREST, BiomeRegion.NORTH_SEA_OILFIELD -> intArrayOf(1, 1, 1, 0, 1, 1, 1, 0, 1, 1) // Cold-water spiny lobsters & kelp crabs
+            BiomeRegion.ANCIENT_ATLANTIS -> intArrayOf(2, 1, 2, 0, 2, 1, 2, 0, 2, 1) // Ancient Nautiluses + Mediterranean Lobsters
             BiomeRegion.VOLCANIC -> intArrayOf(0, 2, 0, 2, 0, 2, 0, 2, 0, 2) // Vent Crabs + Deep Nautiluses
-            BiomeRegion.BIOLUMINESCENT -> intArrayOf(2, 2, 2, 2, 2, 2, 2, 2, 2, 2) // Glowing Chambered Nautiluses!
+            BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> intArrayOf(2, 2, 2, 2, 2, 2, 2, 2, 2, 2) // Glowing Chambered Nautiluses!
         }
         for ((idx, cr) in seabedCrabs.withIndex()) {
             cr.kind = crawlerPool[idx % crawlerPool.size]
@@ -4239,6 +4420,10 @@ private class NavalBattleController(
         val sandbarBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.palmSandbarSprite else null
         val desertBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.desertCliffSprite else null
         val fjordBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.fjordPineRockSprite else null
+        val mangroveBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.mangroveIslandSprite else null
+        val sakuraBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.japanSakuraIslandSprite else null
+        val windRigBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.windTurbineRigSprite else null
+        val caribFortBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.caribbeanFortIslandSprite else null
 
         val allCorners = listOf(w * 0.10f to h * 0.07f, w * 0.89f to h * 0.08f, w * 0.89f to h * 0.92f, w * 0.11f to h * 0.92f)
         val rotOrder = envProfile.landmarkCornerOrder
@@ -4251,16 +4436,51 @@ private class NavalBattleController(
                 bearFloeBmp ?: primaryIslBmp,
                 primaryIslBmp ?: rigBmp,
                 bearFloeBmp ?: lhBmp
-            ) // Strictly North Pole: Polar Bear ice floes & icebergs (ZERO Penguins!)
+            )
             BiomeRegion.ANTARCTIC -> listOf(
                 pengFloeBmp ?: primaryIslBmp,
                 primaryIslBmp ?: pengFloeBmp,
                 pengFloeBmp ?: rigBmp
-            ) // Strictly South Pole: Emperor Penguin ice floes & icebergs (ZERO Polar Bears!)
+            )
             BiomeRegion.TROPICAL -> listOf(
                 tropLagBmp ?: primaryIslBmp,
                 sandbarBmp ?: reefBmp,
                 reefBmp ?: lhBmp
+            )
+            BiomeRegion.GREAT_BARRIER_REEF -> listOf(
+                reefBmp ?: tropLagBmp,
+                sandbarBmp ?: primaryIslBmp,
+                tropLagBmp ?: reefBmp
+            )
+            BiomeRegion.CARIBBEAN_PIRATE -> listOf(
+                caribFortBmp ?: tropLagBmp,
+                sandbarBmp ?: reefBmp,
+                lhBmp ?: tropLagBmp
+            )
+            BiomeRegion.MANGROVE_DELTA -> listOf(
+                mangroveBmp ?: tropLagBmp,
+                mangroveBmp ?: sandbarBmp,
+                bargeBmp ?: reefBmp
+            )
+            BiomeRegion.JAPAN_ARCHIPELAGO -> listOf(
+                sakuraBmp ?: fjordBmp,
+                lhBmp ?: sakuraBmp,
+                sakuraBmp ?: reefBmp
+            )
+            BiomeRegion.KELP_FOREST -> listOf(
+                fjordBmp ?: primaryIslBmp,
+                lhBmp ?: reefBmp,
+                reefBmp ?: bargeBmp
+            )
+            BiomeRegion.ANCIENT_ATLANTIS -> listOf(
+                fjordBmp ?: primaryIslBmp,
+                lhBmp ?: reefBmp,
+                caribFortBmp ?: reefBmp
+            )
+            BiomeRegion.NORTH_SEA_OILFIELD -> listOf(
+                windRigBmp ?: rigBmp,
+                rigBmp ?: windRigBmp,
+                windRigBmp ?: bargeBmp
             )
             BiomeRegion.DESERT -> listOf(
                 desertBmp ?: primaryIslBmp,
@@ -4271,14 +4491,14 @@ private class NavalBattleController(
                 fjordBmp ?: primaryIslBmp,
                 lhBmp ?: rigBmp,
                 bargeBmp ?: rigBmp
-            ) // Strictly Nordic Fjord: Pine Granite Cliffs & Lighthouses (ZERO Penguins!)
+            )
             BiomeRegion.VOLCANIC -> listOf(
                 primaryIslBmp,
                 rigBmp ?: lhBmp,
                 bargeBmp ?: reefBmp
             )
-            BiomeRegion.BIOLUMINESCENT -> listOf(
-                fjordBmp ?: primaryIslBmp,
+            BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> listOf(
+                if (theater.isVolcanic) primaryIslBmp else (fjordBmp ?: primaryIslBmp),
                 reefBmp ?: lhBmp,
                 rigBmp ?: bargeBmp
             )
@@ -4301,12 +4521,13 @@ private class NavalBattleController(
             val rotDeg = when {
                 isFloatingIce -> sin(sim.timeSec * 0.45f + idx) * 2.2f
                 bmp === bargeBmp -> 14f + sin(sim.timeSec * 0.7f) * 1.2f
-                bmp === rigBmp || bmp === pengFloeBmp || bmp === bearFloeBmp -> 0f
+                bmp === rigBmp || bmp === windRigBmp || bmp === pengFloeBmp || bmp === bearFloeBmp -> 0f
                 else -> (envProfile.landmarkAngleSeed + idx * 64f) % 360f
             }
             val halfW = cellPx * when {
                 bmp === pengFloeBmp || bmp === bearFloeBmp -> 1.04f
-                bmp === tropLagBmp || bmp === desertBmp || bmp === fjordBmp -> 1.02f
+                bmp === tropLagBmp || bmp === desertBmp || bmp === fjordBmp || bmp === mangroveBmp || bmp === sakuraBmp || bmp === caribFortBmp -> 1.04f
+                bmp === windRigBmp -> 0.96f
                 isReef -> 1.00f
                 bmp === rigBmp -> 0.88f
                 bmp === bargeBmp -> 0.72f
@@ -4337,12 +4558,13 @@ private class NavalBattleController(
             }
         }
 
-        // Biome-Authentic Outer-Sea Vessel (Red Arctic Icebreaker / Tropical Sailing Catamaran / Cargo Freighter / Military RHIB!)
+        // Biome-Authentic Outer-Sea Vessel (Icebreaker / Catamaran / Cargo Freighter / Classic Wooden Schooner / Military RHIB!)
         val vesselBmp = if (NavalTextureAtlas.ready) {
             when (envProfile.vesselKind) {
                 1 -> NavalTextureAtlas.icebreakerSprite ?: NavalTextureAtlas.rhibPatrolSprite
                 2 -> NavalTextureAtlas.catamaranSprite ?: NavalTextureAtlas.rhibPatrolSprite
                 3 -> NavalTextureAtlas.cargoTankerSprite ?: NavalTextureAtlas.rhibPatrolSprite
+                4 -> NavalTextureAtlas.sailingSchoonerSprite ?: NavalTextureAtlas.catamaranSprite ?: NavalTextureAtlas.rhibPatrolSprite
                 else -> NavalTextureAtlas.rhibPatrolSprite
             }
         } else null
@@ -4350,11 +4572,12 @@ private class NavalBattleController(
         if (vesselBmp != null) {
             val rx = rhibBoat.xNorm * w; val ry = rhibBoat.yNorm * h
             val rDeg = (rhibBoat.headingRad * 180.0 / PI).toFloat()
-            // Real-world vessel scale vs warships: Cargo Tanker & Icebreaker are real large ships; RHIB is a nimble boat!
+            // Real-world vessel scale vs warships: Cargo Tanker & Icebreaker are large ships; Schooner ~42m; RHIB is a nimble boat!
             val rLen = cellPx * when (envProfile.vesselKind) {
                 1 -> 1.38f // Polar Icebreaker (~115m)
                 2 -> 0.56f // Luxury Sailing Catamaran (~22m)
                 3 -> 1.78f // Deep-sea Container Freighter (~160m)
+                4 -> 0.94f // Classic Wooden Tall-Ship Schooner (~42m)
                 else -> 0.38f // Patrol RHIB (~14m)
             }
             val rWid = rLen * (vesselBmp.height.toFloat() / vesselBmp.width.toFloat().coerceAtLeast(1f))
