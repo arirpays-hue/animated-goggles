@@ -350,6 +350,19 @@ private object NavalTextureAtlas {
     var thrusterPlumeSprite: Bitmap? = null
     var jetContrailSprite: Bitmap? = null
 
+    // V13 Frame-by-Frame Animated Missiles, Terminal Dive Pitch-Over, Mach-Diamond Flame, VLS Launch & Rocket Smoke!
+    var cruiseMissileFrames: List<Bitmap> = emptyList()
+    var cruiseMissileDiveFrames: List<Bitmap> = emptyList()
+    var salvoRocketFrames: List<Bitmap> = emptyList()
+    var salvoRocketDiveFrames: List<Bitmap> = emptyList()
+    var enemyCruiseMissileFrames: List<Bitmap> = emptyList()
+    var enemyCruiseMissileDiveFrames: List<Bitmap> = emptyList()
+    var enemySalvoRocketFrames: List<Bitmap> = emptyList()
+    var enemySalvoRocketDiveFrames: List<Bitmap> = emptyList()
+    var missileFlameFrames: List<Bitmap> = emptyList()
+    var missileLaunchFrames: List<Bitmap> = emptyList()
+    var missileSmokeFrames: List<Bitmap> = emptyList()
+
     fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
     fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
 
@@ -623,6 +636,19 @@ private object NavalTextureAtlas {
             thrusterPlumeSprite = loadAssetBitmap(context, "naval_hd/vfx_thruster_plume.png", 320)
             jetContrailSprite = loadAssetBitmap(context, "naval_hd/vfx_jet_contrail.png", 300)
 
+            // Load V13 Frame-by-Frame Animated Missiles + 3D Perspective Terminal Dive + Afterburner + VLS Launch + Rocket Smoke
+            cruiseMissileFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/proj_cruise_missile_$i.png", 184) }
+            cruiseMissileDiveFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/proj_cruise_missile_dive_$i.png", 184) }
+            salvoRocketFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/proj_salvo_rocket_$i.png", 176) }
+            salvoRocketDiveFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/proj_salvo_rocket_dive_$i.png", 176) }
+            enemyCruiseMissileFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/enemy_cruise_missile_$i.png", 184) }
+            enemyCruiseMissileDiveFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/enemy_cruise_missile_dive_$i.png", 184) }
+            enemySalvoRocketFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/enemy_salvo_rocket_$i.png", 176) }
+            enemySalvoRocketDiveFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/enemy_salvo_rocket_dive_$i.png", 176) }
+            missileFlameFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_missile_flame_$i.png", 260) }
+            missileLaunchFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_missile_launch_$i.png", 220) }
+            missileSmokeFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_missile_smoke_$i.png", 128) }
+
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
 
@@ -873,6 +899,17 @@ private class IncomingMissile3D(
     val peakZ: Float,
     val isEnemyShell: Boolean,
     val isSalvo: Boolean,
+    var progress: Float = 0f,
+    val durationSec: Float = 0.72f,
+    var animPhase: Float = 0f,
+    var smokeAccum: Float = 0f
+)
+
+private class MissileLaunchBurst3D(
+    val gx: Float,
+    val gy: Float,
+    val isEnemy: Boolean,
+    val rotDeg: Float = Random.nextFloat() * 360f,
     var progress: Float = 0f
 )
 
@@ -920,7 +957,9 @@ private class SmokePuff3D(
     var sizePx: Float,
     var rotationDeg: Float,
     val rotSpeed: Float,
-    var life: Float = 1f
+    var life: Float = 1f,
+    val isRocketSmoke: Boolean = false,
+    val variant: Int = 0
 )
 
 private class SonarPulse3D(
@@ -2744,6 +2783,7 @@ private class NavalBattleController(
     val playerSinkAnims = HashMap<Int, Float>()
 
     val missiles = mutableListOf<IncomingMissile3D>()
+    val launchBursts = mutableListOf<MissileLaunchBurst3D>()
     val torpedoes = mutableListOf<UnderwaterTorpedo>()
     val jetSquadrons = mutableListOf<FighterJetSquadron3D>()
     val geysers = mutableListOf<WaterGeyser3D>()
@@ -2890,6 +2930,76 @@ private class NavalBattleController(
     val hasSalvoUnlocked: Boolean get() = stage >= 58
     val hasJetsUnlocked: Boolean get() = stage >= 62
     val hasSatelliteUnlocked: Boolean get() = stage >= 66
+
+    /**
+     * Spawns a V13 animated missile with distance-calibrated flight time and a 4-frame VLS Launch Blast!
+     */
+    fun spawnAnimatedMissile(
+        startGx: Float,
+        startGy: Float,
+        targetC: Int,
+        targetR: Int,
+        peakZ: Float,
+        isEnemyShell: Boolean,
+        isSalvo: Boolean
+    ) {
+        val tx = targetC + 0.5f
+        val ty = targetR + 0.5f
+        val dist = hypot(tx - startGx, ty - startGy)
+        val dur = (0.56f + dist * 0.042f).coerceIn(0.62f, 0.90f)
+        missiles.add(
+            IncomingMissile3D(
+                startGx = startGx,
+                startGy = startGy,
+                targetGx = tx,
+                targetGy = ty,
+                targetC = targetC,
+                targetR = targetR,
+                peakZ = peakZ,
+                isEnemyShell = isEnemyShell,
+                isSalvo = isSalvo,
+                progress = 0f,
+                durationSec = dur,
+                animPhase = Random.nextFloat() * 4f,
+                smokeAccum = 0f
+            )
+        )
+        launchBursts.add(
+            MissileLaunchBurst3D(
+                gx = startGx,
+                gy = startGy,
+                isEnemy = isEnemyShell
+            )
+        )
+    }
+
+    /**
+     * Computes realistic 3-Phase Ballistic Launch -> Cruise -> Steep Terminal Dive coordinates:
+     * Returns (gx, gy, gz, divePhase[0..1]).
+     */
+    private fun evalMissileTrajectory(m: IncomingMissile3D, rawP: Float): FloatArray {
+        val p = rawP.coerceIn(0f, 1f)
+        // Booster acceleration out of VLS + steady supersonic cruise + gravity-accelerated terminal plunge!
+        val u = (p * 0.72f + p * p * 0.28f).coerceIn(0f, 1f)
+        val mgx = m.startGx + (m.targetGx - m.startGx) * u
+        val mgy = m.startGy + (m.targetGy - m.startGy) * u
+        val mgz = when {
+            p < 0.20f -> {
+                val t = (p / 0.20f).coerceIn(0f, 1f)
+                m.peakZ * sin(t * PI * 0.5).toFloat()
+            }
+            p < 0.56f -> {
+                val t = ((p - 0.20f) / 0.36f).coerceIn(0f, 1f)
+                m.peakZ * (1.0f - 0.06f * t)
+            }
+            else -> {
+                val d = ((p - 0.56f) / 0.44f).coerceIn(0f, 1f)
+                m.peakZ * 0.94f * cos(d * PI * 0.5).toFloat().coerceAtLeast(0f).pow(1.48f)
+            }
+        }
+        val divePhase = ((p - 0.54f) / 0.46f).coerceIn(0f, 1f)
+        return floatArrayOf(mgx, mgy, mgz, divePhase)
+    }
 
     fun isShipSunk(ship: NavalShip, board: Array<IntArray>): Boolean =
         ship.cells.all { (c, r) -> board[r][c] == 2 }
@@ -3096,7 +3206,7 @@ private class NavalBattleController(
         enemyFog = Array(n) { IntArray(n) }
         playerHits = Array(n) { IntArray(n) }
         enemySinkAnims.clear(); playerSinkAnims.clear()
-        missiles.clear(); torpedoes.clear(); jetSquadrons.clear(); sim.satelliteSweep = null
+        missiles.clear(); launchBursts.clear(); torpedoes.clear(); jetSquadrons.clear(); sim.satelliteSweep = null
         geysers.clear(); explosions.clear(); smokePuffs.clear(); sonarPulses.clear(); callouts.clear(); sparks.clear(); ripples.clear(); wakeRings.clear(); cellLocks.clear(); surfaceSplashes.clear()
         enemyAlertBanner = false; myFleetUnderFire = false; autoReturnToEnemyBoard = false
 
@@ -3330,7 +3440,7 @@ private class NavalBattleController(
                     onHaptic(HapticFeedbackType.LongPress)
                     bannerMsg = if (isEn) "INCOMING! Enemy 5-Rocket Cross Salvo!" else "אזהרה! האויב משגר מטח צלב של 5 רקטות!"
                     for ((idx, pt) in plan.targets.withIndex()) {
-                        missiles.add(IncomingMissile3D(n * (0.18f + idx * 0.16f), -1.1f, pt.first + 0.5f, pt.second + 0.5f, pt.first, pt.second, 2.15f, isEnemyShell = true, isSalvo = true))
+                        spawnAnimatedMissile(n * (0.18f + idx * 0.16f), -0.58f, pt.first, pt.second, 2.05f, isEnemyShell = true, isSalvo = true)
                     }
                     return@launch
                 }
@@ -3346,7 +3456,7 @@ private class NavalBattleController(
             if (showPlayerBoard) {
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.72f)
                 for ((idx, pt) in picks.withIndex()) {
-                    missiles.add(IncomingMissile3D(n * (0.30f + idx * 0.22f), -1.0f, pt.first + 0.5f, pt.second + 0.5f, pt.first, pt.second, 1.85f, isEnemyShell = true, isSalvo = (picks.size > 1)))
+                    spawnAnimatedMissile(n * (0.30f + idx * 0.22f), -0.55f, pt.first, pt.second, 1.80f, isEnemyShell = true, isSalvo = (picks.size > 1))
                 }
             } else {
                 resolveEnemyImpacts(picks)
@@ -3685,7 +3795,15 @@ private class NavalBattleController(
             }
         }
 
-        // Update Cruise Missiles, Salvo Rockets & Enemy Barrage Shells
+        // Step VLS Launch Ignition Bursts (4-frame animated white smoke & fire ring at launch origin!)
+        val lbIt = launchBursts.iterator()
+        while (lbIt.hasNext()) {
+            val lb = lbIt.next()
+            lb.progress += dt * 2.15f
+            if (lb.progress >= 1f) lbIt.remove()
+        }
+
+        // Update Cruise Missiles, Salvo Rockets & Enemy Barrage Shells (V13 3-Phase Launch -> Cruise -> Dive Physics!)
         val mIt = missiles.iterator()
         val playerLanded = mutableListOf<Pair<Int, Int>>()
         val playerWasSalvo = missiles.any { !it.isEnemyShell && it.isSalvo }
@@ -3693,14 +3811,55 @@ private class NavalBattleController(
         val enemyWasSalvo = missiles.any { it.isEnemyShell && it.isSalvo }
         while (mIt.hasNext()) {
             val m = mIt.next()
-            m.progress += dt * 3.8f
+            m.progress += dt / m.durationSec.coerceAtLeast(0.45f)
+            m.animPhase += dt * 26f
             val p = m.progress.coerceIn(0f, 1f)
-            if (Random.nextFloat() < 0.85f && m.isEnemyShell == showPlayerBoard) {
-                val mgx = m.startGx + (m.targetGx - m.startGx) * p
-                val mgy = m.startGy + (m.targetGy - m.startGy) * p
-                val mgz = 4f * m.peakZ * p * (1f - p)
-                val pt = Battleship3DProjection.project(mgx, mgy, mgz, gridSize, boardW, boardH, sim.smoothTilt)
-                smokePuffs.add(SmokePuff3D(pt.x, pt.y, (Random.nextFloat() - 0.5f) * 14f, -14f, 14f, Random.nextFloat() * 360f, 22f, life = 0.52f))
+            if (m.isEnemyShell == showPlayerBoard && p < 0.98f) {
+                m.smokeAccum += dt
+                val spawnInterval = 0.020f
+                while (m.smokeAccum >= spawnInterval) {
+                    m.smokeAccum -= spawnInterval
+                    val curSt = evalMissileTrajectory(m, p)
+                    val nxtSt = evalMissileTrajectory(m, (p + 0.025f).coerceAtMost(1f))
+                    val airPt = Battleship3DProjection.project(curSt[0], curSt[1], curSt[2], gridSize, boardW, boardH, sim.smoothTilt)
+                    val nxtPt = Battleship3DProjection.project(nxtSt[0], nxtSt[1], nxtSt[2], gridSize, boardW, boardH, sim.smoothTilt)
+                    val dx = nxtPt.x - airPt.x; val dy = nxtPt.y - airPt.y
+                    val dLen = hypot(dx, dy).coerceAtLeast(1f)
+                    val dirX = dx / dLen; val dirY = dy / dLen
+                    val diveP = curSt[3]
+                    val nozzleBack = cellPx * (0.28f * (1f - diveP * 0.42f))
+                    val nozX = airPt.x - dirX * nozzleBack
+                    val nozY = airPt.y - dirY * nozzleBack
+                    val puffSize = cellPx * (0.20f + 0.08f * (1f - diveP) + Random.nextFloat() * 0.06f)
+                    smokePuffs.add(
+                        SmokePuff3D(
+                            x = nozX + (Random.nextFloat() - 0.5f) * 2.5f,
+                            y = nozY + (Random.nextFloat() - 0.5f) * 2.5f,
+                            vx = -dirX * 16f + (Random.nextFloat() - 0.5f) * 10f,
+                            vy = -dirY * 16f - 6f + (Random.nextFloat() - 0.5f) * 10f,
+                            sizePx = puffSize,
+                            rotationDeg = Random.nextFloat() * 360f,
+                            rotSpeed = (Random.nextFloat() - 0.5f) * 32f,
+                            life = 0.72f,
+                            isRocketSmoke = true,
+                            variant = Random.nextInt(4)
+                        )
+                    )
+                    // Subtle glowing booster embers during launch & steep terminal dive!
+                    if ((p < 0.22f || diveP > 0.35f) && Random.nextFloat() < 0.38f) {
+                        sparks.add(
+                            ArcadeSpark(
+                                x = nozX,
+                                y = nozY,
+                                vx = -dirX * (45f + Random.nextFloat() * 40f) + (Random.nextFloat() - 0.5f) * 24f,
+                                vy = -dirY * (45f + Random.nextFloat() * 40f) + (Random.nextFloat() - 0.5f) * 24f,
+                                life = 0.36f,
+                                radius = 1.9f,
+                                color = Color(0xFFFFD54F)
+                            )
+                        )
+                    }
+                }
             }
             if (m.progress >= 1f) {
                 if (m.isEnemyShell) enemyLanded.add(m.targetC to m.targetR)
@@ -3829,7 +3988,15 @@ private class NavalBattleController(
         while (smIt.hasNext()) {
             val sm = smIt.next()
             sm.x += sm.vx * dt; sm.y += sm.vy * dt
-            sm.sizePx += dt * 24f; sm.rotationDeg += sm.rotSpeed * dt; sm.life -= dt * 0.80f
+            if (sm.isRocketSmoke) {
+                sm.vx *= (1f - dt * 2.2f).coerceIn(0f, 1f)
+                sm.vy *= (1f - dt * 2.2f).coerceIn(0f, 1f)
+                sm.sizePx += dt * 22f
+                sm.rotationDeg += sm.rotSpeed * dt
+                sm.life -= dt * 1.15f
+            } else {
+                sm.sizePx += dt * 24f; sm.rotationDeg += sm.rotSpeed * dt; sm.life -= dt * 0.80f
+            }
             if (sm.life <= 0f) smIt.remove()
         }
         val gIt = geysers.iterator(); while (gIt.hasNext()) { val g = gIt.next(); g.progress += dt * 1.32f; if (g.progress >= 1f) gIt.remove() }
@@ -3959,7 +4126,7 @@ private class NavalBattleController(
                 salvoCharges--; activeWeapon = "CANNON"; shotsFired++
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.78f)
                 for ((idx, pt) in targets.withIndex()) {
-                    missiles.add(IncomingMissile3D(n * (0.22f + idx * 0.14f), n + 1.1f, pt.first + 0.5f, pt.second + 0.5f, pt.first, pt.second, 2.2f, isEnemyShell = false, isSalvo = true))
+                    spawnAnimatedMissile(n * (0.22f + idx * 0.14f), n + 0.58f, pt.first, pt.second, 2.05f, isEnemyShell = false, isSalvo = true)
                 }
                 return
             }
@@ -3968,7 +4135,7 @@ private class NavalBattleController(
         if (enemyFog[r][c] == 1 || enemyFog[r][c] == 2) return
         shotsFired++
         ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.72f)
-        missiles.add(IncomingMissile3D(n * 0.50f, n + 1.1f, c + 0.5f, r + 0.5f, c, r, 1.75f, isEnemyShell = false, isSalvo = false))
+        spawnAnimatedMissile(n * 0.50f, n + 0.56f, c, r, 1.75f, isEnemyShell = false, isSalvo = false)
     }
 
 
@@ -4776,20 +4943,100 @@ private class NavalBattleController(
             }
         }
 
-        // 12. Parabolic Cruise Missiles & Salvo Rockets (Allied vs Crimson Armada Ordnance!)
+        // 12A. Continuous Volumetric White Rocket Exhaust Trail (drawn cleanly UNDER flying missiles!)
+        if (NavalTextureAtlas.ready) {
+            val rSmokeFrames = NavalTextureAtlas.missileSmokeFrames
+            val fallbackSmoke = NavalTextureAtlas.smokePlumeSprite ?: NavalTextureAtlas.smokeCloudSprite
+            for (sm in smokePuffs) {
+                if (!sm.isRocketSmoke) continue
+                val lf = sm.life.coerceIn(0f, 1f)
+                val halfS = sm.sizePx * 0.5f
+                val bmp = if (rSmokeFrames.isNotEmpty()) rSmokeFrames[sm.variant % rSmokeFrames.size] else fallbackSmoke
+                nc.save()
+                nc.rotate(sm.rotationDeg, sm.x, sm.y)
+                spritePaint.colorFilter = atmoFilter
+                spritePaint.alpha = (lf * lf * 172f).roundToInt().coerceIn(0, 180)
+                spriteRect.set(sm.x - halfS, sm.y - halfS, sm.x + halfS, sm.y + halfS)
+                nc.drawBitmap(bmp, null, spriteRect, spritePaint)
+                nc.restore()
+            }
+        }
+
+        // 12B. 4-Frame Animated VLS Launch Ignition Blasts (`vfx_missile_launch_0..3.webp`)!
+        val launchFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.missileLaunchFrames else emptyList()
+        for (lb in launchBursts) {
+            if (lb.isEnemy != showPlayerBoard) continue
+            if (launchFrames.isEmpty()) continue
+            val lp = lb.progress.coerceIn(0f, 0.999f)
+            val lPt = proj(w, h, lb.gx, lb.gy, 0.04f)
+            val lRad = cellPx * (0.40f + 0.52f * sin(lp * PI * 0.65).toFloat())
+            nc.save()
+            nc.rotate((lb.rotDeg + lp * 24f) % 360f, lPt.x, lPt.y)
+            spritePaint.colorFilter = null
+            spriteRect.set(lPt.x - lRad, lPt.y - lRad, lPt.x + lRad, lPt.y + lRad)
+            drawCrossfaded(nc, launchFrames, lp * (launchFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = ((1f - lp * lp * 0.62f) * 245f).roundToInt().coerceIn(0, 245))
+            spritePaint.colorFilter = atmoFilter
+            nc.restore()
+        }
+
+        // 12C. V13 Frame-by-Frame Animated Cruise Missiles & Salvo Rockets + 4-Frame Perspective Terminal Dive Plunge!
+        val flameFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.missileFlameFrames else emptyList()
         for (m in missiles) {
             if (m.isEnemyShell != showPlayerBoard) continue
             val p = m.progress.coerceIn(0f, 1f)
-            val mgx = m.startGx + (m.targetGx - m.startGx) * p
-            val mgy = m.startGy + (m.targetGy - m.startGy) * p
-            val mgz = 4f * m.peakZ * p * (1f - p)
-            val groundPt = proj(w, h, mgx, mgy, 0f); val airPt = proj(w, h, mgx, mgy, mgz)
-            drawCircle(Color.Black.copy(alpha = 0.34f), 4.5.dp.toPx(), groundPt)
-            val nextP = (p + 0.03f).coerceAtMost(1f)
-            val nextAir = proj(w, h, m.startGx + (m.targetGx - m.startGx) * nextP, m.startGy + (m.targetGy - m.startGy) * nextP, 4f * m.peakZ * nextP * (1f - nextP))
+            val curSt = evalMissileTrajectory(m, p)
+            val nxtSt = evalMissileTrajectory(m, (p + 0.025f).coerceAtMost(1f))
+            val mgx = curSt[0]; val mgy = curSt[1]; val mgz = curSt[2]; val divePhase = curSt[3]
+            val groundPt = proj(w, h, mgx, mgy, 0f)
+            val airPt = proj(w, h, mgx, mgy, mgz)
+            val nextAir = proj(w, h, nxtSt[0], nxtSt[1], nxtSt[2])
             val angDeg = (atan2((nextAir.y - airPt.y).toDouble(), (nextAir.x - airPt.x).toDouble()) * 180.0 / PI).toFloat()
 
-            val mBmp = if (NavalTextureAtlas.ready) {
+            // Realistic Altitude-Reactive Feathered Ocean Shadow (rushes toward missile & sharpens during terminal dive!)
+            val altNorm = (mgz / m.peakZ.coerceAtLeast(0.5f)).coerceIn(0f, 1f)
+            val shAlpha = lerpF(0.42f, 0.14f, altNorm)
+            val shLen = cellPx * lerpF(0.32f, 0.56f, altNorm) * (1f - divePhase * 0.35f)
+            val shWid = cellPx * lerpF(0.14f, 0.28f, altNorm)
+            rotate(degrees = angDeg, pivot = groundPt) {
+                drawOval(
+                    Brush.radialGradient(listOf(Color(0xFF010812).copy(alpha = shAlpha), Color.Transparent), groundPt, shLen * 0.55f),
+                    Offset(groundPt.x - shLen * 0.5f, groundPt.y - shWid * 0.5f),
+                    Size(shLen, shWid)
+                )
+            }
+
+            // Subtle converging air-pressure ripple on the water surface during final terminal dive!
+            if (divePhase > 0.28f && shockBmp != null) {
+                val dpNorm = ((divePhase - 0.28f) / 0.72f).coerceIn(0f, 1f)
+                val tgtPt = proj(w, h, m.targetGx, m.targetGy, 0f)
+                val dRad = cellPx * (0.48f - dpNorm * 0.24f)
+                nc.save()
+                nc.rotate(dpNorm * 65f, tgtPt.x, tgtPt.y)
+                spritePaint.colorFilter = if (m.isEnemyShell) enemySonarTintFilter else null
+                spritePaint.alpha = (sin(dpNorm * PI).toFloat() * 140f).roundToInt().coerceIn(0, 145)
+                spriteRect.set(tgtPt.x - dRad, tgtPt.y - dRad, tgtPt.x + dRad, tgtPt.y + dRad)
+                nc.drawBitmap(shockBmp, null, spriteRect, spritePaint)
+                spritePaint.colorFilter = atmoFilter
+                nc.restore()
+            }
+
+            val cruiseFrames = if (NavalTextureAtlas.ready) {
+                when {
+                    m.isEnemyShell && m.isSalvo -> NavalTextureAtlas.enemySalvoRocketFrames
+                    m.isEnemyShell -> NavalTextureAtlas.enemyCruiseMissileFrames
+                    m.isSalvo -> NavalTextureAtlas.salvoRocketFrames
+                    else -> NavalTextureAtlas.cruiseMissileFrames
+                }
+            } else emptyList()
+            val diveFrames = if (NavalTextureAtlas.ready) {
+                when {
+                    m.isEnemyShell && m.isSalvo -> NavalTextureAtlas.enemySalvoRocketDiveFrames
+                    m.isEnemyShell -> NavalTextureAtlas.enemyCruiseMissileDiveFrames
+                    m.isSalvo -> NavalTextureAtlas.salvoRocketDiveFrames
+                    else -> NavalTextureAtlas.cruiseMissileDiveFrames
+                }
+            } else emptyList()
+            val fallbackBmp = if (NavalTextureAtlas.ready) {
                 when {
                     m.isEnemyShell && m.isSalvo -> NavalTextureAtlas.enemySalvoRocketSprite ?: NavalTextureAtlas.projEnemyMissile
                     m.isEnemyShell -> NavalTextureAtlas.enemyCruiseMissileSprite ?: NavalTextureAtlas.projEnemyMissile
@@ -4798,28 +5045,64 @@ private class NavalBattleController(
                 }
             } else null
 
-            val plumeBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.thrusterPlumeSprite else null
-            if (mBmp != null) {
-                val mLen = cellPx * (if (m.isSalvo) 0.56f else 0.52f)
-                val mWid = mLen * (mBmp.height.toFloat() / mBmp.width.toFloat().coerceAtLeast(1f))
+            val isDiving = (divePhase > 0.02f && diveFrames.isNotEmpty())
+            val activeFrames = if (isDiving) diveFrames else cruiseFrames
+            val refBmp = activeFrames.firstOrNull() ?: fallbackBmp
+
+            if (refBmp != null) {
+                // Altitude depth perspective scale (slightly larger high in air, plunging down into target!)
+                val altScale = (0.94f + altNorm * 0.24f)
+                val baseLen = cellPx * (if (m.isSalvo) 0.56f else 0.62f) * altScale
+                // Foreshorten smoothly during steep terminal dive so the plunge feels 100% 3D!
+                val mLen = baseLen * (1f - divePhase * 0.28f)
+                val refAspect = refBmp.height.toFloat() / refBmp.width.toFloat().coerceAtLeast(1f)
+                val mWid = (mLen * refAspect).coerceIn(cellPx * 0.16f, cellPx * 0.46f)
+                val bankWobbleDeg = if (!isDiving) sin(m.animPhase * 0.35f) * 1.6f else 0f
+
                 nc.save()
-                nc.rotate(angDeg, airPt.x, airPt.y)
-                spritePaint.colorFilter = null
-                if (plumeBmp != null) {
-                    val plLen = mLen * (2.15f + 0.18f * sin(sim.timeSec * 34f + p * 12f))
-                    val plWid = plLen * (plumeBmp.height.toFloat() / plumeBmp.width.toFloat().coerceAtLeast(1f))
-                    spritePaint.alpha = 238
-                    spriteRect.set(airPt.x - mLen * 0.55f - plLen, airPt.y - plWid * 0.5f, airPt.x - mLen * 0.42f, airPt.y + plWid * 0.5f)
-                    nc.drawBitmap(plumeBmp, null, spriteRect, spritePaint)
+                nc.rotate(angDeg + bankWobbleDeg, airPt.x, airPt.y)
+
+                // 1) 4-Frame Animated Supersonic Mach-Diamond Afterburner Flame (tightly fitted to rear nozzle!)
+                if (flameFrames.isNotEmpty()) {
+                    val pulse = 0.90f + 0.16f * sin(m.animPhase * 1.4f)
+                    val diveFlameFactor = (1f - divePhase * 0.34f)
+                    val flLen = baseLen * 0.88f * pulse * diveFlameFactor
+                    val flWid = (baseLen * 0.24f * (0.94f + 0.10f * cos(m.animPhase * 1.7f))).coerceIn(6.dp.toPx(), cellPx * 0.24f)
+                    val nozzleX = airPt.x - mLen * 0.46f
+                    spritePaint.colorFilter = null
+                    spriteRect.set(nozzleX - flLen, airPt.y - flWid * 0.5f, nozzleX + mLen * 0.05f, airPt.y + flWid * 0.5f)
+                    drawCrossfaded(nc, flameFrames, m.animPhase * 1.15f, loop = true, rect = spriteRect, baseAlpha = 246)
                 }
-                spritePaint.alpha = 255
-                spriteRect.set(airPt.x - mLen * 0.60f, airPt.y - mWid * 0.5f, airPt.x + mLen * 0.40f, airPt.y + mWid * 0.5f)
-                nc.drawBitmap(mBmp, null, spriteRect, spritePaint)
+
+                // 2) Animated Missile Body (4-Frame Cruise OR 4-Frame Perspective Pitch-Down Dive!)
                 spritePaint.colorFilter = atmoFilter
+                spriteRect.set(airPt.x - mLen * 0.52f, airPt.y - mWid * 0.5f, airPt.x + mLen * 0.48f, airPt.y + mWid * 0.5f)
+                if (isDiving) {
+                    val diveFramePos = (divePhase * (diveFrames.size - 1)).coerceIn(0f, (diveFrames.size - 1).toFloat())
+                    drawCrossfaded(nc, diveFrames, diveFramePos, loop = false, rect = spriteRect, baseAlpha = 255)
+                } else if (cruiseFrames.isNotEmpty()) {
+                    drawCrossfaded(nc, cruiseFrames, m.animPhase * 0.45f, loop = true, rect = spriteRect, baseAlpha = 255)
+                } else {
+                    spritePaint.alpha = 255
+                    nc.drawBitmap(refBmp, null, spriteRect, spritePaint)
+                }
+
+                // 3) Subtle glowing hot-nozzle core highlight visible on upturned tail during steep dive!
+                if (divePhase > 0.25f) {
+                    val tailX = airPt.x - mLen * 0.44f
+                    val glowR = cellPx * (0.07f + divePhase * 0.06f)
+                    drawCircle(
+                        Brush.radialGradient(
+                            listOf(Color(0xFFFFFDE7).copy(alpha = 0.72f * divePhase), Color(0xFFFF9100).copy(alpha = 0.42f * divePhase), Color.Transparent),
+                            Offset(tailX, airPt.y), glowR
+                        ),
+                        glowR, Offset(tailX, airPt.y)
+                    )
+                }
                 nc.restore()
             } else {
                 rotate(degrees = angDeg, pivot = airPt) {
-                    drawOval(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFFFF6E40), Color(0xFFFEF08A)), airPt.x - 36.dp.toPx(), airPt.x), Offset(airPt.x - 36.dp.toPx(), airPt.y - 3.5.dp.toPx()), Size(36.dp.toPx(), 7.dp.toPx()))
+                    drawOval(Brush.horizontalGradient(listOf(Color.Transparent, Color(0xFFFF6E40), Color(0xFFFEF08A)), airPt.x - 30.dp.toPx(), airPt.x), Offset(airPt.x - 30.dp.toPx(), airPt.y - 3.dp.toPx()), Size(30.dp.toPx(), 6.dp.toPx()))
                     drawRoundRect(Color(0xFFF8FAFC), Offset(airPt.x - 8.dp.toPx(), airPt.y - 2.5.dp.toPx()), Size(16.dp.toPx(), 5.dp.toPx()), CornerRadius(3f, 3f))
                 }
             }
@@ -4873,9 +5156,15 @@ private class NavalBattleController(
                     spriteRect.set(jAir.x - jw * 0.45f - cLen, jAir.y + jh * 0.30f - cWid * 0.5f, jAir.x - jw * 0.35f, jAir.y + jh * 0.30f + cWid * 0.5f)
                     nc.drawBitmap(contrailBmp, null, spriteRect, spritePaint)
                 }
-                if (jetPlumeBmp != null) {
-                    val pLen = jw * 0.95f
-                    val pWid = pLen * (jetPlumeBmp.height.toFloat() / jetPlumeBmp.width.toFloat().coerceAtLeast(1f))
+                if (flameFrames.isNotEmpty()) {
+                    val pLen = jw * (0.72f + 0.12f * sin(sim.timeSec * 36f))
+                    val pWid = jh * 0.24f
+                    spritePaint.colorFilter = null
+                    spriteRect.set(jAir.x - jw * 0.46f - pLen, jAir.y - pWid * 0.5f, jAir.x - jw * 0.38f, jAir.y + pWid * 0.5f)
+                    drawCrossfaded(nc, flameFrames, sim.timeSec * 28f, loop = true, rect = spriteRect, baseAlpha = 225)
+                } else if (jetPlumeBmp != null) {
+                    val pLen = jw * 0.72f
+                    val pWid = jh * 0.24f
                     spritePaint.colorFilter = null
                     spritePaint.alpha = 210
                     spriteRect.set(jAir.x - jw * 0.45f - pLen, jAir.y - pWid * 0.5f, jAir.x - jw * 0.36f, jAir.y + pWid * 0.5f)
@@ -4933,6 +5222,7 @@ private class NavalBattleController(
         if (NavalTextureAtlas.ready) {
             val smokeBmp = NavalTextureAtlas.smokePlumeSprite ?: NavalTextureAtlas.smokeCloudSprite
             for (sm in smokePuffs) {
+                if (sm.isRocketSmoke) continue
                 val lf = sm.life.coerceIn(0f, 1f); val halfS = sm.sizePx * 0.5f
                 spritePaint.alpha = (lf * 145f).roundToInt().coerceIn(0, 255)
                 nc.save(); nc.rotate(sm.rotationDeg, sm.x, sm.y)
