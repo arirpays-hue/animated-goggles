@@ -1041,6 +1041,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         TrackSpeedMemoryStore.ensureLoaded(getApplication())
         SavedQueueSnapshotsStore.ensureLoaded(getApplication())
         GentleWakeStore.ensureLoaded(getApplication())
+        PerTrackGainMemoryStore.ensureLoaded(getApplication())
+        PersonalTrackTagsStore.ensureLoaded(getApplication())
+        OfflineStorageCapStore.ensureLoaded(getApplication())
 
         // Daily Gentle Music Wake-Up monitor (checks every 20s even while playback is paused!)
         viewModelScope.launch {
@@ -1293,7 +1296,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             speedAdjusted
         }
-        val finalCalibrated = if (SpotifyPremiumExtrasStore.isWindDownNightActiveNow(ctx)) {
+        val nightCalibrated = if (SpotifyPremiumExtrasStore.isWindDownNightActiveNow(ctx)) {
             val nightRollOff = listOf(1, 1, 0, 0, 0, -1, -2, -3, -4, -4)
             val mergedNight = List(10) { i ->
                 ((if (voiceBoosted.eqEnabled) voiceBoosted.eqBands.getOrElse(i) { 0 } else 0) + nightRollOff[i])
@@ -1302,6 +1305,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             voiceBoosted.copy(eqEnabled = true, eqBands = mergedNight)
         } else {
             voiceBoosted
+        }
+        val trackGainDb = PerTrackGainMemoryStore.getGainDbForTrack(ctx, curTrack?.id)
+        val finalCalibrated = if (trackGainDb != 0) {
+            val gainShifted = List(10) { i ->
+                ((if (nightCalibrated.eqEnabled) nightCalibrated.eqBands.getOrElse(i) { 0 } else 0) + trackGainDb)
+                    .coerceIn(-12, 12)
+            }
+            nightCalibrated.copy(eqEnabled = true, eqBands = gainShifted)
+        } else {
+            nightCalibrated
         }
         audioEngine.applySettings(finalCalibrated)
         val audioLabNow = SonifyAudioLabStore.ensureLoaded(ctx)
@@ -1492,6 +1505,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         networkReconnectMonitor?.stop()
         networkReconnectMonitor = null
         SmartSleepByTracksManager.clear()
+        TrackRepeatCounterManager.clear()
         SonifyFocusPomodoroManager.stop()
         AmbientSoundscapeEngine.release()
         PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = false)
@@ -1897,6 +1911,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         MediaPillBridge.stop(getApplication())
         AbLoopManager.clear()
         SmartSleepByTracksManager.clear()
+        TrackRepeatCounterManager.clear()
         _uiState.update {
             it.copy(
                 queue = emptyList(),
@@ -2513,6 +2528,127 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val vol = (startFrac + (targetFrac - startFrac) * t).coerceIn(0.05f, 1.0f)
                 audioEngine.setSystemVolumeFraction(vol)
             }
+        }
+    }
+
+    fun setFiniteRepeatForCurrentTrack(totalLoops: Int) {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        TrackRepeatCounterManager.armForTrack(cur, totalLoops)
+        if (totalLoops <= 1) {
+            notifyStatus(s.t("חזרה ספורה לשיר כובתה", "Finite track repeat OFF"))
+        } else {
+            notifyStatus(s.t("השיר יחזור ${totalLoops} פעמים וימשיך אוטומטית לשיר הבא", "Track will repeat ${totalLoops}× then continue automatically"))
+        }
+    }
+
+    fun setGainDbForCurrentTrack(gainDb: Int) {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        PerTrackGainMemoryStore.setGainDbForTrack(getApplication(), cur, gainDb)
+        applyEffectiveAudioSettings()
+        val msg = if (gainDb == 0) {
+            s.t("עוצמת השיר אופסה לרגיל (0dB)", "Track volume gain reset to 0dB")
+        } else {
+            val sign = if (gainDb > 0) "+" else ""
+            s.t("נשמר איזון ${sign}${gainDb}dB עבור ${cur.title}", "Saved ${sign}${gainDb}dB gain for ${cur.title}")
+        }
+        notifyStatus(msg)
+    }
+
+    fun removeTrackGainMemory(trackId: String) {
+        PerTrackGainMemoryStore.removeGainRule(getApplication(), trackId)
+        applyEffectiveAudioSettings()
+        notifyStatus(_uiState.value.strings.t("איזון העוצמה לשיר הוסר", "Track gain offset removed"))
+    }
+
+    fun clearAllTrackGainMemory() {
+        PerTrackGainMemoryStore.clearAll(getApplication())
+        applyEffectiveAudioSettings()
+        notifyStatus(_uiState.value.strings.t("כל חוקי איזון העוצמה נוקו", "All per-track gain rules cleared"))
+    }
+
+    fun playExactDurationTripQueue(tracks: List<Track>, targetMinutes: Int) {
+        if (tracks.isEmpty()) return
+        val s = _uiState.value.strings
+        _uiState.update { it.copy(showSettings = false) }
+        playTrack(tracks.first(), tracks, autoPlay = true)
+        notifyStatus(s.t("סט $targetMinutes דקות החל (${tracks.size} שירים)", "Started $targetMinutes-min trip queue (${tracks.size} tracks)"))
+    }
+
+    fun toggleTrackMembershipInPlaylist(playlistId: String, track: Track) {
+        val st = _uiState.value
+        val s = st.strings
+        val targetPl = st.playlists.firstOrNull { it.id == playlistId } ?: return
+        val exists = targetPl.tracks.any { it.id == track.id }
+        val updatedTracks = if (exists) {
+            targetPl.tracks.filterNot { it.id == track.id }
+        } else {
+            targetPl.tracks + track
+        }
+        val msg = if (exists) {
+            s.t("הוסר מתוך \"${targetPl.name}\"", "Removed from \"${targetPl.name}\"")
+        } else {
+            s.t("נוסף אל \"${targetPl.name}\"", "Added to \"${targetPl.name}\"")
+        }
+        replacePlaylistTracks(playlistId, updatedTracks, msg)
+    }
+
+    fun deleteSingleOfflineTrackById(trackId: String, title: String = "") {
+        val s = _uiState.value.strings
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                val f = repo.getOfflineFile(trackId)
+                val ok = if (f.exists()) f.delete() else false
+                offlineCatalog.remove(trackId)
+                prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList())).apply()
+                ok
+            }
+            refreshOfflineStorageState()
+            if (deleted) {
+                val lbl = title.ifBlank { trackId }
+                notifyStatus(s.t("נמחקה הורדת אופליין: $lbl", "Deleted offline file: $lbl"))
+            }
+        }
+    }
+
+    fun pruneOfflineDownloadsToCap(capMb: Int) {
+        val st = _uiState.value
+        val s = st.strings
+        val targetBytes = capMb.coerceIn(100, 16_384).toLong() * 1024L * 1024L
+        val (totalBytes, ranked) = OfflineStorageCapStore.scanCleanupCandidates(st, this)
+        if (totalBytes <= targetBytes || ranked.isEmpty()) {
+            notifyStatus(s.t("אחסון האופליין כבר מתחת לתקרה", "Offline storage is already under cap"))
+            return
+        }
+        viewModelScope.launch {
+            var remainingBytes = totalBytes
+            var deletedCount = 0
+            var freedBytes = 0L
+            withContext(Dispatchers.IO) {
+                for (cand in ranked) {
+                    if (remainingBytes <= targetBytes) break
+                    if (cand.track.id == _uiState.value.currentTrack?.id) continue
+                    val f = repo.getOfflineFile(cand.track.id)
+                    if (f.exists() && f.delete()) {
+                        remainingBytes -= cand.sizeBytes
+                        freedBytes += cand.sizeBytes
+                        deletedCount++
+                        offlineCatalog.remove(cand.track.id)
+                    }
+                }
+                if (deletedCount > 0) {
+                    prefs.edit().putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(offlineCatalog.values.toList())).apply()
+                }
+            }
+            refreshOfflineStorageState()
+            val freedMb = String.format(java.util.Locale.US, "%.1f", freedBytes / (1024f * 1024f))
+            notifyStatus(
+                if (deletedCount > 0) s.t("פונו $freedMb MB ($deletedCount שירים הכי פחות מושמעים נמחקו)", "Freed $freedMb MB ($deletedCount least-played downloads removed)")
+                else s.t("לא נמצאו קבצים לפינוי כרגע", "No files eligible for cleanup right now")
+            )
         }
     }
 
