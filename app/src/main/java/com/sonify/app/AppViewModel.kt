@@ -394,6 +394,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var samplePrefetchJob: Job? = null
     internal var samplePlayJob: Job? = null
     internal var sampleWatchdogJob: Job? = null
+    internal var gentleFadeJob: Job? = null
+    internal var lastDataUsageSampleMs = 0L
+    internal var lastBedtimeCheckMs = 0L
+    @Volatile internal var lastOutroTrimSkipKey: String = "" 
     internal var sampleReturnSnapshot: SampleReturnSnapshot? = null
     internal var activePlaylistContext: Playlist? = null
     internal var homeInfinitePage = 0
@@ -683,6 +687,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else if (!playing) {
                 continuousPlayStartMs = 0L
+            }
+
+            // Live Data Usage sampling (every 10s) + automatic Cellular Budget Data Saver guard
+            if ((now - lastDataUsageSampleMs) >= 10_000L) {
+                lastDataUsageSampleMs = now
+                val onWifiNow = repo.isOnWifi()
+                val crossedBudget = LiveDataUsageStore.sampleNow(getApplication(), onWifiNow)
+                if (crossedBudget) {
+                    val snap = LiveDataUsageStore.snapshot.value
+                    if (snap.autoEnableDataSaverAtLimit && !prevState.settings.dataSaver) {
+                        updateSettings(prevState.settings.copy(dataSaver = true))
+                        notifyStatus(
+                            prevState.strings.t(
+                                "הגעת לתקרת הסלולר החודשית (${snap.monthlyCellularLimitMb}MB) • חיסכון נתונים הופעל אוטומטית",
+                                "Monthly cellular budget reached (${snap.monthlyCellularLimitMb}MB) • Data Saver enabled automatically"
+                            )
+                        )
+                    } else {
+                        notifyStatus(
+                            prevState.strings.t(
+                                "התראת גלישה: הגעת לתקרת הסלולר החודשית (${snap.monthlyCellularLimitMb}MB)",
+                                "Data alert: reached monthly cellular budget (${snap.monthlyCellularLimitMb}MB)"
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Per-Track Custom Outro Auto-Trim: smoothly advance when reaching custom endMs
+            if (track != null && playing && !buffering && prevState.samplesFeed == null && hasTrackPlaybackBegun) {
+                val trimEnd = TrackTrimStore.getTrim(track.id)?.endMs ?: 0L
+                if (trimEnd > 2_000L && pos >= trimEnd) {
+                    val skipKey = "${track.id}_${prevState.currentIndex}"
+                    if (lastOutroTrimSkipKey != skipKey) {
+                        lastOutroTrimSkipKey = skipKey
+                        handleTrackEnded()
+                    }
+                }
+            }
+
+            // Nightly Bedtime Auto-Stop check (every 15s while playing)
+            if (playing && prevState.samplesFeed == null && (now - lastBedtimeCheckMs) >= 15_000L) {
+                lastBedtimeCheckMs = now
+                if (BedtimeFadeOutStore.shouldTriggerBedtimeNow(getApplication())) {
+                    startGentleFadeOutNow()
+                }
             }
 
             // Real active-listening taste tracking: credits play count & recentTracks ONLY after genuine listening (never on quick skips!)
@@ -980,6 +1030,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         // Blocked Artists Auto-Skip Shield ("Don't Play This Artist")
         NetworkUsageModeStore.ensureLoaded(getApplication())
+        LiveDataUsageStore.ensureLoaded(getApplication())
+        TrackTrimStore.ensureLoaded(getApplication())
+        TrackBookmarksStore.ensureLoaded(getApplication())
+        BedtimeFadeOutStore.ensureLoaded(getApplication())
         BlockedArtistsStore.ensureLoaded(getApplication())
         AutoDownloadPlaylistsStore.ensureLoaded(getApplication())
         viewModelScope.launch {
@@ -1412,6 +1466,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         samplePlayJob?.cancel()
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
+        gentleFadeJob?.cancel()
         aiEnhanceJob?.cancel()
         deviceAcousticScanJob?.cancel()
         AppAutoUpdaterEngine.stopPeriodicChecks()
@@ -2160,6 +2215,126 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         repo.clearLyricsCache()
         translatedLyricsCache.clear()
         _uiState.update { it.copy(statusMessage = it.strings.t("מטמון מילות השירים נוקה", "Lyrics cache cleared")) }
+    }
+
+    fun startGentleFadeOutNow() {
+        val app = getApplication<Application>()
+        val cfg = BedtimeFadeOutStore.ensureLoaded(app)
+        val st = _uiState.value
+        val s = st.strings
+        if (!st.isPlaying) {
+            notifyStatus(s.t("אין כרגע השמעה פעילה לעמעום", "No active playback to fade out"))
+            return
+        }
+        gentleFadeJob?.cancel()
+        val startVol = audioEngine.getSystemVolumeFraction().coerceIn(0.08f, 1f)
+        val fadeSec = cfg.fadeDurationSec.coerceIn(10, 90)
+        BedtimeFadeOutStore.beginFade(startVol, fadeSec)
+        notifyStatus(s.t("עמעום שינה הדרגתי החל (${fadeSec} שניות)...", "Gentle sleep fade-out started (${fadeSec}s)..."))
+        gentleFadeJob = viewModelScope.launch {
+            val steps = (fadeSec * 2).coerceAtLeast(10)
+            for (step in 1..steps) {
+                delay(500L)
+                if (!_uiState.value.isPlaying) {
+                    BedtimeFadeOutStore.clearActiveFadeOnly()
+                    return@launch
+                }
+                val frac = (1f - (step.toFloat() / steps.toFloat())).coerceIn(0f, 1f)
+                audioEngine.setSystemVolumeFraction(startVol * frac)
+            }
+            BedtimeFadeOutStore.clearActiveFadeOnly()
+            setPlayingExplicit(false)
+            notifyStatus(s.t("ההשמעה נעצרה בעדינות (הווליום ישוחזר בלחיצה הבאה על Play)", "Playback gently paused (volume restores on next Play)"))
+        }
+    }
+
+    fun setCurrentTrackTrimStart() {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        val pos = st.positionMs.coerceAtLeast(0L)
+        TrackTrimStore.upsertTrim(getApplication(), cur, startMs = pos)
+        notifyStatus(s.t("תחילת השיר נקבעה ל-${formatSonifyTimestamp(pos)}", "Track intro trim set to ${formatSonifyTimestamp(pos)}"))
+    }
+
+    fun setCurrentTrackTrimEnd() {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        val pos = st.positionMs.coerceAtLeast(0L)
+        if (pos < 5_000L) {
+            notifyStatus(s.t("התקדם לפחות ל-0:05 כדי לקבוע סיום מותאם", "Seek past 0:05 to set custom outro trim"))
+            return
+        }
+        TrackTrimStore.upsertTrim(getApplication(), cur, endMs = pos)
+        notifyStatus(s.t("סיום השיר נקבע ל-${formatSonifyTimestamp(pos)}", "Track outro trim set to ${formatSonifyTimestamp(pos)}"))
+    }
+
+    fun clearTrackTrim(trackId: String) {
+        TrackTrimStore.removeTrim(getApplication(), trackId)
+        notifyStatus(_uiState.value.strings.t("חיתוך הפתיח/סיום הוסר", "Track intro/outro trim cleared"))
+    }
+
+    fun saveCurrentMomentBookmark(label: String = "") {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        TrackBookmarksStore.addBookmark(getApplication(), cur, st.positionMs, label)
+        notifyStatus(s.t("סימנייה נשמרה ב-${formatSonifyTimestamp(st.positionMs)}", "Bookmark saved at ${formatSonifyTimestamp(st.positionMs)}"))
+    }
+
+    fun cleanAllPlaylistDuplicates() {
+        val st = _uiState.value
+        val s = st.strings
+        val report = PlaylistHealthScanner.scanAll(st.playlists, st.offlineTrackIds, st.hiddenTrackIds)
+        val dirtyMap = report.filter { it.totalRemovable > 0 }.associateBy { it.playlist.id }
+        if (dirtyMap.isEmpty()) {
+            notifyStatus(s.t("כל הפלייליסטים כבר נקיים מכפילויות", "All playlists are already clean"))
+            return
+        }
+        val totalRemoved = dirtyMap.values.sumOf { it.totalRemovable }
+        val updatedPlaylists = st.playlists.map { pl ->
+            dirtyMap[pl.id]?.let { entry -> pl.copy(tracks = entry.cleanedTracks) } ?: pl
+        }
+        prefs.edit().putString("playlists", AppStatePersistence.encodePlaylists(updatedPlaylists)).apply()
+        _uiState.update { cur ->
+            val refreshedOpen = cur.openedPlaylist?.let { open ->
+                dirtyMap[open.id]?.let { entry -> open.copy(tracks = entry.cleanedTracks) } ?: open
+            }
+            cur.copy(
+                playlists = updatedPlaylists,
+                openedPlaylist = refreshedOpen,
+                statusMessage = s.t(
+                    "נוקו $totalRemoved כפילויות/חסומים מ-${dirtyMap.size} פלייליסטים!",
+                    "Cleaned $totalRemoved duplicates/blocked tracks across ${dirtyMap.size} playlists!"
+                )
+            )
+        }
+    }
+
+    fun createPlaylistFromFreeTextTracks(customName: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val st = _uiState.value
+        val s = st.strings
+        val cleanName = customName.trim().ifBlank {
+            s.t("פלייליסט מיובא (${tracks.size})", "Imported List (${tracks.size})")
+        }
+        val pl = Playlist(
+            name = cleanName,
+            creator = effectiveJamName(),
+            description = s.t("יובא חכם מטקסט חופשי (${tracks.size} שירים)", "Imported from free text (${tracks.size} tracks)"),
+            coverUrl = tracks.first().artworkUrl,
+            tracks = tracks
+        )
+        savePlaylists(listOf(pl) + st.playlists)
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                openedPlaylist = pl,
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("הפלייליסט "$cleanName" נוצר עם ${tracks.size} שירים!", "Created "$cleanName" with ${tracks.size} songs!")
+            )
+        }
     }
 
     fun setUseLegacyNetworkUsage(enabled: Boolean) {
