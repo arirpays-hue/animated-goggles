@@ -395,6 +395,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var samplePlayJob: Job? = null
     internal var sampleWatchdogJob: Job? = null
     internal var gentleFadeJob: Job? = null
+    internal var gentleWakeJob: Job? = null
     internal var lastDataUsageSampleMs = 0L
     internal var lastBedtimeCheckMs = 0L
     @Volatile internal var lastOutroTrimSkipKey: String = "" 
@@ -1036,6 +1037,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         BedtimeFadeOutStore.ensureLoaded(getApplication())
         BlockedArtistsStore.ensureLoaded(getApplication())
         AutoDownloadPlaylistsStore.ensureLoaded(getApplication())
+        VersionSkipShieldStore.ensureLoaded(getApplication())
+        TrackSpeedMemoryStore.ensureLoaded(getApplication())
+        SavedQueueSnapshotsStore.ensureLoaded(getApplication())
+        GentleWakeStore.ensureLoaded(getApplication())
+
+        // Daily Gentle Music Wake-Up monitor (checks every 20s even while playback is paused!)
+        viewModelScope.launch {
+            while (true) {
+                delay(20_000L)
+                if (GentleWakeStore.shouldTriggerWakeNow(getApplication())) {
+                    startGentleWakeNow(isTest = false)
+                }
+            }
+        }
         viewModelScope.launch {
             var lastAutoSkippedKey = ""
             var consecutiveBlockedSkips = 0
@@ -1261,7 +1276,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val perShowSpeed = if (isPodOrBook && curTrack != null) {
             SonifyPlusExperiencesStore.getSpeedForShow(ctx, curTrack.artist)
         } else null
+        val perTrackSpeed = TrackSpeedMemoryStore.getSpeedForTrack(ctx, curTrack?.id)
         val speedAdjusted = when {
+            perTrackSpeed != null -> calibrated.copy(playbackSpeed = perTrackSpeed)
             isPodOrBook && perShowSpeed != null -> calibrated.copy(playbackSpeed = perShowSpeed)
             isPodOrBook && spExtras.autoSwitchPodcastSpeed -> calibrated.copy(playbackSpeed = spExtras.podcastCustomSpeed)
             else -> calibrated
@@ -1467,6 +1484,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         samplePrefetchJob?.cancel()
         sampleWatchdogJob?.cancel()
         gentleFadeJob?.cancel()
+        gentleWakeJob?.cancel()
         aiEnhanceJob?.cancel()
         deviceAcousticScanJob?.cancel()
         AppAutoUpdaterEngine.stopPeriodicChecks()
@@ -2334,6 +2352,167 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 selectedTab = MainTab.LIBRARY,
                 statusMessage = s.t("הפלייליסט \"$cleanName\" נוצר עם ${tracks.size} שירים!", "Created \"$cleanName\" with ${tracks.size} songs!")
             )
+        }
+    }
+
+    fun setSpeedMemoryForCurrentTrack(speed: Float) {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        TrackSpeedMemoryStore.setSpeedForTrack(getApplication(), cur, speed)
+        applyEffectiveAudioSettings()
+        val label = if (kotlin.math.abs(speed - 1.0f) < 0.02f) {
+            s.t("מהירות השיר חזרה לרגיל (1.0x)", "Track speed reset to 1.0x")
+        } else {
+            val formatted = String.format(java.util.Locale.US, "%.2fx", speed).replace(".00", ".0")
+            s.t("נשמרה מהירות $formatted עבור ${cur.title}", "Saved $formatted speed for ${cur.title}")
+        }
+        notifyStatus(label)
+    }
+
+    fun removeTrackSpeedMemory(trackId: String) {
+        TrackSpeedMemoryStore.removeSpeedRule(getApplication(), trackId)
+        applyEffectiveAudioSettings()
+        notifyStatus(_uiState.value.strings.t("מהירות השיר הוסרה", "Saved track speed removed"))
+    }
+
+    fun clearAllTrackSpeedMemory() {
+        TrackSpeedMemoryStore.clearAll(getApplication())
+        applyEffectiveAudioSettings()
+        notifyStatus(_uiState.value.strings.t("כל חוקי מהירות השירים נוקו", "All per-track speed rules cleared"))
+    }
+
+    fun saveCurrentQueueAsSnapshot(customName: String = "") {
+        val st = _uiState.value
+        val s = st.strings
+        if (st.queue.isEmpty()) {
+            notifyStatus(s.t("אין כרגע תור השמעה לשמירה", "No active queue to save"))
+            return
+        }
+        val snap = SavedQueueSnapshotsStore.saveSnapshot(
+            context = getApplication(),
+            name = customName,
+            tracks = st.queue,
+            currentIndex = st.currentIndex,
+            positionMs = st.positionMs
+        )
+        if (snap != null) {
+            notifyStatus(s.t("התור \"${snap.name}\" נשמר (${snap.tracks.size} שירים)", "Saved queue \"${snap.name}\" (${snap.tracks.size} tracks)"))
+        }
+    }
+
+    fun restoreSavedQueueSnapshot(snap: SavedQueueSnapshot) {
+        if (snap.tracks.isEmpty()) return
+        val s = _uiState.value.strings
+        val safeIdx = snap.currentIndex.coerceIn(0, snap.tracks.lastIndex)
+        val target = snap.tracks[safeIdx]
+        _uiState.update { it.copy(showSettings = false) }
+        playTrack(
+            track = target,
+            list = snap.tracks,
+            startAtMs = snap.positionMs,
+            autoPlay = true
+        )
+        notifyStatus(s.t("התור \"${snap.name}\" שוחזר (${formatSonifyTimestamp(snap.positionMs)})", "Resumed queue \"${snap.name}\" (${formatSonifyTimestamp(snap.positionMs)})"))
+    }
+
+    fun createSmartRulePlaylist(customName: String, description: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val st = _uiState.value
+        val s = st.strings
+        val cleanName = customName.trim().ifBlank { s.t("פלייליסט חכם", "Smart Playlist") }
+        val pl = Playlist(
+            name = cleanName,
+            creator = effectiveJamName(),
+            description = description,
+            coverUrl = tracks.first().artworkUrl,
+            tracks = tracks
+        )
+        savePlaylists(listOf(pl) + st.playlists)
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                openedPlaylist = pl,
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("הפלייליסט \"$cleanName\" נוצר עם ${tracks.size} שירים!", "Created \"$cleanName\" with ${tracks.size} tracks!")
+            )
+        }
+    }
+
+    fun splitTracksIntoChunkPlaylists(baseName: String, tracks: List<Track>, chunkSize: Int) {
+        if (tracks.isEmpty()) return
+        val st = _uiState.value
+        val s = st.strings
+        val safeChunk = chunkSize.coerceIn(5, 200)
+        val chunks = tracks.chunked(safeChunk)
+        if (chunks.size < 2) {
+            notifyStatus(s.t("אין מספיק שירים לפיצול לחלקים של $safeChunk", "Not enough tracks to split into parts of $safeChunk"))
+            return
+        }
+        val cleanBase = baseName.trim().ifBlank { s.t("פלייליסט", "Playlist") }
+        val created = chunks.mapIndexed { idx, part ->
+            Playlist(
+                name = "$cleanBase #${idx + 1}",
+                creator = effectiveJamName(),
+                description = s.t("חלק ${idx + 1} מתוך ${chunks.size} ($cleanBase • ${part.size} שירים)", "Part ${idx + 1}/${chunks.size} of $cleanBase (${part.size} tracks)"),
+                coverUrl = part.first().artworkUrl,
+                tracks = part
+            )
+        }
+        savePlaylists(created + st.playlists)
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                openedPlaylist = created.first(),
+                selectedTab = MainTab.LIBRARY,
+                statusMessage = s.t("פוצל ל-${created.size} פלייליסטים חדשים!", "Split into ${created.size} new playlists!")
+            )
+        }
+    }
+
+    fun startGentleWakeNow(isTest: Boolean = false) {
+        val app = getApplication<Application>()
+        val cfg = GentleWakeStore.ensureLoaded(app)
+        val st = _uiState.value
+        val s = st.strings
+        val pool: List<Track> = when (cfg.source) {
+            GentleWakeSource.LIKED -> st.likedTracks
+            GentleWakeSource.OFFLINE -> {
+                val combined = (st.likedTracks + st.playlists.flatMap { it.tracks } + st.localAudioTracks)
+                    .distinctBy { it.id }
+                combined.filter { it.source == StreamSource.LOCAL || it.id in st.offlineTrackIds }
+            }
+            GentleWakeSource.PLAYLIST -> st.playlists.firstOrNull { it.id == cfg.playlistId }?.tracks ?: emptyList()
+        }.ifEmpty {
+            st.likedTracks.ifEmpty { st.playlists.firstOrNull { it.tracks.isNotEmpty() }?.tracks ?: st.recentTracks }
+        }.filterNot { it.id in st.hiddenTrackIds || BlockedArtistsStore.isTrackBlocked(it) }
+
+        if (pool.isEmpty()) {
+            if (isTest) notifyStatus(s.t("אין שירים זמינים במקור שנבחר להשכמה", "No tracks available in selected wake source"))
+            return
+        }
+
+        val queueToPlay = pool.shuffled()
+        gentleFadeJob?.cancel()
+        gentleWakeJob?.cancel()
+        val targetFrac = (cfg.targetVolumePct / 100f).coerceIn(0.20f, 1.0f)
+        val startFrac = (targetFrac * 0.16f).coerceIn(0.06f, 0.18f)
+        val rampSec = cfg.rampSeconds.coerceIn(10, 90)
+        audioEngine.setSystemVolumeFraction(startFrac)
+        playTrack(queueToPlay.first(), queueToPlay, autoPlay = true)
+        notifyStatus(
+            if (isTest) s.t("בדיקת השכמת מוזיקה החלה (עלייה ל-${cfg.targetVolumePct}% ב-${rampSec} שנ׳)", "Gentle Wake test started (ramping to ${cfg.targetVolumePct}% over ${rampSec}s)")
+            else s.t("בוקר טוב! השכמת מוזיקה עדינה הופעלה", "Good morning! Gentle Music Wake-Up active")
+        )
+        gentleWakeJob = viewModelScope.launch {
+            val steps = (rampSec * 2).coerceAtLeast(10)
+            for (step in 1..steps) {
+                delay(500L)
+                if (!_uiState.value.isPlaying) return@launch
+                val t = step.toFloat() / steps.toFloat()
+                val vol = (startFrac + (targetFrac - startFrac) * t).coerceIn(0.05f, 1.0f)
+                audioEngine.setSystemVolumeFraction(vol)
+            }
         }
     }
 
