@@ -118,6 +118,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var quickDeckLaunchMode by remember { mutableStateOf<QuickDeckMode?>(null) }
     var showBookmarksHubSheet by remember { mutableStateOf(false) }
     var showFreeTextImporterSheet by remember { mutableStateOf(false) }
+    var showSmartRuleBuilderSheet by remember { mutableStateOf(false) }
+    var showSavedQueuesSheet by remember { mutableStateOf(false) }
+    var showPlaylistSplitterSheet by remember { mutableStateOf(false) }
 
     val searchableIndex = remember {
         listOf(
@@ -274,6 +277,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("חיתוך פתיח וסיום מותאם לכל שיר (דילוג אוטומטי)", "Per-Track Custom Intro / Outro Trim (Auto-Skip)", "חיתוך פתיח סיום התחלה דילוג אוטומטי אינטרו אאוטרו trim intro outro skip start end", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.SkipNext, "pb_track_trim"),
             SettingsSearchEntry("כיבוי לילה אוטומטי ועמעום הדרגתי בשינה (שחזור ווליום בבוקר)", "Nightly Bedtime Auto-Stop & Gentle Sleep Fade-Out", "כיבוי לילה שעת שינה עמעום הדרגתי ווליום בוקר bedtime sleep fade out auto stop", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.DarkMode, "pb_bedtime_fade"),
             SettingsSearchEntry("סימניות זמן ורגעים אהובים בשירים ופודקאסטים", "Multi-Timestamp Bookmarks & Favorite Moments", "סימניות זמן רגע אהוב סולו פודקאסט ציטוט bookmarks timestamps moments", SettingsSection.ROOT, Icons.Rounded.Timer, "feat_track_trim", LocalExtraSettingsPage.FEATURES),
+            SettingsSearchEntry("מגן גרסאות אוטומטי (דילוג על Sped Up / Slowed / Live / Karaoke)", "Version Skip Shield (Auto-Skip Sped Up / Slowed / Live / Karaoke)", "מגן גרסאות סינון sped up slowed reverb nightcore karaoke live 8d instrumental remix skip shield version", SettingsSection.PRIVACY_TASTE, Icons.Rounded.Shield, "pr_version_shield"),
+            SettingsSearchEntry("זיכרון מהירות ניגון לכל שיר בנפרד (Per-Track Speed)", "Per-Track Playback Speed Memory", "מהירות ניגון לכל שיר קצב שמור speed per track 0.75x 1.25x 1.5x memory", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Speed, "pb_track_speed"),
+            SettingsSearchEntry("השכמת מוזיקה עדינה יומית (עלייה הדרגתית בווליום)", "Gentle Music Wake-Up (Daily Gradual Volume Ramp)", "השכמה שעון מעורר בוקר מוזיקה עלייה הדרגתית ווליום wake alarm morning ramp", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.AccessTime, "pb_gentle_wake"),
+            SettingsSearchEntry("מפצל ומייצא פלייליסטים, בונה פלייליסטים חכם ותורים שמורים", "Playlist Splitter, Clean Text Export, Smart Rules & Saved Queues", "פיצול פלייליסט ייצוא טקסט חוקים בונה חכם תורים שמורים split export smart rule queue snapshot", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Tune, "st_playlist_splitter"),
             SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
             SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
@@ -649,6 +656,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsAnchorBox("FEATURES:feat_bedtime_fade", anchorYMap, highlightedAnchorKey) {
                         BedtimeFadeOutSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_track_speed", anchorYMap, highlightedAnchorKey) {
+                        PerTrackSpeedSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_gentle_wake", anchorYMap, highlightedAnchorKey) {
+                        GentleWakeSettingsCard(state = state, vm = vm)
                     }
 
                     LiveTopPillAndHomeFeedCard(
@@ -1084,7 +1099,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Triple(Icons.Rounded.Spa, if (ambientState.isActive) "${str.t("צלילי רקע", "Ambience")} (${ambientState.activeLayerCount})" else str.t("צלילי רקע", "Soundscapes")) { showAmbientSoundscapesSheet = true },
                                 Triple(Icons.Rounded.Timer, str.t("טיימר פוקוס", "Focus Timer")) { SonifyQuickOverlaysBridge.openFocusTimer() },
                                 Triple(Icons.Rounded.PlaylistAdd, str.t("ייבוא מטקסט", "Text Import")) { showFreeTextImporterSheet = true },
-                                Triple(Icons.Rounded.Favorite, str.t("סימניות רגעים", "Moments")) { showBookmarksHubSheet = true }
+                                Triple(Icons.Rounded.Favorite, str.t("סימניות רגעים", "Moments")) { showBookmarksHubSheet = true },
+                                Triple(Icons.Rounded.AutoFixHigh, str.t("בונה חכם", "Smart Rules")) { showSmartRuleBuilderSheet = true },
+                                Triple(Icons.Rounded.QueueMusic, str.t("תורים שמורים", "Saved Queues")) { showSavedQueuesSheet = true },
+                                Triple(Icons.Rounded.Tune, str.t("פיצול וייצוא", "Split & Export")) { showPlaylistSplitterSheet = true }
                             )
                             val quickActionsRow2 = listOf(
                                 Triple(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt")) { showReceiptStreakSheet = true },
@@ -1144,6 +1162,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 QuickSettingsChip(Icons.Rounded.Favorite, str.t("סימניות רגעים", "Moments"), Modifier.weight(1f)) { showBookmarksHubSheet = true }
                                 QuickSettingsChip(Icons.Rounded.PlaylistAdd, str.t("ייבוא מטקסט", "Text Import"), Modifier.weight(1f)) { showFreeTextImporterSheet = true }
                                 QuickSettingsChip(Icons.Rounded.NetworkCheck, str.t("מד נתונים", "Data Usage"), Modifier.weight(1f)) { navigateTo(SettingsSection.STORAGE_OFFLINE, LocalExtraSettingsPage.NONE, "st_data_usage") }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.AutoFixHigh, str.t("בונה חכם", "Smart Rules"), Modifier.weight(1f)) { showSmartRuleBuilderSheet = true }
+                                QuickSettingsChip(Icons.Rounded.QueueMusic, str.t("תורים שמורים", "Saved Queues"), Modifier.weight(1f)) { showSavedQueuesSheet = true }
+                                QuickSettingsChip(Icons.Rounded.Tune, str.t("פיצול וייצוא", "Split & Export"), Modifier.weight(1f)) { showPlaylistSplitterSheet = true }
                             }
                         }
 
@@ -1531,6 +1554,50 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         PlaylistHealthCleanerSettingsCard(state = state, vm = vm)
                     }
 
+                    SettingsSectionCard(
+                        title = str.t("כלי פלייליסטים ותורים מתקדמים", "Advanced Playlist & Queue Tools"),
+                        anchorFullKey = "STORAGE_OFFLINE:st_playlist_splitter",
+                        anchorYMap = anchorYMap,
+                        highlightedKey = highlightedAnchorKey
+                    ) {
+                        Text(
+                            text = str.t(
+                                "פצל פלייליסטים גדולים, ייצא רשימת שירים נקייה, בנה פלייליסט לפי חוקים או שמור והחלף בין תורי השמעה.",
+                                "Split large playlists, export clean song lists, build rule-based playlists, or save & swap queues."
+                            ),
+                            color = SpotifySubtle,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { showPlaylistSplitterSheet = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = Color.Black),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(str.t("פיצול וייצוא", "Split & Export"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { showSmartRuleBuilderSheet = true },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(str.t("בונה חכם", "Smart Rules"), color = SpotifyWhite, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { showSavedQueuesSheet = true },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.QueueMusic, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("פתח תורי השמעה שמורים (Queue Snapshots)", "Open Saved Queue Snapshots"), color = SpotifyWhite, fontSize = 12.sp)
+                        }
+                    }
+
                     SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)"), anchorFullKey = "STORAGE_OFFLINE:st_playback_disk", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
                         val diskStats = remember(state.storageRefreshKey, s.playbackDiskLimitMb) { vm.getPlaybackDiskStats() }
                         val limitLabel = if (s.playbackDiskLimitMb >= 1024) {
@@ -1912,6 +1979,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         BedtimeFadeOutSettingsCard(state = state, vm = vm)
                     }
 
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_track_speed", anchorYMap, highlightedAnchorKey) {
+                        PerTrackSpeedSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_gentle_wake", anchorYMap, highlightedAnchorKey) {
+                        GentleWakeSettingsCard(state = state, vm = vm)
+                    }
+
                     SettingsAnchorBox("PLAYBACK_AUDIO:pb_official_clip", anchorYMap, highlightedAnchorKey) {
                         OfficialClipApiSettingsCard(state = state, vm = vm)
                     }
@@ -2128,6 +2203,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Text("${str.t("שחזר שירים מושהים ל-30 יום", "Unsnooze All Tracks")} (${state.snoozedTracks.size})", color = SpotifyWhite, fontSize = 12.sp)
                             }
                         }
+                    }
+                    SettingsAnchorBox("PRIVACY_TASTE:pr_version_shield", anchorYMap, highlightedAnchorKey) {
+                        VersionSkipShieldSettingsCard(state = state, vm = vm)
                     }
                     BlockedArtistsSettingsCard(str = str, vm = vm)
                     if (state.excludedArtistsFromTaste.isNotEmpty()) {
@@ -2383,6 +2461,30 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showFreeTextImporterSheet = false }
+        )
+    }
+
+    if (showSmartRuleBuilderSheet) {
+        SmartRulePlaylistBuilderSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showSmartRuleBuilderSheet = false }
+        )
+    }
+
+    if (showSavedQueuesSheet) {
+        SavedQueueSnapshotsSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showSavedQueuesSheet = false }
+        )
+    }
+
+    if (showPlaylistSplitterSheet) {
+        PlaylistSplitterAndExportSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showPlaylistSplitterSheet = false }
         )
     }
 
