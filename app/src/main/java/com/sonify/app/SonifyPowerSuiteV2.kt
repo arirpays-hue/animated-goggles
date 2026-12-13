@@ -609,7 +609,7 @@ fun VersionSkipShieldSettingsCard(
 
     var customInput by remember(cfg.customKeywordsCsv) { mutableStateOf(cfg.customKeywordsCsv) }
 
-    SettingsSectionCard(str.t("מגן גרסאות אוטומטי (דילוג על Sped Up / Slowed / Live)", "Version Skip Shield (Auto-Skip Sped Up / Slowed / Live)")) {
+    PowerV2SectionCard(str.t("מגן גרסאות אוטומטי (דילוג על Sped Up / Slowed / Live)", "Version Skip Shield (Auto-Skip Sped Up / Slowed / Live)")) {
         Text(
             text = str.t(
                 "מדלג אוטומטית על גרסאות לא רצויות ב-Shuffle, רדיו ו-Autoplay. לחיצה ידנית ישירה על שיר תמיד תנגן אותו כרגיל.",
@@ -619,7 +619,7 @@ fun VersionSkipShieldSettingsCard(
             fontSize = 12.sp
         )
         Spacer(Modifier.height(6.dp))
-        SettingsSwitchRow(
+        PowerV2SwitchRow(
             title = str.t("הפעל מגן גרסאות אוטומטי", "Enable Version Skip Shield"),
             subtitle = if (cfg.totalSkippedCount > 0) {
                 str.t("דולגו עד היום ${cfg.totalSkippedCount} גרסאות לא רצויות", "Auto-skipped ${cfg.totalSkippedCount} unwanted versions so far")
@@ -713,7 +713,7 @@ fun PerTrackSpeedSettingsCard(
     val curSavedSpeed = cur?.let { rulesMap[it.id]?.speed }
     val presets = listOf(0.75f, 0.85f, 0.90f, 1.0f, 1.15f, 1.25f, 1.50f, 1.75f, 2.0f)
 
-    SettingsSectionCard(str.t("זיכרון מהירות ניגון לפי שיר (Per-Track Speed)", "Per-Track Playback Speed Memory")) {
+    PowerV2SectionCard(str.t("זיכרון מהירות ניגון לפי שיר (Per-Track Speed)", "Per-Track Playback Speed Memory")) {
         Text(
             text = str.t(
                 "שמור מהירות קבועה לשיר או פרק ספציפי — האפליקציה תתאים את הקצב אוטומטית כשהוא מתחיל ותחזור לרגיל בשיר הבא.",
@@ -835,7 +835,7 @@ fun GentleWakeSettingsCard(
 
     val timeFormatted = String.format(Locale.US, "%02d:%02d", cfg.wakeHour, cfg.wakeMinute)
 
-    SettingsSectionCard(str.t("השכמת מוזיקה עדינה (עלייה הדרגתית בווליום)", "Gentle Music Wake-Up (Gradual Volume Ramp)")) {
+    PowerV2SectionCard(str.t("השכמת מוזיקה עדינה (עלייה הדרגתית בווליום)", "Gentle Music Wake-Up (Gradual Volume Ramp)")) {
         Text(
             text = str.t(
                 "מתחיל לנגן אוטומטית בשעה שבחרת כשהאפליקציה פתוחה ברקע, ומעלה את הווליום בהדרגה מ-10% עד לעוצמת היעד.",
@@ -845,7 +845,7 @@ fun GentleWakeSettingsCard(
             fontSize = 12.sp
         )
         Spacer(Modifier.height(6.dp))
-        SettingsSwitchRow(
+        PowerV2SwitchRow(
             title = str.t("הפעל השכמת מוזיקה יומית", "Enable Daily Gentle Wake"),
             subtitle = if (cfg.enabled) {
                 str.t("מתוזמן ל-$timeFormatted • עלייה של ${cfg.rampSeconds} שנ׳ עד ${cfg.targetVolumePct}%", "Scheduled for $timeFormatted • ${cfg.rampSeconds}s ramp to ${cfg.targetVolumePct}%")
@@ -1140,7 +1140,7 @@ fun SmartRulePlaylistBuilderSheet(
                         )
                     }
                 }
-                SettingsSwitchRow(
+                PowerV2SwitchRow(
                     title = str.t("החל מגן גרסאות (סנן Sped Up / Live)", "Apply Version Skip Shield"),
                     subtitle = "",
                     checked = spec.applyVersionShield
@@ -1551,7 +1551,7 @@ fun PlaylistSplitterAndExportSheet(
                     Surface(color = Color.White.copy(alpha = 0.05f), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(str.t("ייצוא רשימת שירים נקייה (Artist - Title)", "Export Clean Song List (Artist - Title)"), color = SpotifyWhite, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                            SettingsSwitchRow(
+                            PowerV2SwitchRow(
                                 title = str.t("מספור שורות (1. 2. 3.)", "Numbered lines (1. 2. 3.)"),
                                 subtitle = "",
                                 checked = numberedExport
@@ -1597,5 +1597,52 @@ fun PlaylistSplitterAndExportSheet(
                 }
             }
         }
+    }
+}
+@Composable
+private fun PowerV2SectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val lg = LocalLiquidGlass.current
+    val accent = if (lg.isActive) lg.resolvedAccent else lgAccent()
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (lg.isActive) Modifier.liquidGlassCard(cornerRadius = 20.dp, tintStrength = 0.20f) else Modifier),
+        shape = RoundedCornerShape(if (lg.isActive) 20.dp else 16.dp),
+        colors = CardDefaults.cardColors(containerColor = if (lg.isActive) Color.Transparent else lgSurfaceBg())
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            Spacer(Modifier.height(10.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PowerV2SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val lg = LocalLiquidGlass.current
+    val accent = if (lg.isActive) lg.resolvedAccent else lgAccent()
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, color = SpotifyWhite, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+            if (subtitle.isNotBlank()) Text(subtitle, color = SpotifySubtle, fontSize = 11.5.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF070A0F), checkedTrackColor = accent)
+        )
     }
 }
