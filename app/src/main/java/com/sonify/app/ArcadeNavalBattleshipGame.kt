@@ -81,7 +81,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 // =====================================================================
-// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V8 — TRANSPARENT SEABED & FACTIONS!
+// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V9 — SOLID MARINE WILDLIFE, UNDERWATER DOLPHINS & ORGANIC VFX!
 // - 56 Photorealistic Nano Banana Pro 3 HD Models & Animations (assets/naval_hd/):
 //     * 5 Intact Warships + 5 Dedicated Battle-Damaged Sunk Ship Wrecks
 //     * 4-Frame Animated Jumping Dolphins + 6-Frame Animated Flapping Seagulls
@@ -296,6 +296,24 @@ private object NavalTextureAtlas {
     var seabedPropBiolum: Bitmap? = null
     var seabedPropArcticRock: Bitmap? = null
     var seabedPropAnchor: Bitmap? = null
+
+    // V9 Rich Marine Wildlife (8 new 4-frame species + 3 fish schools + seabed crab) & Organic Water VFX (assets/naval_hd/)
+    var dolphinSwimFrames: List<Bitmap> = emptyList()
+    var swordfishFrames: List<Bitmap> = emptyList()
+    var octopusFrames: List<Bitmap> = emptyList()
+    var rayFrames: List<Bitmap> = emptyList()
+    var hammerheadFrames: List<Bitmap> = emptyList()
+    var sealFrames: List<Bitmap> = emptyList()
+    var squidFrames: List<Bitmap> = emptyList()
+    var belugaFrames: List<Bitmap> = emptyList()
+    var schoolTunaSprite: Bitmap? = null
+    var schoolBarracudaSprite: Bitmap? = null
+    var schoolReefSprite: Bitmap? = null
+    var crabSprite: Bitmap? = null
+    var sinkingFoamSprite: Bitmap? = null
+    var whitecapFoamSprite: Bitmap? = null
+    var sonarWaveSprite: Bitmap? = null
+    var bubbleClusterSprite: Bitmap? = null
 
     fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
     fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
@@ -514,6 +532,24 @@ private object NavalTextureAtlas {
             seabedPropBiolum = loadAssetBitmap(context, "naval_hd/seabed_prop_biolum.png", 160)
             seabedPropArcticRock = loadAssetBitmap(context, "naval_hd/seabed_prop_arctic_rock.png", 170)
             seabedPropAnchor = loadAssetBitmap(context, "naval_hd/seabed_prop_anchor.png", 160)
+
+            // Load V9 Underwater Dolphins, 7 New Animated Marine Species, 3 Fish Schools, Crab & Organic Water VFX
+            dolphinSwimFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_dolphin_swim_$i.png", 152) }
+            swordfishFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_swordfish_$i.png", 148) }
+            octopusFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_octopus_$i.png", 140) }
+            rayFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_ray_$i.png", 148) }
+            hammerheadFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_hammerhead_$i.png", 152) }
+            sealFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_seal_$i.png", 140) }
+            squidFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_squid_$i.png", 148) }
+            belugaFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_beluga_$i.png", 160) }
+            schoolTunaSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_tuna.png", 200)
+            schoolBarracudaSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_barracuda.png", 200)
+            schoolReefSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_reef.png", 190)
+            crabSprite = loadAssetBitmap(context, "naval_hd/wildlife_crab.png", 112)
+            sinkingFoamSprite = loadAssetBitmap(context, "naval_hd/vfx_sinking_foam.png", 260)
+            whitecapFoamSprite = loadAssetBitmap(context, "naval_hd/vfx_whitecap_foam.png", 180)
+            sonarWaveSprite = loadAssetBitmap(context, "naval_hd/vfx_sonar_wave.png", 240)
+            bubbleClusterSprite = loadAssetBitmap(context, "naval_hd/vfx_bubble_cluster.png", 120)
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -838,14 +874,41 @@ private class AmbientJumpingDolphin(
     var xNorm: Float,
     var yNorm: Float,
     var baseYNorm: Float,
-    var dirX: Float,
-    var vx: Float,
-    var vy: Float,
-    var jumpTimer: Float, // < -0.35 = waiting; -0.35..0 = submerged approach; 0..1 = ballistic leap!
+    var headingRad: Float,
+    var speed: Float,
+    var turnRate: Float,
+    var targetTurnRate: Float,
+    var steerTimerSec: Float,
+    var swimAnimPhase: Float,
+    var jumpTimer: Float, // < 0f = cruising continuously underwater; 0f..1f = breaching above surface!
     var cooldownSec: Float,
     var exitSplashed: Boolean = false,
     var entrySplashed: Boolean = false,
     val scale: Float
+)
+
+private class AmbientFishSchool(
+    var xNorm: Float,
+    var yNorm: Float,
+    var headingRad: Float,
+    var speed: Float,
+    var turnRate: Float,
+    var targetTurnRate: Float,
+    var steerTimerSec: Float,
+    var kind: Int, // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Silver Sardines
+    val scale: Float,
+    val phase: Float
+)
+
+private class AmbientSeabedCrab(
+    var xNorm: Float,
+    var yNorm: Float,
+    var headingRad: Float,
+    var speed: Float,
+    var moveTimerSec: Float,
+    var pauseTimerSec: Float,
+    val scale: Float,
+    val phase: Float
 )
 
 private class AmbientSurfaceSplash(
@@ -1060,7 +1123,10 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
     envProfile: StageEnvProfile,
     seabedProps: List<AmbientSeabedProp>,
     seabedBubbles: List<AmbientSeabedBubble>,
+    seabedCrabs: List<AmbientSeabedCrab>,
+    fishSchools: List<AmbientFishSchool>,
     marineLife: List<AmbientMarineCreature>,
+    jumpingDolphins: List<AmbientJumpingDolphin>,
     whitecaps: List<AmbientWhitecap>,
     kelpPatches: List<AmbientDriftingKelp>,
     texPaint: Paint,
@@ -1068,14 +1134,16 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
     oceanMatA: AndroidMatrix,
     oceanMatB: AndroidMatrix,
     spriteRect: RectF,
-    atmoFilter: PorterDuffColorFilter?
+    atmoFilter: PorterDuffColorFilter?,
+    midDepthFilter: PorterDuffColorFilter,
+    deepDepthFilter: PorterDuffColorFilter
 ) {
     // 1. LAYER 0: ANCHORED PHOTOREALISTIC BIOME SEABED FLOOR (with subtle water-refraction shimmer!)
     val seabedShader = if (NavalTextureAtlas.ready) NavalTextureAtlas.seabedShaderFor(theater.region) else null
     if (seabedShader != null) {
         val sbPeriod = NavalTextureAtlas.seabedSizeFor(theater.region)
-        val refractX = sin(sim.timeSec * 0.95f) * 3.2f * sim.waveAmp
-        val refractY = cos(sim.timeSec * 0.80f) * 2.6f * sim.waveAmp
+        val refractX = sin(sim.timeSec * 0.95f) * 3.0f * sim.waveAmp
+        val refractY = cos(sim.timeSec * 0.80f) * 2.4f * sim.waveAmp
         val sbScale = max(w, h) / (sbPeriod * 1.45f)
         oceanMatA.reset()
         oceanMatA.setScale(sbScale, sbScale)
@@ -1091,7 +1159,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         drawRect(Brush.verticalGradient(listOf(Color(0xFF0A3D5C), Color(0xFF03192B))))
     }
 
-    // 2. LAYER 1: ANIMATED BIOME SEABED PROPS (Swaying Seagrass, Breathing Corals, Ancient Ruins, Magma Vents, Glowing Anemones, Anchors!)
+    // 2. LAYER 1: SOLID ANIMATED BIOME SEABED PROPS (Swaying Seagrass, Breathing Corals, Ancient Ruins, Magma Vents, Glowing Anemones, Anchors!)
     spritePaint.colorFilter = atmoFilter
     if (NavalTextureAtlas.ready) {
         for (prop in seabedProps) {
@@ -1102,15 +1170,14 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val curWave = sin(sim.timeSec * 1.85f + prop.phase) * sim.waveAmp
             val swayRot = prop.baseRotDeg + curWave * (prop.swayAmp * 9.5f)
             val pulseScale = when (prop.kind) {
-                0 -> 1f + sin(sim.timeSec * 2.2f + prop.phase) * 0.045f
-                1, 5 -> 1f + sin(sim.timeSec * 1.6f + prop.phase) * 0.038f
+                0 -> 1f + sin(sim.timeSec * 2.2f + prop.phase) * 0.048f
+                1, 5 -> 1f + sin(sim.timeSec * 1.6f + prop.phase) * 0.040f
                 4 -> 1f + sin(sim.timeSec * 2.6f + prop.phase) * 0.025f
                 else -> 1f
             }
             val refOffX = curWave * (1.2f + prop.swayAmp * 1.8f).dp.toPx()
             val refOffY = cos(sim.timeSec * 1.45f + prop.phase) * 1.0.dp.toPx()
 
-            // Warm volcanic magma vent glow OR bioluminescent coral glow on seabed floor
             if (prop.kind == 4) {
                 val gPulse = 0.58f + 0.42f * sin(sim.timeSec * 2.8f + prop.phase)
                 drawCircle(
@@ -1136,54 +1203,56 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             nc.save()
             nc.rotate(swayRot, px + refOffX, py + refOffY)
             if (prop.kind == 4 || prop.kind == 5) spritePaint.colorFilter = null
-            spritePaint.alpha = when (prop.kind) {
-                4, 5 -> 225
-                0 -> 205
-                else -> 196
-            }
+            spritePaint.alpha = 248
             spriteRect.set(px + refOffX - drawW * 0.5f, py + refOffY - drawH * 0.5f, px + refOffX + drawW * 0.5f, py + refOffY + drawH * 0.5f)
             nc.drawBitmap(bmp, null, spriteRect, spritePaint)
             if (prop.kind == 4 || prop.kind == 5) spritePaint.colorFilter = atmoFilter
             nc.restore()
         }
-    }
 
-    // Rising underwater oxygen & hydrothermal vent bubbles drifting from the seabed toward the surface
-    for (bb in seabedBubbles) {
-        val bx = (bb.xNorm * w) + sin(sim.timeSec * 2.4f + bb.phase) * 5.dp.toPx()
-        val by = bb.yNorm * h
-        val fade = sin((1f - bb.yNorm).coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f)
-        val bAlpha = fade * lerpF(0.42f, 0.24f, sim.nightAmt)
-        if (bAlpha > 0.03f) {
-            val col = if (bb.warmTint) Color(0xFFFDE68A) else Color(0xFFE0F2FE)
-            val rad = bb.radiusDp.dp.toPx()
-            drawCircle(col.copy(alpha = bAlpha * 0.45f), rad, Offset(bx, by))
-            drawCircle(col.copy(alpha = bAlpha), rad, Offset(bx, by), style = Stroke(0.75.dp.toPx()))
+        // Giant Seabed Crabs crawling organically across the ocean floor (non-Arctic seas!)
+        val crabBmp = if (!theater.isArcticIce) NavalTextureAtlas.crabSprite else null
+        if (crabBmp != null) {
+            for (cr in seabedCrabs) {
+                val cx = cr.xNorm * w; val cy = cr.yNorm * h
+                val cSz = 19.dp.toPx() * cr.scale
+                val cH = cSz * (crabBmp.height.toFloat() / crabBmp.width.toFloat().coerceAtLeast(1f))
+                val scuttle = if (cr.pauseTimerSec <= 0f) sin(sim.timeSec * 14f + cr.phase) * 7f else 0f
+                val deg = (cr.headingRad * 180.0 / PI).toFloat() + scuttle
+                nc.save()
+                nc.rotate(deg, cx, cy)
+                spritePaint.colorFilter = midDepthFilter
+                spritePaint.alpha = 252
+                spriteRect.set(cx - cSz * 0.5f, cy - cH * 0.5f, cx + cSz * 0.5f, cy + cH * 0.5f)
+                nc.drawBitmap(crabBmp, null, spriteRect, spritePaint)
+                spritePaint.colorFilter = atmoFilter
+                nc.restore()
+            }
         }
     }
 
-    // 3. LAYER 2: UNDERWATER WILDLIFE SWIMMING CLEARLY ABOVE THE SEABED (casting soft depth shadows on the ocean floor!)
-    val activeFishBmp = if (NavalTextureAtlas.ready) {
-        if (theater.region == BiomeRegion.TROPICAL || theater.region == BiomeRegion.DESERT) {
-            NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.fishSchoolSprite
-        } else {
-            NavalTextureAtlas.fishSchoolSprite
-        }
-    } else null
-    if (activeFishBmp != null) {
-        val pods = if (envProfile.fishPodCount > 1) listOf(
-            Triple(sim.fishXNorm, sim.fishYNorm, sim.fishHeadingRad),
-            Triple(sim.fish2XNorm, sim.fish2YNorm, sim.fish2HeadingRad)
-        ) else listOf(Triple(sim.fishXNorm, sim.fishYNorm, sim.fishHeadingRad))
-        for ((fxN, fyN, fHead) in pods) {
-            val fx = fxN * w; val fy = fyN * h
-            val fw = 48.dp.toPx()
-            val fh = fw * (activeFishBmp.height.toFloat() / activeFishBmp.width.toFloat().coerceAtLeast(1f))
+    // 3. LAYER 2: SOLID OPAQUE UNDERWATER WILDLIFE (8 Fish Schools + 22 Animated Marine Creatures + 4 Underwater Swimming Dolphins!)
+    // CRITICAL FIX: Drawn at FULL SOLID OPACITY (alpha = 250..255) with subtle SRC_ATOP depth color grading — NEVER ghostly transparent!
+    if (NavalTextureAtlas.ready) {
+        for (fs in fishSchools) {
+            val bmp = when (fs.kind) {
+                0 -> NavalTextureAtlas.schoolTunaSprite ?: NavalTextureAtlas.fishSchoolSprite
+                1 -> NavalTextureAtlas.schoolBarracudaSprite ?: NavalTextureAtlas.fishSchoolSprite
+                2 -> NavalTextureAtlas.schoolReefSprite ?: NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.fishSchoolSprite
+                3 -> NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.schoolReefSprite ?: NavalTextureAtlas.fishSchoolSprite
+                else -> NavalTextureAtlas.fishSchoolSprite ?: NavalTextureAtlas.schoolTunaSprite
+            } ?: continue
+            val fx = fs.xNorm * w; val fy = fs.yNorm * h
+            val fw = (when (fs.kind) { 0 -> 44.dp.toPx(); 1 -> 46.dp.toPx(); 2 -> 38.dp.toPx(); else -> 40.dp.toPx() }) * fs.scale
+            val fh = fw * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
+            val swimWobble = sin(sim.timeSec * 5.2f + fs.phase) * 2.5f
             nc.save()
-            nc.rotate((fHead * 180.0 / PI).toFloat(), fx, fy)
-            spritePaint.alpha = lerpF(175f, 108f, sim.nightAmt).roundToInt()
+            nc.rotate((fs.headingRad * 180.0 / PI).toFloat() + swimWobble, fx, fy)
+            spritePaint.colorFilter = midDepthFilter
+            spritePaint.alpha = 252
             spriteRect.set(fx - fw * 0.5f, fy - fh * 0.5f, fx + fw * 0.5f, fy + fh * 0.5f)
-            nc.drawBitmap(activeFishBmp, null, spriteRect, spritePaint)
+            nc.drawBitmap(bmp, null, spriteRect, spritePaint)
+            spritePaint.colorFilter = atmoFilter
             nc.restore()
         }
     }
@@ -1199,41 +1268,109 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 3 -> NavalTextureAtlas.turtleFrames
                 4 -> NavalTextureAtlas.orcaFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
                 5 -> NavalTextureAtlas.jellyFrames.ifEmpty { NavalTextureAtlas.mantaFrames }
-                else -> NavalTextureAtlas.penguinFrames.ifEmpty { NavalTextureAtlas.turtleFrames }
+                6 -> NavalTextureAtlas.penguinFrames.ifEmpty { NavalTextureAtlas.turtleFrames }
+                7 -> NavalTextureAtlas.swordfishFrames.ifEmpty { NavalTextureAtlas.sharkFrames }
+                8 -> NavalTextureAtlas.octopusFrames.ifEmpty { NavalTextureAtlas.mantaFrames }
+                9 -> NavalTextureAtlas.rayFrames.ifEmpty { NavalTextureAtlas.mantaFrames }
+                10 -> NavalTextureAtlas.hammerheadFrames.ifEmpty { NavalTextureAtlas.sharkFrames }
+                11 -> NavalTextureAtlas.sealFrames.ifEmpty { NavalTextureAtlas.penguinFrames }
+                12 -> NavalTextureAtlas.squidFrames.ifEmpty { NavalTextureAtlas.jellyFrames }
+                else -> NavalTextureAtlas.belugaFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
             }
         } else emptyList()
         if (frames.isNotEmpty()) {
-            val depthScale = 1.04f - ml.depth * 0.20f
-            val isJelly = (ml.species == 5)
-            val depthAlpha = if (isJelly) (198f - ml.depth * 55f).roundToInt().coerceIn(115, 238)
-                else (176f - ml.depth * 76f).roundToInt().coerceIn(72, 184)
+            val depthScale = 1.04f - ml.depth * 0.16f
+            val isBiolum = (ml.species == 5 || ml.species == 12)
+            // SOLID OPAQUE BODIES (250..255) — only delicate jellyfish stay softly translucent (225)
+            val solidAlpha = if (ml.species == 5) 225 else 255
             val boxSz = (when (ml.species) {
-                0 -> 72.dp.toPx()
-                1 -> 50.dp.toPx()
-                2 -> 48.dp.toPx()
-                3 -> 20.dp.toPx() // Compact realistic sea turtle
-                4 -> 62.dp.toPx() // Arctic Orca
-                5 -> 24.dp.toPx() // Glowing Jellyfish
-                else -> 18.dp.toPx() // Swift swimming Arctic Penguin
+                0 -> 66.dp.toPx() // Whale
+                1 -> 44.dp.toPx() // Manta Ray
+                2 -> 42.dp.toPx() // Shark
+                3 -> 21.dp.toPx() // Sea Turtle
+                4 -> 58.dp.toPx() // Arctic Orca
+                5 -> 24.dp.toPx() // Biolum Jellyfish
+                6 -> 19.dp.toPx() // Swimming Penguin
+                7 -> 38.dp.toPx() // Atlantic Swordfish
+                8 -> 30.dp.toPx() // Reef Octopus
+                9 -> 38.dp.toPx() // Spotted Eagle Ray
+                10 -> 46.dp.toPx() // Hammerhead Shark
+                11 -> 34.dp.toPx() // Arctic Spotted Seal
+                12 -> 40.dp.toPx() // Biolum Giant Squid
+                else -> 54.dp.toPx() // Arctic Beluga Whale
             }) * ml.scale * depthScale
 
-            // Soft underwater shadow projected onto the seabed floor below each swimming creature!
-            if (!isJelly) {
-                val shDist = (1.0f - ml.depth) * 11.dp.toPx()
+            // Ultra-soft radial contact shadow on the seabed floor (NO hard geometric oval!)
+            if (!isBiolum) {
+                val shDist = (1.0f - ml.depth) * 9.dp.toPx()
                 val shX = mx + shDist * 0.65f; val shY = my + shDist
-                rotate(degrees = angDeg, pivot = Offset(shX, shY)) {
-                    drawOval(Color(0x26010B14), Offset(shX - boxSz * 0.38f, shY - boxSz * 0.16f), Size(boxSz * 0.76f, boxSz * 0.32f))
-                }
+                val shRad = boxSz * 0.42f
+                drawCircle(
+                    Brush.radialGradient(listOf(Color(0x28010B14), Color.Transparent), Offset(shX, shY), shRad),
+                    shRad, Offset(shX, shY)
+                )
             }
 
             nc.save()
-            nc.rotate(if (isJelly) (sim.timeSec * 12f + ml.phase * 40f) else angDeg, mx, my)
-            if (isJelly) spritePaint.colorFilter = null
+            nc.rotate(if (ml.species == 5) (sim.timeSec * 12f + ml.phase * 40f) else angDeg, mx, my)
+            spritePaint.colorFilter = when {
+                isBiolum -> null
+                ml.depth > 0.56f -> deepDepthFilter
+                ml.depth > 0.28f -> midDepthFilter
+                else -> atmoFilter
+            }
             spriteRect.set(mx - boxSz * 0.5f, my - boxSz * 0.5f, mx + boxSz * 0.5f, my + boxSz * 0.5f)
-            drawCrossfadedBitmapFrames(nc, frames, ml.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = depthAlpha, paint = spritePaint)
-            if (isJelly) spritePaint.colorFilter = atmoFilter
+            drawCrossfadedBitmapFrames(nc, frames, ml.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = solidAlpha, paint = spritePaint)
+            spritePaint.colorFilter = atmoFilter
             nc.restore()
         }
+    }
+
+    // CONTINUOUS UNDERWATER SWIMMING DOLPHINS (Before leaping & after plunging back beneath the transparent surface!)
+    val dSwimFrames = if (NavalTextureAtlas.ready && !theater.isArcticIce) NavalTextureAtlas.dolphinSwimFrames else emptyList()
+    if (dSwimFrames.isNotEmpty()) {
+        for (dp in jumpingDolphins) {
+            if (dp.jumpTimer >= 0f) continue // Currently leaping ABOVE the water surface (drawn in drawSurfaceAndLandmarks)
+            val dx = dp.xNorm * w; val dy = dp.baseYNorm * h
+            val approachingSurface = (dp.cooldownSec < 0.70f)
+            val dScale = if (approachingSurface) (1.0f + (0.70f - dp.cooldownSec).coerceIn(0f, 0.70f) * 0.14f) else 0.96f
+            val dBox = 44.dp.toPx() * dp.scale * dScale
+            val dDeg = (dp.headingRad * 180.0 / PI).toFloat()
+            val shRad = dBox * 0.38f
+            drawCircle(
+                Brush.radialGradient(listOf(Color(0x24010B14), Color.Transparent), Offset(dx + 6.dp.toPx(), dy + 8.dp.toPx()), shRad),
+                shRad, Offset(dx + 6.dp.toPx(), dy + 8.dp.toPx())
+            )
+            nc.save()
+            nc.rotate(dDeg, dx, dy)
+            spritePaint.colorFilter = if (approachingSurface) atmoFilter else midDepthFilter
+            spriteRect.set(dx - dBox * 0.5f, dy - dBox * 0.5f, dx + dBox * 0.5f, dy + dBox * 0.5f)
+            drawCrossfadedBitmapFrames(nc, dSwimFrames, dp.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = 254, paint = spritePaint)
+            spritePaint.colorFilter = atmoFilter
+            nc.restore()
+        }
+    }
+
+    // Organic Photorealistic Rising Bubble Clusters drifting up from the seabed (`vfx_bubble_cluster.png` — ZERO flat circles!)
+    val bubBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.bubbleClusterSprite else null
+    if (bubBmp != null) {
+        spritePaint.colorFilter = null
+        for (bb in seabedBubbles) {
+            val bx = (bb.xNorm * w) + sin(sim.timeSec * 2.2f + bb.phase) * 5.dp.toPx()
+            val by = bb.yNorm * h
+            val fade = sin((1f - bb.yNorm).coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f)
+            val bAlpha = (fade * lerpF(158f, 92f, sim.nightAmt)).roundToInt().coerceIn(0, 185)
+            if (bAlpha > 8) {
+                val bSz = (bb.radiusDp * 5.2f).dp.toPx() * (0.75f + 0.35f * (1f - bb.yNorm))
+                nc.save()
+                nc.rotate((bb.phase * 57f + sim.timeSec * 14f) % 360f, bx, by)
+                spritePaint.alpha = bAlpha
+                spriteRect.set(bx - bSz * 0.5f, by - bSz * 0.5f, bx + bSz * 0.5f, by + bSz * 0.5f)
+                nc.drawBitmap(bubBmp, null, spriteRect, spritePaint)
+                nc.restore()
+            }
+        }
+        spritePaint.colorFilter = atmoFilter
     }
 
     // 4. LAYER 3: CRYSTAL-CLEAR TRANSPARENT LIVING WATER SURFACE + SUNLIGHT CAUSTIC WEB!
@@ -1250,20 +1387,20 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         )
         NavalTextureAtlas.oceanDeepShader.setLocalMatrix(oceanMatA)
         texPaint.shader = NavalTextureAtlas.oceanDeepShader
-        // Biome-calibrated transparency: shallow tropical/Red Sea/Med water is crystal clear; arctic/deep sea is richly translucent!
+        // Calibrated crystal-clear surface translucency so solid creatures & seabed shine clearly underneath!
         val surfaceAlpha = if (seabedShader != null) {
             when (theater.region) {
-                BiomeRegion.TROPICAL -> 94
-                BiomeRegion.DESERT -> 102
-                BiomeRegion.MEDITERRANEAN -> 108
-                BiomeRegion.VOLCANIC -> 114
-                BiomeRegion.BIOLUMINESCENT -> 112
-                BiomeRegion.FJORD -> 122
-                BiomeRegion.ARCTIC -> 126
-                BiomeRegion.ATLANTIC -> 132
+                BiomeRegion.TROPICAL -> 72
+                BiomeRegion.DESERT -> 78
+                BiomeRegion.MEDITERRANEAN -> 84
+                BiomeRegion.VOLCANIC -> 92
+                BiomeRegion.BIOLUMINESCENT -> 90
+                BiomeRegion.FJORD -> 98
+                BiomeRegion.ARCTIC -> 102
+                BiomeRegion.ATLANTIC -> 108
             }
         } else 255
-        texPaint.alpha = (surfaceAlpha + (sim.stormAmt * 22f).roundToInt()).coerceIn(84, 255)
+        texPaint.alpha = (surfaceAlpha + (sim.stormAmt * 22f).roundToInt()).coerceIn(68, 255)
         nc.drawRect(-24f, -24f, w + 24f, h + 24f, texPaint)
 
         // Shimmering sunlight caustic net dancing across the transparent water & seabed!
@@ -1277,7 +1414,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         NavalTextureAtlas.oceanSheenShader.setLocalMatrix(oceanMatB)
         texPaint.shader = NavalTextureAtlas.oceanSheenShader
         val causticPulse = 0.82f + 0.18f * sin(sim.timeSec * 1.4f)
-        texPaint.alpha = (lerpF(112f, 44f, sim.nightAmt) * causticPulse).roundToInt()
+        texPaint.alpha = (lerpF(98f, 38f, sim.nightAmt) * causticPulse).roundToInt()
         nc.drawRect(0f, 0f, w, h, texPaint)
         texPaint.shader = null
         texPaint.alpha = 255
@@ -1285,15 +1422,15 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
 
     // Translucent biome water color grading & gradual weather overlay
     val tintAlpha = when (theater.region) {
-        BiomeRegion.TROPICAL, BiomeRegion.DESERT -> 0.18f
-        BiomeRegion.MEDITERRANEAN -> 0.20f
-        else -> 0.24f
+        BiomeRegion.TROPICAL, BiomeRegion.DESERT -> 0.13f
+        BiomeRegion.MEDITERRANEAN -> 0.15f
+        else -> 0.18f
     }
     drawRect(theater.waterTint.copy(alpha = tintAlpha))
-    drawRect(sim.oceanOverlay.copy(alpha = (sim.oceanOverlayAlpha * 0.85f).coerceIn(0.08f, 0.50f)))
+    drawRect(sim.oceanOverlay.copy(alpha = (sim.oceanOverlayAlpha * 0.72f).coerceIn(0.06f, 0.44f)))
     drawRect(
         Brush.radialGradient(
-            0f to Color.Transparent, 0.72f to Color.Transparent, 1f to Color(0x99010812),
+            0f to Color.Transparent, 0.72f to Color.Transparent, 1f to Color(0x88010812),
             center = Offset(w * 0.5f, h * 0.50f), radius = max(w, h) * 0.72f
         )
     )
@@ -1311,7 +1448,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val kh = kw * (drBmp.height.toFloat() / drBmp.width.toFloat().coerceAtLeast(1f))
             nc.save()
             nc.rotate(kp.rotDeg, kx, ky)
-            spritePaint.alpha = if (theater.isArcticIce) 225 else 172
+            spritePaint.alpha = if (theater.isArcticIce) 235 else 192
             spriteRect.set(kx - kw * 0.5f, ky - kh * 0.5f, kx + kw * 0.5f, ky + kh * 0.5f)
             nc.drawBitmap(drBmp, null, spriteRect, spritePaint)
             nc.restore()
@@ -1337,30 +1474,36 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         }
     }
 
-    // Organic wind-driven sea whitecaps forming & dissolving along the ocean swell
-    for (wc in whitecaps) {
-        val u = (wc.life / wc.maxLife).coerceIn(0f, 1f)
-        val wAlpha = sin(u * PI).toFloat() * lerpF(0.17f, 0.34f, sim.stormAmt)
-        if (wAlpha > 0.02f) {
-            val wx = wc.xNorm * w; val wy = wc.yNorm * h
-            val ww = wc.widthDp.dp.toPx() * (0.65f + 0.45f * sin(u * PI).toFloat())
-            drawLine(
-                sim.glintColor.copy(alpha = wAlpha),
-                Offset(wx - ww * 0.5f, wy - ww * 0.12f),
-                Offset(wx + ww * 0.5f, wy + ww * 0.14f),
-                (1.5f * sim.waveAmp).dp.toPx(),
-                StrokeCap.Round
-            )
+    // Organic Photorealistic Windblown Ocean Whitecap Foam Wisps (`vfx_whitecap_foam.png` — ZERO straight vector lines!)
+    val wcBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.whitecapFoamSprite else null
+    if (wcBmp != null) {
+        val windDeg = (envProfile.windAngleRad * 180.0 / PI).toFloat()
+        for (wc in whitecaps) {
+            val u = (wc.life / wc.maxLife).coerceIn(0f, 1f)
+            val wAlpha = (sin(u * PI).toFloat() * lerpF(112f, 196f, sim.stormAmt)).roundToInt().coerceIn(0, 215)
+            if (wAlpha > 8) {
+                val wx = wc.xNorm * w; val wy = wc.yNorm * h
+                val ww = (wc.widthDp * 1.65f).dp.toPx() * (0.72f + 0.36f * sin(u * PI).toFloat())
+                val wh = ww * (wcBmp.height.toFloat() / wcBmp.width.toFloat().coerceAtLeast(1f))
+                nc.save()
+                nc.rotate(windDeg + sin(wc.driftSpeed * 100f) * 14f, wx, wy)
+                spritePaint.alpha = wAlpha
+                spriteRect.set(wx - ww * 0.5f, wy - wh * 0.5f, wx + ww * 0.5f, wy + wh * 0.5f)
+                nc.drawBitmap(wcBmp, null, spriteRect, spritePaint)
+                nc.restore()
+            }
         }
     }
 
+    // Soft Glowing Bioluminescent Plankton Halo Motes (feathered radial glow, never flat vector dots!)
     if (theater.isBioluminescent) {
-        for (bio in 0..30) {
+        for (bio in 0..22) {
             val bx = ((bio * 0.137f + sin(sim.timeSec * 0.42f + bio * 0.8f) * 0.045f + sim.timeSec * 0.008f) % 1f) * w
             val by = ((bio * 0.213f + cos(sim.timeSec * 0.36f + bio) * 0.03f + sim.timeSec * 0.012f) % 1f) * h
-            val ba = (0.14f + 0.28f * max(0f, sin(sim.timeSec * 2.8f + bio * 1.3f))) * (0.65f + 0.35f * sim.nightAmt)
+            val ba = (0.18f + 0.30f * max(0f, sin(sim.timeSec * 2.8f + bio * 1.3f))) * (0.65f + 0.35f * sim.nightAmt)
             val bCol = if (bio % 3 == 0) Color(0xFF7C3AED) else Color(0xFF00E5FF)
-            drawCircle(bCol.copy(alpha = ba), (1.8f + (bio % 3) * 0.75f).dp.toPx(), Offset(bx, by))
+            val bRad = (4.5f + (bio % 3) * 2.2f).dp.toPx()
+            drawCircle(Brush.radialGradient(listOf(bCol.copy(alpha = ba), Color.Transparent), Offset(bx, by), bRad), bRad, Offset(bx, by))
         }
     }
 }
@@ -1378,6 +1521,8 @@ private fun stepNavalAmbientEcosystem(
     rhibBoat: AmbientPatrolBoat,
     kelpPatches: List<AmbientDriftingKelp>,
     seabedBubbles: List<AmbientSeabedBubble>,
+    seabedCrabs: List<AmbientSeabedCrab>,
+    fishSchools: List<AmbientFishSchool>,
     snowFlakes: List<AmbientSnowFlake>,
     emberMotes: List<AmbientEmberMote>,
     mistBanks: List<AmbientMistBank>,
@@ -1403,14 +1548,7 @@ private fun stepNavalAmbientEcosystem(
     rhibBoat.xNorm = (rhibBoat.xNorm + cos(rhibBoat.headingRad) * 0.028f * dt).coerceIn(0.04f, 0.96f)
     rhibBoat.yNorm = (rhibBoat.yNorm + sin(rhibBoat.headingRad) * 0.028f * 0.62f * dt).coerceIn(0.04f, 0.96f)
 
-    // Update ambient underwater fish schools, drifting surface kelp/ice & rising seabed bubbles
-    sim.fishHeadingRad += sin(sim.timeSec * 0.45f) * 0.18f * dt
-    sim.fishXNorm = (sim.fishXNorm + cos(sim.fishHeadingRad) * 0.022f * dt + 1.0f) % 1.0f
-    sim.fishYNorm = (sim.fishYNorm + sin(sim.fishHeadingRad) * 0.014f * dt + 1.0f) % 1.0f
-    sim.fish2HeadingRad -= cos(sim.timeSec * 0.38f) * 0.16f * dt
-    sim.fish2XNorm = (sim.fish2XNorm + cos(sim.fish2HeadingRad) * 0.018f * dt + 1.0f) % 1.0f
-    sim.fish2YNorm = (sim.fish2YNorm + sin(sim.fish2HeadingRad) * 0.012f * dt + 1.0f) % 1.0f
-
+    // Drifting surface kelp/ice & rising seabed bubble clusters
     val windDx = cos(envProfile.windAngleRad) * 0.0034f * sim.waveAmp
     val windDy = sin(envProfile.windAngleRad) * 0.0024f * sim.waveAmp
     for (kp in kelpPatches) {
@@ -1484,42 +1622,68 @@ private fun stepNavalAmbientEcosystem(
         b.yNorm += sin(b.headingRad) * b.speed * 0.62f * dt
     }
 
-    // 2) Surfacing Dolphins
+    val islandCenters = arrayOf(0.08f to 0.07f, 0.91f to 0.08f, 0.11f to 0.92f, 0.89f to 0.91f)
+
+    // 2) Continuous Underwater-to-Surface Playful Dolphins (ALWAYS visible underwater before & after leaping!)
     for (dp in jumpingDolphins) {
-        if (dp.jumpTimer < -0.35f) {
-            dp.cooldownSec -= dt
-            if (dp.cooldownSec <= 0f) {
-                dp.jumpTimer = -0.35f
-                dp.exitSplashed = false; dp.entrySplashed = false
-                dp.dirX = if (Random.nextBoolean()) 1f else -1f
-                dp.xNorm = if (dp.dirX > 0f) (0.20f + Random.nextFloat() * 0.42f) else (0.38f + Random.nextFloat() * 0.42f)
-                dp.baseYNorm = if (Random.nextBoolean()) (0.11f + Random.nextFloat() * 0.08f) else (0.81f + Random.nextFloat() * 0.08f)
-                dp.yNorm = dp.baseYNorm
-                dp.vx = dp.dirX * (0.074f + Random.nextFloat() * 0.022f)
-                dp.vy = (Random.nextFloat() - 0.5f) * 0.012f
+        if (dp.jumpTimer < 0f) {
+            dp.steerTimerSec -= dt
+            if (dp.steerTimerSec <= 0f) {
+                dp.steerTimerSec = 1.6f + Random.nextFloat() * 2.4f
+                dp.targetTurnRate = (Random.nextFloat() - 0.5f) * 1.05f
             }
-        } else if (dp.jumpTimer < 0f) {
-            dp.jumpTimer += dt * 0.75f
-            dp.xNorm += dp.vx * dt * 0.85f
-            dp.baseYNorm += dp.vy * dt
+            var avoidX = 0f; var avoidY = 0f
+            if (dp.xNorm < 0.12f) avoidX += (0.12f - dp.xNorm) * 4.2f
+            if (dp.xNorm > 0.88f) avoidX -= (dp.xNorm - 0.88f) * 4.2f
+            if (dp.baseYNorm < 0.11f) avoidY += (0.11f - dp.baseYNorm) * 4.2f
+            if (dp.baseYNorm > 0.89f) avoidY -= (dp.baseYNorm - 0.89f) * 4.2f
+            for ((ix, iy) in islandCenters) {
+                val dx = dp.xNorm - ix; val dy = dp.baseYNorm - iy
+                val dist = hypot(dx, dy)
+                if (dist < 0.17f && dist > 0.001f) {
+                    val push = (0.17f - dist) / 0.17f
+                    avoidX += (dx / dist) * push * 2.8f
+                    avoidY += (dy / dist) * push * 2.8f
+                }
+            }
+            if (avoidX != 0f || avoidY != 0f) {
+                val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
+                var diff = (wantH - dp.headingRad) % (2f * PI.toFloat())
+                if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
+                if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
+                dp.targetTurnRate = diff.coerceIn(-1.25f, 1.25f)
+            }
+            dp.turnRate += (dp.targetTurnRate - dp.turnRate) * (dt * 2.4f).coerceAtMost(1f)
+            dp.headingRad += dp.turnRate * dt
+
+            dp.cooldownSec -= dt
+            val accel = if (dp.cooldownSec < 0.65f) 1.32f else 1.0f
+            val curSpd = dp.speed * accel
+            dp.swimAnimPhase = (dp.swimAnimPhase + dt * (5.2f * accel)) % 4f
+            dp.xNorm = (dp.xNorm + cos(dp.headingRad) * curSpd * dt).coerceIn(0.05f, 0.95f)
+            dp.baseYNorm = (dp.baseYNorm + sin(dp.headingRad) * curSpd * 0.62f * dt).coerceIn(0.05f, 0.95f)
             dp.yNorm = dp.baseYNorm
-            if (dp.jumpTimer >= 0f && !dp.exitSplashed) {
+
+            if (dp.cooldownSec <= 0f && dp.xNorm in 0.16f..0.84f && dp.baseYNorm in 0.14f..0.86f) {
+                dp.jumpTimer = 0.001f
                 dp.exitSplashed = true
-                surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm, dp.baseYNorm, sizeDp = 44f * dp.scale, progress = 0f, speed = 1.15f, rotDeg = Random.nextFloat() * 360f))
+                dp.entrySplashed = false
+                surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm, dp.baseYNorm, sizeDp = 42f * dp.scale, progress = 0f, speed = 1.15f, rotDeg = Random.nextFloat() * 360f))
             }
         } else {
             val apexHang = 1f - 0.24f * sin(dp.jumpTimer * PI).toFloat()
-            dp.jumpTimer += dt * 0.62f * apexHang
-            dp.xNorm += dp.vx * dt
-            dp.baseYNorm += dp.vy * dt
+            dp.jumpTimer += dt * 0.68f * apexHang
+            val leapSpd = dp.speed * 1.48f
+            dp.xNorm = (dp.xNorm + cos(dp.headingRad) * leapSpd * dt).coerceIn(0.05f, 0.95f)
+            dp.baseYNorm = (dp.baseYNorm + sin(dp.headingRad) * leapSpd * 0.62f * dt).coerceIn(0.05f, 0.95f)
             dp.yNorm = dp.baseYNorm
             if (dp.jumpTimer >= 0.82f && !dp.entrySplashed) {
                 dp.entrySplashed = true
-                surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm + dp.dirX * 0.018f, dp.baseYNorm, sizeDp = 50f * dp.scale, progress = 0f, speed = 1.05f, rotDeg = Random.nextFloat() * 360f))
+                surfaceSplashes.add(AmbientSurfaceSplash(dp.xNorm + cos(dp.headingRad) * 0.015f, dp.baseYNorm + sin(dp.headingRad) * 0.010f, sizeDp = 48f * dp.scale, progress = 0f, speed = 1.05f, rotDeg = Random.nextFloat() * 360f))
             }
             if (dp.jumpTimer >= 1f) {
                 dp.jumpTimer = -1f
-                dp.cooldownSec = 3.2f + Random.nextFloat() * 4.5f
+                dp.cooldownSec = 3.8f + Random.nextFloat() * 5.2f
             }
         }
     }
@@ -1529,28 +1693,74 @@ private fun stepNavalAmbientEcosystem(
         ss.progress += dt * ss.speed
         if (ss.progress >= 1f) ssIt.remove()
     }
-    if (surfaceSplashes.size > 16) surfaceSplashes.subList(0, surfaceSplashes.size - 16).clear()
+    if (surfaceSplashes.size > 18) surfaceSplashes.subList(0, surfaceSplashes.size - 18).clear()
 
-    // 3) Marine Wildlife
-    val islandCenters = arrayOf(0.08f to 0.07f, 0.91f to 0.08f, 0.11f to 0.92f, 0.89f to 0.91f)
+    // 2B) 8 Animated Drifting Fish Schools (Tuna, Barracuda, Reef Damselfish, Tropical & Sardines)
+    for (fs in fishSchools) {
+        fs.steerTimerSec -= dt
+        if (fs.steerTimerSec <= 0f) {
+            fs.steerTimerSec = 1.8f + Random.nextFloat() * 2.8f
+            fs.targetTurnRate = (Random.nextFloat() - 0.5f) * 1.1f
+        }
+        var avoidX = 0f; var avoidY = 0f
+        if (fs.xNorm < 0.09f) avoidX += (0.09f - fs.xNorm) * 4f
+        if (fs.xNorm > 0.91f) avoidX -= (fs.xNorm - 0.91f) * 4f
+        if (fs.yNorm < 0.08f) avoidY += (0.08f - fs.yNorm) * 4f
+        if (fs.yNorm > 0.92f) avoidY -= (fs.yNorm - 0.92f) * 4f
+        if (avoidX != 0f || avoidY != 0f) {
+            val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
+            var diff = (wantH - fs.headingRad) % (2f * PI.toFloat())
+            if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
+            if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
+            fs.targetTurnRate = diff.coerceIn(-1.2f, 1.2f)
+        }
+        fs.turnRate += (fs.targetTurnRate - fs.turnRate) * (dt * 2.0f).coerceAtMost(1f)
+        fs.headingRad += fs.turnRate * dt
+        val burst = 0.86f + 0.28f * sin(sim.timeSec * 1.5f + fs.phase)
+        fs.xNorm = (fs.xNorm + cos(fs.headingRad) * fs.speed * burst * dt).coerceIn(0.03f, 0.97f)
+        fs.yNorm = (fs.yNorm + sin(fs.headingRad) * fs.speed * burst * 0.62f * dt).coerceIn(0.03f, 0.97f)
+    }
+
+    // 2C) 5 Seabed Giant Crabs crawling & pausing organically across the ocean floor
+    for (cr in seabedCrabs) {
+        if (cr.pauseTimerSec > 0f) {
+            cr.pauseTimerSec -= dt
+            if (cr.pauseTimerSec <= 0f) {
+                cr.moveTimerSec = 1.6f + Random.nextFloat() * 2.8f
+                cr.headingRad = Random.nextFloat() * 2f * PI.toFloat()
+            }
+        } else {
+            cr.moveTimerSec -= dt
+            cr.xNorm = (cr.xNorm + cos(cr.headingRad) * cr.speed * dt).coerceIn(0.08f, 0.92f)
+            cr.yNorm = (cr.yNorm + sin(cr.headingRad) * cr.speed * 0.62f * dt).coerceIn(0.08f, 0.92f)
+            if (cr.xNorm <= 0.09f || cr.xNorm >= 0.91f || cr.yNorm <= 0.09f || cr.yNorm >= 0.91f) {
+                cr.headingRad += PI.toFloat() * 0.8f
+            }
+            if (cr.moveTimerSec <= 0f) {
+                cr.pauseTimerSec = 1.2f + Random.nextFloat() * 2.5f
+            }
+        }
+    }
+
+    // 3) 22 Diverse Animated Marine Creatures (14 species!)
     for (m in marineLife) {
         m.steerTimerSec -= dt
         if (m.steerTimerSec <= 0f) {
-            m.steerTimerSec = 2.4f + Random.nextFloat() * 3.2f
-            val maxTurn = when (m.species) { 0 -> 0.24f; 1 -> 0.42f; 2 -> 0.56f; else -> 0.36f }
+            m.steerTimerSec = 2.0f + Random.nextFloat() * 3.0f
+            val maxTurn = when (m.species) { 0, 13 -> 0.24f; 1, 9 -> 0.44f; 2, 7, 10 -> 0.58f; 8, 12 -> 0.65f; else -> 0.42f }
             m.targetTurnRate = (Random.nextFloat() - 0.5f) * maxTurn * 2f
-            m.targetDepth = 0.18f + Random.nextFloat() * 0.62f
+            m.targetDepth = 0.14f + Random.nextFloat() * 0.58f
         }
         var avoidX = 0f; var avoidY = 0f
-        if (m.xNorm < 0.10f) avoidX += (0.10f - m.xNorm) * 4f
-        if (m.xNorm > 0.90f) avoidX -= (m.xNorm - 0.90f) * 4f
-        if (m.yNorm < 0.09f) avoidY += (0.09f - m.yNorm) * 4f
-        if (m.yNorm > 0.91f) avoidY -= (m.yNorm - 0.91f) * 4f
+        if (m.xNorm < 0.09f) avoidX += (0.09f - m.xNorm) * 4f
+        if (m.xNorm > 0.91f) avoidX -= (m.xNorm - 0.91f) * 4f
+        if (m.yNorm < 0.08f) avoidY += (0.08f - m.yNorm) * 4f
+        if (m.yNorm > 0.92f) avoidY -= (m.yNorm - 0.92f) * 4f
         for ((ix, iy) in islandCenters) {
             val dx = m.xNorm - ix; val dy = m.yNorm - iy
             val dist = hypot(dx, dy)
-            if (dist < 0.17f && dist > 0.001f) {
-                val push = (0.17f - dist) / 0.17f
+            if (dist < 0.16f && dist > 0.001f) {
+                val push = (0.16f - dist) / 0.16f
                 avoidX += (dx / dist) * push * 2.4f
                 avoidY += (dy / dist) * push * 2.4f
             }
@@ -1560,18 +1770,25 @@ private fun stepNavalAmbientEcosystem(
             var diff = (wantH - m.headingRad) % (2f * PI.toFloat())
             if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
             if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
-            m.targetTurnRate = diff.coerceIn(-0.95f, 0.95f)
+            m.targetTurnRate = diff.coerceIn(-1.05f, 1.05f)
         }
-        m.turnRate += (m.targetTurnRate - m.turnRate) * (dt * 1.8f).coerceAtMost(1f)
+        m.turnRate += (m.targetTurnRate - m.turnRate) * (dt * 1.9f).coerceAtMost(1f)
         m.headingRad += m.turnRate * dt
         m.depth += (m.targetDepth - m.depth) * (dt * 0.45f).coerceAtMost(1f)
         val surge = when (m.species) {
-            3 -> 0.65f + 0.55f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
-            2 -> 0.85f + 0.30f * sin(sim.timeSec * 1.1f + m.phase)
-            else -> 0.92f + 0.12f * sin(sim.timeSec * 0.8f + m.phase)
+            3, 8, 12 -> 0.58f + 0.65f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
+            2, 7, 10 -> 0.88f + 0.34f * sin(sim.timeSec * 1.3f + m.phase)
+            else -> 0.92f + 0.14f * sin(sim.timeSec * 0.9f + m.phase)
         }
         m.speed = m.baseSpeed * surge
-        val animRate = when (m.species) { 0 -> 2.1f; 1 -> 2.8f; 2 -> 4.6f * surge; else -> 3.0f }
+        val animRate = when (m.species) {
+            0, 13 -> 2.1f
+            1, 9 -> 2.9f
+            2, 7, 10 -> 4.8f * surge
+            8, 12 -> 3.4f
+            6, 11 -> 4.2f
+            else -> 3.0f
+        }
         m.swimAnimPhase = (m.swimAnimPhase + dt * animRate) % 4f
         m.xNorm = (m.xNorm + cos(m.headingRad) * m.speed * dt).coerceIn(0.03f, 0.97f)
         m.yNorm = (m.yNorm + sin(m.headingRad) * m.speed * 0.60f * dt).coerceIn(0.03f, 0.97f)
@@ -2338,37 +2555,67 @@ private class NavalBattleController(
             birdKind = 0
         )
     }
-    val jumpingDolphins = List(2) { i ->
+    val jumpingDolphins = List(4) { i ->
+        val y0 = when (i) { 0 -> 0.18f; 1 -> 0.82f; 2 -> 0.34f; else -> 0.68f }
         AmbientJumpingDolphin(
-            xNorm = 0.25f + i * 0.46f,
-            yNorm = if (i == 0) 0.16f else 0.84f,
-            baseYNorm = if (i == 0) 0.16f else 0.84f,
-            dirX = if (i % 2 == 0) 1f else -1f,
-            vx = if (i % 2 == 0) 0.072f else -0.072f,
-            vy = 0f,
+            xNorm = (0.18f + i * 0.21f) % 0.86f,
+            yNorm = y0,
+            baseYNorm = y0,
+            headingRad = if (i % 2 == 0) (0.20f + i * 0.35f) else (2.95f - i * 0.30f),
+            speed = 0.044f + (i % 2) * 0.008f,
+            turnRate = 0f,
+            targetTurnRate = if (i % 2 == 0) 0.22f else -0.22f,
+            steerTimerSec = 1.4f + i * 0.7f,
+            swimAnimPhase = i * 1.0f,
             jumpTimer = -1f,
-            cooldownSec = 1.8f + i * 3.4f,
-            scale = 0.92f + i * 0.12f
+            cooldownSec = 1.6f + i * 2.8f,
+            scale = 0.92f + (i % 2) * 0.12f
         )
     }
     val surfaceSplashes = mutableListOf<AmbientSurfaceSplash>()
-    val marineLife = List(6) { i ->
-        val spd = when (i % 4) { 0 -> 0.016f; 1 -> 0.022f; 2 -> 0.032f; else -> 0.024f }
+    val fishSchools = List(8) { i ->
+        AmbientFishSchool(
+            xNorm = (0.12f + i * 0.11f) % 0.88f,
+            yNorm = (0.14f + i * 0.12f) % 0.86f,
+            headingRad = (i * 0.82f) % (2f * PI.toFloat()),
+            speed = 0.022f + (i % 3) * 0.006f,
+            turnRate = 0f,
+            targetTurnRate = if (i % 2 == 0) 0.18f else -0.18f,
+            steerTimerSec = 1.6f + i * 0.55f,
+            kind = i % 5,
+            scale = 0.82f + (i % 3) * 0.14f,
+            phase = i * 1.3f
+        )
+    }
+    val seabedCrabs = List(5) { i ->
+        AmbientSeabedCrab(
+            xNorm = (0.16f + i * 0.17f) % 0.86f,
+            yNorm = (0.22f + i * 0.16f) % 0.82f,
+            headingRad = (i * 1.25f) % (2f * PI.toFloat()),
+            speed = 0.009f + (i % 2) * 0.004f,
+            moveTimerSec = 1.8f + i * 0.5f,
+            pauseTimerSec = (i % 2) * 1.4f,
+            scale = 0.84f + (i % 3) * 0.14f,
+            phase = i * 1.9f
+        )
+    }
+    val marineLife = List(22) { i ->
+        val spd = 0.018f + (i % 5) * 0.0045f
         AmbientMarineCreature(
-            xNorm = (0.16f + i * 0.15f) % 0.88f,
-            yNorm = if (i % 2 == 0) (0.13f + (i % 3) * 0.04f) else (0.84f - (i % 3) * 0.04f),
-            headingRad = if (i % 2 == 0) 0.15f else 3.05f,
+            xNorm = (0.10f + i * 0.137f) % 0.86f + 0.04f,
+            yNorm = (0.09f + i * 0.191f) % 0.84f + 0.05f,
+            headingRad = (i * 0.91f) % (2f * PI.toFloat()),
             speed = spd,
             baseSpeed = spd,
             turnRate = 0f,
-            targetTurnRate = if (i % 2 == 0) 0.14f else -0.14f,
-            steerTimerSec = 2.0f + i * 0.9f,
-            depth = 0.30f + (i % 2) * 0.24f,
-            targetDepth = 0.22f + (i % 3) * 0.22f,
-            swimAnimPhase = i * 1.1f,
-            species = i % 4,
-            scale = if (i % 4 == 3) 0.90f else (0.94f + (i % 2) * 0.12f),
-            phase = i * 1.7f
+            targetTurnRate = if (i % 2 == 0) 0.16f else -0.16f,
+            steerTimerSec = 1.5f + (i % 5) * 0.7f,
+            depth = 0.16f + (i % 4) * 0.17f,
+            targetDepth = 0.16f + ((i + 2) % 4) * 0.17f,
+            swimAnimPhase = (i * 0.73f) % 4f,
+            species = i % 14,
+            scale = 0.82f + (i % 3) * 0.13f,
+            phase = i * 1.43f
         )
     }
     val whitecaps = List(16) {
@@ -2404,6 +2651,9 @@ private class NavalBattleController(
     val shipPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     val sunkShipFilter = PorterDuffColorFilter(0xFFB89898.toInt(), PorterDuff.Mode.MULTIPLY)
     val seabedSubmergedFilter = PorterDuffColorFilter(0xFF6BA6BE.toInt(), PorterDuff.Mode.MULTIPLY)
+    val midDepthFilter = PorterDuffColorFilter(0x1E084664.toInt(), PorterDuff.Mode.SRC_ATOP)
+    val deepDepthFilter = PorterDuffColorFilter(0x38053048.toInt(), PorterDuff.Mode.SRC_ATOP)
+    val enemySonarTintFilter = PorterDuffColorFilter(0xFFFF5268.toInt(), PorterDuff.Mode.MULTIPLY)
     val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     val oceanMatA = AndroidMatrix()
     val oceanMatB = AndroidMatrix()
@@ -2500,23 +2750,48 @@ private class NavalBattleController(
                 else -> 0 // Coastal Seagull
             }
         }
-        // Assign authentic biome underwater wildlife (Orcas & Swimming Penguins in Arctic; Pulsing Jellyfish in Abyss/Biolum; Turtles/Mantas/Sharks/Whales in Tropical/Coastal!)
+        // Assign authentic rich biome marine ecosystem across all 22 animated creatures & 8 fish schools!
+        // Species IDs: 0=Whale, 1=Manta, 2=Shark, 3=Turtle, 4=Orca, 5=Jelly, 6=Penguin,
+        //              7=Swordfish, 8=Octopus, 9=EagleRay, 10=Hammerhead, 11=Seal, 12=BiolumSquid, 13=Beluga
+        val speciesPool: IntArray = when (th.region) {
+            BiomeRegion.ARCTIC -> intArrayOf(13, 11, 4, 6, 6, 11, 13, 0, 4, 6, 11, 6, 4, 13, 11, 6, 0, 11, 6, 4, 13, 11)
+            BiomeRegion.TROPICAL -> intArrayOf(9, 3, 10, 8, 1, 3, 9, 7, 8, 2, 3, 1, 9, 10, 8, 3, 5, 9, 7, 3, 8, 1)
+            BiomeRegion.MEDITERRANEAN -> intArrayOf(8, 3, 7, 9, 2, 8, 0, 3, 7, 10, 9, 8, 1, 3, 7, 2, 8, 9, 3, 7, 5, 8)
+            BiomeRegion.DESERT -> intArrayOf(9, 10, 3, 8, 1, 7, 9, 3, 2, 8, 10, 9, 3, 1, 8, 7, 9, 3, 10, 8, 1, 3)
+            BiomeRegion.FJORD -> intArrayOf(4, 11, 0, 13, 6, 7, 11, 4, 2, 8, 11, 6, 0, 7, 11, 4, 13, 6, 8, 11, 2, 4)
+            BiomeRegion.VOLCANIC -> intArrayOf(10, 12, 8, 9, 5, 7, 2, 12, 1, 10, 8, 5, 7, 9, 12, 2, 8, 10, 5, 1, 12, 7)
+            BiomeRegion.BIOLUMINESCENT -> intArrayOf(12, 5, 12, 5, 1, 12, 5, 9, 0, 12, 5, 8, 12, 5, 1, 12, 5, 9, 12, 5, 8, 12)
+            BiomeRegion.ATLANTIC -> intArrayOf(7, 0, 10, 2, 9, 7, 1, 8, 10, 3, 7, 0, 2, 9, 7, 8, 10, 1, 7, 2, 3, 9)
+        }
         for ((idx, m) in marineLife.withIndex()) {
-            m.species = when (th.region) {
-                BiomeRegion.ARCTIC -> when (idx) { 0 -> 4; 1 -> 6; 2 -> 6; 3 -> 0; 4 -> 4; else -> 6 }
-                BiomeRegion.TROPICAL -> when (idx) { 0 -> 1; 1 -> 3; 2 -> 2; 3 -> 3; 4 -> 5; else -> 1 }
-                BiomeRegion.BIOLUMINESCENT -> when (idx) { 0 -> 5; 1 -> 5; 2 -> 1; 3 -> 5; 4 -> 0; else -> 5 }
-                BiomeRegion.FJORD -> when (idx) { 0 -> 4; 1 -> 0; 2 -> 6; 3 -> 2; 4 -> 4; else -> 0 }
-                BiomeRegion.VOLCANIC -> when (idx) { 0 -> 1; 1 -> 2; 2 -> 5; 3 -> 0; 4 -> 5; else -> 2 }
-                BiomeRegion.DESERT -> when (idx) { 0 -> 1; 1 -> 3; 2 -> 2; 3 -> 3; 4 -> 1; else -> 2 }
-                else -> when (idx) { 0 -> 0; 1 -> 1; 2 -> 2; 3 -> 3; 4 -> 2; else -> 3 }
+            val sp = speciesPool[idx % speciesPool.size]
+            m.species = sp
+            m.baseSpeed = when (sp) {
+                0, 13 -> 0.015f + (idx % 2) * 0.003f
+                7, 10 -> 0.034f + (idx % 3) * 0.005f
+                2, 4 -> 0.029f + (idx % 3) * 0.004f
+                6, 11 -> 0.028f + (idx % 2) * 0.005f
+                8, 12 -> 0.021f + (idx % 3) * 0.004f
+                5 -> 0.012f + (idx % 2) * 0.003f
+                else -> 0.023f + (idx % 3) * 0.004f
             }
-            m.scale = when (m.species) {
-                3 -> 0.88f
-                6 -> 0.86f + (idx % 2) * 0.14f
-                5 -> 0.82f + (idx % 3) * 0.16f
-                else -> 0.92f + (idx % 2) * 0.14f
+            m.speed = m.baseSpeed
+            m.scale = when (sp) {
+                3, 6 -> 0.84f + (idx % 3) * 0.10f
+                5 -> 0.78f + (idx % 3) * 0.14f
+                0, 4, 13 -> 0.88f + (idx % 2) * 0.14f
+                else -> 0.84f + (idx % 3) * 0.12f
             }
+        }
+        val schoolPool: IntArray = when (th.region) {
+            BiomeRegion.TROPICAL, BiomeRegion.DESERT -> intArrayOf(2, 1, 3, 2, 1, 3, 0, 2)
+            BiomeRegion.ARCTIC, BiomeRegion.FJORD -> intArrayOf(4, 0, 4, 0, 4, 0, 4, 0)
+            BiomeRegion.MEDITERRANEAN, BiomeRegion.ATLANTIC -> intArrayOf(0, 1, 4, 0, 2, 1, 4, 0)
+            else -> intArrayOf(1, 0, 2, 4, 1, 3, 0, 2)
+        }
+        for ((idx, fs) in fishSchools.withIndex()) {
+            fs.kind = schoolPool[idx % schoolPool.size]
+            fs.speed = when (fs.kind) { 1 -> 0.032f; 0 -> 0.028f; else -> 0.021f } + (idx % 3) * 0.003f
         }
     }
 
@@ -3015,6 +3290,8 @@ private class NavalBattleController(
             rhibBoat = rhibBoat,
             kelpPatches = kelpPatches,
             seabedBubbles = seabedBubbles,
+            seabedCrabs = seabedCrabs,
+            fishSchools = fishSchools,
             snowFlakes = snowFlakes,
             emberMotes = emberMotes,
             mistBanks = mistBanks,
@@ -3408,10 +3685,12 @@ private class NavalBattleController(
         }) {
             drawTransparentSeabedAndOcean(
                 nc = nc, w = w, h = h, sim = sim, theater = theater, envProfile = envProfile,
-                seabedProps = seabedProps, seabedBubbles = seabedBubbles, marineLife = marineLife,
+                seabedProps = seabedProps, seabedBubbles = seabedBubbles, seabedCrabs = seabedCrabs,
+                fishSchools = fishSchools, marineLife = marineLife, jumpingDolphins = jumpingDolphins,
                 whitecaps = whitecaps, kelpPatches = kelpPatches, texPaint = texPaint,
                 spritePaint = spritePaint, oceanMatA = oceanMatA, oceanMatB = oceanMatB,
-                spriteRect = spriteRect, atmoFilter = atmoFilter
+                spriteRect = spriteRect, atmoFilter = atmoFilter,
+                midDepthFilter = midDepthFilter, deepDepthFilter = deepDepthFilter
             )
             spritePaint.colorFilter = atmoFilter
             drawSurfaceAndLandmarks(nc, w, h, cellPx, atmoFilter)
@@ -3446,36 +3725,26 @@ private class NavalBattleController(
             }
         }
 
-        // 2B. TRUE 90-DEGREE OVERHEAD SURFACING DOLPHINS (Warm & Temperate Seas — Penguins & Orcas inhabit Arctic!)
+        // 2B. TRUE 90-DEGREE OVERHEAD BREACHING DOLPHINS (Underwater swim is drawn continuously under the transparent surface!)
         val dFrames = if (NavalTextureAtlas.ready && !theater.isArcticIce) NavalTextureAtlas.dolphinFrames else emptyList()
         if (dFrames.isNotEmpty()) {
             for (dp in jumpingDolphins) {
-                if (dp.jumpTimer < -0.35f) continue
+                if (dp.jumpTimer < 0f) continue
                 val dx = dp.xNorm * w
                 val dy = dp.baseYNorm * h
+                val p = dp.jumpTimer.coerceIn(0f, 0.999f)
+                val crest = 4f * p * (1f - p)
+                val surfScale = 0.96f + crest * 0.14f
                 val dBox = 52.dp.toPx() * dp.scale
-                val dHeading = if (dp.dirX >= 0f) 0f else 180f
-                if (dp.jumpTimer < 0f) {
-                    val appr = ((dp.jumpTimer + 0.35f) / 0.35f).coerceIn(0f, 1f)
-                    nc.save()
-                    nc.rotate(dHeading, dx, dy)
-                    spriteRect.set(dx - dBox * 0.44f, dy - dBox * 0.44f, dx + dBox * 0.44f, dy + dBox * 0.44f)
-                    spritePaint.alpha = (appr * 78f).roundToInt().coerceIn(0, 88)
-                    nc.drawBitmap(dFrames[0], null, spriteRect, spritePaint)
-                    nc.restore()
-                } else {
-                    val p = dp.jumpTimer.coerceIn(0f, 0.999f)
-                    val crest = 4f * p * (1f - p)
-                    val surfScale = 0.96f + crest * 0.10f
-                    nc.save()
-                    nc.translate(dx, dy)
-                    nc.rotate(dHeading)
-                    nc.scale(surfScale, surfScale)
-                    val alphaNow = (sin(p * PI).toFloat().pow(0.30f) * 238f).roundToInt().coerceIn(36, 240)
-                    spriteRect.set(-dBox * 0.5f, -dBox * 0.5f, dBox * 0.5f, dBox * 0.5f)
-                    drawCrossfaded(nc, dFrames, p * (dFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = alphaNow)
-                    nc.restore()
-                }
+                val dHeading = (dp.headingRad * 180.0 / PI).toFloat()
+                nc.save()
+                nc.translate(dx, dy)
+                nc.rotate(dHeading)
+                nc.scale(surfScale, surfScale)
+                val alphaNow = (sin(p * PI).toFloat().pow(0.18f) * 255f).roundToInt().coerceIn(110, 255)
+                spriteRect.set(-dBox * 0.5f, -dBox * 0.5f, dBox * 0.5f, dBox * 0.5f)
+                drawCrossfaded(nc, dFrames, p * (dFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = alphaNow)
+                nc.restore()
             }
         }
 
@@ -3714,11 +3983,12 @@ private class NavalBattleController(
                         spriteRect.set(fx - mR, fy - mR, fx + mR, fy + mR)
                         nc.drawBitmap(mineBmp, null, spriteRect, spritePaint)
                         nc.restore()
-                        drawCircle(Color(0xFFFF1744).copy(alpha = 0.45f + 0.55f * sin(sim.timeSec * 7f + feat.col)), mR * 0.22f, Offset(fx, fy))
+                        val mGlow = (0.35f + 0.45f * sin(sim.timeSec * 7f + feat.col)).coerceIn(0.05f, 0.85f)
+                        drawCircle(Brush.radialGradient(listOf(Color(0xFFFF1744).copy(alpha = mGlow), Color.Transparent), Offset(fx, fy), mR * 0.48f), mR * 0.48f, Offset(fx, fy))
                     }
                 } else {
                     val cw = cellPx * 0.44f
-                    drawOval(Color(0x38010812), Offset(fx - cw * 0.46f + 2.dp.toPx(), fy - cw * 0.34f + 3.dp.toPx()), Size(cw * 0.92f, cw * 0.68f))
+                    drawCircle(Brush.radialGradient(listOf(Color(0x30010812), Color.Transparent), Offset(fx + 2.dp.toPx(), fy + 3.dp.toPx()), cw * 0.55f), cw * 0.55f, Offset(fx + 2.dp.toPx(), fy + 3.dp.toPx()))
                     if (crateBmp != null) {
                         val ch = cw * (crateBmp.height.toFloat() / crateBmp.width.toFloat().coerceAtLeast(1f))
                         nc.save()
@@ -3732,17 +4002,24 @@ private class NavalBattleController(
             }
         }
 
-        // 6. Sonar Wave Domes (Allied Teal vs Hostile Crimson!)
+        // 6. Organic Hydro-Acoustic Sonar Wave Domes (`vfx_sonar_wave.png` — ZERO flat geometric ovals!)
+        val sonarWaveBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.sonarWaveSprite else null
         for (so in sonarPulses) {
             if (so.isEnemy != showPlayerBoard) continue
             val p = so.progress.coerceIn(0f, 1f)
             val sc = proj(w, h, so.centerGx, so.centerGy, 0.01f)
-            val sEdge = proj(w, h, so.centerGx + 0.3f + p * 2.1f, so.centerGy, 0.01f)
-            val rx = abs(sEdge.x - sc.x).coerceAtLeast(8f); val ry = rx * (1f - tilt * 0.45f)
-            val fillCol = if (so.isEnemy) Color(0xFFFF1744) else Color(0xFF2EE6A6)
-            val rimCol = if (so.isEnemy) Color(0xFFFF8A80) else Color(0xFF6EE7B7)
-            drawOval(fillCol.copy(alpha = (1f - p) * 0.24f), Offset(sc.x - rx, sc.y - ry), Size(rx * 2f, ry * 2f))
-            drawOval(rimCol.copy(alpha = (1f - p) * 0.85f), Offset(sc.x - rx, sc.y - ry), Size(rx * 2f, ry * 2f), style = Stroke(2.4.dp.toPx()))
+            val sEdge = proj(w, h, so.centerGx + 0.35f + p * 2.15f, so.centerGy, 0.01f)
+            val rx = abs(sEdge.x - sc.x).coerceAtLeast(10f); val ry = rx * (1f - tilt * 0.45f)
+            if (sonarWaveBmp != null) {
+                nc.save()
+                nc.rotate(p * 42f, sc.x, sc.y)
+                spritePaint.colorFilter = if (so.isEnemy) enemySonarTintFilter else null
+                spritePaint.alpha = ((1f - p * p) * 230f).roundToInt().coerceIn(0, 235)
+                spriteRect.set(sc.x - rx, sc.y - ry, sc.x + rx, sc.y + ry)
+                nc.drawBitmap(sonarWaveBmp, null, spriteRect, spritePaint)
+                spritePaint.colorFilter = null
+                nc.restore()
+            }
         }
 
     }
@@ -3880,12 +4157,16 @@ private class NavalBattleController(
             if (surfaceBmp != null && surfaceAlpha > 2) {
                 val naturalWid = drawLen * (surfaceBmp.height.toFloat() / surfaceBmp.width.toFloat().coerceAtLeast(1f))
                 val finalWid = naturalWid.coerceIn(localCell * 0.58f, localCell * 1.18f)
-                // Deep-water hull shadow projected onto the seabed floor below floating ships!
-                val shAlpha = if (sunk) ((1f - seabedBlend) * 0.28f) else 0.28f
+                // Soft feathered seabed hull shadow projected onto the ocean floor below floating ships
+                val shAlpha = if (sunk) ((1f - seabedBlend) * 0.26f) else 0.26f
                 if (shAlpha > 0.02f) {
-                    val shX = centerPt.x + 8.dp.toPx(); val shY = cyS + 12.dp.toPx()
+                    val shX = centerPt.x + 7.dp.toPx(); val shY = cyS + 11.dp.toPx()
                     rotate(degrees = baseAngle + waveRollDeg, pivot = Offset(shX, shY)) {
-                        drawOval(Color(0xFF010A14).copy(alpha = shAlpha), Offset(shX - drawLen * 0.48f, shY - finalWid * 0.44f), Size(drawLen * 0.96f, finalWid * 0.88f))
+                        drawOval(
+                            Brush.radialGradient(listOf(Color(0xFF010A14).copy(alpha = shAlpha), Color.Transparent), Offset(shX, shY), drawLen * 0.50f),
+                            Offset(shX - drawLen * 0.50f, shY - finalWid * 0.46f),
+                            Size(drawLen, finalWid * 0.92f)
+                        )
                     }
                 }
                 nc.save()
@@ -3901,18 +4182,21 @@ private class NavalBattleController(
                 nc.restore()
             }
 
-            // Soft quenching foam halo while ship plunges beneath the waves (sp 0.48..0.88)
-            if (sunk && sp in 0.48f..0.88f) {
-                val qProg = ((sp - 0.48f) / 0.40f).coerceIn(0f, 1f)
-                val qAlpha = sin(qProg * PI).toFloat() * 0.30f
-                nc.save()
-                nc.rotate(baseAngle, centerPt.x, cyS)
-                drawOval(
-                    Color(0xFFE0F2FE).copy(alpha = qAlpha),
-                    Offset(centerPt.x - drawLen * (0.48f + qProg * 0.10f), cyS - drawWid * (0.42f + qProg * 0.14f)),
-                    Size(drawLen * (0.96f + qProg * 0.20f), drawWid * (0.84f + qProg * 0.28f))
-                )
-                nc.restore()
+            // Organic boiling white sea-foam cloud while ship plunges beneath the waves (`vfx_sinking_foam.png` — ZERO white oval!)
+            if (sunk && sp in 0.44f..0.92f) {
+                val sinkFoamBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.sinkingFoamSprite else null
+                if (sinkFoamBmp != null) {
+                    val qProg = ((sp - 0.44f) / 0.48f).coerceIn(0f, 1f)
+                    val qAlpha = (sin(qProg * PI).toFloat() * 228f).roundToInt().coerceIn(0, 235)
+                    val fLen = drawLen * (1.02f + qProg * 0.22f)
+                    val fWid = drawWid * (0.98f + qProg * 0.34f)
+                    nc.save()
+                    nc.rotate(baseAngle + waveRollDeg * 0.4f, centerPt.x, cyS)
+                    spritePaint.alpha = qAlpha
+                    spriteRect.set(centerPt.x - fLen * 0.5f, cyS - fWid * 0.5f, centerPt.x + fLen * 0.5f, cyS + fWid * 0.5f)
+                    nc.drawBitmap(sinkFoamBmp, null, spriteRect, spritePaint)
+                    nc.restore()
+                }
             }
 
             // Soft Hazy Volumetric Searchlight Beam fades in gradually on Surface Warships as night falls (NEVER on Submarines!)
@@ -3995,7 +4279,7 @@ private class NavalBattleController(
                         sonarBmp
                     }
                     if (showPlayerBoard) {
-                        drawCircle(Color(0x40FF1744).copy(alpha = 0.30f * bp), cellPx * 0.44f, cpt)
+                        drawCircle(Brush.radialGradient(listOf(Color(0x48FF1744).copy(alpha = 0.34f * bp), Color.Transparent), cpt, cellPx * 0.50f), cellPx * 0.50f, cpt)
                     }
                     if (lockBmp != null) {
                         val sr = cellPx * 0.38f * bp
@@ -4200,17 +4484,16 @@ private class NavalBattleController(
             for (wingOffset in floatArrayOf(-0.36f, 0.36f)) {
                 val jgy = sq.rowIndex + 0.5f + wingOffset
                 val jShadow = proj(w, h, jetGx, jgy, 0f); val jAir = proj(w, h, jetGx, jgy, 1.1f)
-                val trailCol = if (sq.isEnemy) Color(0xFFFF8A80).copy(alpha = 0.40f) else Color.White.copy(alpha = 0.34f)
-                drawLine(trailCol, Offset(jAir.x - dirSign * 14.dp.toPx(), jAir.y - 16.dp.toPx()), Offset(jAir.x - dirSign * 62.dp.toPx(), jAir.y - 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
-                drawLine(trailCol, Offset(jAir.x - dirSign * 14.dp.toPx(), jAir.y + 16.dp.toPx()), Offset(jAir.x - dirSign * 62.dp.toPx(), jAir.y + 16.dp.toPx()), 1.4.dp.toPx(), StrokeCap.Round)
-                val sh = Path().apply {
-                    moveTo(jShadow.x + dirSign * 16.dp.toPx(), jShadow.y)
-                    lineTo(jShadow.x - dirSign * 12.dp.toPx(), jShadow.y - 14.dp.toPx())
-                    lineTo(jShadow.x - dirSign * 6.dp.toPx(), jShadow.y)
-                    lineTo(jShadow.x - dirSign * 12.dp.toPx(), jShadow.y + 14.dp.toPx())
-                    close()
-                }
-                drawPath(sh, Color.Black.copy(alpha = 0.34f))
+                val trailCol = if (sq.isEnemy) Color(0xFFFF8A80).copy(alpha = 0.32f) else Color.White.copy(alpha = 0.28f)
+                val tStartX = jAir.x - dirSign * 14.dp.toPx()
+                val tEndX = jAir.x - dirSign * 66.dp.toPx()
+                val trailBrush = Brush.horizontalGradient(
+                    colors = if (dirSign > 0f) listOf(Color.Transparent, trailCol) else listOf(trailCol, Color.Transparent),
+                    startX = min(tStartX, tEndX), endX = max(tStartX, tEndX)
+                )
+                drawLine(trailBrush, Offset(tStartX, jAir.y - 15.dp.toPx()), Offset(tEndX, jAir.y - 15.dp.toPx()), 2.0.dp.toPx(), StrokeCap.Round)
+                drawLine(trailBrush, Offset(tStartX, jAir.y + 15.dp.toPx()), Offset(tEndX, jAir.y + 15.dp.toPx()), 2.0.dp.toPx(), StrokeCap.Round)
+                drawCircle(Brush.radialGradient(listOf(Color(0x2E010812), Color.Transparent), jShadow, 22.dp.toPx()), 22.dp.toPx(), jShadow)
                 if (jetBmp != null) {
                     val jw = cellPx * 1.24f
                     val jh = jw * (jetBmp.height.toFloat() / jetBmp.width.toFloat().coerceAtLeast(1f))
@@ -4248,8 +4531,21 @@ private class NavalBattleController(
             }
         }
 
-        // 14. Soft Rising Smoke Clouds, Shockwaves & Gravity Sparks
-        for (rp in ripples) { val p = rp.progress.coerceIn(0f, 1f); drawCircle(rp.color.copy(alpha = (1f - p) * 0.72f), rp.maxRadius * p, Offset(rp.x, rp.y), style = Stroke(2.2.dp.toPx() * (1f - p))) }
+        // 14. Soft Rising Smoke Clouds, Organic Water Ripples & Gravity Sparks
+        val ripWaveBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.sonarWaveSprite else null
+        val ripBubBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.bubbleClusterSprite else null
+        for (rp in ripples) {
+            val p = rp.progress.coerceIn(0f, 1f)
+            val rad = (rp.maxRadius * (0.28f + 0.72f * p)).coerceAtLeast(4f)
+            val bmp = if (rp.maxRadius < cellPx * 0.60f) (ripBubBmp ?: ripWaveBmp) else ripWaveBmp
+            if (bmp != null) {
+                spritePaint.colorFilter = null
+                spritePaint.alpha = ((1f - p) * 165f).roundToInt().coerceIn(0, 180)
+                spriteRect.set(rp.x - rad, rp.y - rad, rp.x + rad, rp.y + rad)
+                nc.drawBitmap(bmp, null, spriteRect, spritePaint)
+                spritePaint.colorFilter = atmoFilter
+            }
+        }
         if (NavalTextureAtlas.ready) {
             val smokeBmp = NavalTextureAtlas.smokePlumeSprite ?: NavalTextureAtlas.smokeCloudSprite
             for (sm in smokePuffs) {
@@ -4307,9 +4603,7 @@ private class NavalBattleController(
         val hw = 34.dp.toPx() * heliState.altitude
         val shOffX = 13.dp.toPx() * heliState.altitude
         val shOffY = 17.dp.toPx() * heliState.altitude
-        rotate(degrees = heliHeadDeg, pivot = Offset(hX + shOffX, hY + shOffY)) {
-            drawOval(Color(0x26010812), Offset(hX + shOffX - hw * 0.42f, hY + shOffY - hw * 0.13f), Size(hw * 0.84f, hw * 0.26f))
-        }
+        drawCircle(Brush.radialGradient(listOf(Color(0x24010812), Color.Transparent), Offset(hX + shOffX, hY + shOffY), hw * 0.44f), hw * 0.44f, Offset(hX + shOffX, hY + shOffY))
         if (hBody != null) {
             val hh = hw * (hBody.height.toFloat() / hBody.width.toFloat().coerceAtLeast(1f))
             nc.save()
@@ -4360,9 +4654,7 @@ private class NavalBattleController(
                 val bankSquash = (1f - (abs(bird.turnRate) * 0.24f).coerceAtMost(0.22f))
                 val shX = bx + 11.dp.toPx() * bird.altitude
                 val shY = by + 15.dp.toPx() * bird.altitude
-                rotate(degrees = bAngle, pivot = Offset(shX, shY)) {
-                    drawOval(Color(0x1C010812), Offset(shX - gBox * 0.22f, shY - gBox * 0.34f * bankSquash), Size(gBox * 0.44f, gBox * 0.68f * bankSquash))
-                }
+                drawCircle(Brush.radialGradient(listOf(Color(0x1E010812), Color.Transparent), Offset(shX, shY), gBox * 0.38f), gBox * 0.38f, Offset(shX, shY))
                 nc.save()
                 nc.translate(bx, by)
                 nc.rotate(bAngle)
