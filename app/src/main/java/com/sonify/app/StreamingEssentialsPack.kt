@@ -279,6 +279,50 @@ private fun AnimatedAddTrackPillButton(
     }
 }
 
+private object QuickSheetDataSaverCache {
+    private val searchCache = LinkedHashMap<String, Pair<List<Track>, Long>>()
+    private var whatsNewKey: String = ""
+    private var whatsNewTracks: List<Track> = emptyList()
+    private var whatsNewAtMs: Long = 0L
+
+    @Synchronized
+    fun getSearch(key: String): List<Track>? {
+        val hit = searchCache[key] ?: return null
+        if ((System.currentTimeMillis() - hit.second) > 10L * 60_000L) {
+            searchCache.remove(key)
+            return null
+        }
+        return hit.first
+    }
+
+    @Synchronized
+    fun putSearch(key: String, results: List<Track>) {
+        searchCache[key] = results to System.currentTimeMillis()
+        while (searchCache.size > 40) {
+            val oldest = searchCache.keys.firstOrNull() ?: break
+            searchCache.remove(oldest)
+        }
+    }
+
+    @Synchronized
+    fun getWhatsNew(key: String): List<Track>? {
+        if (key != whatsNewKey || whatsNewTracks.isEmpty()) return null
+        return if ((System.currentTimeMillis() - whatsNewAtMs) < 30L * 60_000L) whatsNewTracks else null
+    }
+
+    @Synchronized
+    fun putWhatsNew(key: String, tracks: List<Track>) {
+        whatsNewKey = key
+        whatsNewTracks = tracks
+        whatsNewAtMs = System.currentTimeMillis()
+    }
+
+    @Synchronized
+    fun invalidateWhatsNew() {
+        whatsNewAtMs = 0L
+    }
+}
+
 // =====================================================================
 // 1. IN-PLAYLIST QUICK ADD SONGS SHEET (+ הוסף שירים ישירות בתוך הפלייליסט)
 // =====================================================================
@@ -321,12 +365,20 @@ fun InPlaylistAddSongsSheet(
             isSearchingNow = false
             return@LaunchedEffect
         }
+        val cacheKey = "${clean.lowercase()}|${state.settings.allowExplicit}|${state.settings.streamSource.name}"
+        QuickSheetDataSaverCache.getSearch(cacheKey)?.let { cached ->
+            searchHits = cached
+            isSearchingNow = false
+            return@LaunchedEffect
+        }
         isSearchingNow = true
-        delay(240L)
+        delay(480L)
         val found = runCatching {
-            vm.repo.searchTracks(clean, state.settings, maxResults = 20)
+            val cap = if (state.settings.dataSaver) 14 else 20
+            vm.repo.searchTracks(clean, state.settings, maxResults = cap)
         }.getOrDefault(emptyList())
             .filter { state.settings.allowExplicit || !it.isExplicit }
+        if (found.isNotEmpty()) QuickSheetDataSaverCache.putSearch(cacheKey, found)
         if (query.trim() == clean) {
             searchHits = found
             isSearchingNow = false
@@ -753,8 +805,20 @@ fun WhatsNewBellSheet(
         (followed + topRecent).distinct().take(5)
     }
 
-    LaunchedEffect(Unit) {
+    var refreshNonce by remember { mutableIntStateOf(0) }
+    val bellCacheKey = remember(seedArtists, state.settings.allowExplicit, isEn) {
+        "${seedArtists.joinToString(",")}|${state.settings.allowExplicit}|$isEn"
+    }
+
+    LaunchedEffect(bellCacheKey, refreshNonce) {
         if (state.settings.offlineMode) return@LaunchedEffect
+        if (refreshNonce == 0) {
+            QuickSheetDataSaverCache.getWhatsNew(bellCacheKey)?.let { cached ->
+                freshTracks = cached
+                isLoading = false
+                return@LaunchedEffect
+            }
+        }
         isLoading = true
         val collected = mutableListOf<Track>()
         val queries = if (seedArtists.isNotEmpty()) {
@@ -762,14 +826,17 @@ fun WhatsNewBellSheet(
         } else {
             listOf(if (isEn) "new music release 2026" else "שירים חדשים 2026")
         }
-        queries.take(4).forEach { q ->
+        val maxQueries = if (state.settings.dataSaver || !vm.repo.isOnWifi()) 2 else 4
+        queries.take(maxQueries).forEach { q ->
             val hits = runCatching { vm.repo.searchTracks(q, state.settings, maxResults = 5) }.getOrDefault(emptyList())
             collected.addAll(hits)
         }
-        freshTracks = collected
+        val deduped = collected
             .filter { state.settings.allowExplicit || !it.isExplicit }
             .distinctBy { it.id }
             .take(24)
+        freshTracks = deduped
+        if (deduped.isNotEmpty()) QuickSheetDataSaverCache.putWhatsNew(bellCacheKey, deduped)
         isLoading = false
     }
 
@@ -798,9 +865,22 @@ fun WhatsNewBellSheet(
                         )
                     }
                 }
-                if (displayed.isNotEmpty()) {
-                    TextButton(onClick = { vm.playTrack(displayed.first(), displayed); onDismiss() }) {
-                        Text(str.t("נגן הכל", "Play All"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!state.settings.offlineMode && !isLoading) {
+                        IconButton(
+                            onClick = {
+                                QuickSheetDataSaverCache.invalidateWhatsNew()
+                                refreshNonce++
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, str.t("רענן", "Refresh"), tint = SpotifySubtle, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                    if (displayed.isNotEmpty()) {
+                        TextButton(onClick = { vm.playTrack(displayed.first(), displayed); onDismiss() }) {
+                            Text(str.t("נגן הכל", "Play All"), color = SpotifyGreen, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                        }
                     }
                 }
             }
@@ -2129,12 +2209,20 @@ fun QueueAddSongsSheet(
             isSearchingNow = false
             return@LaunchedEffect
         }
+        val cacheKey = "${clean.lowercase()}|${state.settings.allowExplicit}|${state.settings.streamSource.name}"
+        QuickSheetDataSaverCache.getSearch(cacheKey)?.let { cached ->
+            searchHits = cached
+            isSearchingNow = false
+            return@LaunchedEffect
+        }
         isSearchingNow = true
-        delay(220L)
+        delay(480L)
         val found = runCatching {
-            vm.repo.searchTracks(clean, state.settings, maxResults = 20)
+            val cap = if (state.settings.dataSaver) 14 else 20
+            vm.repo.searchTracks(clean, state.settings, maxResults = cap)
         }.getOrDefault(emptyList())
             .filter { state.settings.allowExplicit || !it.isExplicit }
+        if (found.isNotEmpty()) QuickSheetDataSaverCache.putSearch(cacheKey, found)
         if (query.trim() == clean) {
             searchHits = found
             isSearchingNow = false
