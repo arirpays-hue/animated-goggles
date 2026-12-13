@@ -781,16 +781,25 @@ fun AppViewModel.playTrack(
     }
 
     val audioLabPrefs = SonifyAudioLabStore.ensureLoaded(getApplication())
-    val effectiveStartMs = if (startAtMs == 0L && !isSamplePreview && track.isPodcastOrAudiobook) {
-        val saved = state.podcastProgressMap[track.id] ?: 0L
-        val dur = track.durationMs
-        when {
-            saved > 3_000L && (dur == 0L || saved < dur - 15_000L) -> saved
-            audioLabPrefs.podcastAutoSkipIntroSec > 0 && (dur == 0L || dur > (audioLabPrefs.podcastAutoSkipIntroSec * 1000L + 30_000L)) ->
-                audioLabPrefs.podcastAutoSkipIntroSec * 1000L
-            else -> 0L
+    val customTrimStartMs = if (!isSamplePreview) (TrackTrimStore.getTrim(track.id)?.startMs ?: 0L) else 0L
+    val effectiveStartMs = when {
+        startAtMs > 0L -> startAtMs
+        !isSamplePreview && track.isPodcastOrAudiobook -> {
+            val saved = state.podcastProgressMap[track.id] ?: 0L
+            val dur = track.durationMs
+            when {
+                saved > 3_000L && (dur == 0L || saved < dur - 15_000L) -> saved
+                customTrimStartMs > 0L && (dur == 0L || customTrimStartMs < dur - 5_000L) -> customTrimStartMs
+                audioLabPrefs.podcastAutoSkipIntroSec > 0 && (dur == 0L || dur > (audioLabPrefs.podcastAutoSkipIntroSec * 1000L + 30_000L)) ->
+                    audioLabPrefs.podcastAutoSkipIntroSec * 1000L
+                else -> 0L
+            }
         }
-    } else startAtMs
+        !isSamplePreview && customTrimStartMs > 0L && (track.durationMs == 0L || customTrimStartMs < track.durationMs - 5_000L) ->
+            customTrimStartMs
+        else -> 0L
+    }
+    lastOutroTrimSkipKey = "" 
 
     retryAttemptForCurrent = 0
     pendingUiSeekMs = if (effectiveStartMs > 0L) effectiveStartMs else -1L
@@ -1477,7 +1486,15 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
     if (state.samplesFeed != null) {
         sampleUserPaused = !willPlay
     }
+    if (willPlay) {
+        gentleFadeJob?.cancel()
+        BedtimeFadeOutStore.consumeSavedVolumeToRestore(getApplication())?.let { savedVol ->
+            audioEngine.setSystemVolumeFraction(savedVol)
+        }
+    }
     if (!willPlay) {
+        gentleFadeJob?.cancel()
+        BedtimeFadeOutStore.clearActiveFadeOnly()
         // Cancel any in-flight startup watchdog, error retry, stream resolution, or video clip switch
         // and clear pending network-recovery flag so NOTHING can auto-resume behind the user's back after Pause!
         hadNetworkPlaybackFailure = false
