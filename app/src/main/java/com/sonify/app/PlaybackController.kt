@@ -821,6 +821,7 @@ fun AppViewModel.playTrack(
     val idx = finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
     if (!isSamplePreview) {
         ShuffleDeckManager.onTrackStarted(track.id, finalQueue, recordInHistory = true)
+        TrackRepeatCounterManager.clearIfTrackChanged(track.id)
     }
 
     // Start live Personal Taste AI session (finalizes previous track as quick-skip or completed listen!).
@@ -1689,6 +1690,31 @@ internal fun AppViewModel.handleTrackEnded() {
         _uiState.update { it.copy(statusMessage = it.strings.t("טיימר שינה לפי שירים הסתיים • ההשמעה נעצרה", "Track-count sleep timer finished • Paused")) }
         return
     }
+    val finiteLoopProgress = TrackRepeatCounterManager.consumeRepeatIfArmed(finished?.id)
+    if (finiteLoopProgress != null && finished != null) {
+        val (loopNum, totalLoops) = finiteLoopProgress
+        val restartMs = TrackTrimStore.getTrim(finished.id)?.startMs ?: 0L
+        lastOutroTrimSkipKey = ""
+        PersonalTasteAiEngine.onTrackSessionStarted(
+            context = getApplication(),
+            track = finished,
+            durationMs = state.durationMs.coerceAtLeast(finished.durationMs),
+            excludedFromTaste = activePlaylistContext?.excludeFromTaste == true,
+            isPrivateSession = state.settings.privateSession,
+            isSamplePreview = false
+        )
+        seekTo(restartMs)
+        setPlayingExplicit(true)
+        _uiState.update {
+            it.copy(
+                statusMessage = it.strings.t(
+                    "חזרה ספורה ($loopNum/$totalLoops) • ${finished.title}",
+                    "Finite Repeat ($loopNum/$totalLoops) • ${finished.title}"
+                )
+            )
+        }
+        return
+    }
     if (state.repeatMode == RepeatMode.ONE) {
         if (finished != null) {
             PersonalTasteAiEngine.onTrackSessionStarted(
@@ -2050,3 +2076,4 @@ fun AppViewModel.setSleepAfterSongs(songCount: Int) {
         )
     }
 }
+
