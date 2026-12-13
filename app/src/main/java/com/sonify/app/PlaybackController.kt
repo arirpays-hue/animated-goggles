@@ -169,6 +169,12 @@ internal fun AppViewModel.isTrackHiddenOrSnoozed(trackId: String): Boolean {
     return trackId in st.hiddenTrackIds || SnoozeTrackHelper.isSnoozed(trackId, st.snoozedTracks)
 }
 
+internal fun AppViewModel.isAutoSkippedByVersionShield(track: Track): Boolean {
+    val skipped = VersionSkipShieldStore.shouldAutoSkip(getApplication(), track)
+    if (skipped) VersionSkipShieldStore.recordSkipped(getApplication(), 1)
+    return skipped
+}
+
 fun AppViewModel.toggleSnoozeTrack(track: Track) {
     val now = System.currentTimeMillis()
     val pruned = SnoozeTrackHelper.pruneExpired(_uiState.value.snoozedTracks, now).toMutableMap()
@@ -648,7 +654,7 @@ fun AppViewModel.startSongOrArtistRadio(track: Track) {
     _uiState.update { it.copy(trackForOptions = null, statusMessage = s.t("מכין רדיו מבוסס על ${track.title}...", "Building radio for ${track.title}...")) }
     viewModelScope.launch {
         val related = repo.searchTracks("${track.artist} ${track.title}", _uiState.value.settings, maxResults = 25)
-            .filterNot { it.id == track.id || isTrackHiddenOrSnoozed(it.id) }
+            .filterNot { it.id == track.id || isTrackHiddenOrSnoozed(it.id) || isAutoSkippedByVersionShield(it) }
             .take(24)
         val radioList = listOf(track) + related
         playTrack(track, radioList)
@@ -810,7 +816,7 @@ fun AppViewModel.playTrack(
     val baseFiltered = if (!state.smartShuffleEnabled && activePlaylistContext != null) {
         list.filterNot { it.isSmartInjected && it.id != track.id }
     } else list
-    val cleanList = baseFiltered.filterNot { isTrackHiddenOrSnoozed(it.id) && it.id != track.id }
+    val cleanList = baseFiltered.filterNot { (isTrackHiddenOrSnoozed(it.id) || isAutoSkippedByVersionShield(it)) && it.id != track.id }
     val finalQueue = if (cleanList.any { it.id == track.id }) cleanList else listOf(track) + cleanList
     val idx = finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
     if (!isSamplePreview) {
@@ -1631,7 +1637,7 @@ fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
         _uiState.update { it.copy(statusMessage = it.strings.t("Autoplay • טוען שיר דומה...", "Autoplay • Loading similar track...")) }
         viewModelScope.launch {
             val related = repo.searchTracks(current.artist, _uiState.value.settings, maxResults = 15)
-                .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+                .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) || isAutoSkippedByVersionShield(cand) }
                 .take(8)
             if (related.isNotEmpty()) playTrack(related.first(), _uiState.value.queue + related, keepDjActive = state.isAiDjActive)
         }
@@ -1741,11 +1747,11 @@ private fun AppViewModel.injectSmartShuffleTracks() {
     val current = st.currentTrack ?: return
     viewModelScope.launch {
         val fromCommunity = st.communityTasteTracks
-            .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+            .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) || isAutoSkippedByVersionShield(cand) }
             .shuffled()
             .take(3)
         val fromSearch = repo.searchTracks(current.artist, _uiState.value.settings, maxResults = 10)
-            .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || fromCommunity.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) }
+            .filterNot { cand -> _uiState.value.queue.any { it.id == cand.id } || fromCommunity.any { it.id == cand.id } || isTrackHiddenOrSnoozed(cand.id) || isAutoSkippedByVersionShield(cand) }
             .take(3)
         val similar = (fromCommunity + fromSearch).distinctBy { it.id }.take(5).map { it.copy(isSmartInjected = true) }
         if (similar.isNotEmpty()) _uiState.update { it.copy(queue = it.queue + similar) }
