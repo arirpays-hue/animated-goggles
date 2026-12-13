@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Cache
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -354,6 +356,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile internal var consecutiveAutoSkipCount: Int = 0
 
     internal val videoStreamHttp = OkHttpClient.Builder()
+        .cache(Cache(File(application.cacheDir, "video_meta_http_cache"), 5L * 1024L * 1024L))
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(7, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
@@ -424,6 +427,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal val nowPlayingExtrasCache = ConcurrentHashMap<String, NowPlayingExtras>()
     internal val categoryHubCache = ConcurrentHashMap<String, CategoryHubState>()
     internal val pendingArtistPhotoKeys = ConcurrentHashMap.newKeySet<String>()
+    private val failedArtistPhotoKeys = ConcurrentHashMap<String, Long>()
     internal val liveEventsCache = ConcurrentHashMap<String, List<LiveEventItem>>()
 
     val browseCategories = listOf(
@@ -1037,7 +1041,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val app = getApplication<Application>()
             val ux = SonifySmartPrefsStore.ensureLoaded(app)
             val st = _uiState.value
-            if (ux.autoCheckNewReleasesWifi && st.followedArtists.isNotEmpty() && !st.settings.offlineMode) {
+            if (ux.autoCheckNewReleasesWifi && st.followedArtists.isNotEmpty() && !st.settings.offlineMode && !st.settings.dataSaver) {
                 NewReleasesAutoChecker.checkIfDueOnWifi(app, st.followedArtists, st.settings, repo, forceNow = false)
             }
         }
@@ -1479,9 +1483,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastWidgetTilesPushMs = 0L
 
+    internal fun lightweightThumbUrl(rawUrl: String): String {
+        var u = rawUrl.trim()
+        if (u.isBlank()) return u
+        if (u.contains("i.ytimg.com/vi/")) {
+            u = u.replace("/maxresdefault.jpg", "/mqdefault.jpg")
+                .replace("/sddefault.jpg", "/mqdefault.jpg")
+                .replace("/hqdefault.jpg", "/mqdefault.jpg")
+        }
+        if (u.contains("lh3.googleusercontent.com")) {
+            u = u.replace(Regex("=w\\d+-h\\d+[^&?\\s]*"), "=w256-h256-l85-rj")
+                .replace(Regex("=s\\d+[^&?\\s]*"), "=s256-rj")
+        }
+        return u
+    }
+
     internal fun pushWidgetQuickTiles() {
         val now = System.currentTimeMillis()
-        if ((now - lastWidgetTilesPushMs) < 25_000L) return
+        if ((now - lastWidgetTilesPushMs) < 120_000L) return
         lastWidgetTilesPushMs = now
         viewModelScope.launch(Dispatchers.IO) {
             // Audio-First head start: never compete with initial audio buffering during track switches!
@@ -1497,16 +1516,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.take(4)
 
             val app = getApplication<Application>()
-            tiles.forEach { t ->
-                if (t.artworkUrl.isNotBlank()) {
-                    runCatching {
-                        val req = ImageRequest.Builder(app)
-                            .data(upgradeArtworkUrlGlobal(t.artworkUrl))
-                            .allowHardware(false)
-                            .size(128)
-                            .build()
-                        val bmp = ((app.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                        if (bmp != null) WidgetActionBridge.setTileBitmap(t.artworkUrl, bmp)
+            if (!st.settings.offlineMode && !st.settings.dataSaver) {
+                tiles.forEach { t ->
+                    if (t.artworkUrl.isNotBlank()) {
+                        runCatching {
+                            val req = ImageRequest.Builder(app)
+                                .data(lightweightThumbUrl(t.artworkUrl))
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .allowHardware(false)
+                                .size(128)
+                                .build()
+                            val bmp = ((app.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                            if (bmp != null) WidgetActionBridge.setTileBitmap(t.artworkUrl, bmp)
+                        }
                     }
                 }
             }
@@ -1527,11 +1550,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val samplePx = turbo.paletteSampleSizePx.coerceIn(64, 192)
                 val bmp = localBmp ?: run {
                     if (track.artworkUrl.isBlank()) return@launch
-                    val artUrl = if (turbo.preferLightYoutubeThumbs) {
-                        track.artworkUrl.replace("/maxresdefault.jpg", "/hqdefault.jpg")
-                    } else {
-                        upgradeArtworkUrlGlobal(track.artworkUrl)
-                    }
+                    // Only 64..192px is needed for Palette/Notification/Widget -> use compact thumbnail (~12 KB instead of 350 KB!)
+                    val artUrl = lightweightThumbUrl(track.artworkUrl)
                     val request = ImageRequest.Builder(app)
                         .data(artUrl)
                         .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1950,8 +1970,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun prefetchArtistPhotos(artistNames: List<String>) {
-        if (_uiState.value.settings.offlineMode || artistNames.isEmpty()) return
-        val existing = _uiState.value.artistPhotoUrls
+        val stCur = _uiState.value
+        if (stCur.settings.offlineMode || stCur.settings.dataSaver || artistNames.isEmpty()) return
+        val existing = stCur.artistPhotoUrls
+        val nowMs = System.currentTimeMillis()
+        val onWifi = repo.isOnWifi()
+        val maxBatchTotal = if (onWifi) 8 else 4
         val toFetch = artistNames
             .map { it.trim() }
             .filter {
@@ -1965,14 +1989,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .distinctBy { repo.normalizeArtistPhotoKey(it) }
             .filter { name ->
                 val k = repo.normalizeArtistPhotoKey(name)
-                k.isNotBlank() && existing[k].isNullOrBlank() && pendingArtistPhotoKeys.add(k)
+                val recentlyFailed = (failedArtistPhotoKeys[k] ?: 0L).let { it > 0L && (nowMs - it) < 12L * 3_600_000L }
+                k.isNotBlank() && existing[k].isNullOrBlank() && !recentlyFailed && pendingArtistPhotoKeys.add(k)
             }
-            .take(12)
+            .take(maxBatchTotal)
         if (toFetch.isEmpty()) return
 
         viewModelScope.launch(Dispatchers.IO) {
             val resolvedMap = mutableMapOf<String, String>()
-            for (batch in toFetch.chunked(4)) {
+            for (batch in toFetch.chunked(if (onWifi) 4 else 2)) {
                 val results = coroutineScope {
                     batch.map { name ->
                         async {
@@ -1988,8 +2013,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 results.forEach { (normK, rawK, url) ->
                     if (url.isNotBlank()) {
+                        failedArtistPhotoKeys.remove(normK)
                         resolvedMap[normK] = url
                         if (rawK.isNotBlank() && rawK != normK) resolvedMap[rawK] = url
+                    } else {
+                        failedArtistPhotoKeys[normK] = System.currentTimeMillis()
                     }
                 }
                 if (resolvedMap.isNotEmpty()) {
