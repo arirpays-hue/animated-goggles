@@ -979,6 +979,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Blocked Artists Auto-Skip Shield ("Don't Play This Artist")
+        NetworkUsageModeStore.ensureLoaded(getApplication())
         BlockedArtistsStore.ensureLoaded(getApplication())
         AutoDownloadPlaylistsStore.ensureLoaded(getApplication())
         viewModelScope.launch {
@@ -1041,7 +1042,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val app = getApplication<Application>()
             val ux = SonifySmartPrefsStore.ensureLoaded(app)
             val st = _uiState.value
-            if (ux.autoCheckNewReleasesWifi && st.followedArtists.isNotEmpty() && !st.settings.offlineMode && !st.settings.dataSaver) {
+            val legacyNet = NetworkUsageModeStore.isLegacyEnabled(app)
+            if (ux.autoCheckNewReleasesWifi && st.followedArtists.isNotEmpty() && !st.settings.offlineMode && (legacyNet || !st.settings.dataSaver)) {
                 NewReleasesAutoChecker.checkIfDueOnWifi(app, st.followedArtists, st.settings, repo, forceNow = false)
             }
         }
@@ -1499,8 +1501,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun pushWidgetQuickTiles() {
+        val legacyNet = NetworkUsageModeStore.isLegacyEnabled(getApplication())
         val now = System.currentTimeMillis()
-        if ((now - lastWidgetTilesPushMs) < 120_000L) return
+        val cooldownMs = if (legacyNet) 25_000L else 120_000L
+        if ((now - lastWidgetTilesPushMs) < cooldownMs) return
         lastWidgetTilesPushMs = now
         viewModelScope.launch(Dispatchers.IO) {
             // Audio-First head start: never compete with initial audio buffering during track switches!
@@ -1516,12 +1520,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }.take(4)
 
             val app = getApplication<Application>()
-            if (!st.settings.offlineMode && !st.settings.dataSaver) {
+            if (legacyNet || (!st.settings.offlineMode && !st.settings.dataSaver)) {
                 tiles.forEach { t ->
                     if (t.artworkUrl.isNotBlank()) {
                         runCatching {
+                            val imgUrl = if (legacyNet) upgradeArtworkUrlGlobal(t.artworkUrl) else lightweightThumbUrl(t.artworkUrl)
                             val req = ImageRequest.Builder(app)
-                                .data(lightweightThumbUrl(t.artworkUrl))
+                                .data(imgUrl)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .diskCachePolicy(CachePolicy.ENABLED)
                                 .allowHardware(false)
@@ -1550,8 +1555,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val samplePx = turbo.paletteSampleSizePx.coerceIn(64, 192)
                 val bmp = localBmp ?: run {
                     if (track.artworkUrl.isBlank()) return@launch
-                    // Only 64..192px is needed for Palette/Notification/Widget -> use compact thumbnail (~12 KB instead of 350 KB!)
-                    val artUrl = lightweightThumbUrl(track.artworkUrl)
+                    val legacyNet = NetworkUsageModeStore.isLegacyEnabled(app)
+                    val artUrl = if (legacyNet) {
+                        if (turbo.preferLightYoutubeThumbs) track.artworkUrl.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+                        else upgradeArtworkUrlGlobal(track.artworkUrl)
+                    } else {
+                        // Only 64..192px is needed for Palette/Notification/Widget -> use compact thumbnail (~12 KB instead of 350 KB!)
+                        lightweightThumbUrl(track.artworkUrl)
+                    }
                     val request = ImageRequest.Builder(app)
                         .data(artUrl)
                         .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1971,11 +1982,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun prefetchArtistPhotos(artistNames: List<String>) {
         val stCur = _uiState.value
-        if (stCur.settings.offlineMode || stCur.settings.dataSaver || artistNames.isEmpty()) return
+        val legacyNet = NetworkUsageModeStore.isLegacyEnabled(getApplication())
+        if (stCur.settings.offlineMode || (!legacyNet && stCur.settings.dataSaver) || artistNames.isEmpty()) return
         val existing = stCur.artistPhotoUrls
         val nowMs = System.currentTimeMillis()
         val onWifi = repo.isOnWifi()
-        val maxBatchTotal = if (onWifi) 8 else 4
+        val maxBatchTotal = when {
+            legacyNet -> 12
+            onWifi -> 8
+            else -> 4
+        }
         val toFetch = artistNames
             .map { it.trim() }
             .filter {
@@ -1989,7 +2005,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .distinctBy { repo.normalizeArtistPhotoKey(it) }
             .filter { name ->
                 val k = repo.normalizeArtistPhotoKey(name)
-                val recentlyFailed = (failedArtistPhotoKeys[k] ?: 0L).let { it > 0L && (nowMs - it) < 12L * 3_600_000L }
+                val recentlyFailed = !legacyNet && (failedArtistPhotoKeys[k] ?: 0L).let { it > 0L && (nowMs - it) < 12L * 3_600_000L }
                 k.isNotBlank() && existing[k].isNullOrBlank() && !recentlyFailed && pendingArtistPhotoKeys.add(k)
             }
             .take(maxBatchTotal)
@@ -1997,7 +2013,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             val resolvedMap = mutableMapOf<String, String>()
-            for (batch in toFetch.chunked(if (onWifi) 4 else 2)) {
+            for (batch in toFetch.chunked(if (legacyNet || onWifi) 4 else 2)) {
                 val results = coroutineScope {
                     batch.map { name ->
                         async {
@@ -2146,7 +2162,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(statusMessage = it.strings.t("מטמון מילות השירים נוקה", "Lyrics cache cleared")) }
     }
 
+    fun setUseLegacyNetworkUsage(enabled: Boolean) {
+        val app = getApplication<Application>()
+        NetworkUsageModeStore.setLegacyEnabled(app, enabled)
+        val s = _uiState.value.strings
+        _uiState.update {
+            it.copy(
+                coverRefreshKey = it.coverRefreshKey + 1,
+                statusMessage = if (enabled) {
+                    s.t("שימוש ברשת הישן הופעל (טעינה מראש מלאה וכל הספקים)", "Legacy network usage ON (full preloading)")
+                } else {
+                    s.t("מצב חיסכון נתונים חכם הופעל (בלי פגיעה באיכות השמע)", "Smart data-saving mode ON (full audio quality kept)")
+                }
+            )
+        }
+    }
+
     fun resetSettingsToDefaults() {
+        NetworkUsageModeStore.setLegacyEnabled(getApplication(), false)
         SonifySettingsResetter.resetAllSettingsToDefaults(getApplication(), this)
         _uiState.update {
             it.copy(
