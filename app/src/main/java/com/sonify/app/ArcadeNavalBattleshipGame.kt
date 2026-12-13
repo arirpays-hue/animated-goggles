@@ -81,7 +81,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 // =====================================================================
-// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V9 — SOLID MARINE WILDLIFE, UNDERWATER DOLPHINS & ORGANIC VFX!
+// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V10 — STRICT BIOME ECOLOGY (22 ANIMATED SPECIES, 7 SCHOOLS, 3 CRAWLERS, 4 BIRDS)!
 // - 56 Photorealistic Nano Banana Pro 3 HD Models & Animations (assets/naval_hd/):
 //     * 5 Intact Warships + 5 Dedicated Battle-Damaged Sunk Ship Wrecks
 //     * 4-Frame Animated Jumping Dolphins + 6-Frame Animated Flapping Seagulls
@@ -141,7 +141,7 @@ private enum class NavalSeaAtmosphere(
     fun label(isEn: Boolean) = if (isEn) labelEn else labelHe
 }
 
-private enum class BiomeRegion { ARCTIC, TROPICAL, MEDITERRANEAN, FJORD, DESERT, VOLCANIC, BIOLUMINESCENT, ATLANTIC }
+private enum class BiomeRegion { ARCTIC, ANTARCTIC, TROPICAL, MEDITERRANEAN, FJORD, DESERT, VOLCANIC, BIOLUMINESCENT, ATLANTIC }
 
 private enum class IslandStyle { TROPICAL, ATOLL, ICEBERG, VOLCANO, CLIFF }
 
@@ -159,11 +159,13 @@ private data class NavalTheaterBiome(
     val weatherCycle: List<NavalSeaAtmosphere> = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST)
 ) {
     fun title(isEn: Boolean) = if (isEn) nameEn else nameHe
+    val supportsDolphins: Boolean
+        get() = region == BiomeRegion.TROPICAL || region == BiomeRegion.MEDITERRANEAN || region == BiomeRegion.DESERT || region == BiomeRegion.ATLANTIC
 }
 
 private val NAVAL_THEATERS = listOf(
     NavalTheaterBiome("לגונה טרופית", "Tropical Lagoon", BiomeRegion.TROPICAL, Color(0xFF077280), Color(0xFFF4DFB0), Color(0xFF2E7D32), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
-    NavalTheaterBiome("הים הארקטי", "Arctic Penguin Sea", BiomeRegion.ARCTIC, Color(0xFF0F4466), Color(0xFFD6F1FF), Color(0xFFF0F9FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
+    NavalTheaterBiome("ים הפינגווינים האנטארקטי", "Antarctic Penguin Sea", BiomeRegion.ANTARCTIC, Color(0xFF0E4164), Color(0xFFD6F1FF), Color(0xFFF0F9FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("הים התיכון", "Mediterranean", BiomeRegion.MEDITERRANEAN, Color(0xFF0B5884), Color(0xFFE6C88C), Color(0xFF2D6A4F), IslandStyle.TROPICAL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("פיורד האמרלד", "Emerald Fjord", BiomeRegion.FJORD, Color(0xFF0B4D4B), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.STORM, NavalSeaAtmosphere.NIGHT_OPS)),
     NavalTheaterBiome("ים סוף הזהוב", "Red Sea Coast", BiomeRegion.DESERT, Color(0xFF14596B), Color(0xFFD9A679), Color(0xFF8C4A32), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.SUNSET)),
@@ -177,7 +179,8 @@ private val NAVAL_THEATERS = listOf(
     NavalTheaterBiome("הים הארקטי הצפוני", "Arctic Icefields", BiomeRegion.ARCTIC, Color(0xFF10466A), Color(0xFFD6F1FF), Color(0xFFF0F9FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST)),
     NavalTheaterBiome("אי התוכים הטרופי", "Tropical Macaw Isles", BiomeRegion.TROPICAL, Color(0xFF07798A), Color(0xFFF4DFB0), Color(0xFF2E7D32), IslandStyle.ATOLL, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SUNSET, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.STORM)),
     NavalTheaterBiome("תעלת המדוזות", "Jellyfish Trench", BiomeRegion.BIOLUMINESCENT, Color(0xFF051C33), Color(0xFF334155), Color(0xFF1E293B), IslandStyle.CLIFF, isBioluminescent = true, weatherCycle = listOf(NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.NIGHT_OPS, NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.STORM)),
-    NavalTheaterBiome("פיורד הקרח", "Nordic Glacier Fjord", BiomeRegion.FJORD, Color(0xFF0D4456), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT))
+    NavalTheaterBiome("פיורד הקרח", "Nordic Glacier Fjord", BiomeRegion.FJORD, Color(0xFF0D4456), Color(0xFF78909C), Color(0xFF265344), IslandStyle.CLIFF, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.MIST, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.DAYLIGHT)),
+    NavalTheaterBiome("מדף הקרח האנטארקטי", "Antarctic Ice Shelf", BiomeRegion.ANTARCTIC, Color(0xFF0C3E5E), Color(0xFFCCF0FF), Color(0xFFE8F7FF), IslandStyle.ICEBERG, isArcticIce = true, weatherCycle = listOf(NavalSeaAtmosphere.DAYLIGHT, NavalSeaAtmosphere.SNOW, NavalSeaAtmosphere.AURORA, NavalSeaAtmosphere.MIST))
 )
 
 private fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
@@ -306,10 +309,23 @@ private object NavalTextureAtlas {
     var sealFrames: List<Bitmap> = emptyList()
     var squidFrames: List<Bitmap> = emptyList()
     var belugaFrames: List<Bitmap> = emptyList()
+    var narwhalFrames: List<Bitmap> = emptyList()
+    var walrusFrames: List<Bitmap> = emptyList()
+    var whalesharkFrames: List<Bitmap> = emptyList()
+    var lionfishFrames: List<Bitmap> = emptyList()
+    var morayFrames: List<Bitmap> = emptyList()
+    var dugongFrames: List<Bitmap> = emptyList()
+    var anglerfishFrames: List<Bitmap> = emptyList()
+    var oarfishFrames: List<Bitmap> = emptyList()
+    var albatrossFrames: List<Bitmap> = emptyList()
     var schoolTunaSprite: Bitmap? = null
     var schoolBarracudaSprite: Bitmap? = null
     var schoolReefSprite: Bitmap? = null
+    var schoolClownfishSprite: Bitmap? = null
+    var schoolHerringSprite: Bitmap? = null
     var crabSprite: Bitmap? = null
+    var lobsterSprite: Bitmap? = null
+    var nautilusSprite: Bitmap? = null
     var sinkingFoamSprite: Bitmap? = null
     var whitecapFoamSprite: Bitmap? = null
     var sonarWaveSprite: Bitmap? = null
@@ -513,6 +529,7 @@ private object NavalTextureAtlas {
                 BiomeRegion.MEDITERRANEAN to "naval_hd/seabed_mediterranean.jpg",
                 BiomeRegion.DESERT to "naval_hd/seabed_desert.jpg",
                 BiomeRegion.ARCTIC to "naval_hd/seabed_arctic.jpg",
+                BiomeRegion.ANTARCTIC to "naval_hd/seabed_arctic.jpg",
                 BiomeRegion.FJORD to "naval_hd/seabed_fjord.jpg",
                 BiomeRegion.ATLANTIC to "naval_hd/seabed_atlantic.jpg",
                 BiomeRegion.BIOLUMINESCENT to "naval_hd/seabed_biolum.jpg",
@@ -542,10 +559,24 @@ private object NavalTextureAtlas {
             sealFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_seal_$i.png", 140) }
             squidFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_squid_$i.png", 148) }
             belugaFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_beluga_$i.png", 160) }
+            // Load V10 Biome-Authentic Expanded Wildlife (8 New Animated Species + Wandering Albatross + 2 Schools + Lobster + Nautilus)
+            narwhalFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_narwhal_$i.png", 160) }
+            walrusFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_walrus_$i.png", 148) }
+            whalesharkFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_whaleshark_$i.png", 168) }
+            lionfishFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_lionfish_$i.png", 136) }
+            morayFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_moray_$i.png", 152) }
+            dugongFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_dugong_$i.png", 152) }
+            anglerfishFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_anglerfish_$i.png", 148) }
+            oarfishFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/wildlife_oarfish_$i.png", 164) }
+            albatrossFrames = (0 until 4).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/anim_albatross_$i.png", 136) }
             schoolTunaSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_tuna.png", 200)
             schoolBarracudaSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_barracuda.png", 200)
             schoolReefSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_reef.png", 190)
+            schoolClownfishSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_clownfish.png", 200)
+            schoolHerringSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_herring.png", 200)
             crabSprite = loadAssetBitmap(context, "naval_hd/wildlife_crab.png", 112)
+            lobsterSprite = loadAssetBitmap(context, "naval_hd/wildlife_lobster.png", 128)
+            nautilusSprite = loadAssetBitmap(context, "naval_hd/wildlife_nautilus.png", 124)
             sinkingFoamSprite = loadAssetBitmap(context, "naval_hd/vfx_sinking_foam.png", 260)
             whitecapFoamSprite = loadAssetBitmap(context, "naval_hd/vfx_whitecap_foam.png", 180)
             sonarWaveSprite = loadAssetBitmap(context, "naval_hd/vfx_sonar_wave.png", 240)
@@ -867,7 +898,7 @@ private class AmbientSeaBird(
     var glideTimerSec: Float,
     var altitude: Float, // 0.78..1.25 — drives scale & shadow offset
     val scale: Float,
-    var birdKind: Int = 0 // 0=Seagull, 1=Scarlet Macaw Parrot, 2=Tropical Toucan
+    var birdKind: Int = 0 // 0=Seagull, 1=Scarlet Macaw Parrot, 2=Tropical Toucan, 3=Wandering Albatross
 )
 
 private class AmbientJumpingDolphin(
@@ -895,7 +926,7 @@ private class AmbientFishSchool(
     var turnRate: Float,
     var targetTurnRate: Float,
     var steerTimerSec: Float,
-    var kind: Int, // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Silver Sardines
+    var kind: Int, // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Silver Sardines, 5=Clownfish & Tang, 6=Cold-Water Herring
     val scale: Float,
     val phase: Float
 )
@@ -908,7 +939,8 @@ private class AmbientSeabedCrab(
     var moveTimerSec: Float,
     var pauseTimerSec: Float,
     val scale: Float,
-    val phase: Float
+    val phase: Float,
+    var kind: Int = 0 // -1=None, 0=Giant Crab, 1=Spiny Rock Lobster, 2=Chambered Nautilus
 )
 
 private class AmbientSurfaceSplash(
@@ -1019,7 +1051,7 @@ private fun buildBiomeSeabedProps(region: BiomeRegion, seed: Long): List<Ambient
         BiomeRegion.TROPICAL -> intArrayOf(1, 1, 1, 0, 0, 3, 3, 7)
         BiomeRegion.MEDITERRANEAN -> intArrayOf(0, 0, 0, 2, 2, 3, 7)
         BiomeRegion.DESERT -> intArrayOf(1, 1, 3, 3, 0, 7)
-        BiomeRegion.ARCTIC -> intArrayOf(6, 6, 6, 6, 7)
+        BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(6, 6, 6, 6, 7)
         BiomeRegion.FJORD -> intArrayOf(0, 0, 6, 6, 6, 7)
         BiomeRegion.VOLCANIC -> intArrayOf(4, 4, 4, 6, 6, 7)
         BiomeRegion.BIOLUMINESCENT -> intArrayOf(5, 5, 5, 5, 4, 7)
@@ -1210,28 +1242,36 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             nc.restore()
         }
 
-        // Giant Seabed Crabs crawling organically across the ocean floor (non-Arctic seas!)
-        val crabBmp = if (!theater.isArcticIce) NavalTextureAtlas.crabSprite else null
-        if (crabBmp != null) {
-            for (cr in seabedCrabs) {
-                val cx = cr.xNorm * w; val cy = cr.yNorm * h
-                val cSz = 19.dp.toPx() * cr.scale
-                val cH = cSz * (crabBmp.height.toFloat() / crabBmp.width.toFloat().coerceAtLeast(1f))
-                val scuttle = if (cr.pauseTimerSec <= 0f) sin(sim.timeSec * 14f + cr.phase) * 7f else 0f
-                val deg = (cr.headingRad * 180.0 / PI).toFloat() + scuttle
-                nc.save()
-                nc.rotate(deg, cx, cy)
-                spritePaint.colorFilter = midDepthFilter
-                spritePaint.alpha = 252
-                spriteRect.set(cx - cSz * 0.5f, cy - cH * 0.5f, cx + cSz * 0.5f, cy + cH * 0.5f)
-                nc.drawBitmap(crabBmp, null, spriteRect, spritePaint)
-                spritePaint.colorFilter = atmoFilter
-                nc.restore()
+        // Biome-Authentic Seabed Crawlers (Reef Crabs, Spiny Rock Lobsters & Glowing Deep-Sea Chambered Nautiluses!)
+        for (cr in seabedCrabs) {
+            if (cr.kind < 0) continue
+            val cBmp = when (cr.kind) {
+                1 -> NavalTextureAtlas.lobsterSprite ?: NavalTextureAtlas.crabSprite
+                2 -> NavalTextureAtlas.nautilusSprite ?: NavalTextureAtlas.crabSprite
+                else -> NavalTextureAtlas.crabSprite
+            } ?: continue
+            val cx = cr.xNorm * w; val cy = cr.yNorm * h
+            val baseDp = when (cr.kind) { 1 -> 23.dp.toPx(); 2 -> 21.dp.toPx(); else -> 19.dp.toPx() }
+            val cSz = baseDp * cr.scale
+            val cH = cSz * (cBmp.height.toFloat() / cBmp.width.toFloat().coerceAtLeast(1f))
+            val wobble = when {
+                cr.kind == 2 -> sin(sim.timeSec * 4.5f + cr.phase) * 4.5f // Smooth nautilus jet-glide
+                cr.pauseTimerSec <= 0f -> sin(sim.timeSec * (if (cr.kind == 1) 10f else 14f) + cr.phase) * 6.5f
+                else -> 0f
             }
+            val deg = (cr.headingRad * 180.0 / PI).toFloat() + wobble
+            nc.save()
+            nc.rotate(deg, cx, cy)
+            spritePaint.colorFilter = if (cr.kind == 2) null else midDepthFilter
+            spritePaint.alpha = 252
+            spriteRect.set(cx - cSz * 0.5f, cy - cH * 0.5f, cx + cSz * 0.5f, cy + cH * 0.5f)
+            nc.drawBitmap(cBmp, null, spriteRect, spritePaint)
+            spritePaint.colorFilter = atmoFilter
+            nc.restore()
         }
     }
 
-    // 3. LAYER 2: SOLID OPAQUE UNDERWATER WILDLIFE (8 Fish Schools + 22 Animated Marine Creatures + 4 Underwater Swimming Dolphins!)
+    // 3. LAYER 2: SOLID OPAQUE UNDERWATER WILDLIFE (12 Biome Fish Schools + 34 Animated Marine Creatures + Biome-Gated Dolphins!)
     // CRITICAL FIX: Drawn at FULL SOLID OPACITY (alpha = 250..255) with subtle SRC_ATOP depth color grading — NEVER ghostly transparent!
     if (NavalTextureAtlas.ready) {
         for (fs in fishSchools) {
@@ -1240,10 +1280,12 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 1 -> NavalTextureAtlas.schoolBarracudaSprite ?: NavalTextureAtlas.fishSchoolSprite
                 2 -> NavalTextureAtlas.schoolReefSprite ?: NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.fishSchoolSprite
                 3 -> NavalTextureAtlas.tropicalFishSprite ?: NavalTextureAtlas.schoolReefSprite ?: NavalTextureAtlas.fishSchoolSprite
+                5 -> NavalTextureAtlas.schoolClownfishSprite ?: NavalTextureAtlas.schoolReefSprite ?: NavalTextureAtlas.tropicalFishSprite
+                6 -> NavalTextureAtlas.schoolHerringSprite ?: NavalTextureAtlas.fishSchoolSprite ?: NavalTextureAtlas.schoolTunaSprite
                 else -> NavalTextureAtlas.fishSchoolSprite ?: NavalTextureAtlas.schoolTunaSprite
             } ?: continue
             val fx = fs.xNorm * w; val fy = fs.yNorm * h
-            val fw = (when (fs.kind) { 0 -> 44.dp.toPx(); 1 -> 46.dp.toPx(); 2 -> 38.dp.toPx(); else -> 40.dp.toPx() }) * fs.scale
+            val fw = (when (fs.kind) { 0 -> 44.dp.toPx(); 1 -> 46.dp.toPx(); 2, 5 -> 39.dp.toPx(); 6 -> 43.dp.toPx(); else -> 40.dp.toPx() }) * fs.scale
             val fh = fw * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
             val swimWobble = sin(sim.timeSec * 5.2f + fs.phase) * 2.5f
             nc.save()
@@ -1275,12 +1317,20 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 10 -> NavalTextureAtlas.hammerheadFrames.ifEmpty { NavalTextureAtlas.sharkFrames }
                 11 -> NavalTextureAtlas.sealFrames.ifEmpty { NavalTextureAtlas.penguinFrames }
                 12 -> NavalTextureAtlas.squidFrames.ifEmpty { NavalTextureAtlas.jellyFrames }
-                else -> NavalTextureAtlas.belugaFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
+                13 -> NavalTextureAtlas.belugaFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
+                14 -> NavalTextureAtlas.narwhalFrames.ifEmpty { NavalTextureAtlas.belugaFrames.ifEmpty { NavalTextureAtlas.whaleFrames } }
+                15 -> NavalTextureAtlas.walrusFrames.ifEmpty { NavalTextureAtlas.sealFrames }
+                16 -> NavalTextureAtlas.whalesharkFrames.ifEmpty { NavalTextureAtlas.whaleFrames }
+                17 -> NavalTextureAtlas.lionfishFrames.ifEmpty { NavalTextureAtlas.rayFrames }
+                18 -> NavalTextureAtlas.morayFrames.ifEmpty { NavalTextureAtlas.swordfishFrames }
+                19 -> NavalTextureAtlas.dugongFrames.ifEmpty { NavalTextureAtlas.sealFrames }
+                20 -> NavalTextureAtlas.anglerfishFrames.ifEmpty { NavalTextureAtlas.squidFrames }
+                else -> NavalTextureAtlas.oarfishFrames.ifEmpty { NavalTextureAtlas.swordfishFrames }
             }
         } else emptyList()
         if (frames.isNotEmpty()) {
             val depthScale = 1.04f - ml.depth * 0.16f
-            val isBiolum = (ml.species == 5 || ml.species == 12)
+            val isBiolum = (ml.species == 5 || ml.species == 12 || ml.species == 20)
             // SOLID OPAQUE BODIES (250..255) — only delicate jellyfish stay softly translucent (225)
             val solidAlpha = if (ml.species == 5) 225 else 255
             val boxSz = (when (ml.species) {
@@ -1288,16 +1338,24 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 1 -> 44.dp.toPx() // Manta Ray
                 2 -> 42.dp.toPx() // Shark
                 3 -> 21.dp.toPx() // Sea Turtle
-                4 -> 58.dp.toPx() // Arctic Orca
+                4 -> 58.dp.toPx() // Orca
                 5 -> 24.dp.toPx() // Biolum Jellyfish
-                6 -> 19.dp.toPx() // Swimming Penguin
+                6 -> 19.dp.toPx() // Swimming Antarctic Penguin
                 7 -> 38.dp.toPx() // Atlantic Swordfish
                 8 -> 30.dp.toPx() // Reef Octopus
                 9 -> 38.dp.toPx() // Spotted Eagle Ray
                 10 -> 46.dp.toPx() // Hammerhead Shark
-                11 -> 34.dp.toPx() // Arctic Spotted Seal
+                11 -> 34.dp.toPx() // Spotted / Leopard Seal
                 12 -> 40.dp.toPx() // Biolum Giant Squid
-                else -> 54.dp.toPx() // Arctic Beluga Whale
+                13 -> 54.dp.toPx() // Arctic Beluga Whale
+                14 -> 58.dp.toPx() // Arctic Narwhal
+                15 -> 40.dp.toPx() // Arctic Walrus
+                16 -> 64.dp.toPx() // Tropical Whale Shark
+                17 -> 23.dp.toPx() // Red Sea Lionfish
+                18 -> 38.dp.toPx() // Giant Green Moray Eel
+                19 -> 44.dp.toPx() // Red Sea Dugong
+                20 -> 28.dp.toPx() // Biolum Abyssal Anglerfish
+                else -> 56.dp.toPx() // Deep-Sea Giant Oarfish
             }) * ml.scale * depthScale
 
             // Ultra-soft radial contact shadow on the seabed floor (NO hard geometric oval!)
@@ -1327,7 +1385,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
     }
 
     // CONTINUOUS UNDERWATER SWIMMING DOLPHINS (Before leaping & after plunging back beneath the transparent surface!)
-    val dSwimFrames = if (NavalTextureAtlas.ready && !theater.isArcticIce) NavalTextureAtlas.dolphinSwimFrames else emptyList()
+    val dSwimFrames = if (NavalTextureAtlas.ready && theater.supportsDolphins) NavalTextureAtlas.dolphinSwimFrames else emptyList()
     if (dSwimFrames.isNotEmpty()) {
         for (dp in jumpingDolphins) {
             if (dp.jumpTimer >= 0f) continue // Currently leaping ABOVE the water surface (drawn in drawSurfaceAndLandmarks)
@@ -1396,7 +1454,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 BiomeRegion.VOLCANIC -> 92
                 BiomeRegion.BIOLUMINESCENT -> 90
                 BiomeRegion.FJORD -> 98
-                BiomeRegion.ARCTIC -> 102
+                BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 102
                 BiomeRegion.ATLANTIC -> 108
             }
         } else 255
@@ -1624,8 +1682,8 @@ private fun stepNavalAmbientEcosystem(
 
     val islandCenters = arrayOf(0.08f to 0.07f, 0.91f to 0.08f, 0.11f to 0.92f, 0.89f to 0.91f)
 
-    // 2) Continuous Underwater-to-Surface Playful Dolphins (ALWAYS visible underwater before & after leaping!)
-    for (dp in jumpingDolphins) {
+    // 2) Continuous Underwater-to-Surface Playful Dolphins (ONLY in warm/temperate dolphin seas!)
+    if (theater.supportsDolphins) for (dp in jumpingDolphins) {
         if (dp.jumpTimer < 0f) {
             dp.steerTimerSec -= dt
             if (dp.steerTimerSec <= 0f) {
@@ -1721,9 +1779,22 @@ private fun stepNavalAmbientEcosystem(
         fs.yNorm = (fs.yNorm + sin(fs.headingRad) * fs.speed * burst * 0.62f * dt).coerceIn(0.03f, 0.97f)
     }
 
-    // 2C) 5 Seabed Giant Crabs crawling & pausing organically across the ocean floor
+    // 2C) 10 Biome Seabed Crawlers (Reef Crabs, Spiny Rock Lobsters & Gliding Chambered Nautiluses)
     for (cr in seabedCrabs) {
-        if (cr.pauseTimerSec > 0f) {
+        if (cr.kind < 0) continue
+        if (cr.kind == 2) {
+            // Chambered Nautilus glides smoothly along the abyssal floor without hard stops
+            cr.moveTimerSec -= dt
+            if (cr.moveTimerSec <= 0f) {
+                cr.moveTimerSec = 2.2f + Random.nextFloat() * 2.8f
+                cr.headingRad += (Random.nextFloat() - 0.5f) * 1.4f
+            }
+            cr.xNorm = (cr.xNorm + cos(cr.headingRad) * cr.speed * 1.35f * dt).coerceIn(0.08f, 0.92f)
+            cr.yNorm = (cr.yNorm + sin(cr.headingRad) * cr.speed * 1.35f * 0.62f * dt).coerceIn(0.08f, 0.92f)
+            if (cr.xNorm <= 0.09f || cr.xNorm >= 0.91f || cr.yNorm <= 0.09f || cr.yNorm >= 0.91f) {
+                cr.headingRad += PI.toFloat() * 0.85f
+            }
+        } else if (cr.pauseTimerSec > 0f) {
             cr.pauseTimerSec -= dt
             if (cr.pauseTimerSec <= 0f) {
                 cr.moveTimerSec = 1.6f + Random.nextFloat() * 2.8f
@@ -1742,12 +1813,12 @@ private fun stepNavalAmbientEcosystem(
         }
     }
 
-    // 3) 22 Diverse Animated Marine Creatures (14 species!)
+    // 3) 34 Diverse Biome-Authentic Animated Marine Creatures (22 distinct species!)
     for (m in marineLife) {
         m.steerTimerSec -= dt
         if (m.steerTimerSec <= 0f) {
             m.steerTimerSec = 2.0f + Random.nextFloat() * 3.0f
-            val maxTurn = when (m.species) { 0, 13 -> 0.24f; 1, 9 -> 0.44f; 2, 7, 10 -> 0.58f; 8, 12 -> 0.65f; else -> 0.42f }
+            val maxTurn = when (m.species) { 0, 13, 14, 16 -> 0.24f; 1, 9, 15, 19 -> 0.42f; 2, 7, 10 -> 0.58f; 8, 12, 17, 18, 20, 21 -> 0.62f; else -> 0.42f }
             m.targetTurnRate = (Random.nextFloat() - 0.5f) * maxTurn * 2f
             m.targetDepth = 0.14f + Random.nextFloat() * 0.58f
         }
@@ -1776,16 +1847,17 @@ private fun stepNavalAmbientEcosystem(
         m.headingRad += m.turnRate * dt
         m.depth += (m.targetDepth - m.depth) * (dt * 0.45f).coerceAtMost(1f)
         val surge = when (m.species) {
-            3, 8, 12 -> 0.58f + 0.65f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
-            2, 7, 10 -> 0.88f + 0.34f * sin(sim.timeSec * 1.3f + m.phase)
+            3, 8, 12, 17 -> 0.60f + 0.62f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
+            2, 7, 10, 18, 21 -> 0.88f + 0.32f * sin(sim.timeSec * 1.3f + m.phase)
             else -> 0.92f + 0.14f * sin(sim.timeSec * 0.9f + m.phase)
         }
         m.speed = m.baseSpeed * surge
         val animRate = when (m.species) {
-            0, 13 -> 2.1f
-            1, 9 -> 2.9f
+            0, 13, 14, 16, 19 -> 2.1f
+            1, 9, 15, 20 -> 2.8f
             2, 7, 10 -> 4.8f * surge
-            8, 12 -> 3.4f
+            18, 21 -> 4.2f * surge
+            8, 12, 17 -> 3.3f
             6, 11 -> 4.2f
             else -> 3.0f
         }
@@ -1872,7 +1944,7 @@ private data class StageEnvProfile(
 private fun buildStageEnvProfile(stage: Int, theater: NavalTheaterBiome, seed: Long = stage.toLong() * 2654435761L + 9187L): StageEnvProfile {
     val rng = Random(seed)
     val vessel = when (theater.region) {
-        BiomeRegion.ARCTIC -> if (rng.nextFloat() < 0.78f) 1 else 0
+        BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> if (rng.nextFloat() < 0.78f) 1 else 0
         BiomeRegion.TROPICAL -> if (rng.nextFloat() < 0.76f) 2 else 0
         BiomeRegion.MEDITERRANEAN -> if (rng.nextFloat() < 0.65f) 2 else 0
         BiomeRegion.FJORD, BiomeRegion.ATLANTIC -> if (rng.nextFloat() < 0.68f) 3 else 0
@@ -1886,16 +1958,17 @@ private fun buildStageEnvProfile(stage: Int, theater: NavalTheaterBiome, seed: L
         landmarkCornerOrder = rng.nextInt(4),
         landmarkAngleSeed = rng.nextFloat() * 360f,
         vesselKind = vessel,
-        fishPodCount = if (theater.region == BiomeRegion.ARCTIC) 1 else (1 + rng.nextInt(2)),
+        fishPodCount = if (theater.region == BiomeRegion.ARCTIC || theater.region == BiomeRegion.ANTARCTIC) 1 else (1 + rng.nextInt(2)),
         activeDrifters = when (theater.region) {
-            BiomeRegion.ARCTIC -> 5 + rng.nextInt(3)
+            BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 5 + rng.nextInt(3)
             BiomeRegion.FJORD -> 4 + rng.nextInt(2)
             else -> 3 + rng.nextInt(2)
         },
         activeBirds = when (theater.region) {
-            BiomeRegion.TROPICAL -> 4 + rng.nextInt(2)
-            BiomeRegion.ARCTIC -> 2 + rng.nextInt(2)
-            else -> 3 + rng.nextInt(2)
+            BiomeRegion.TROPICAL -> 5
+            BiomeRegion.BIOLUMINESCENT -> 2
+            BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> 3 + rng.nextInt(2)
+            else -> 4 + rng.nextInt(2)
         }
     )
 }
@@ -2573,7 +2646,7 @@ private class NavalBattleController(
         )
     }
     val surfaceSplashes = mutableListOf<AmbientSurfaceSplash>()
-    val fishSchools = List(8) { i ->
+    val fishSchools = List(12) { i ->
         AmbientFishSchool(
             xNorm = (0.12f + i * 0.11f) % 0.88f,
             yNorm = (0.14f + i * 0.12f) % 0.86f,
@@ -2587,7 +2660,7 @@ private class NavalBattleController(
             phase = i * 1.3f
         )
     }
-    val seabedCrabs = List(5) { i ->
+    val seabedCrabs = List(10) { i ->
         AmbientSeabedCrab(
             xNorm = (0.16f + i * 0.17f) % 0.86f,
             yNorm = (0.22f + i * 0.16f) % 0.82f,
@@ -2599,21 +2672,21 @@ private class NavalBattleController(
             phase = i * 1.9f
         )
     }
-    val marineLife = List(22) { i ->
+    val marineLife = List(34) { i ->
         val spd = 0.018f + (i % 5) * 0.0045f
         AmbientMarineCreature(
-            xNorm = (0.10f + i * 0.137f) % 0.86f + 0.04f,
-            yNorm = (0.09f + i * 0.191f) % 0.84f + 0.05f,
+            xNorm = (0.08f + i * 0.173f) % 0.84f + 0.06f,
+            yNorm = (0.07f + i * 0.211f) % 0.84f + 0.06f,
             headingRad = (i * 0.91f) % (2f * PI.toFloat()),
             speed = spd,
             baseSpeed = spd,
             turnRate = 0f,
             targetTurnRate = if (i % 2 == 0) 0.16f else -0.16f,
             steerTimerSec = 1.5f + (i % 5) * 0.7f,
-            depth = 0.16f + (i % 4) * 0.17f,
-            targetDepth = 0.16f + ((i + 2) % 4) * 0.17f,
+            depth = 0.14f + (i % 4) * 0.17f,
+            targetDepth = 0.14f + ((i + 2) % 4) * 0.17f,
             swimAnimPhase = (i * 0.73f) % 4f,
-            species = i % 14,
+            species = i % 22,
             scale = 0.82f + (i % 3) * 0.13f,
             phase = i * 1.43f
         )
@@ -2742,56 +2815,108 @@ private class NavalBattleController(
         sim.weatherPhase = prof.weatherStartOffset * th.weatherCycle.size.toFloat()
         sim.lastTintKey = -1
 
-        // Assign authentic biome bird species (Parrots & Toucans in Tropical; Seagulls in Coastal/Arctic/Fjord!)
+        // Assign strictly region-authentic aerial bird species:
+        // 0=Coastal Seagull, 1=Scarlet Macaw Parrot (Tropical only!), 2=Keel-Billed Toucan (Tropical only!), 3=Wandering Albatross (Polar/Oceanic/Volcanic!)
         for ((idx, b) in seaBirds.withIndex()) {
             b.birdKind = when (th.region) {
-                BiomeRegion.TROPICAL -> if (idx % 2 == 0) 1 else 2 // Scarlet Macaw + Keel-Billed Toucan!
-                BiomeRegion.DESERT -> if (idx == 0) 1 else 0
-                else -> 0 // Coastal Seagull
+                BiomeRegion.TROPICAL -> if (idx % 2 == 0) 1 else 2 // Scarlet Macaws & Toucans ONLY in Tropical!
+                BiomeRegion.ANTARCTIC, BiomeRegion.VOLCANIC, BiomeRegion.BIOLUMINESCENT -> 3 // Wandering Albatross
+                BiomeRegion.ARCTIC, BiomeRegion.FJORD, BiomeRegion.ATLANTIC -> if (idx % 2 == 0) 3 else 0 // Albatross + Cold-Water Seagulls
+                BiomeRegion.MEDITERRANEAN, BiomeRegion.DESERT -> 0 // Coastal Seagulls ONLY (zero jungle parrots in Red Sea!)
             }
         }
-        // Assign authentic rich biome marine ecosystem across all 22 animated creatures & 8 fish schools!
-        // Species IDs: 0=Whale, 1=Manta, 2=Shark, 3=Turtle, 4=Orca, 5=Jelly, 6=Penguin,
-        //              7=Swordfish, 8=Octopus, 9=EagleRay, 10=Hammerhead, 11=Seal, 12=BiolumSquid, 13=Beluga
+        // Assign strictly geographic biome-authentic marine ecosystem across 34 animated creatures (22 species!):
+        // 0=Whale, 1=Manta, 2=Shark, 3=Turtle, 4=Orca, 5=BiolumJelly, 6=AntarcticPenguin, 7=Swordfish,
+        // 8=Octopus, 9=EagleRay, 10=Hammerhead, 11=Seal, 12=BiolumSquid, 13=ArcticBeluga,
+        // 14=ArcticNarwhal, 15=ArcticWalrus, 16=WhaleShark, 17=Lionfish, 18=MorayEel, 19=Dugong, 20=Anglerfish, 21=GiantOarfish
         val speciesPool: IntArray = when (th.region) {
-            BiomeRegion.ARCTIC -> intArrayOf(13, 11, 4, 6, 6, 11, 13, 0, 4, 6, 11, 6, 4, 13, 11, 6, 0, 11, 6, 4, 13, 11)
-            BiomeRegion.TROPICAL -> intArrayOf(9, 3, 10, 8, 1, 3, 9, 7, 8, 2, 3, 1, 9, 10, 8, 3, 5, 9, 7, 3, 8, 1)
-            BiomeRegion.MEDITERRANEAN -> intArrayOf(8, 3, 7, 9, 2, 8, 0, 3, 7, 10, 9, 8, 1, 3, 7, 2, 8, 9, 3, 7, 5, 8)
-            BiomeRegion.DESERT -> intArrayOf(9, 10, 3, 8, 1, 7, 9, 3, 2, 8, 10, 9, 3, 1, 8, 7, 9, 3, 10, 8, 1, 3)
-            BiomeRegion.FJORD -> intArrayOf(4, 11, 0, 13, 6, 7, 11, 4, 2, 8, 11, 6, 0, 7, 11, 4, 13, 6, 8, 11, 2, 4)
-            BiomeRegion.VOLCANIC -> intArrayOf(10, 12, 8, 9, 5, 7, 2, 12, 1, 10, 8, 5, 7, 9, 12, 2, 8, 10, 5, 1, 12, 7)
-            BiomeRegion.BIOLUMINESCENT -> intArrayOf(12, 5, 12, 5, 1, 12, 5, 9, 0, 12, 5, 8, 12, 5, 1, 12, 5, 9, 12, 5, 8, 12)
-            BiomeRegion.ATLANTIC -> intArrayOf(7, 0, 10, 2, 9, 7, 1, 8, 10, 3, 7, 0, 2, 9, 7, 8, 10, 1, 7, 2, 3, 9)
+            BiomeRegion.ARCTIC -> intArrayOf(
+                14, 15, 13, 11, 4, 0, 14, 15, 11, 13, 4, 14, 15, 11, 13, 0, 4,
+                14, 15, 11, 13, 4, 14, 15, 11, 13, 0, 4, 14, 15, 11, 13, 4, 14
+            ) // Strictly North Pole: Narwhals, Walruses, Belugas, Orcas, Spotted Seals, Bowhead Whales (ZERO Penguins!)
+            BiomeRegion.ANTARCTIC -> intArrayOf(
+                6, 6, 4, 11, 0, 6, 6, 11, 4, 6, 0, 6, 11, 6, 4, 6, 11,
+                6, 4, 6, 0, 11, 6, 6, 4, 11, 6, 6, 4, 0, 6, 11, 6, 6
+            ) // Strictly South Pole: Emperor Penguins, Orcas, Leopard Seals, Humpback Whales (ZERO Polar Bears/Narwhals/Walruses/Belugas!)
+            BiomeRegion.TROPICAL -> intArrayOf(
+                16, 17, 18, 3, 1, 9, 17, 8, 19, 10, 3, 17, 18, 9, 1, 2, 16,
+                17, 3, 8, 18, 9, 17, 19, 1, 3, 10, 18, 17, 8, 9, 3, 16, 17
+            ) // Warm Coral Lagoon: Whale Sharks, Lionfish, Moray Eels, Sea Turtles, Mantas, Eagle Rays, Dugongs, Hammerheads, Reef Octopus
+            BiomeRegion.DESERT -> intArrayOf(
+                19, 17, 16, 18, 9, 3, 17, 10, 8, 19, 1, 17, 18, 3, 9, 2, 16,
+                17, 19, 8, 18, 3, 17, 9, 10, 19, 1, 17, 18, 3, 8, 9, 16, 17
+            ) // Red Sea Coast: Dugongs, Lionfish, Whale Sharks, Moray Eels, Eagle Rays, Green Turtles, Hammerheads, Reef Octopus, Mantas
+            BiomeRegion.MEDITERRANEAN -> intArrayOf(
+                8, 3, 7, 18, 9, 2, 8, 3, 0, 7, 18, 9, 8, 3, 7, 2, 18,
+                8, 3, 7, 9, 18, 0, 8, 3, 7, 2, 18, 9, 8, 3, 7, 18, 8
+            ) // Mediterranean: Reef Octopus, Loggerhead Turtles, Swordfish, Moray Eels, Eagle Rays, Fin Whales, Blue/Mako Sharks
+            BiomeRegion.FJORD -> intArrayOf(
+                4, 11, 14, 0, 11, 4, 2, 14, 11, 4, 0, 11, 14, 4, 11, 2, 0,
+                4, 11, 14, 4, 11, 0, 14, 11, 4, 2, 11, 14, 4, 0, 11, 14, 4
+            ) // Nordic Glacier Fjord: Orcas, Harbor Seals, Narwhals, Humpback Whales, Cold-Water Sharks (ZERO Penguins/Tropical species!)
+            BiomeRegion.VOLCANIC -> intArrayOf(
+                20, 21, 12, 18, 10, 5, 8, 2, 20, 21, 12, 18, 10, 5, 20, 8, 12,
+                21, 18, 10, 5, 20, 2, 12, 21, 18, 8, 5, 20, 10, 12, 21, 18, 20
+            ) // Volcanic Magma Vents: Abyssal Anglerfish, Giant Oarfish, Biolum Giant Squid, Lava-Reef Moray Eels, Hammerheads, Glowing Jellyfish
+            BiomeRegion.BIOLUMINESCENT -> intArrayOf(
+                20, 12, 21, 5, 20, 12, 5, 21, 20, 12, 5, 21, 1, 20, 12, 5, 21,
+                20, 12, 5, 21, 0, 20, 12, 5, 21, 20, 12, 5, 21, 20, 12, 5, 21
+            ) // Bioluminescent Abyss: Glowing Anglerfish, Giant Oarfish, Biolum Giant Squid, Luminous Jellyfish, Deep Ghost Mantas & Whales
+            BiomeRegion.ATLANTIC -> intArrayOf(
+                7, 0, 21, 2, 10, 9, 7, 1, 8, 0, 7, 2, 21, 10, 9, 7, 8,
+                0, 7, 2, 10, 21, 1, 7, 9, 8, 0, 7, 2, 10, 21, 7, 9, 8
+            ) // North Atlantic: Swordfish, Blue Whales, Deep Oarfish, Great Whites, Hammerheads, Eagle Rays, Mantas, Deep Octopus
         }
         for ((idx, m) in marineLife.withIndex()) {
             val sp = speciesPool[idx % speciesPool.size]
             m.species = sp
             m.baseSpeed = when (sp) {
-                0, 13 -> 0.015f + (idx % 2) * 0.003f
+                0, 13, 14, 16, 19 -> 0.015f + (idx % 2) * 0.003f
+                15 -> 0.018f + (idx % 2) * 0.003f
                 7, 10 -> 0.034f + (idx % 3) * 0.005f
                 2, 4 -> 0.029f + (idx % 3) * 0.004f
                 6, 11 -> 0.028f + (idx % 2) * 0.005f
-                8, 12 -> 0.021f + (idx % 3) * 0.004f
-                5 -> 0.012f + (idx % 2) * 0.003f
+                18, 21 -> 0.024f + (idx % 3) * 0.004f
+                8, 12, 17, 20 -> 0.017f + (idx % 3) * 0.003f
+                5 -> 0.011f + (idx % 2) * 0.003f
                 else -> 0.023f + (idx % 3) * 0.004f
             }
             m.speed = m.baseSpeed
             m.scale = when (sp) {
-                3, 6 -> 0.84f + (idx % 3) * 0.10f
-                5 -> 0.78f + (idx % 3) * 0.14f
-                0, 4, 13 -> 0.88f + (idx % 2) * 0.14f
+                3, 6, 17 -> 0.84f + (idx % 3) * 0.10f
+                5, 20 -> 0.80f + (idx % 3) * 0.14f
+                0, 4, 13, 14, 16 -> 0.88f + (idx % 2) * 0.14f
                 else -> 0.84f + (idx % 3) * 0.12f
             }
         }
+        // Strictly biome-matched Fish Schools (12 schools across 7 species types!)
+        // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Sardines, 5=Clownfish & Blue Tang, 6=Cold-Water Herring
         val schoolPool: IntArray = when (th.region) {
-            BiomeRegion.TROPICAL, BiomeRegion.DESERT -> intArrayOf(2, 1, 3, 2, 1, 3, 0, 2)
-            BiomeRegion.ARCTIC, BiomeRegion.FJORD -> intArrayOf(4, 0, 4, 0, 4, 0, 4, 0)
-            BiomeRegion.MEDITERRANEAN, BiomeRegion.ATLANTIC -> intArrayOf(0, 1, 4, 0, 2, 1, 4, 0)
-            else -> intArrayOf(1, 0, 2, 4, 1, 3, 0, 2)
+            BiomeRegion.TROPICAL -> intArrayOf(5, 2, 3, 1, 5, 2, 3, 5, 1, 2, 3, 5)
+            BiomeRegion.DESERT -> intArrayOf(5, 2, 1, 3, 5, 2, 1, 5, 3, 2, 1, 5)
+            BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(6, 6, 4, 6, 6, 4, 6, 6, 4, 6, 6, 4)
+            BiomeRegion.FJORD -> intArrayOf(6, 4, 6, 0, 6, 4, 6, 0, 6, 4, 6, 6)
+            BiomeRegion.MEDITERRANEAN -> intArrayOf(0, 4, 1, 0, 4, 0, 1, 4, 0, 4, 1, 0)
+            BiomeRegion.ATLANTIC -> intArrayOf(0, 6, 4, 0, 6, 0, 4, 6, 0, 4, 6, 0)
+            BiomeRegion.VOLCANIC -> intArrayOf(1, 4, 0, 1, 4, 1, 0, 4, 1, 4, 0, 1)
+            BiomeRegion.BIOLUMINESCENT -> intArrayOf(4, 6, 4, 6, 4, 6, 4, 6, 4, 6, 4, 6)
         }
         for ((idx, fs) in fishSchools.withIndex()) {
             fs.kind = schoolPool[idx % schoolPool.size]
-            fs.speed = when (fs.kind) { 1 -> 0.032f; 0 -> 0.028f; else -> 0.021f } + (idx % 3) * 0.003f
+            fs.speed = when (fs.kind) { 1 -> 0.032f; 0, 6 -> 0.028f; 5 -> 0.019f; else -> 0.022f } + (idx % 3) * 0.003f
+        }
+        // Strictly biome-matched Seabed Crawlers (10 creatures: -1=None, 0=Giant Crab, 1=Spiny Rock Lobster, 2=Chambered Nautilus)
+        val crawlerPool: IntArray = when (th.region) {
+            BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(-1) // Icy polar floors: no warm-water reef crabs
+            BiomeRegion.TROPICAL, BiomeRegion.DESERT -> intArrayOf(0, 1, 0, 1, 0, 0, 1, 0, 1, 0)
+            BiomeRegion.MEDITERRANEAN, BiomeRegion.ATLANTIC -> intArrayOf(1, 0, 1, 1, 0, 1, 0, 1, 1, 0)
+            BiomeRegion.FJORD -> intArrayOf(1, 1, 1, 0, 1, 1, 1, 0, 1, 1) // Cold-water spiny lobsters
+            BiomeRegion.VOLCANIC -> intArrayOf(0, 2, 0, 2, 0, 2, 0, 2, 0, 2) // Vent Crabs + Deep Nautiluses
+            BiomeRegion.BIOLUMINESCENT -> intArrayOf(2, 2, 2, 2, 2, 2, 2, 2, 2, 2) // Glowing Chambered Nautiluses!
+        }
+        for ((idx, cr) in seabedCrabs.withIndex()) {
+            cr.kind = crawlerPool[idx % crawlerPool.size]
+            cr.speed = when (cr.kind) { 2 -> 0.014f; 1 -> 0.010f; else -> 0.009f } + (idx % 2) * 0.003f
         }
     }
 
@@ -3726,7 +3851,7 @@ private class NavalBattleController(
         }
 
         // 2B. TRUE 90-DEGREE OVERHEAD BREACHING DOLPHINS (Underwater swim is drawn continuously under the transparent surface!)
-        val dFrames = if (NavalTextureAtlas.ready && !theater.isArcticIce) NavalTextureAtlas.dolphinFrames else emptyList()
+        val dFrames = if (NavalTextureAtlas.ready && theater.supportsDolphins) NavalTextureAtlas.dolphinFrames else emptyList()
         if (dFrames.isNotEmpty()) {
             for (dp in jumpingDolphins) {
                 if (dp.jumpTimer < 0f) continue
@@ -3770,10 +3895,15 @@ private class NavalBattleController(
 
         val lmBitmaps: List<Bitmap?> = when (theater.region) {
             BiomeRegion.ARCTIC -> listOf(
-                pengFloeBmp ?: primaryIslBmp,
                 bearFloeBmp ?: primaryIslBmp,
-                primaryIslBmp ?: rigBmp
-            )
+                primaryIslBmp ?: rigBmp,
+                bearFloeBmp ?: lhBmp
+            ) // Strictly North Pole: Polar Bear ice floes & icebergs (ZERO Penguins!)
+            BiomeRegion.ANTARCTIC -> listOf(
+                pengFloeBmp ?: primaryIslBmp,
+                primaryIslBmp ?: pengFloeBmp,
+                pengFloeBmp ?: rigBmp
+            ) // Strictly South Pole: Emperor Penguin ice floes & icebergs (ZERO Polar Bears!)
             BiomeRegion.TROPICAL -> listOf(
                 tropLagBmp ?: primaryIslBmp,
                 sandbarBmp ?: reefBmp,
@@ -3786,9 +3916,9 @@ private class NavalBattleController(
             )
             BiomeRegion.FJORD -> listOf(
                 fjordBmp ?: primaryIslBmp,
-                if (theater.isArcticIce) (pengFloeBmp ?: lhBmp) else (lhBmp ?: rigBmp),
+                lhBmp ?: rigBmp,
                 bargeBmp ?: rigBmp
-            )
+            ) // Strictly Nordic Fjord: Pine Granite Cliffs & Lighthouses (ZERO Penguins!)
             BiomeRegion.VOLCANIC -> listOf(
                 primaryIslBmp,
                 rigBmp ?: lhBmp,
@@ -4634,10 +4764,11 @@ private class NavalBattleController(
             }
         }
 
-        // 8-Frame Biome-Matched Birds (Scarlet Macaw Parrots & Toucans in Tropical; Realistic Coastal Seagulls elsewhere!)
+        // Biome-Matched Seabirds (Macaws & Toucans in Tropical; Wandering Albatross in Polar/Oceanic/Volcanic; Coastal Seagulls!)
         val gullFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.seagullFrames else emptyList()
         val parrotFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.parrotFrames else emptyList()
         val toucanFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.toucanFrames else emptyList()
+        val albatrossFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.albatrossFrames else emptyList()
         val birdLimit = envProfile.activeBirds.coerceAtMost(seaBirds.size)
         for (bi in 0 until birdLimit) {
             val bird = seaBirds[bi]
@@ -4646,10 +4777,15 @@ private class NavalBattleController(
             val frames = when (bird.birdKind) {
                 1 -> parrotFrames.ifEmpty { gullFrames }
                 2 -> toucanFrames.ifEmpty { parrotFrames.ifEmpty { gullFrames } }
+                3 -> albatrossFrames.ifEmpty { gullFrames }
                 else -> gullFrames
             }
             if (frames.isNotEmpty()) {
-                val baseDp = if (bird.birdKind == 0) 21.dp.toPx() else 23.dp.toPx()
+                val baseDp = when (bird.birdKind) {
+                    3 -> 28.dp.toPx() // Majestic long-winged Wandering Albatross
+                    0 -> 21.dp.toPx() // Coastal Seagull
+                    else -> 23.dp.toPx() // Tropical Macaw & Toucan
+                }
                 val gBox = baseDp * bird.scale * bird.altitude
                 val bankSquash = (1f - (abs(bird.turnRate) * 0.24f).coerceAtMost(0.22f))
                 val shX = bx + 11.dp.toPx() * bird.altitude
@@ -4661,7 +4797,8 @@ private class NavalBattleController(
                 nc.scale(1f, bankSquash)
                 spriteRect.set(-gBox * 0.5f, -gBox * 0.5f, gBox * 0.5f, gBox * 0.5f)
                 val birdAlpha = lerpF(240f, 178f, sim.nightAmt).roundToInt()
-                drawCrossfaded(nc, frames, bird.wingPhase, loop = true, rect = spriteRect, baseAlpha = birdAlpha)
+                val animPhase = if (frames.size == 4) (bird.wingPhase * 0.5f) else bird.wingPhase
+                drawCrossfaded(nc, frames, animPhase, loop = true, rect = spriteRect, baseAlpha = birdAlpha)
                 nc.restore()
             }
         }
