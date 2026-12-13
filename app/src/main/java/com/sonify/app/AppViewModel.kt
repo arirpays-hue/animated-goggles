@@ -375,6 +375,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal var lastPillLiked = false
     internal var lastStatsTickMs = 0L
     internal var lastPodProgressSaveMs = 0L
+    internal var lastLongTrackResumeSaveMs = 0L
     internal var lastSessionSaveMs = 0L
     internal var continuousPlayStartMs = 0L
     internal var lastCompletedDlVersion = -1
@@ -761,6 +762,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastPodProgressSaveMs = now
                     savePodcastProgress(track.id, pos, forceDisk = true)
                 }
+            } else if (track != null && !track.isPodcastOrAudiobook && prevState.samplesFeed == null && !prevState.settings.privateSession && pos > 12_000L && (now - lastLongTrackResumeSaveMs) >= 6_000L) {
+                lastLongTrackResumeSaveMs = now
+                LongTrackResumeStore.saveProgressIfEligible(getApplication(), track, pos, effectiveDur)
             }
 
             if (track != null && prevState.samplesFeed == null && !prevState.settings.privateSession &&
@@ -1044,6 +1048,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         PerTrackGainMemoryStore.ensureLoaded(getApplication())
         PersonalTrackTagsStore.ensureLoaded(getApplication())
         OfflineStorageCapStore.ensureLoaded(getApplication())
+        CustomEqPresetsStore.ensureLoaded(getApplication())
+        LongTrackResumeStore.ensureLoaded(getApplication())
+        TrackDurationGuardStore.ensureLoaded(getApplication())
+        ArtistCooldownStore.ensureLoaded(getApplication())
+        ListenLaterInboxStore.ensureLoaded(getApplication())
 
         // Daily Gentle Music Wake-Up monitor (checks every 20s even while playback is paused!)
         viewModelScope.launch {
@@ -1489,6 +1498,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val cur = st.currentTrack
         if (cur != null && cur.isPodcastOrAudiobook && st.positionMs > 0L) {
             savePodcastProgress(cur.id, st.positionMs, forceDisk = true)
+        } else if (cur != null && !cur.isPodcastOrAudiobook && st.samplesFeed == null && !st.settings.privateSession && st.positionMs > 12_000L) {
+            LongTrackResumeStore.saveProgressIfEligible(getApplication(), cur, st.positionMs, st.durationMs)
         }
         if (cur != null && st.samplesFeed == null && !st.settings.privateSession && st.queue.isNotEmpty() && st.currentIndex in st.queue.indices) {
             SessionRestoreStore.saveSession(getApplication(), st.queue, st.currentIndex, st.positionMs, st.shuffleEnabled, st.repeatMode)
@@ -1524,6 +1535,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val trk = st.currentTrack
         if (trk != null && trk.isPodcastOrAudiobook && st.positionMs > 0L) {
             savePodcastProgress(trk.id, st.positionMs, forceDisk = true)
+        } else if (trk != null && !trk.isPodcastOrAudiobook && st.samplesFeed == null && !st.settings.privateSession && st.positionMs > 12_000L) {
+            LongTrackResumeStore.saveProgressIfEligible(getApplication(), trk, st.positionMs, st.durationMs)
         }
         if (trk != null && st.samplesFeed == null && !st.settings.privateSession && st.queue.isNotEmpty() && st.currentIndex in st.queue.indices) {
             SessionRestoreStore.saveSession(getApplication(), st.queue, st.currentIndex, st.positionMs, st.shuffleEnabled, st.repeatMode)
@@ -2650,6 +2663,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else s.t("לא נמצאו קבצים לפינוי כרגע", "No files eligible for cleanup right now")
             )
         }
+    }
+
+    fun toggleCurrentTrackInListenLater() {
+        val st = _uiState.value
+        val cur = st.currentTrack ?: return
+        val s = st.strings
+        val added = ListenLaterInboxStore.toggleTrack(getApplication(), cur)
+        notifyStatus(
+            if (added) s.t("נשמר ב-\"אשמע אחר כך\": ${cur.title}", "Saved to Listen Later: ${cur.title}")
+            else s.t("הוסר מ-\"אשמע אחר כך\": ${cur.title}", "Removed from Listen Later: ${cur.title}")
+        )
+    }
+
+    fun playListenLaterInbox() {
+        val st = _uiState.value
+        val s = st.strings
+        val list = ListenLaterInboxStore.ensureLoaded(getApplication()).tracks
+        if (list.isEmpty()) {
+            notifyStatus(s.t("תיבת \"אשמע אחר כך\" ריקה", "Listen Later inbox is empty"))
+            return
+        }
+        _uiState.update { it.copy(showSettings = false) }
+        playTrack(list.first(), list, autoPlay = true)
+        notifyStatus(s.t("מנגן את \"אשמע אחר כך\" (${list.size} שירים)", "Playing Listen Later (${list.size} tracks)"))
+    }
+
+    fun sortPlaylistPermanently(playlistId: String, strategy: PlaylistSortStrategy) {
+        val st = _uiState.value
+        val s = st.strings
+        val target = st.playlists.firstOrNull { it.id == playlistId } ?: return
+        if (target.tracks.size < 2) {
+            notifyStatus(s.t("נדרשים לפחות 2 שירים למיון", "Need at least 2 tracks to sort"))
+            return
+        }
+        val sorted = PlaylistSorterEngine.sortTracks(
+            tracks = target.tracks,
+            strategy = strategy,
+            playCounts = st.stats.trackPlayCounts,
+            offlineIds = st.offlineTrackIds
+        )
+        replacePlaylistTracks(
+            playlistId = playlistId,
+            updatedTracks = sorted,
+            statusMsg = s.t(
+                "הפלייליסט \"${target.name}\" מוין לפי: ${strategy.heLabel}",
+                "Sorted \"${target.name}\" by: ${strategy.enLabel}"
+            )
+        )
     }
 
     fun setUseLegacyNetworkUsage(enabled: Boolean) {
