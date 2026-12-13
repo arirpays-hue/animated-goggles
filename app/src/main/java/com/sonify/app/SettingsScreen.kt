@@ -121,6 +121,9 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
     var showSmartRuleBuilderSheet by remember { mutableStateOf(false) }
     var showSavedQueuesSheet by remember { mutableStateOf(false) }
     var showPlaylistSplitterSheet by remember { mutableStateOf(false) }
+    var showTripPlannerSheet by remember { mutableStateOf(false) }
+    var showTrackTagsSheet by remember { mutableStateOf(false) }
+    var showPlaylistLocatorSheet by remember { mutableStateOf(false) }
 
     val searchableIndex = remember {
         listOf(
@@ -281,6 +284,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("זיכרון מהירות ניגון לכל שיר בנפרד (Per-Track Speed)", "Per-Track Playback Speed Memory", "מהירות ניגון לכל שיר קצב שמור speed per track 0.75x 1.25x 1.5x memory", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.Speed, "pb_track_speed"),
             SettingsSearchEntry("השכמת מוזיקה עדינה יומית (עלייה הדרגתית בווליום)", "Gentle Music Wake-Up (Daily Gradual Volume Ramp)", "השכמה שעון מעורר בוקר מוזיקה עלייה הדרגתית ווליום wake alarm morning ramp", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.AccessTime, "pb_gentle_wake"),
             SettingsSearchEntry("מפצל ומייצא פלייליסטים, בונה פלייליסטים חכם ותורים שמורים", "Playlist Splitter, Clean Text Export, Smart Rules & Saved Queues", "פיצול פלייליסט ייצוא טקסט חוקים בונה חכם תורים שמורים split export smart rule queue snapshot", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Tune, "st_playlist_splitter"),
+            SettingsSearchEntry("חזרה ספורה לשיר (2× / 3× / 5× / 10× פעמים)", "Finite Track Repeat Counter (Repeat 2x / 3x / 5x / 10x)", "חזרה ספורה מספר פעמים לופ לולאה repeat n times counter loop 2x 3x 5x", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.RestartAlt, "pb_repeat_counter"),
+            SettingsSearchEntry("איזון עוצמה שמור לכל שיר בנפרד (-6dB עד +6dB)", "Per-Track Volume Gain Memory (-6dB to +6dB)", "עוצמה ווליום לכל שיר חלש חזק הגברה איזון gain db per track volume loudness", SettingsSection.PLAYBACK_AUDIO, Icons.Rounded.VolumeUp, "pb_track_gain"),
+            SettingsSearchEntry("מגן אחסון אופליין וניקוי חכם לפי מיעוט האזנות", "Smart Offline Storage Cap & Least-Played Cleanup", "תקרת אחסון אופליין ניקוי חכם פחות מושמעים פינוי מקום offline cap cleanup least played storage", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_offline_cap"),
+            SettingsSearchEntry("מתכנן נסיעה וזמן מדויק, תגיות אישיות ומאתר/השוואת פלייליסטים", "Exact Duration Trip Planner, Personal Track Tags & Playlist Compare", "מתכנן נסיעה זמן מדויק דקות אימון תגיות אישיות מאתר שירים השוואת פלייליסטים חפיפה trip duration tags locator compare overlap", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Timer, "st_playlist_splitter"),
             SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
             SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
@@ -664,6 +671,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsAnchorBox("FEATURES:feat_gentle_wake", anchorYMap, highlightedAnchorKey) {
                         GentleWakeSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_repeat_counter", anchorYMap, highlightedAnchorKey) {
+                        RepeatCounterSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("FEATURES:feat_track_gain", anchorYMap, highlightedAnchorKey) {
+                        PerTrackGainSettingsCard(state = state, vm = vm)
                     }
 
                     LiveTopPillAndHomeFeedCard(
@@ -1102,7 +1117,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 Triple(Icons.Rounded.Favorite, str.t("סימניות רגעים", "Moments")) { showBookmarksHubSheet = true },
                                 Triple(Icons.Rounded.AutoFixHigh, str.t("בונה חכם", "Smart Rules")) { showSmartRuleBuilderSheet = true },
                                 Triple(Icons.Rounded.QueueMusic, str.t("תורים שמורים", "Saved Queues")) { showSavedQueuesSheet = true },
-                                Triple(Icons.Rounded.Tune, str.t("פיצול וייצוא", "Split & Export")) { showPlaylistSplitterSheet = true }
+                                Triple(Icons.Rounded.Tune, str.t("פיצול וייצוא", "Split & Export")) { showPlaylistSplitterSheet = true },
+                                Triple(Icons.Rounded.Timer, str.t("מתכנן זמן", "Trip Timer")) { showTripPlannerSheet = true },
+                                Triple(Icons.Rounded.Star, str.t("תגיות שירים", "Track Tags")) { showTrackTagsSheet = true },
+                                Triple(Icons.Rounded.Search, str.t("מאתר והשוואה", "Locate & Diff")) { showPlaylistLocatorSheet = true }
                             )
                             val quickActionsRow2 = listOf(
                                 Triple(Icons.Rounded.ReceiptLong, str.t("קבלה ורצף", "Receipt")) { showReceiptStreakSheet = true },
@@ -1167,6 +1185,11 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                                 QuickSettingsChip(Icons.Rounded.AutoFixHigh, str.t("בונה חכם", "Smart Rules"), Modifier.weight(1f)) { showSmartRuleBuilderSheet = true }
                                 QuickSettingsChip(Icons.Rounded.QueueMusic, str.t("תורים שמורים", "Saved Queues"), Modifier.weight(1f)) { showSavedQueuesSheet = true }
                                 QuickSettingsChip(Icons.Rounded.Tune, str.t("פיצול וייצוא", "Split & Export"), Modifier.weight(1f)) { showPlaylistSplitterSheet = true }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                QuickSettingsChip(Icons.Rounded.Timer, str.t("מתכנן זמן", "Trip Timer"), Modifier.weight(1f)) { showTripPlannerSheet = true }
+                                QuickSettingsChip(Icons.Rounded.Star, str.t("תגיות שירים", "Track Tags"), Modifier.weight(1f)) { showTrackTagsSheet = true }
+                                QuickSettingsChip(Icons.Rounded.Search, str.t("מאתר והשוואה", "Locate & Diff"), Modifier.weight(1f)) { showPlaylistLocatorSheet = true }
                             }
                         }
 
@@ -1596,6 +1619,33 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(str.t("פתח תורי השמעה שמורים (Queue Snapshots)", "Open Saved Queue Snapshots"), color = SpotifyWhite, fontSize = 12.sp)
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { showTripPlannerSheet = true },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(str.t("מתכנן זמן", "Trip Timer"), color = SpotifyWhite, fontSize = 11.5.sp, maxLines = 1) }
+                            OutlinedButton(
+                                onClick = { showTrackTagsSheet = true },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(str.t("תגיות שירים", "Track Tags"), color = SpotifyWhite, fontSize = 11.5.sp, maxLines = 1) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { showPlaylistLocatorSheet = true },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Search, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(str.t("מאתר שירים והשוואת פלייליסטים", "Track Locator & Playlist Compare"), color = SpotifyWhite, fontSize = 12.sp)
+                        }
+                    }
+
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_offline_cap", anchorYMap, highlightedAnchorKey) {
+                        SmartOfflineStorageCapCard(state = state, vm = vm)
                     }
 
                     SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)"), anchorFullKey = "STORAGE_OFFLINE:st_playback_disk", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
@@ -1985,6 +2035,14 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
 
                     SettingsAnchorBox("PLAYBACK_AUDIO:pb_gentle_wake", anchorYMap, highlightedAnchorKey) {
                         GentleWakeSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_repeat_counter", anchorYMap, highlightedAnchorKey) {
+                        RepeatCounterSettingsCard(state = state, vm = vm)
+                    }
+
+                    SettingsAnchorBox("PLAYBACK_AUDIO:pb_track_gain", anchorYMap, highlightedAnchorKey) {
+                        PerTrackGainSettingsCard(state = state, vm = vm)
                     }
 
                     SettingsAnchorBox("PLAYBACK_AUDIO:pb_official_clip", anchorYMap, highlightedAnchorKey) {
@@ -2485,6 +2543,30 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             state = state,
             vm = vm,
             onDismiss = { showPlaylistSplitterSheet = false }
+        )
+    }
+
+    if (showTripPlannerSheet) {
+        ExactDurationTripPlannerSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showTripPlannerSheet = false }
+        )
+    }
+
+    if (showTrackTagsSheet) {
+        PersonalTrackTagsSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showTrackTagsSheet = false }
+        )
+    }
+
+    if (showPlaylistLocatorSheet) {
+        CrossPlaylistLocatorAndCompareSheet(
+            state = state,
+            vm = vm,
+            onDismiss = { showPlaylistLocatorSheet = false }
         )
     }
 
