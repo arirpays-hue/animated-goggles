@@ -67,6 +67,8 @@ fun SongSamplesScreen(
     val lg = LocalLiquidGlass.current
     var fillScreenVideo by remember { mutableStateOf(true) }
 
+    val useLegacyNet by NetworkUsageModeStore.useLegacyNetworkUsage.collectAsState()
+    LaunchedEffect(Unit) { NetworkUsageModeStore.ensureLoaded(context) }
     val carouselState by SampleStylesCarouselManager.state.collectAsState()
     val sampleCfg by SampleSpeedStore.settings.collectAsState()
     val activePeak by SongPeakMomentEngine.activePeakFlow.collectAsState()
@@ -239,10 +241,10 @@ fun SongSamplesScreen(
                 val latestTracks by rememberUpdatedState(tracks)
                 val latestPlayingTrackId by rememberUpdatedState(state.currentTrack?.id)
 
-                // Play ONLY when THIS style page is settled (prevents burning data on tracks flicked past rapidly!)
-                LaunchedEffect(isActiveStylePage, pagerState, tracks.isNotEmpty()) {
+                // Play ONLY when settled in Smart Data-Saving mode, or immediately on currentPage in Legacy Network mode
+                LaunchedEffect(isActiveStylePage, pagerState, tracks.isNotEmpty(), useLegacyNet) {
                     if (!isActiveStylePage || tracks.isEmpty()) return@LaunchedEffect
-                    snapshotFlow { pagerState.settledPage }
+                    snapshotFlow { if (useLegacyNet) pagerState.currentPage else pagerState.settledPage }
                         .collect { pageIdx ->
                             if (pageIdx > 0) hasSwipedOnce = true
                             SampleStylesCarouselManager.saveChannelTrackIndex(channel.id, pageIdx)
@@ -321,14 +323,14 @@ fun SongSamplesScreen(
                             .fillMaxSize()
                             .background(Color.Black)
                     ) {
-                        // Layer 1: Lightweight backdrop (skipped on cellular/dataSaver/weak network so extra backdrop bytes are saved!)
-                        if (!isWeakOrSaver && !skipNonEssentialArt && vm.repo.isOnWifi()) {
+                        // Layer 1: Lightweight backdrop (skipped on cellular in Smart Data-Saving mode; always shown in Legacy mode)
+                        if (!isWeakOrSaver && !skipNonEssentialArt && (useLegacyNet || vm.repo.isOnWifi())) {
                             ArtworkImage(
                                 url = sampleTrack.artworkUrl,
                                 contentDescription = sampleTrack.title,
                                 modifier = Modifier.fillMaxSize().alpha(0.42f),
                                 trackId = sampleTrack.id,
-                                targetSizePx = 180
+                                targetSizePx = if (useLegacyNet) 220 else 180
                             )
                         }
                         Box(
@@ -539,7 +541,7 @@ fun SongSamplesScreen(
                                             trackId = sampleTrack.id,
                                             targetSizePx = when {
                                                 isWeakOrSaver -> 160
-                                                !vm.repo.isOnWifi() -> 220
+                                                !useLegacyNet && !vm.repo.isOnWifi() -> 220
                                                 else -> 320
                                             }
                                         )
