@@ -24,7 +24,11 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.net.Uri
 import android.util.Base64
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import coil.imageLoader
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
@@ -1275,21 +1279,27 @@ object SpotifyCoverEngine {
             else -> playlist.tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
         }
         val displayTitle = playlist.customCoverText.ifBlank { playlist.name }
+        val onWifi = isOnWifi(context)
+        val dataSaver = settings?.dataSaver == true
+        // Never silently burn cellular / data-saver bandwidth on background AI image generation!
         val useAiForAuto = settings != null &&
             settings.aiGenerateCoversApi &&
             settings.geminiApiKey.isNotBlank() &&
             !settings.offlineMode &&
+            !dataSaver &&
+            onWifi &&
             (playlist.id.startsWith("ai_inf_") || !playlist.isRemote)
 
         val keyRaw = "v5|${playlist.id}|$displayTitle|${style.id}|${styleMode.name}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
         val hash = shortMd5(keyRaw)
-        val target = File(autoCoversDir(context), "auto_$hash.png")
-        if (target.exists() && target.length() > 1024L) {
-            return@withContext target
-        }
+        val target = File(autoCoversDir(context), "auto_$hash.webp")
+        val legacyPng = File(autoCoversDir(context), "auto_$hash.png")
+        if (target.exists() && target.length() > 1024L) return@withContext target
+        if (legacyPng.exists() && legacyPng.length() > 1024L) return@withContext legacyPng
 
         renderSemaphore.withPermit {
             if (target.exists() && target.length() > 1024L) return@withPermit target
+            if (legacyPng.exists() && legacyPng.length() > 1024L) return@withPermit legacyPng
 
             runCatching {
                 if (useAiForAuto && settings != null) {
@@ -1300,16 +1310,17 @@ object SpotifyCoverEngine {
                         settings = settings
                     )
                     if (aiBmp != null) {
-                        val sq = ArtistCutoutProcessor.scaleCenterCrop(aiBmp, 720, 720)
+                        val sq = ArtistCutoutProcessor.scaleCenterCrop(aiBmp, 512, 512)
                         if (sq !== aiBmp) aiBmp.recycle()
-                        writePngAtomic(target, sq)
+                        writeCompressedCoverAtomic(target, sq)
                         sq.recycle()
                         return@withPermit target
                     }
                 }
 
+                // Fetch compact medium artwork (saves ~75% image data on auto playlist cards without visible softness!)
                 val artistBmp = if (sourceArtUrl.isNotBlank() && style != SpotifyCoverStyle.DIAGONAL_STRIPES && style != SpotifyCoverStyle.MINIMAL_TYPE) {
-                    loadBitmapFromUrl(context, sourceArtUrl)
+                    loadBitmapFromUrl(context, sourceArtUrl, maxSizePx = if (dataSaver || !onWifi) 320 else 440, preferCompactUrl = true)
                 } else null
 
                 val rendered = SpotifyCoverRenderer.renderCover(
@@ -1319,7 +1330,7 @@ object SpotifyCoverEngine {
                     accentColorHex = accentHex,
                     sticker = playlist.customCoverSticker
                 )
-                writePngAtomic(target, rendered)
+                writeCompressedCoverAtomic(target, rendered)
                 rendered.recycle()
                 trimAutoCoversCache(context)
                 target
@@ -1327,19 +1338,47 @@ object SpotifyCoverEngine {
         }
     }
 
-    suspend fun loadBitmapFromUrl(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
+    private fun isOnWifi(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }.getOrDefault(false)
+
+    private fun compactCoverUrl(url: String): String {
+        var u = url
+        if (u.contains("i.ytimg.com/vi/")) {
+            u = u.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+                .replace("/sddefault.jpg", "/hqdefault.jpg")
+        }
+        if (u.contains("lh3.googleusercontent.com")) {
+            u = u.replace(Regex("=w\\d+-h\\d+[^&?\\s]*"), "=w400-h400-l85-rj")
+                .replace(Regex("=s\\d+[^&?\\s]*"), "=s400-rj")
+        }
+        return u
+    }
+
+    suspend fun loadBitmapFromUrl(
+        context: Context,
+        url: String,
+        maxSizePx: Int = 512,
+        preferCompactUrl: Boolean = false
+    ): Bitmap? = withContext(Dispatchers.IO) {
         val clean = url.trim()
         if (clean.isBlank()) return@withContext null
         runCatching {
             val dataObj: Any = when {
                 clean.startsWith("/") -> File(clean)
                 clean.startsWith("file://") || clean.startsWith("content://") -> Uri.parse(clean)
+                preferCompactUrl -> compactCoverUrl(clean)
                 else -> upgradeArtworkUrlGlobal(clean)
             }
             val req = ImageRequest.Builder(context.applicationContext)
                 .data(dataObj)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
                 .allowHardware(false)
-                .size(720)
+                .size(maxSizePx)
                 .build()
             ((context.applicationContext.imageLoader.execute(req) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }.getOrNull()
@@ -1588,6 +1627,17 @@ object SpotifyCoverEngine {
         return target
     }
 
+    private fun writeCompressedCoverAtomic(target: File, bitmap: Bitmap) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+        FileOutputStream(tmp).use { fos ->
+            bitmap.compress(fmt, 84, fos)
+            fos.flush()
+        }
+        if (target.exists()) target.delete()
+        tmp.renameTo(target)
+    }
+
     private fun writePngAtomic(target: File, bitmap: Bitmap) {
         val tmp = File(target.parentFile, "${target.name}.tmp")
         FileOutputStream(tmp).use { fos ->
@@ -1601,7 +1651,7 @@ object SpotifyCoverEngine {
     private fun trimAutoCoversCache(context: Context) {
         runCatching {
             val files = autoCoversDir(context).listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
-            if (files.size > 80) files.drop(80).forEach { it.delete() }
+            if (files.size > 140) files.drop(140).forEach { it.delete() }
         }
     }
 
