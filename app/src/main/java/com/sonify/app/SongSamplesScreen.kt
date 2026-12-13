@@ -239,10 +239,10 @@ fun SongSamplesScreen(
                 val latestTracks by rememberUpdatedState(tracks)
                 val latestPlayingTrackId by rememberUpdatedState(state.currentTrack?.id)
 
-                // Play ONLY when THIS style page is the settled horizontal page!
+                // Play ONLY when THIS style page is settled (prevents burning data on tracks flicked past rapidly!)
                 LaunchedEffect(isActiveStylePage, pagerState, tracks.isNotEmpty()) {
                     if (!isActiveStylePage || tracks.isEmpty()) return@LaunchedEffect
-                    snapshotFlow { pagerState.currentPage }
+                    snapshotFlow { pagerState.settledPage }
                         .collect { pageIdx ->
                             if (pageIdx > 0) hasSwipedOnce = true
                             SampleStylesCarouselManager.saveChannelTrackIndex(channel.id, pageIdx)
@@ -321,14 +321,14 @@ fun SongSamplesScreen(
                             .fillMaxSize()
                             .background(Color.Black)
                     ) {
-                        // Layer 1: Lightweight backdrop (skips full-bleed image download on weak network so audio starts instantly!)
-                        if (!isWeakOrSaver && !skipNonEssentialArt) {
+                        // Layer 1: Lightweight backdrop (skipped on cellular/dataSaver/weak network so extra backdrop bytes are saved!)
+                        if (!isWeakOrSaver && !skipNonEssentialArt && vm.repo.isOnWifi()) {
                             ArtworkImage(
                                 url = sampleTrack.artworkUrl,
                                 contentDescription = sampleTrack.title,
                                 modifier = Modifier.fillMaxSize().alpha(0.42f),
                                 trackId = sampleTrack.id,
-                                targetSizePx = 220
+                                targetSizePx = 180
                             )
                         }
                         Box(
@@ -537,7 +537,11 @@ fun SongSamplesScreen(
                                             sampleTrack.title,
                                             Modifier.fillMaxSize(),
                                             trackId = sampleTrack.id,
-                                            targetSizePx = if (isWeakOrSaver) 160 else 320
+                                            targetSizePx = when {
+                                                isWeakOrSaver -> 160
+                                                !vm.repo.isOnWifi() -> 220
+                                                else -> 320
+                                            }
                                         )
                                     }
                                     if (state.isBusyLoading && isTrackActive) {
