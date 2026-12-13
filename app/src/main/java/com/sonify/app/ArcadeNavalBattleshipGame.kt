@@ -82,7 +82,7 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 // =====================================================================
-// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V11.0 — SUNLIT SEABED WAVE CAUSTICS, 1-CELL GUNBOATS & STAGE PROGRESSION
+// GAME 2: LIVING MARITIME WORLD NAVAL BATTLESHIP HD V11.1 — WEBP OPTIMIZED + SUNLIT SEABED CAUSTICS, 1-CELL GUNBOATS & PROGRESSION
 // - 56 Photorealistic Nano Banana Pro 3 HD Models & Animations (assets/naval_hd/):
 //     * 5 Intact Warships + 5 Dedicated Battle-Damaged Sunk Ship Wrecks
 //     * 4-Frame Animated Jumping Dolphins + 6-Frame Animated Flapping Seagulls
@@ -340,6 +340,16 @@ private object NavalTextureAtlas {
     var seabedCausticsBmp: Bitmap? = null
     var seabedCausticsShader: BitmapShader? = null
 
+    // V12 Photorealistic VFX Models (Zero flat circles, lines, or ovals!)
+    var shockwaveRingSprite: Bitmap? = null
+    var snowflakeSprites: List<Bitmap> = emptyList()
+    var rainStreakSprite: Bitmap? = null
+    var mistBankSprite: Bitmap? = null
+    var emberSparkSprite: Bitmap? = null
+    var lightningBoltSprite: Bitmap? = null
+    var thrusterPlumeSprite: Bitmap? = null
+    var jetContrailSprite: Bitmap? = null
+
     fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
     fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
 
@@ -394,7 +404,15 @@ private object NavalTextureAtlas {
     }
 
     private fun loadAssetBitmap(context: Context, assetPath: String, maxDim: Int): Bitmap? = runCatching {
-        val raw = context.assets.open(assetPath).use { BitmapFactory.decodeStream(it) } ?: return null
+        val webpPath = when {
+            assetPath.endsWith(".png", ignoreCase = true) -> assetPath.dropLast(4) + ".webp"
+            assetPath.endsWith(".jpg", ignoreCase = true) -> assetPath.dropLast(4) + ".webp"
+            assetPath.endsWith(".jpeg", ignoreCase = true) -> assetPath.dropLast(5) + ".webp"
+            else -> null
+        }
+        val raw = (if (webpPath != null) runCatching { context.assets.open(webpPath).use { BitmapFactory.decodeStream(it) } }.getOrNull() else null)
+            ?: context.assets.open(assetPath).use { BitmapFactory.decodeStream(it) }
+            ?: return null
         val largest = max(raw.width, raw.height)
         if (largest <= maxDim) return raw
         val scale = maxDim.toFloat() / largest.toFloat()
@@ -594,6 +612,16 @@ private object NavalTextureAtlas {
                 ?: buildProceduralCausticsTexture(256)
             seabedCausticsBmp = causticsBmp
             seabedCausticsShader = BitmapShader(causticsBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+
+            // Load V12 Photorealistic VFX Models (auto-resolves .webp before .png!)
+            shockwaveRingSprite = loadAssetBitmap(context, "naval_hd/vfx_shockwave_ring.png", 256)
+            snowflakeSprites = (0 until 3).mapNotNull { i -> loadAssetBitmap(context, "naval_hd/vfx_snowflake_$i.png", 96) }
+            rainStreakSprite = loadAssetBitmap(context, "naval_hd/vfx_rain_streak.png", 192)
+            mistBankSprite = loadAssetBitmap(context, "naval_hd/vfx_mist_bank.png", 360)
+            emberSparkSprite = loadAssetBitmap(context, "naval_hd/vfx_ember_spark.png", 220)
+            lightningBoltSprite = loadAssetBitmap(context, "naval_hd/vfx_lightning_bolt.png", 420)
+            thrusterPlumeSprite = loadAssetBitmap(context, "naval_hd/vfx_thruster_plume.png", 320)
+            jetContrailSprite = loadAssetBitmap(context, "naval_hd/vfx_jet_contrail.png", 300)
 
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
@@ -1182,6 +1210,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
     nc: AndroidCanvas,
     w: Float,
     h: Float,
+    cellPx: Float,
     sim: NavalSim60Fps,
     theater: NavalTheaterBiome,
     envProfile: StageEnvProfile,
@@ -1230,7 +1259,18 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val bmp = NavalTextureAtlas.seabedPropBitmap(prop.kind) ?: continue
             val px = prop.xNorm * w
             val py = prop.yNorm * h
-            val sz = prop.sizeDp.dp.toPx()
+            // True real-world seabed scale anchored to warship cellPx (starfish/anchors are realistically small!)
+            val relJitter = (prop.sizeDp / 36f).coerceIn(0.65f, 1.35f)
+            val sz = cellPx * when (prop.kind) {
+                2 -> 0.74f // Ancient sunken marble ruins
+                4 -> 0.68f // Hydrothermal magma vent
+                6 -> 0.64f // Arctic / Atlantic seabed rock outcrop
+                1 -> 0.56f // Coral reef cluster
+                5 -> 0.48f // Bioluminescent anemone cluster
+                0 -> 0.50f // Swaying seagrass patch
+                7 -> 0.28f // Sunken naval anchor (real proportion vs warships!)
+                else -> 0.17f // Starfish + clam (tiny realistic scale!)
+            } * relJitter
             val curWave = sin(sim.timeSec * 1.85f + prop.phase) * sim.waveAmp
             val swayRot = prop.baseRotDeg + curWave * (prop.swayAmp * 9.5f)
             val pulseScale = when (prop.kind) {
@@ -1342,8 +1382,8 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 else -> NavalTextureAtlas.crabSprite
             } ?: continue
             val cx = cr.xNorm * w; val cy = cr.yNorm * h
-            val baseDp = when (cr.kind) { 1 -> 23.dp.toPx(); 2 -> 21.dp.toPx(); else -> 19.dp.toPx() }
-            val cSz = baseDp * cr.scale
+            val basePx = cellPx * when (cr.kind) { 1 -> 0.15f; 2 -> 0.14f; else -> 0.12f }
+            val cSz = basePx * cr.scale
             val cH = cSz * (cBmp.height.toFloat() / cBmp.width.toFloat().coerceAtLeast(1f))
             val wobble = when {
                 cr.kind == 2 -> sin(sim.timeSec * 4.5f + cr.phase) * 4.5f // Smooth nautilus jet-glide
@@ -1376,7 +1416,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 else -> NavalTextureAtlas.fishSchoolSprite ?: NavalTextureAtlas.schoolTunaSprite
             } ?: continue
             val fx = fs.xNorm * w; val fy = fs.yNorm * h
-            val fw = (when (fs.kind) { 0 -> 44.dp.toPx(); 1 -> 46.dp.toPx(); 2, 5 -> 39.dp.toPx(); 6 -> 43.dp.toPx(); else -> 40.dp.toPx() }) * fs.scale
+            val fw = cellPx * (when (fs.kind) { 0 -> 0.38f; 1 -> 0.40f; 2, 5 -> 0.33f; 6 -> 0.38f; else -> 0.34f }) * fs.scale
             val fh = fw * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
             val swimWobble = sin(sim.timeSec * 5.2f + fs.phase) * 2.5f
             nc.save()
@@ -1424,30 +1464,32 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val isBiolum = (ml.species == 5 || ml.species == 12 || ml.species == 20)
             // SOLID OPAQUE BODIES (250..255) — only delicate jellyfish stay softly translucent (225)
             val solidAlpha = if (ml.species == 5) 225 else 255
-            val boxSz = (when (ml.species) {
-                0 -> 66.dp.toPx() // Whale
-                1 -> 44.dp.toPx() // Manta Ray
-                2 -> 42.dp.toPx() // Shark
-                3 -> 21.dp.toPx() // Sea Turtle
-                4 -> 58.dp.toPx() // Orca
-                5 -> 24.dp.toPx() // Biolum Jellyfish
-                6 -> 19.dp.toPx() // Swimming Antarctic Penguin
-                7 -> 38.dp.toPx() // Atlantic Swordfish
-                8 -> 30.dp.toPx() // Reef Octopus
-                9 -> 38.dp.toPx() // Spotted Eagle Ray
-                10 -> 46.dp.toPx() // Hammerhead Shark
-                11 -> 34.dp.toPx() // Spotted / Leopard Seal
-                12 -> 40.dp.toPx() // Biolum Giant Squid
-                13 -> 54.dp.toPx() // Arctic Beluga Whale
-                14 -> 58.dp.toPx() // Arctic Narwhal
-                15 -> 40.dp.toPx() // Arctic Walrus
-                16 -> 64.dp.toPx() // Tropical Whale Shark
-                17 -> 23.dp.toPx() // Red Sea Lionfish
-                18 -> 38.dp.toPx() // Giant Green Moray Eel
-                19 -> 44.dp.toPx() // Red Sea Dugong
-                20 -> 28.dp.toPx() // Biolum Abyssal Anglerfish
-                else -> 56.dp.toPx() // Deep-Sea Giant Oarfish
-            }) * ml.scale * depthScale
+            // True biological scale relative to warship cellPx (~45m): even a Blue Whale is smaller than a 1-cell Gunboat (~35m) / 2-cell Corvette (~85m)!
+            val boxSz = cellPx * (when (ml.species) {
+                0 -> 0.62f // Blue / Humpback Whale (~25m) — largest creature in the sea
+                16 -> 0.42f // Tropical Whale Shark (~12m)
+                4 -> 0.34f // Arctic Orca (~8.5m)
+                21 -> 0.33f // Deep-Sea Giant Oarfish (~8m)
+                14 -> 0.29f // Arctic Narwhal (~5.5m + tusk)
+                12 -> 0.28f // Biolum Giant Squid (~5.5m)
+                13 -> 0.27f // Arctic Beluga Whale (~5m)
+                1 -> 0.26f // Giant Manta Ray (~5m wingspan)
+                10 -> 0.25f // Hammerhead Shark (~4.5m)
+                2 -> 0.23f // Shark (~4m)
+                15 -> 0.22f // Arctic Walrus (~3.4m)
+                19 -> 0.21f // Red Sea Dugong (~3.2m)
+                7 -> 0.21f // Atlantic Swordfish (~3.2m)
+                9 -> 0.20f // Spotted Eagle Ray (~3m)
+                18 -> 0.19f // Giant Green Moray Eel (~2.4m)
+                11 -> 0.18f // Spotted / Leopard Seal (~2.2m)
+                8 -> 0.15f // Reef Octopus (~1.6m)
+                3 -> 0.14f // Sea Turtle (~1.3m)
+                20 -> 0.13f // Biolum Abyssal Anglerfish (~1m)
+                5 -> 0.13f // Biolum Jellyfish (~0.9m)
+                17 -> 0.12f // Red Sea Lionfish (~0.7m)
+                6 -> 0.12f // Swimming Antarctic Penguin (~0.8m)
+                else -> 0.22f
+            }) * ml.scale.coerceIn(0.82f, 1.16f) * depthScale
 
             // Ultra-soft radial contact shadow on the seabed floor (NO hard geometric oval!)
             if (!isBiolum) {
@@ -1483,7 +1525,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val dx = dp.xNorm * w; val dy = dp.baseYNorm * h
             val approachingSurface = (dp.cooldownSec < 0.70f)
             val dScale = if (approachingSurface) (1.0f + (0.70f - dp.cooldownSec).coerceIn(0f, 0.70f) * 0.14f) else 0.96f
-            val dBox = 44.dp.toPx() * dp.scale * dScale
+            val dBox = cellPx * 0.21f * dp.scale.coerceIn(0.85f, 1.15f) * dScale
             val dDeg = (dp.headingRad * 180.0 / PI).toFloat()
             val shRad = dBox * 0.38f
             drawCircle(
@@ -1510,7 +1552,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
             val fade = sin((1f - bb.yNorm).coerceIn(0f, 1f) * PI).toFloat().coerceIn(0f, 1f)
             val bAlpha = (fade * lerpF(158f, 92f, sim.nightAmt)).roundToInt().coerceIn(0, 185)
             if (bAlpha > 8) {
-                val bSz = (bb.radiusDp * 5.2f).dp.toPx() * (0.75f + 0.35f * (1f - bb.yNorm))
+                val bSz = cellPx * (0.14f + (bb.radiusDp / 3.5f) * 0.14f) * (0.75f + 0.35f * (1f - bb.yNorm))
                 nc.save()
                 nc.rotate((bb.phase * 57f + sim.timeSec * 14f) % 360f, bx, by)
                 spritePaint.alpha = bAlpha
@@ -1594,7 +1636,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         val drBmp = if (theater.isArcticIce && iceDrifts.isNotEmpty()) iceDrifts[kp.variant % iceDrifts.size] else kelpBmp
         if (drBmp != null) {
             val kx = kp.xNorm * w; val ky = kp.yNorm * h
-            val kw = (if (theater.isArcticIce) 38.dp.toPx() else 26.dp.toPx()) * kp.scale
+            val kw = cellPx * (if (theater.isArcticIce) 0.56f else 0.34f) * kp.scale
             val kh = kw * (drBmp.height.toFloat() / drBmp.width.toFloat().coerceAtLeast(1f))
             nc.save()
             nc.rotate(kp.rotDeg, kx, ky)
@@ -3953,7 +3995,7 @@ private class NavalBattleController(
             if (sim.camShakeX != 0f || sim.camShakeY != 0f) translate(sim.camShakeX, sim.camShakeY)
         }) {
             drawTransparentSeabedAndOcean(
-                nc = nc, w = w, h = h, sim = sim, theater = theater, envProfile = envProfile,
+                nc = nc, w = w, h = h, cellPx = cellPx, sim = sim, theater = theater, envProfile = envProfile,
                 seabedProps = seabedProps, seabedBubbles = seabedBubbles, seabedCrabs = seabedCrabs,
                 fishSchools = fishSchools, marineLife = marineLife, jumpingDolphins = jumpingDolphins,
                 whitecaps = whitecaps, kelpPatches = kelpPatches, texPaint = texPaint,
@@ -3966,7 +4008,7 @@ private class NavalBattleController(
             drawGridAndFeatures(nc, n, w, h, tilt, span, cellPx, radarCol)
             drawWarshipsAndMarks(nc, n, w, h, cellPx, atmoFilter)
             drawCombatEffectsAndProjectiles(nc, n, w, h, cellPx, atmoFilter)
-            drawSkyAndWeather(nc, w, h)
+            drawSkyAndWeather(nc, w, h, cellPx)
         }
     }
 
@@ -3982,7 +4024,7 @@ private class NavalBattleController(
         for (ss in surfaceSplashes) {
             val p = ss.progress.coerceIn(0f, 0.999f)
             val sx = ss.xNorm * w; val sy = ss.yNorm * h
-            val rad = ss.sizeDp.dp.toPx() * (0.55f + 0.55f * p)
+            val rad = cellPx * (ss.sizeDp / 42f).coerceIn(0.16f, 0.44f) * (0.55f + 0.55f * p)
             if (ambSplashFrames.isNotEmpty()) {
                 nc.save()
                 nc.rotate(ss.rotDeg, sx, sy)
@@ -4004,7 +4046,7 @@ private class NavalBattleController(
                 val p = dp.jumpTimer.coerceIn(0f, 0.999f)
                 val crest = 4f * p * (1f - p)
                 val surfScale = 0.96f + crest * 0.14f
-                val dBox = 52.dp.toPx() * dp.scale
+                val dBox = cellPx * 0.24f * dp.scale.coerceIn(0.85f, 1.15f)
                 val dHeading = (dp.headingRad * 180.0 / PI).toFloat()
                 nc.save()
                 nc.translate(dx, dy)
@@ -4095,11 +4137,13 @@ private class NavalBattleController(
                 bmp === rigBmp || bmp === pengFloeBmp || bmp === bearFloeBmp -> 0f
                 else -> (envProfile.landmarkAngleSeed + idx * 64f) % 360f
             }
-            val halfW = when {
-                bmp === pengFloeBmp || bmp === bearFloeBmp -> 44.dp.toPx()
-                bmp === tropLagBmp || bmp === desertBmp || bmp === fjordBmp -> 42.dp.toPx()
-                isReef -> 44.dp.toPx()
-                else -> 34.dp.toPx()
+            val halfW = cellPx * when {
+                bmp === pengFloeBmp || bmp === bearFloeBmp -> 1.04f
+                bmp === tropLagBmp || bmp === desertBmp || bmp === fjordBmp -> 1.02f
+                isReef -> 1.00f
+                bmp === rigBmp -> 0.88f
+                bmp === bargeBmp -> 0.72f
+                else -> 0.88f
             }
             val halfH = halfW * (bmp.height.toFloat() / bmp.width.toFloat().coerceAtLeast(1f))
             spritePaint.alpha = if (bmp === reefBmp) 208 else 248
@@ -4139,11 +4183,12 @@ private class NavalBattleController(
         if (vesselBmp != null) {
             val rx = rhibBoat.xNorm * w; val ry = rhibBoat.yNorm * h
             val rDeg = (rhibBoat.headingRad * 180.0 / PI).toFloat()
-            val rLen = when (envProfile.vesselKind) {
-                1 -> 38.dp.toPx() // Polar Icebreaker
-                2 -> 28.dp.toPx() // Luxury Catamaran
-                3 -> 44.dp.toPx() // Deep-sea Container Freighter
-                else -> 22.dp.toPx() // Patrol RHIB
+            // Real-world vessel scale vs warships: Cargo Tanker & Icebreaker are real large ships; RHIB is a nimble boat!
+            val rLen = cellPx * when (envProfile.vesselKind) {
+                1 -> 1.38f // Polar Icebreaker (~115m)
+                2 -> 0.56f // Luxury Sailing Catamaran (~22m)
+                3 -> 1.78f // Deep-sea Container Freighter (~160m)
+                else -> 0.38f // Patrol RHIB (~14m)
             }
             val rWid = rLen * (vesselBmp.height.toFloat() / vesselBmp.width.toFloat().coerceAtLeast(1f))
             nc.save()
@@ -4208,11 +4253,22 @@ private class NavalBattleController(
                 size = Size(radarRad * 2f, radarRad * 2f)
             )
         }
+        val lockRingBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.shockwaveRingSprite else null
         for (cl in cellLocks) {
             val cp = cl.progress.coerceIn(0f, 1f)
             val lpt = proj(w, h, cl.c + 0.5f, cl.r + 0.5f, 0f)
-            val lr = cellPx * (0.58f - cp * 0.26f)
-            drawCircle(cl.color.copy(alpha = (1f - cp) * 0.55f), lr, lpt, style = Stroke(1.4.dp.toPx()))
+            val lr = cellPx * (0.58f - cp * 0.22f)
+            if (lockRingBmp != null) {
+                nc.save()
+                nc.rotate(cp * 40f, lpt.x, lpt.y)
+                spritePaint.colorFilter = null
+                spritePaint.alpha = ((1f - cp) * 180f).roundToInt().coerceIn(0, 190)
+                spriteRect.set(lpt.x - lr, lpt.y - lr, lpt.x + lr, lpt.y + lr)
+                nc.drawBitmap(lockRingBmp, null, spriteRect, spritePaint)
+                nc.restore()
+            } else {
+                drawCircle(cl.color.copy(alpha = (1f - cp) * 0.55f), lr, lpt, style = Stroke(1.4.dp.toPx()))
+            }
         }
 
         // Subtle Photorealistic Corner Navigation Buoys (no glowing neon rings!)
@@ -4224,7 +4280,7 @@ private class NavalBattleController(
             val by = corner.y + sin(bPhase * 1.1f) * 1.2.dp.toPx() * sim.waveAmp
             val bTilt = sin(bPhase + 0.8f) * 7f * sim.waveAmp
             if (buoyBmp != null) {
-                val br = 6.5.dp.toPx()
+                val br = cellPx * 0.14f
                 nc.save()
                 nc.rotate(bTilt, bx, by)
                 spritePaint.alpha = 225
@@ -4370,7 +4426,7 @@ private class NavalBattleController(
                 if (lbBmp != null) {
                     val lbCx = centerPt.x + lbBobX
                     val lbCy = cyS + drawWid * 0.48f + drift + lbBobY
-                    val lbW = 16.dp.toPx(); val lbH = lbW * (lbBmp.height.toFloat() / lbBmp.width.toFloat().coerceAtLeast(1f))
+                    val lbW = cellPx * 0.26f; val lbH = lbW * (lbBmp.height.toFloat() / lbBmp.width.toFloat().coerceAtLeast(1f))
                     nc.save()
                     nc.rotate(lbYaw, lbCx, lbCy)
                     spritePaint.alpha = 242
@@ -4381,7 +4437,7 @@ private class NavalBattleController(
                 if (debBmp != null) {
                     val debCx = centerPt.x + 10f - lbBobX * 0.85f
                     val debCy = cyS - drawWid * 0.52f - drift * 0.6f - lbBobY * 0.85f
-                    val dSz = 20.dp.toPx()
+                    val dSz = cellPx * 0.34f
                     nc.save()
                     nc.rotate(-lbYaw * 1.3f + ship.id * 37f, debCx, debCy)
                     spritePaint.alpha = 220
@@ -4392,7 +4448,7 @@ private class NavalBattleController(
                 if (flareBmp != null) {
                     val flCx = centerPt.x - drawLen * 0.24f + lbBobX * 0.7f
                     val flCy = cyS - drawWid * 0.44f - drift * 0.4f
-                    val fSz = 13.dp.toPx()
+                    val fSz = cellPx * 0.20f
                     nc.save()
                     nc.rotate(lbYaw * 0.8f, flCx, flCy)
                     spritePaint.colorFilter = null
@@ -4586,13 +4642,24 @@ private class NavalBattleController(
         val cNW = proj(w, h, 0f, 0f, 0f)
         val cNE = proj(w, h, nf, 0f, 0f)
         val cSW = proj(w, h, 0f, nf, 0f)
-        // 9. 8-Frame Sequential Ocean Water Splash & 8-Frame Impact Detonation (60 FPS Crossfaded!)
+        // 9. Photorealistic Ocean Water Splash Crowns + Shockwave Foam Rings + Volumetric Naval Explosions (V12!)
         val spFrames = if (NavalTextureAtlas.ready) NavalTextureAtlas.splashFrames else emptyList()
+        val shockBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.shockwaveRingSprite else null
+        val emberBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.emberSparkSprite else null
         for (g in geysers) {
             val p = g.progress.coerceIn(0f, 0.999f)
             val basePt = proj(w, h, g.gx, g.gy, 0.01f)
+            if (shockBmp != null) {
+                val swRad = cellPx * (0.38f + 0.68f * p)
+                nc.save()
+                nc.rotate((g.gx * 57f + g.gy * 31f + p * 28f) % 360f, basePt.x, basePt.y)
+                spritePaint.alpha = ((1f - p) * 205f).roundToInt().coerceIn(0, 215)
+                spriteRect.set(basePt.x - swRad, basePt.y - swRad, basePt.x + swRad, basePt.y + swRad)
+                nc.drawBitmap(shockBmp, null, spriteRect, spritePaint)
+                nc.restore()
+            }
             if (spFrames.isNotEmpty()) {
-                val spRad = cellPx * (0.68f + 0.34f * p)
+                val spRad = cellPx * (0.58f + 0.32f * p)
                 spriteRect.set(basePt.x - spRad, basePt.y - spRad, basePt.x + spRad, basePt.y + spRad)
                 drawCrossfaded(nc, spFrames, p * (spFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = ((1f - p * p * 0.55f) * 255f).roundToInt().coerceIn(0, 255))
             } else if (NavalTextureAtlas.ready) {
@@ -4606,24 +4673,46 @@ private class NavalBattleController(
         val expBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.explosionSprite else null
         for (ex in explosions) {
             val p = ex.progress.coerceIn(0f, 0.999f)
+            val seaPt = proj(w, h, ex.gx, ex.gy, 0.01f)
             val ePt = proj(w, h, ex.gx, ex.gy, ex.gz + p * 0.14f)
+            // Expanding ocean blast shockwave foam ring on the water surface beneath detonation
+            if (shockBmp != null) {
+                val swRad = cellPx * ex.scale * (0.48f + 0.96f * p)
+                nc.save()
+                nc.rotate((ex.gx * 41f + ex.gy * 73f + p * 35f) % 360f, seaPt.x, seaPt.y)
+                spritePaint.alpha = ((1f - p) * 225f).roundToInt().coerceIn(0, 230)
+                spriteRect.set(seaPt.x - swRad, seaPt.y - swRad, seaPt.x + swRad, seaPt.y + swRad)
+                nc.drawBitmap(shockBmp, null, spriteRect, spritePaint)
+                nc.restore()
+            }
             if (expFrames.isNotEmpty()) {
-                val eRad = cellPx * ex.scale * (0.85f + 0.42f * sin(p * PI * 0.72f).toFloat())
+                val eRad = cellPx * ex.scale * (0.76f + 0.40f * sin(p * PI * 0.72f).toFloat())
                 val a = ((1f - p * p * 0.45f) * 255f).roundToInt().coerceIn(0, 255)
                 spritePaint.colorFilter = null
                 spriteRect.set(ePt.x - eRad, ePt.y - eRad, ePt.x + eRad, ePt.y + eRad)
                 drawCrossfaded(nc, expFrames, p * (expFrames.size - 1), loop = false, rect = spriteRect, baseAlpha = a)
                 spritePaint.colorFilter = atmoFilter
             } else if (expBmp != null) {
-                val eRad = cellPx * ex.scale * (0.42f + 1.05f * sin(p * PI * 0.65f).toFloat())
+                val eRad = cellPx * ex.scale * (0.42f + 0.95f * sin(p * PI * 0.65f).toFloat())
                 val a = (1f - p * p).coerceIn(0f, 1f)
+                spritePaint.colorFilter = null
                 spritePaint.alpha = (a * 255f).roundToInt().coerceIn(0, 255)
                 spriteRect.set(ePt.x - eRad, ePt.y - eRad, ePt.x + eRad, ePt.y + eRad)
                 nc.drawBitmap(expBmp, null, spriteRect, spritePaint)
-            } else {
-                val eRad = cellPx * ex.scale * (0.42f + 1.05f * sin(p * PI * 0.65f).toFloat())
-                val a = (1f - p * p).coerceIn(0f, 1f)
-                drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = a), Color(0xFFFFEA00).copy(alpha = a * 0.9f), Color(0xFFFF5722).copy(alpha = a * 0.65f), Color.Transparent), ePt, eRad), eRad, ePt)
+                spritePaint.colorFilter = atmoFilter
+            }
+            // Incandescent molten spark & shrapnel burst radiating outward during early detonation
+            if (emberBmp != null && p < 0.72f) {
+                val spProg = (p / 0.72f).coerceIn(0f, 1f)
+                val spRad = cellPx * ex.scale * (0.45f + 0.88f * spProg)
+                nc.save()
+                nc.rotate((ex.gx * 83f + ex.gy * 29f + spProg * 22f) % 360f, ePt.x, ePt.y)
+                spritePaint.colorFilter = null
+                spritePaint.alpha = ((1f - spProg * spProg) * 240f).roundToInt().coerceIn(0, 245)
+                spriteRect.set(ePt.x - spRad, ePt.y - spRad, ePt.x + spRad, ePt.y + spRad)
+                nc.drawBitmap(emberBmp, null, spriteRect, spritePaint)
+                spritePaint.colorFilter = atmoFilter
+                nc.restore()
             }
         }
 
@@ -4674,7 +4763,7 @@ private class NavalBattleController(
                 drawLine(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.65f), Color(0xFF7DD3FC).copy(alpha = 0.25f), Color.Transparent), min(tPt.y, tailPt.y), max(tPt.y, tailPt.y)), tPt, tailPt, 4.5.dp.toPx(), StrokeCap.Round)
             }
             if (torpBmp != null) {
-                val tLen = cellPx * 0.74f
+                val tLen = cellPx * 0.44f
                 val tWid = tLen * (torpBmp.height.toFloat() / torpBmp.width.toFloat().coerceAtLeast(1f))
                 nc.save()
                 nc.rotate(if (tp.isEnemy) 90f else -90f, tPt.x, tPt.y)
@@ -4709,14 +4798,22 @@ private class NavalBattleController(
                 }
             } else null
 
+            val plumeBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.thrusterPlumeSprite else null
             if (mBmp != null) {
-                val mLen = cellPx * (if (m.isSalvo) 0.92f else 0.86f)
+                val mLen = cellPx * (if (m.isSalvo) 0.56f else 0.52f)
                 val mWid = mLen * (mBmp.height.toFloat() / mBmp.width.toFloat().coerceAtLeast(1f))
                 nc.save()
                 nc.rotate(angDeg, airPt.x, airPt.y)
                 spritePaint.colorFilter = null
+                if (plumeBmp != null) {
+                    val plLen = mLen * (2.15f + 0.18f * sin(sim.timeSec * 34f + p * 12f))
+                    val plWid = plLen * (plumeBmp.height.toFloat() / plumeBmp.width.toFloat().coerceAtLeast(1f))
+                    spritePaint.alpha = 238
+                    spriteRect.set(airPt.x - mLen * 0.55f - plLen, airPt.y - plWid * 0.5f, airPt.x - mLen * 0.42f, airPt.y + plWid * 0.5f)
+                    nc.drawBitmap(plumeBmp, null, spriteRect, spritePaint)
+                }
                 spritePaint.alpha = 255
-                spriteRect.set(airPt.x - mLen * 0.65f, airPt.y - mWid * 0.5f, airPt.x + mLen * 0.35f, airPt.y + mWid * 0.5f)
+                spriteRect.set(airPt.x - mLen * 0.60f, airPt.y - mWid * 0.5f, airPt.x + mLen * 0.40f, airPt.y + mWid * 0.5f)
                 nc.drawBitmap(mBmp, null, spriteRect, spritePaint)
                 spritePaint.colorFilter = atmoFilter
                 nc.restore()
@@ -4745,7 +4842,7 @@ private class NavalBattleController(
                     if (distAhead in 0.0f..1.4f) {
                         val bFrac = (1f - distAhead / 1.4f).coerceIn(0f, 1f)
                         val bPt = proj(w, h, colDrop + 0.5f - dirSign * (1f - bFrac) * 0.45f, sq.rowIndex + 0.5f, (1f - bFrac) * 1.0f)
-                        val bLen = cellPx * 0.48f
+                        val bLen = cellPx * 0.28f
                         val bWid = bLen * (bombBmp.height.toFloat() / bombBmp.width.toFloat().coerceAtLeast(1f))
                         nc.save()
                         nc.rotate(if (sq.isEnemy) 135f else 45f, bPt.x, bPt.y)
@@ -4756,29 +4853,41 @@ private class NavalBattleController(
                     }
                 }
             }
+            val contrailBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.jetContrailSprite else null
+            val jetPlumeBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.thrusterPlumeSprite else null
             for (wingOffset in floatArrayOf(-0.36f, 0.36f)) {
                 val jgy = sq.rowIndex + 0.5f + wingOffset
                 val jShadow = proj(w, h, jetGx, jgy, 0f); val jAir = proj(w, h, jetGx, jgy, 1.1f)
-                val trailCol = if (sq.isEnemy) Color(0xFFFF8A80).copy(alpha = 0.32f) else Color.White.copy(alpha = 0.28f)
-                val tStartX = jAir.x - dirSign * 14.dp.toPx()
-                val tEndX = jAir.x - dirSign * 66.dp.toPx()
-                val trailBrush = Brush.horizontalGradient(
-                    colors = if (dirSign > 0f) listOf(Color.Transparent, trailCol) else listOf(trailCol, Color.Transparent),
-                    startX = min(tStartX, tEndX), endX = max(tStartX, tEndX)
-                )
-                drawLine(trailBrush, Offset(tStartX, jAir.y - 15.dp.toPx()), Offset(tEndX, jAir.y - 15.dp.toPx()), 2.0.dp.toPx(), StrokeCap.Round)
-                drawLine(trailBrush, Offset(tStartX, jAir.y + 15.dp.toPx()), Offset(tEndX, jAir.y + 15.dp.toPx()), 2.0.dp.toPx(), StrokeCap.Round)
-                drawCircle(Brush.radialGradient(listOf(Color(0x2E010812), Color.Transparent), jShadow, 22.dp.toPx()), 22.dp.toPx(), jShadow)
+                val jw = cellPx * 0.78f
+                val jh = if (jetBmp != null) jw * (jetBmp.height.toFloat() / jetBmp.width.toFloat().coerceAtLeast(1f)) else jw * 0.72f
+                drawCircle(Brush.radialGradient(listOf(Color(0x2C010812), Color.Transparent), jShadow, jw * 0.42f), jw * 0.42f, jShadow)
+                nc.save()
+                if (sq.isEnemy) nc.rotate(180f, jAir.x, jAir.y)
+                if (contrailBmp != null) {
+                    val cLen = jw * 2.4f
+                    val cWid = jh * 0.36f
+                    spritePaint.colorFilter = null
+                    spritePaint.alpha = 148
+                    spriteRect.set(jAir.x - jw * 0.45f - cLen, jAir.y - jh * 0.30f - cWid * 0.5f, jAir.x - jw * 0.35f, jAir.y - jh * 0.30f + cWid * 0.5f)
+                    nc.drawBitmap(contrailBmp, null, spriteRect, spritePaint)
+                    spriteRect.set(jAir.x - jw * 0.45f - cLen, jAir.y + jh * 0.30f - cWid * 0.5f, jAir.x - jw * 0.35f, jAir.y + jh * 0.30f + cWid * 0.5f)
+                    nc.drawBitmap(contrailBmp, null, spriteRect, spritePaint)
+                }
+                if (jetPlumeBmp != null) {
+                    val pLen = jw * 0.95f
+                    val pWid = pLen * (jetPlumeBmp.height.toFloat() / jetPlumeBmp.width.toFloat().coerceAtLeast(1f))
+                    spritePaint.colorFilter = null
+                    spritePaint.alpha = 210
+                    spriteRect.set(jAir.x - jw * 0.45f - pLen, jAir.y - pWid * 0.5f, jAir.x - jw * 0.36f, jAir.y + pWid * 0.5f)
+                    nc.drawBitmap(jetPlumeBmp, null, spriteRect, spritePaint)
+                }
                 if (jetBmp != null) {
-                    val jw = cellPx * 1.24f
-                    val jh = jw * (jetBmp.height.toFloat() / jetBmp.width.toFloat().coerceAtLeast(1f))
-                    nc.save()
-                    if (sq.isEnemy) nc.rotate(180f, jAir.x, jAir.y)
+                    spritePaint.colorFilter = atmoFilter
                     spritePaint.alpha = 255
                     spriteRect.set(jAir.x - jw * 0.55f, jAir.y - jh * 0.50f, jAir.x + jw * 0.45f, jAir.y + jh * 0.50f)
                     nc.drawBitmap(jetBmp, null, spriteRect, spritePaint)
-                    nc.restore()
                 }
+                nc.restore()
             }
         }
 
@@ -4806,16 +4915,16 @@ private class NavalBattleController(
             }
         }
 
-        // 14. Soft Rising Smoke Clouds, Organic Water Ripples & Gravity Sparks
-        val ripWaveBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.sonarWaveSprite else null
+        // 14. Soft Rising Smoke Clouds, Photorealistic Ocean Foam Ripples & Glowing Ember Sparks (V12!)
+        val ripWaveBmp = if (NavalTextureAtlas.ready) (NavalTextureAtlas.shockwaveRingSprite ?: NavalTextureAtlas.sonarWaveSprite) else null
         val ripBubBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.bubbleClusterSprite else null
         for (rp in ripples) {
             val p = rp.progress.coerceIn(0f, 1f)
             val rad = (rp.maxRadius * (0.28f + 0.72f * p)).coerceAtLeast(4f)
-            val bmp = if (rp.maxRadius < cellPx * 0.60f) (ripBubBmp ?: ripWaveBmp) else ripWaveBmp
+            val bmp = if (rp.maxRadius < cellPx * 0.52f) (ripBubBmp ?: ripWaveBmp) else ripWaveBmp
             if (bmp != null) {
                 spritePaint.colorFilter = null
-                spritePaint.alpha = ((1f - p) * 165f).roundToInt().coerceIn(0, 180)
+                spritePaint.alpha = ((1f - p) * 170f).roundToInt().coerceIn(0, 185)
                 spriteRect.set(rp.x - rad, rp.y - rad, rp.x + rad, rp.y + rad)
                 nc.drawBitmap(bmp, null, spriteRect, spritePaint)
                 spritePaint.colorFilter = atmoFilter
@@ -4832,14 +4941,27 @@ private class NavalBattleController(
                 nc.restore()
             }
         }
-        for (sp in sparks) { val lf = sp.life.coerceIn(0f, 1f); drawCircle(sp.color.copy(alpha = lf), sp.radius * (0.3f + 0.7f * lf), Offset(sp.x, sp.y)) }
+        for (sp in sparks) {
+            val lf = sp.life.coerceIn(0f, 1f)
+            if (emberBmp != null) {
+                val sRad = (sp.radius * 3.4f * (0.4f + 0.6f * lf)).coerceIn(4f, cellPx * 0.24f)
+                spritePaint.colorFilter = null
+                spritePaint.alpha = (lf * 245f).roundToInt().coerceIn(0, 250)
+                spriteRect.set(sp.x - sRad, sp.y - sRad, sp.x + sRad, sp.y + sRad)
+                nc.drawBitmap(emberBmp, null, spriteRect, spritePaint)
+            } else {
+                drawCircle(sp.color.copy(alpha = lf), sp.radius * (0.3f + 0.7f * lf), Offset(sp.x, sp.y))
+            }
+        }
+        spritePaint.colorFilter = atmoFilter
 
     }
 
     private fun DrawScope.drawSkyAndWeather(
         nc: AndroidCanvas,
         w: Float,
-        h: Float
+        h: Float,
+        cellPx: Float
     ) {
         // 15. Overhead Living World: Photorealistic Drifting Sea Clouds, Patrolling Seahawk Heli & Realistic-Scale Seagulls!
         val cloudBmps = if (NavalTextureAtlas.ready) NavalTextureAtlas.cloudSprites else emptyList()
@@ -4857,27 +4979,36 @@ private class NavalBattleController(
             }
         }
 
-        // Translucent Coastal Sea Mist Banks rolling across Fjord/Arctic/Morning waters
+        // Photorealistic Volumetric Coastal Sea Mist Banks (`vfx_mist_bank.webp` — ZERO flat ovals!)
+        val mistBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.mistBankSprite else null
         if (sim.fogAmt > 0.04f) {
             for (mb in mistBanks) {
                 val mx = mb.xNorm * w; val my = mb.yNorm * h; val mr = w * mb.widthFrac
-                drawOval(
-                    Brush.radialGradient(listOf(Color(0xFFE2E8F0).copy(alpha = 0.12f * sim.fogAmt * mb.alphaScale), Color.Transparent), Offset(mx, my), mr),
-                    Offset(mx - mr, my - mr * 0.42f), Size(mr * 2f, mr * 0.84f)
-                )
+                if (mistBmp != null) {
+                    val mw = mr * 2.1f
+                    val mh = mw * (mistBmp.height.toFloat() / mistBmp.width.toFloat().coerceAtLeast(1f))
+                    spritePaint.alpha = (sim.fogAmt * mb.alphaScale * 135f).roundToInt().coerceIn(0, 145)
+                    spriteRect.set(mx - mw * 0.5f, my - mh * 0.5f, mx + mw * 0.5f, my + mh * 0.5f)
+                    nc.drawBitmap(mistBmp, null, spriteRect, spritePaint)
+                } else {
+                    drawOval(
+                        Brush.radialGradient(listOf(Color(0xFFE2E8F0).copy(alpha = 0.12f * sim.fogAmt * mb.alphaScale), Color.Transparent), Offset(mx, my), mr),
+                        Offset(mx - mr, my - mr * 0.42f), Size(mr * 2f, mr * 0.84f)
+                    )
+                }
             }
         }
 
-        // Patrolling Recon Seahawk Helicopter (Atmospheric Lighting + Altitude Shadow + Subtle Aviation Strobe!)
+        // Patrolling Recon Seahawk Helicopter (True real-world proportion vs Carrier/Destroyer!)
         val hX = heliState.xNorm * w
         val hY = heliState.yNorm * h
         val heliHeadRad = heliState.headingRad.toDouble()
         val heliHeadDeg = (heliHeadRad * 180.0 / PI).toFloat()
         val hBody = if (NavalTextureAtlas.ready) NavalTextureAtlas.heliBodySprite else null
         val hRotor = if (NavalTextureAtlas.ready) NavalTextureAtlas.heliRotorSprite else null
-        val hw = 34.dp.toPx() * heliState.altitude
-        val shOffX = 13.dp.toPx() * heliState.altitude
-        val shOffY = 17.dp.toPx() * heliState.altitude
+        val hw = cellPx * 0.52f * heliState.altitude
+        val shOffX = cellPx * 0.24f * heliState.altitude
+        val shOffY = cellPx * 0.30f * heliState.altitude
         drawCircle(Brush.radialGradient(listOf(Color(0x24010812), Color.Transparent), Offset(hX + shOffX, hY + shOffY), hw * 0.44f), hw * 0.44f, Offset(hX + shOffX, hY + shOffY))
         if (hBody != null) {
             val hh = hw * (hBody.height.toFloat() / hBody.width.toFloat().coerceAtLeast(1f))
@@ -4891,7 +5022,7 @@ private class NavalBattleController(
         if (hRotor != null) {
             val hubX = hX + (cos(heliHeadRad) * hw * 0.12).toFloat()
             val hubY = hY + (sin(heliHeadRad) * hw * 0.12).toFloat()
-            val rr = 17.5.dp.toPx() * heliState.altitude
+            val rr = cellPx * 0.27f * heliState.altitude
             nc.save()
             nc.rotate((sim.timeSec * 920f) % 360f, hubX, hubY)
             spritePaint.alpha = 185
@@ -4926,15 +5057,16 @@ private class NavalBattleController(
                 else -> gullFrames
             }
             if (frames.isNotEmpty()) {
-                val baseDp = when (bird.birdKind) {
-                    3 -> 28.dp.toPx() // Majestic long-winged Wandering Albatross
-                    0 -> 21.dp.toPx() // Coastal Seagull
-                    else -> 23.dp.toPx() // Tropical Macaw & Toucan
+                // Realistic overhead bird proportions relative to warships (no giant jet-sized seagulls!)
+                val basePx = cellPx * when (bird.birdKind) {
+                    3 -> 0.22f // Wandering Albatross (~3.2m wingspan)
+                    0 -> 0.15f // Coastal Seagull (~1.3m wingspan)
+                    else -> 0.16f // Tropical Macaw & Toucan
                 }
-                val gBox = baseDp * bird.scale * bird.altitude
+                val gBox = basePx * bird.scale.coerceIn(0.85f, 1.15f) * bird.altitude
                 val bankSquash = (1f - (abs(bird.turnRate) * 0.24f).coerceAtMost(0.22f))
-                val shX = bx + 11.dp.toPx() * bird.altitude
-                val shY = by + 15.dp.toPx() * bird.altitude
+                val shX = bx + cellPx * 0.18f * bird.altitude
+                val shY = by + cellPx * 0.24f * bird.altitude
                 drawCircle(Brush.radialGradient(listOf(Color(0x1E010812), Color.Transparent), Offset(shX, shY), gBox * 0.38f), gBox * 0.38f, Offset(shX, shY))
                 nc.save()
                 nc.translate(bx, by)
@@ -4958,42 +5090,94 @@ private class NavalBattleController(
             nc.drawText(co.text, pt.x, pt.y, calloutPaint)
         }
 
-        // 17. Gradual Atmospheric Precipitation: Arctic Snowfall, Volcanic Ash Embers, Passing Rain & Storm Lightning!
+        // 17. Photorealistic V12 Atmospheric Precipitation: Crystalline Snowflakes, Molten Volcanic Embers, Natural Rain Streaks & Forked Lightning!
+        val snowBmps = if (NavalTextureAtlas.ready) NavalTextureAtlas.snowflakeSprites else emptyList()
         if (sim.snowAmt > 0.03f) {
             val flakeCount = (snowFlakes.size * sim.snowAmt.coerceIn(0.2f, 1f)).roundToInt().coerceIn(8, snowFlakes.size)
             for (si in 0 until flakeCount) {
                 val sf = snowFlakes[si]
                 val sx = sf.xNorm * w; val sy = sf.yNorm * h
-                val sAlpha = (0.35f + 0.35f * sin(sim.timeSec * 2f + sf.driftPhase)) * sim.snowAmt
-                drawCircle(Color(0xFFEFF6FF).copy(alpha = sAlpha.coerceIn(0f, 0.72f)), sf.radiusDp.dp.toPx(), Offset(sx, sy))
+                val sAlpha = (0.45f + 0.35f * sin(sim.timeSec * 2f + sf.driftPhase)) * sim.snowAmt
+                if (snowBmps.isNotEmpty()) {
+                    val sb = snowBmps[si % snowBmps.size]
+                    val fRad = (sf.radiusDp * 2.15f).dp.toPx().coerceIn(3.5.dp.toPx(), 8.5.dp.toPx())
+                    val rotDeg = (sim.timeSec * (18f + (si % 4) * 9f) + sf.driftPhase * 57f) % 360f
+                    nc.save()
+                    nc.rotate(rotDeg, sx, sy)
+                    spritePaint.alpha = (sAlpha * 230f).roundToInt().coerceIn(0, 235)
+                    spriteRect.set(sx - fRad, sy - fRad, sx + fRad, sy + fRad)
+                    nc.drawBitmap(sb, null, spriteRect, spritePaint)
+                    nc.restore()
+                } else {
+                    drawCircle(Color(0xFFEFF6FF).copy(alpha = sAlpha.coerceIn(0f, 0.72f)), sf.radiusDp.dp.toPx(), Offset(sx, sy))
+                }
             }
         }
+        val emberVfxBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.emberSparkSprite else null
         if (sim.emberAmt > 0.04f) {
-            for (em in emberMotes) {
+            for ((ei, em) in emberMotes.withIndex()) {
                 val ex = em.xNorm * w; val ey = em.yNorm * h
-                val eGlow = (0.35f + 0.55f * max(0f, sin(sim.timeSec * 4.5f + em.phase))) * sim.emberAmt
-                drawCircle(Color(0xFFFF6D00).copy(alpha = eGlow * 0.45f), (em.sizeDp * 2.1f).dp.toPx(), Offset(ex, ey))
-                drawCircle(Color(0xFFFFD54F).copy(alpha = eGlow), em.sizeDp.dp.toPx(), Offset(ex, ey))
+                val eGlow = (0.38f + 0.55f * max(0f, sin(sim.timeSec * 4.5f + em.phase))) * sim.emberAmt
+                if (emberVfxBmp != null) {
+                    val eRad = (em.sizeDp * 3.8f).dp.toPx().coerceIn(5.dp.toPx(), 13.dp.toPx())
+                    nc.save()
+                    nc.rotate((sim.timeSec * 28f + ei * 47f) % 360f, ex, ey)
+                    spritePaint.alpha = (eGlow * 235f).roundToInt().coerceIn(0, 240)
+                    spriteRect.set(ex - eRad, ey - eRad, ex + eRad, ey + eRad)
+                    nc.drawBitmap(emberVfxBmp, null, spriteRect, spritePaint)
+                    nc.restore()
+                } else {
+                    drawCircle(Color(0xFFFF6D00).copy(alpha = eGlow * 0.45f), (em.sizeDp * 2.1f).dp.toPx(), Offset(ex, ey))
+                    drawCircle(Color(0xFFFFD54F).copy(alpha = eGlow), em.sizeDp.dp.toPx(), Offset(ex, ey))
+                }
             }
         }
+        val rainBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.rainStreakSprite else null
         if (sim.rainAmt > 0.04f) {
             val dropCount = (rainDrops.size * sim.rainAmt).roundToInt().coerceIn(8, rainDrops.size)
             for (ri in 0 until dropCount) {
                 val rd = rainDrops[ri]
                 val rx = rd.xNorm * w; val ry = rd.yNorm * h
-                drawLine(Color(0xFFCBD5E1).copy(alpha = 0.28f * sim.rainAmt), Offset(rx, ry), Offset(rx - rd.lenPx * 0.30f, ry + rd.lenPx), 1.dp.toPx(), StrokeCap.Round)
+                if (rainBmp != null) {
+                    val rH = (rd.lenPx * 1.45f).coerceIn(16.dp.toPx(), 38.dp.toPx())
+                    val rW = rH * (rainBmp.width.toFloat() / rainBmp.height.toFloat().coerceAtLeast(1f))
+                    nc.save()
+                    nc.rotate(32f, rx, ry)
+                    spritePaint.alpha = (sim.rainAmt * (128f + (ri % 3) * 28f)).roundToInt().coerceIn(0, 205)
+                    spriteRect.set(rx - rW * 0.5f, ry - rH * 0.25f, rx + rW * 0.5f, ry + rH * 0.75f)
+                    nc.drawBitmap(rainBmp, null, spriteRect, spritePaint)
+                    nc.restore()
+                } else {
+                    drawLine(Color(0xFFCBD5E1).copy(alpha = 0.28f * sim.rainAmt), Offset(rx, ry), Offset(rx - rd.lenPx * 0.30f, ry + rd.lenPx), 1.dp.toPx(), StrokeCap.Round)
+                }
             }
         }
         if (sim.lightningFlash > 0.05f) {
             drawRect(Color(0xFFE0F2FE).copy(alpha = sim.lightningFlash * 0.22f))
         }
+        val boltBmp = if (NavalTextureAtlas.ready) NavalTextureAtlas.lightningBoltSprite else null
         sim.activeLightning?.let { bolt ->
             val lf = bolt.life.coerceIn(0f, 1f)
-            for (i in bolt.segments.indices) {
-                val (s0, s1) = bolt.segments[i]
-                val bw = bolt.widths[i]
-                drawLine(Color(0xFF38BDF8).copy(alpha = lf * 0.55f), s0, s1, (bw * 2.8f).dp.toPx(), StrokeCap.Round)
-                drawLine(Color.White.copy(alpha = lf), s0, s1, bw.dp.toPx(), StrokeCap.Round)
+            if (boltBmp != null && bolt.segments.isNotEmpty()) {
+                val topPt = bolt.segments.first().first
+                val botPt = bolt.segments.last().second
+                val boltH = (botPt.y - topPt.y).coerceAtLeast(h * 0.42f)
+                val boltW = boltH * (boltBmp.width.toFloat() / boltBmp.height.toFloat().coerceAtLeast(1f)) * 1.15f
+                val flipX = if (topPt.x > w * 0.5f) -1f else 1f
+                nc.save()
+                nc.translate(topPt.x, topPt.y)
+                nc.scale(flipX, 1f)
+                spritePaint.alpha = (lf * 255f).roundToInt().coerceIn(0, 255)
+                spriteRect.set(-boltW * 0.5f, -12.dp.toPx(), boltW * 0.5f, boltH)
+                nc.drawBitmap(boltBmp, null, spriteRect, spritePaint)
+                nc.restore()
+            } else {
+                for (i in bolt.segments.indices) {
+                    val (s0, s1) = bolt.segments[i]
+                    val bw = bolt.widths[i]
+                    drawLine(Color(0xFF38BDF8).copy(alpha = lf * 0.55f), s0, s1, (bw * 2.8f).dp.toPx(), StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = lf), s0, s1, bw.dp.toPx(), StrokeCap.Round)
+                }
             }
         }
 
