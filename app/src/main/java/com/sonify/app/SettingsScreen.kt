@@ -265,6 +265,7 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
             SettingsSearchEntry("מרכז אבחון ובריאות האפליקציה (הרשאות, API, סוללה)", "App Health & Diagnostics Center", "אבחון בריאות הרשאות diagnostics סוללה מכסה api שחרורים", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.HealthAndSafety, "st_app_diag"),
             SettingsSearchEntry("שיטת הורדת אודיו וחיבורים מקבילים", "Audio Download Method & Parallel Speed", "הורדה שיטת הורדה שיטות הורדה hls turbo micro burst ytdlp proxy הורדות מקבילות download method", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Download, "st_dl_method"),
             SettingsSearchEntry("מצב אופליין, חיסכון בנתונים והורדה בסלולר", "Offline Mode, Data Saver & Cellular Downloads", "אופליין offline חיסכון נתונים data saver סלולר הורדה", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CloudOff, "st_offline_data"),
+            SettingsSearchEntry("שימוש ברשת הישן (טעינה מלאה מראש / ביטול חיסכון נתונים חכם)", "Legacy Network Usage (Full Preload / Classic Network)", "שימוש ברשת הישן רשת ישנה טעינה מראש חיסכון נתונים חכם ביטול חיסכון דאטה גלישה legacy network classic preload data saver", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Sync, "st_legacy_network"),
             SettingsSearchEntry("דיסק השמעה (נפח מטמון ומעבר מיידי בין שירים)", "Playback Disk Cache (Size & Instant Switching)", "דיסק השמעה playback disk cache נפח אחסון מעבר מיידי", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.Storage, "st_playback_disk"),
             SettingsSearchEntry("ניהול אחסון, ניקוי מטמון, סריקת מכשיר ומחיקת הורדות", "Storage, Clear Cache, Scan Device & Delete Downloads", "אחסון מטמון cache מילים סריקת קבצים מחק הורדות storage clear", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.CleaningServices, "st_cache_mgmt"),
             SettingsSearchEntry("שחזור וייבוא פלייליסטים", "Recover & Import Playlists", "ייבוא שחזור פלייליסטים import recover playlist", SettingsSection.STORAGE_OFFLINE, Icons.Rounded.FileDownload, "st_recover_import"),
@@ -1493,6 +1494,10 @@ fun SettingsScreen(state: UiState, vm: AppViewModel) {
                         SettingsSwitchRow(str.t("מצב אופליין", "Offline Mode"), str.t("מנגן רק הורדות וקבצי מכשיר • חוסם קליפים ושימוש ברשת", "Plays downloaded & local files only • disables videos"), s.offlineMode) { vm.updateSettings(s.copy(offlineMode = it)) }
                         SettingsSwitchRow(str.t("חיסכון בנתונים", "Data Saver"), str.t("מוריד איכות שמע ומכבה אנימציות Canvas", "Lowers audio bitrate & disables Canvas"), s.dataSaver) { vm.updateSettings(s.copy(dataSaver = it)) }
                         SettingsSwitchRow(str.t("הורדה דרך רשת סלולרית", "Download over Cellular"), str.t("מאפשר הורדות גם ללא Wi-Fi", "Allows downloads without Wi-Fi"), s.downloadUsingCellular) { vm.updateSettings(s.copy(downloadUsingCellular = it)) }
+                    }
+
+                    SettingsAnchorBox("STORAGE_OFFLINE:st_legacy_network", anchorYMap, highlightedAnchorKey) {
+                        LegacyNetworkUsageSettingsCard(str = str, vm = vm)
                     }
 
                     SettingsSectionCard(str.t("דיסק השמעה (מעבר מיידי בין שירים)", "Playback Disk Cache (Instant Track Switching)"), anchorFullKey = "STORAGE_OFFLINE:st_playback_disk", anchorYMap = anchorYMap, highlightedKey = highlightedAnchorKey) {
