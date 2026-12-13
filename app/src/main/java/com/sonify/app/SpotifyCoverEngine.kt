@@ -1279,15 +1279,15 @@ object SpotifyCoverEngine {
             else -> playlist.tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
         }
         val displayTitle = playlist.customCoverText.ifBlank { playlist.name }
+        val legacyNet = NetworkUsageModeStore.isLegacyEnabled(context)
         val onWifi = isOnWifi(context)
         val dataSaver = settings?.dataSaver == true
-        // Never silently burn cellular / data-saver bandwidth on background AI image generation!
+        // In Smart Data-Saving mode, never silently burn cellular / data-saver bandwidth on background AI image generation!
         val useAiForAuto = settings != null &&
             settings.aiGenerateCoversApi &&
             settings.geminiApiKey.isNotBlank() &&
             !settings.offlineMode &&
-            !dataSaver &&
-            onWifi &&
+            (legacyNet || (!dataSaver && onWifi)) &&
             (playlist.id.startsWith("ai_inf_") || !playlist.isRemote)
 
         val keyRaw = "v5|${playlist.id}|$displayTitle|${style.id}|${styleMode.name}|$accentHex|$sourceArtUrl|${playlist.customCoverSticker}|$useAiForAuto"
@@ -1310,7 +1310,8 @@ object SpotifyCoverEngine {
                         settings = settings
                     )
                     if (aiBmp != null) {
-                        val sq = ArtistCutoutProcessor.scaleCenterCrop(aiBmp, 512, 512)
+                        val aiDim = if (legacyNet) 720 else 512
+                        val sq = ArtistCutoutProcessor.scaleCenterCrop(aiBmp, aiDim, aiDim)
                         if (sq !== aiBmp) aiBmp.recycle()
                         writeCompressedCoverAtomic(target, sq)
                         sq.recycle()
@@ -1318,9 +1319,13 @@ object SpotifyCoverEngine {
                     }
                 }
 
-                // Fetch compact medium artwork (saves ~75% image data on auto playlist cards without visible softness!)
                 val artistBmp = if (sourceArtUrl.isNotBlank() && style != SpotifyCoverStyle.DIAGONAL_STRIPES && style != SpotifyCoverStyle.MINIMAL_TYPE) {
-                    loadBitmapFromUrl(context, sourceArtUrl, maxSizePx = if (dataSaver || !onWifi) 320 else 440, preferCompactUrl = true)
+                    val fetchPx = when {
+                        legacyNet -> 720
+                        dataSaver || !onWifi -> 320
+                        else -> 440
+                    }
+                    loadBitmapFromUrl(context, sourceArtUrl, maxSizePx = fetchPx, preferCompactUrl = !legacyNet)
                 } else null
 
                 val rendered = SpotifyCoverRenderer.renderCover(
