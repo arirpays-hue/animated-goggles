@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.app.PendingIntent
 import android.os.Build
 import android.os.Environment
@@ -33,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +45,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,6 +72,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class AppReleaseUpdateInfo(
     val tagName: String,
@@ -124,14 +130,22 @@ object AppAutoUpdaterEngine {
     private const val PREF_NAME = "sonify_auto_updater_v1"
     private const val REPO_OWNER = "arirpays-hue"
     private const val REPO_NAME = "animated-goggles"
-    private const val PARALLEL_PARTS = 60
-    private const val MAX_CONCURRENT_PARTS = 24
+    private const val PARALLEL_PARTS = 12
+    private const val MAX_CONCURRENT_PARTS_FG = 6
+    private const val MAX_CONCURRENT_PARTS_BG = 4
     const val CURRENT_APP_VERSION = "12.2"
+
+    private enum class ApkVerificationResult {
+        VALID_NEWER,
+        ALREADY_INSTALLED_OR_OLDER,
+        CORRUPT_OR_INVALID
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var periodicJob: Job? = null
     private var activeDownloadJob: Job? = null
     private val isDownloadRunning = AtomicBoolean(false)
+    private val isDownloadCancelled = AtomicBoolean(false)
     @Volatile private var appInForeground: Boolean = true
     @Volatile private var activeDownloadTag: String = ""
     @Volatile private var activeDownloadIsEn: Boolean = false
@@ -142,24 +156,28 @@ object AppAutoUpdaterEngine {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }
 
+    // No total callTimeout (0ms) so slow/background APK downloads are NEVER killed mid-transfer!
     private val streamClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 64
+            maxRequests = 24
+            maxRequestsPerHost = 12
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(64, 30, TimeUnit.SECONDS))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(90, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(16, 60, TimeUnit.SECONDS))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(40, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }
@@ -291,9 +309,15 @@ object AppAutoUpdaterEngine {
 
     fun cancelActiveDownload(context: Context) {
         val appCtx = context.applicationContext
+        isDownloadCancelled.set(true)
         activeDownloadJob?.cancel()
         activeDownloadJob = null
         isDownloadRunning.set(false)
+        runCatching {
+            apkStorageDir(appCtx).listFiles()?.forEach { f ->
+                if (f.isFile && f.name.endsWith(".part", true)) f.delete()
+            }
+        }
         SonifyNotificationsEngine.cancelUpdateDownloadProgress(appCtx)
         _state.update { curState -> curState.copy(
             isDownloadingApk = false,
@@ -506,6 +530,7 @@ object AppAutoUpdaterEngine {
 
         // Atomic single-flight lock: NEVER cancel or restart an already running download!
         if (!isDownloadRunning.compareAndSet(false, true)) return
+        isDownloadCancelled.set(false)
 
         activeDownloadTag = target.tagName
         activeDownloadIsEn = isEn
@@ -525,37 +550,145 @@ object AppAutoUpdaterEngine {
                 val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sonify:UpdateApkDownload")?.apply {
                     setReferenceCounted(false)
-                    acquire(15 * 60_000L)
+                    acquire(20 * 60_000L)
+                }
+            }.getOrNull()
+
+            val wifiLock = runCatching {
+                val wm = appCtx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wm?.createWifiLock(lockMode, "Sonify:UpdateApkWifi")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
                 }
             }.getOrNull()
 
             try {
-                // Clean only stale files before starting, never touching our new target .part
+                // Clean only unrelated stale files before starting, preserving any resumable sequential .s.part for this tag
                 deleteStaleApksExcept(appCtx, expectedFile.name)
                 val outFile = expectedFile
-                val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
+                val tmpParallelFile = File(outFile.parentFile, "${outFile.name}.p.part")
+                val tmpSeqFile = File(outFile.parentFile, "${outFile.name}.s.part")
                 val userAgent = "Sonify-Updater/$installedVer"
 
-                val ok = downloadParallel60Parts(
-                    url = target.apkDownloadUrl,
-                    expectedSizeBytes = target.apkSizeBytes,
-                    tmpFile = tmpFile,
-                    userAgent = userAgent
-                ) || downloadSingleStreamFallback(
-                    url = target.apkDownloadUrl,
-                    expectedSizeBytes = target.apkSizeBytes,
-                    tmpFile = tmpFile,
-                    userAgent = userAgent
-                )
+                // Wait briefly for network if device just woke from Doze or switched Wi-Fi/Cellular
+                waitForNetworkAvailable(appCtx, maxWaitMs = 25_000L)
+                if (isDownloadCancelled.get()) return@launch
 
-                val moved = ok && tmpFile.exists() && tmpFile.length() >= 500_000L && runCatching {
-                    if (outFile.exists()) outFile.delete()
-                    tmpFile.renameTo(outFile)
-                }.getOrDefault(false)
+                // If a previous sequential .s.part already has meaningful progress, resume it directly!
+                val hasResumableSeq = tmpSeqFile.exists() && tmpSeqFile.length() >= 256_000L &&
+                    (target.apkSizeBytes <= 0L || tmpSeqFile.length() < target.apkSizeBytes)
 
-                if (moved && outFile.exists()) {
-                    if (!isApkStrictlyNewerThanInstalled(appCtx, outFile)) {
+                var completedTmpFile: File? = null
+                if (!hasResumableSeq) {
+                    val parallelOk = downloadParallelAdaptiveParts(
+                        appCtx = appCtx,
+                        url = target.apkDownloadUrl,
+                        expectedSizeBytes = target.apkSizeBytes,
+                        tmpFile = tmpParallelFile,
+                        userAgent = userAgent
+                    )
+                    if (isDownloadCancelled.get()) {
+                        runCatching { tmpParallelFile.delete() }
+                        return@launch
+                    }
+                    if (parallelOk && isValidZipHeader(tmpParallelFile)) {
+                        completedTmpFile = tmpParallelFile
+                    } else {
+                        runCatching { tmpParallelFile.delete() }
+                    }
+                }
+
+                if (completedTmpFile == null && !isDownloadCancelled.get()) {
+                    val seqOk = downloadResumableSingleStream(
+                        appCtx = appCtx,
+                        url = target.apkDownloadUrl,
+                        expectedSizeBytes = target.apkSizeBytes,
+                        tmpFile = tmpSeqFile,
+                        userAgent = userAgent
+                    )
+                    if (isDownloadCancelled.get()) {
+                        runCatching { tmpSeqFile.delete() }
+                        return@launch
+                    }
+                    if (seqOk && isValidZipHeader(tmpSeqFile)) {
+                        completedTmpFile = tmpSeqFile
+                    }
+                }
+
+                // Finalize moved APK safely (renameTo with copy fallback)
+                var moved = completedTmpFile != null &&
+                    completedTmpFile.exists() &&
+                    completedTmpFile.length() >= 500_000L &&
+                    moveFileSafely(completedTmpFile, outFile)
+
+                var verification = if (moved && outFile.exists()) {
+                    verifyDownloadedApk(appCtx, outFile)
+                } else {
+                    ApkVerificationResult.CORRUPT_OR_INVALID
+                }
+
+                // If archive failed verification due to corruption (NOT because same version), retry once cleanly via resumable single-stream!
+                if (verification == ApkVerificationResult.CORRUPT_OR_INVALID && !isDownloadCancelled.get() && completedTmpFile === tmpParallelFile) {
+                    runCatching { outFile.delete() }
+                    runCatching { tmpSeqFile.delete() }
+                    val cleanRetryOk = downloadResumableSingleStream(
+                        appCtx = appCtx,
+                        url = target.apkDownloadUrl,
+                        expectedSizeBytes = target.apkSizeBytes,
+                        tmpFile = tmpSeqFile,
+                        userAgent = userAgent
+                    )
+                    if (isDownloadCancelled.get()) {
+                        runCatching { tmpSeqFile.delete() }
+                        return@launch
+                    }
+                    moved = cleanRetryOk && tmpSeqFile.exists() && tmpSeqFile.length() >= 500_000L && moveFileSafely(tmpSeqFile, outFile)
+                    verification = if (moved && outFile.exists()) verifyDownloadedApk(appCtx, outFile) else ApkVerificationResult.CORRUPT_OR_INVALID
+                }
+
+                if (isDownloadCancelled.get()) return@launch
+
+                when (verification) {
+                    ApkVerificationResult.VALID_NEWER -> {
+                        runCatching { tmpParallelFile.delete() }
+                        runCatching { tmpSeqFile.delete() }
+                        val installPi = buildDirectInstallPendingIntent(appCtx, outFile)
+                        SonifyNotificationsEngine.postUpdateDownloadFinished(
+                            appCtx = appCtx,
+                            tagName = target.tagName,
+                            installPendingIntent = installPi,
+                            isEn = isEn
+                        )
+
+                        _state.update { curState -> curState.copy(
+                            isDownloadingApk = false,
+                            downloadProgressPct = 100,
+                            downloadedApkFile = outFile,
+                            hasInstallPermission = canInstallPackages(appCtx),
+                            statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — לחץ 'התקן עדכון' (יימחק אוטומטית לאחר ההתקנה)",
+                            statusNoteEn = "Update ${target.tagName} ready — tap 'Install Update' (auto-deletes after install)"
+                        ) }
+                        vm.notifyStatus(
+                            if (isEn) "Update ${target.tagName} ready to install"
+                            else "העדכון ${target.tagName} ירד ומוכן להתקנה!"
+                        )
+                        if (promptInstallWhenDone && appInForeground) {
+                            withContext(Dispatchers.Main) {
+                                launchApkInstaller(appCtx, outFile, vm)
+                            }
+                        }
+                    }
+
+                    ApkVerificationResult.ALREADY_INSTALLED_OR_OLDER -> {
                         runCatching { outFile.delete() }
+                        runCatching { tmpParallelFile.delete() }
+                        runCatching { tmpSeqFile.delete() }
                         rememberVerifiedSameRelease(appCtx, target)
                         SonifyNotificationsEngine.cancelUpdateDownloadProgress(appCtx)
                         _state.update { curState -> curState.copy(
@@ -570,83 +703,127 @@ object AppAutoUpdaterEngine {
                             if (isEn) "Already on latest version (v$installedVer)"
                             else "כבר מותקנת אצלך הגרסה העדכנית ביותר"
                         )
-                        return@launch
                     }
 
-                    val installPi = buildDirectInstallPendingIntent(appCtx, outFile)
-                    SonifyNotificationsEngine.postUpdateDownloadFinished(
-                        appCtx = appCtx,
-                        tagName = target.tagName,
-                        installPendingIntent = installPi,
-                        isEn = isEn
-                    )
-
-                    _state.update { curState -> curState.copy(
-                        isDownloadingApk = false,
-                        downloadProgressPct = 100,
-                        downloadedApkFile = outFile,
-                        hasInstallPermission = canInstallPackages(appCtx),
-                        statusNoteHe = "העדכון ${target.tagName} הורד בהצלחה — לחץ 'התקן עדכון' (יימחק אוטומטית לאחר ההתקנה)",
-                        statusNoteEn = "Update ${target.tagName} ready — tap 'Install Update' (auto-deletes after install)"
-                    ) }
-                    vm.notifyStatus(
-                        if (isEn) "Update ${target.tagName} ready to install"
-                        else "העדכון ${target.tagName} ירד ומוכן להתקנה!"
-                    )
-                    if (promptInstallWhenDone && appInForeground) {
-                        withContext(Dispatchers.Main) {
-                            launchApkInstaller(appCtx, outFile, vm)
+                    ApkVerificationResult.CORRUPT_OR_INVALID -> {
+                        runCatching { outFile.delete() }
+                        runCatching { tmpParallelFile.delete() }
+                        // Keep partial tmpSeqFile ONLY if it's a clean incomplete prefix (< expected) so next tap can resume!
+                        if (tmpSeqFile.exists() && target.apkSizeBytes > 0L && tmpSeqFile.length() >= target.apkSizeBytes) {
+                            runCatching { tmpSeqFile.delete() }
                         }
+                        SonifyNotificationsEngine.postUpdateDownloadFailed(appCtx, target.tagName, isEn)
+                        _state.update { curState -> curState.copy(
+                            isDownloadingApk = false,
+                            downloadProgressPct = 0,
+                            statusNoteHe = "הורדת העדכון נקטעה — לחץ להמשך/ניסיון נוסף",
+                            statusNoteEn = "Update download interrupted — tap to resume/retry"
+                        ) }
+                        vm.notifyStatus(
+                            if (isEn) "Could not finish update download — tap to resume"
+                            else "הורדת העדכון נקטעה — ניתן לנסות שוב ולהמשיך"
+                        )
                     }
-                } else {
-                    runCatching { tmpFile.delete() }
-                    SonifyNotificationsEngine.postUpdateDownloadFailed(appCtx, target.tagName, isEn)
-                    _state.update { curState -> curState.copy(
-                        isDownloadingApk = false,
-                        downloadProgressPct = 0,
-                        statusNoteHe = "הורדת העדכון נכשלה — נסה שוב מאוחר יותר",
-                        statusNoteEn = "Update download failed — please try again later"
-                    ) }
-                    vm.notifyStatus(
-                        if (isEn) "Could not download update"
-                        else "הורדת קובץ העדכון נכשלה"
-                    )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
                 isDownloadRunning.set(false)
+                runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
                 runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             }
         }
     }
 
+    private fun isNetworkConnected(appCtx: Context): Boolean {
+        return runCatching {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        }.getOrDefault(true)
+    }
+
+    private suspend fun waitForNetworkAvailable(appCtx: Context, maxWaitMs: Long): Boolean {
+        if (isNetworkConnected(appCtx)) return true
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline && !isDownloadCancelled.get()) {
+            delay(1_500L)
+            if (isNetworkConnected(appCtx)) return true
+        }
+        return isNetworkConnected(appCtx)
+    }
+
+    private fun isValidZipHeader(file: File): Boolean {
+        if (!file.exists() || file.length() < 4L) return false
+        return runCatching {
+            file.inputStream().use { inp ->
+                val sig = ByteArray(4)
+                val n = inp.read(sig)
+                n == 4 && sig[0] == 0x50.toByte() && sig[1] == 0x4B.toByte() &&
+                    sig[2] == 0x03.toByte() && sig[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun moveFileSafely(srcFile: File, dstFile: File): Boolean {
+        return runCatching {
+            if (dstFile.exists()) dstFile.delete()
+            if (srcFile.renameTo(dstFile)) return@runCatching true
+            srcFile.copyTo(dstFile, overwrite = true)
+            val ok = dstFile.exists() && dstFile.length() == srcFile.length()
+            if (ok) runCatching { srcFile.delete() }
+            ok
+        }.getOrDefault(false)
+    }
+
     /**
-     * Silently splits the APK download into 60 parallel HTTP Range slices for maximum throughput,
-     * writing directly to exact byte offsets via a thread-safe FileChannel.
+     * Resilient adaptive parallel HTTP Range downloader:
+     * - Uses CDN-safe & background-safe concurrency (4-6 concurrent streams across 12 slices) so neither
+     *   GitHub/Fastly nor Android background socket throttling resets connections.
+     * - Resumes EACH slice from its exact written byte offset on transient drops (monotonic progress!).
+     * - Automatically waits for network recovery and refreshes expired signed CDN URLs on 401/403/410/429/503.
      */
-    private suspend fun downloadParallel60Parts(
+    private suspend fun downloadParallelAdaptiveParts(
+        appCtx: Context,
         url: String,
         expectedSizeBytes: Long,
         tmpFile: File,
         userAgent: String
     ): Boolean = withContext(Dispatchers.IO) {
-        val probe = runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .header("Accept", "application/octet-stream")
-                .header("Range", "bytes=0-0")
-                .build()
-            streamClient.newCall(req).execute().use { resp ->
-                if (resp.code != 206) return@use null
-                val finalUrl = resp.request.url.toString()
-                val contentRange = resp.header("Content-Range").orEmpty()
-                val parsedTotal = contentRange.substringAfter("/", "").trim().toLongOrNull() ?: 0L
-                val total = if (parsedTotal > 0L) parsedTotal else expectedSizeBytes
-                if (total < 1_000_000L) null else (finalUrl to total)
+        var probe: Pair<String, Long>? = null
+        for (probeAttempt in 1..3) {
+            ensureActive()
+            if (isDownloadCancelled.get()) return@withContext false
+            probe = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "application/octet-stream")
+                    .header("Range", "bytes=0-0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code != 206) return@use null
+                    val finalUrl = resp.request.url.toString()
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val parsedTotal = contentRange.substringAfter("/", "").trim().toLongOrNull() ?: 0L
+                    val total = if (parsedTotal > 0L) parsedTotal else expectedSizeBytes
+                    if (total < 1_000_000L) null else (finalUrl to total)
+                }
+            }.getOrNull()
+            if (probe != null) break
+            if (probeAttempt < 3) {
+                waitForNetworkAvailable(appCtx, maxWaitMs = 15_000L)
+                delay(700L * probeAttempt)
             }
-        }.getOrNull() ?: return@withContext false
-
-        val (directUrl, totalBytes) = probe
+        }
+        val resolvedProbe = probe ?: return@withContext false
+        val totalBytes = resolvedProbe.second
         val partCount = PARALLEL_PARTS
         val basePartSize = totalBytes / partCount
         if (basePartSize <= 0L) return@withContext false
@@ -656,9 +833,11 @@ object AppAutoUpdaterEngine {
         val downloadedTotal = AtomicLong(0L)
         val lastReportedPct = AtomicInteger(1)
         val aborted = AtomicBoolean(false)
-        val limiter = Semaphore(MAX_CONCURRENT_PARTS)
+        val maxWorkers = if (appInForeground) MAX_CONCURRENT_PARTS_FG else MAX_CONCURRENT_PARTS_BG
+        val limiter = Semaphore(maxWorkers)
+        val currentDirectUrl = AtomicReference(resolvedProbe.first)
 
-        val allSucceeded = runCatching {
+        val allSucceeded = try {
             RandomAccessFile(tmpFile, "rw").use { raf ->
                 raf.setLength(totalBytes)
                 val channel = raf.channel
@@ -666,72 +845,97 @@ object AppAutoUpdaterEngine {
                     (0 until partCount).map { idx ->
                         val start = idx * basePartSize
                         val end = if (idx == partCount - 1) totalBytes - 1L else ((idx + 1) * basePartSize) - 1L
+                        val expectedLen = (end - start) + 1L
                         async(Dispatchers.IO) {
                             limiter.withPermit {
-                                if (aborted.get()) return@withPermit false
-                                var partOk = false
+                                if (aborted.get() || isDownloadCancelled.get()) return@withPermit false
+                                var writtenForSlice = 0L
                                 var attempt = 0
-                                while (attempt < 3 && !partOk && !aborted.get()) {
+                                val maxAttempts = 6
+                                while (writtenForSlice < expectedLen && attempt < maxAttempts && !aborted.get() && !isDownloadCancelled.get()) {
+                                    ensureActive()
                                     attempt++
-                                    var writtenThisAttempt = 0L
-                                    val attemptOk = runCatching {
-                                        val reqUrl = if (attempt == 1) directUrl else url
+                                    val rangeStart = start + writtenForSlice
+                                    var httpCode = 0
+                                    val useDirect = (attempt == 1)
+                                    try {
+                                        val reqUrl = if (useDirect) currentDirectUrl.get() else url
                                         val req = Request.Builder()
                                             .url(reqUrl)
                                             .header("User-Agent", userAgent)
                                             .header("Accept", "application/octet-stream")
-                                            .header("Range", "bytes=$start-$end")
+                                            .header("Range", "bytes=$rangeStart-$end")
                                             .build()
                                         streamClient.newCall(req).execute().use { resp ->
-                                            if (resp.code != 206) return@use false
-                                            val body = resp.body ?: return@use false
-                                            val expectedLen = (end - start) + 1L
-                                            var writePos = start
-                                            val buf = ByteArray(32 * 1024)
-                                            body.byteStream().use { inp ->
-                                                while (!aborted.get()) {
-                                                    val n = inp.read(buf)
-                                                    if (n <= 0) break
-                                                    val bb = ByteBuffer.wrap(buf, 0, n)
-                                                    while (bb.hasRemaining()) {
-                                                        val w = channel.write(bb, writePos)
-                                                        if (w <= 0) break
-                                                        writePos += w
-                                                    }
-                                                    writtenThisAttempt += n
-                                                    val curTotal = downloadedTotal.addAndGet(n.toLong())
-                                                    val pct = ((curTotal * 100L) / totalBytes).toInt().coerceIn(1, 99)
-                                                    val prev = lastReportedPct.get()
-                                                    if (pct > prev && lastReportedPct.compareAndSet(prev, pct)) {
-                                                        _state.update { curState -> curState.copy(downloadProgressPct = pct) }
-                                                        if (pct % 2 == 0 || pct >= 98) {
-                                                            postProgressNotificationSafe(tmpFile, pct)
+                                            httpCode = resp.code
+                                            if (resp.code == 206) {
+                                                // Refresh shared direct CDN URL if we re-resolved via original redirect URL
+                                                if (!useDirect) {
+                                                    val freshUrl = resp.request.url.toString()
+                                                    if (freshUrl.startsWith("https://")) currentDirectUrl.set(freshUrl)
+                                                }
+                                                val body = resp.body
+                                                if (body != null) {
+                                                    var writePos = rangeStart
+                                                    val buf = ByteArray(32 * 1024)
+                                                    body.byteStream().use { inp ->
+                                                        while (!aborted.get() && !isDownloadCancelled.get() && writtenForSlice < expectedLen) {
+                                                            val n = inp.read(buf)
+                                                            if (n <= 0) break
+                                                            val toWrite = minOf(n.toLong(), expectedLen - writtenForSlice).toInt()
+                                                            val bb = ByteBuffer.wrap(buf, 0, toWrite)
+                                                            while (bb.hasRemaining()) {
+                                                                val w = channel.write(bb, writePos)
+                                                                if (w <= 0) break
+                                                                writePos += w
+                                                            }
+                                                            writtenForSlice += toWrite
+                                                            val curTotal = downloadedTotal.addAndGet(toWrite.toLong())
+                                                            val pct = ((curTotal * 100L) / totalBytes).toInt().coerceIn(1, 99)
+                                                            val prev = lastReportedPct.get()
+                                                            if (pct > prev && lastReportedPct.compareAndSet(prev, pct)) {
+                                                                _state.update { curState -> curState.copy(downloadProgressPct = pct) }
+                                                                if (pct % 2 == 0 || pct >= 98) {
+                                                                    postProgressNotificationSafe(tmpFile, pct)
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                            writtenThisAttempt == expectedLen
                                         }
-                                    }.getOrDefault(false)
-                                    if (attemptOk) {
-                                        partOk = true
-                                    } else {
-                                        if (writtenThisAttempt > 0L) {
-                                            downloadedTotal.addAndGet(-writtenThisAttempt)
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Throwable) {
+                                        // Transient socket / Doze / handoff error — retry from exact byte offset!
+                                    }
+
+                                    if (writtenForSlice < expectedLen && attempt < maxAttempts && !aborted.get() && !isDownloadCancelled.get()) {
+                                        waitForNetworkAvailable(appCtx, maxWaitMs = 30_000L)
+                                        val backoffMs = when {
+                                            httpCode == 429 || httpCode == 503 -> 2_500L * attempt
+                                            httpCode == 401 || httpCode == 403 || httpCode == 410 -> 500L // expired signed CDN URL -> fast refresh via `url`
+                                            else -> (800L * attempt * attempt).coerceAtMost(8_000L)
                                         }
-                                        if (attempt < 3) delay(220L * attempt)
+                                        delay(backoffMs)
                                     }
                                 }
-                                if (!partOk) aborted.set(true)
-                                partOk
+                                val sliceComplete = (writtenForSlice == expectedLen)
+                                if (!sliceComplete) aborted.set(true)
+                                sliceComplete
                             }
                         }
                     }.awaitAll()
                 }
                 channel.force(false)
-                results.all { it } && tmpFile.length() == totalBytes
+                !isDownloadCancelled.get() && results.all { it } && tmpFile.length() == totalBytes
             }
-        }.getOrDefault(false)
+        } catch (ce: CancellationException) {
+            runCatching { tmpFile.delete() }
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
 
         if (!allSucceeded) {
             runCatching { tmpFile.delete() }
@@ -739,50 +943,122 @@ object AppAutoUpdaterEngine {
         allSucceeded
     }
 
-    private fun downloadSingleStreamFallback(
+    /**
+     * Bulletproof Resumable Single-Stream Downloader:
+     * - No total callTimeout so even slow background cellular transfers finish cleanly.
+     * - Automatically resumes from existing bytes on disk via `Range: bytes=<offset>-` across up to 10 drops/Doze pauses.
+     * - Verifies exact Content-Length before returning success.
+     */
+    private suspend fun downloadResumableSingleStream(
+        appCtx: Context,
         url: String,
         expectedSizeBytes: Long,
         tmpFile: File,
         userAgent: String
-    ): Boolean {
-        if (tmpFile.exists()) runCatching { tmpFile.delete() }
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .header("Accept", "application/octet-stream")
-                .build()
-            streamClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
-                val body = resp.body ?: return@use false
-                val totalBytes = body.contentLength().let { if (it > 0L) it else expectedSizeBytes }
-                var readBytes = 0L
-                var lastPct = 1
-                body.byteStream().use { inp ->
-                    FileOutputStream(tmpFile).use { out ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            readBytes += n
-                            if (totalBytes > 0L) {
-                                val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(1, 99)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    _state.update { curState -> curState.copy(downloadProgressPct = pct) }
-                                    if (pct % 2 == 0 || pct >= 98) {
-                                        postProgressNotificationSafe(tmpFile, pct)
+    ): Boolean = withContext(Dispatchers.IO) {
+        var knownTotalBytes = expectedSizeBytes.coerceAtLeast(0L)
+        var lastPct = _state.value.downloadProgressPct.coerceIn(1, 99)
+        val maxAttempts = 10
+
+        for (attempt in 1..maxAttempts) {
+            ensureActive()
+            if (isDownloadCancelled.get()) return@withContext false
+
+            if (!isNetworkConnected(appCtx)) {
+                waitForNetworkAvailable(appCtx, maxWaitMs = 45_000L)
+                if (isDownloadCancelled.get()) return@withContext false
+            }
+
+            val existingBytes = if (tmpFile.exists()) tmpFile.length().coerceAtLeast(0L) else 0L
+            if (knownTotalBytes > 500_000L && existingBytes == knownTotalBytes) {
+                return@withContext true
+            }
+            if (knownTotalBytes > 500_000L && existingBytes > knownTotalBytes) {
+                runCatching { tmpFile.delete() }
+            }
+            val resumeOffset = if (tmpFile.exists()) tmpFile.length().coerceAtLeast(0L) else 0L
+
+            var progressMadeThisAttempt = false
+            var httpCode = 0
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "application/octet-stream")
+                if (resumeOffset > 0L) {
+                    reqBuilder.header("Range", "bytes=$resumeOffset-")
+                }
+                streamClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    httpCode = resp.code
+                    if (resp.code == 416) {
+                        // Requested range not satisfiable -> check if already complete or restart clean
+                        val crTotal = resp.header("Content-Range").orEmpty().substringAfter("/", "").trim().toLongOrNull() ?: 0L
+                        if (crTotal > 500_000L && resumeOffset == crTotal) {
+                            return@withContext true
+                        }
+                        runCatching { tmpFile.delete() }
+                    } else if (resp.code == 206 || resp.isSuccessful) {
+                        val isPartial = (resp.code == 206 && resumeOffset > 0L)
+                        val body = resp.body
+                        if (body != null) {
+                            val contentLen = body.contentLength()
+                            if (isPartial) {
+                                val crTotal = resp.header("Content-Range").orEmpty().substringAfter("/", "").trim().toLongOrNull() ?: 0L
+                                if (crTotal > 0L) knownTotalBytes = crTotal
+                                else if (contentLen > 0L) knownTotalBytes = resumeOffset + contentLen
+                            } else {
+                                if (contentLen > 0L) knownTotalBytes = contentLen
+                            }
+
+                            var readBytes = if (isPartial) resumeOffset else 0L
+                            body.byteStream().use { inp ->
+                                FileOutputStream(tmpFile, isPartial).use { out ->
+                                    val buf = ByteArray(32 * 1024)
+                                    while (!isDownloadCancelled.get()) {
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                        readBytes += n
+                                        progressMadeThisAttempt = true
+                                        if (knownTotalBytes > 0L) {
+                                            val pct = ((readBytes * 100L) / knownTotalBytes).toInt().coerceIn(1, 99)
+                                            if (pct > lastPct) {
+                                                lastPct = pct
+                                                _state.update { curState -> curState.copy(downloadProgressPct = pct) }
+                                                if (pct % 2 == 0 || pct >= 98) {
+                                                    postProgressNotificationSafe(tmpFile, pct)
+                                                }
+                                            }
+                                        }
                                     }
+                                    out.flush()
                                 }
                             }
+                            if (isDownloadCancelled.get()) return@withContext false
+                            val finalLen = tmpFile.length()
+                            val complete = if (knownTotalBytes > 0L) finalLen == knownTotalBytes else finalLen >= 500_000L
+                            if (complete) return@withContext true
                         }
-                        out.flush()
                     }
                 }
-                tmpFile.length() >= 500_000L
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Transient background drop / socket reset — loop will wait for network and resume from tmpFile.length()!
             }
-        }.getOrDefault(false)
+
+            if (attempt < maxAttempts && !isDownloadCancelled.get()) {
+                waitForNetworkAvailable(appCtx, maxWaitMs = 45_000L)
+                val backoffMs = when {
+                    httpCode == 429 || httpCode == 503 -> 3_000L * attempt
+                    progressMadeThisAttempt -> 1_200L // Made real progress before background hiccup -> quick resume!
+                    else -> (1_200L * attempt).coerceAtMost(10_000L)
+                }
+                delay(backoffMs)
+            }
+        }
+        val finalLen = if (tmpFile.exists()) tmpFile.length() else 0L
+        knownTotalBytes > 500_000L && finalLen == knownTotalBytes
     }
 
     fun installDownloadedApk(context: Context, vm: AppViewModel? = null, apkFile: File? = _state.value.downloadedApkFile) {
@@ -792,20 +1068,36 @@ object AppAutoUpdaterEngine {
             _state.update { curState -> curState.copy(downloadedApkFile = null) }
             return
         }
-        if (!isApkStrictlyNewerThanInstalled(appCtx, file)) {
-            runCatching { file.delete() }
-            _state.value.availableUpdate?.let { rememberVerifiedSameRelease(appCtx, it) }
-            _state.update { curState -> curState.copy(
-                downloadedApkFile = null,
-                availableUpdate = null,
-                statusNoteHe = "הגרסה כבר מותקנת — קובץ ההתקנה נמחק אוטומטית",
-                statusNoteEn = "Already installed — installer APK deleted automatically"
-            ) }
-            vm?.notifyStatus(
-                if (vm.uiState.value.strings.isEn) "Already installed — APK cleaned up"
-                else "הגרסה כבר מותקנת — קובץ ה-APK נמחק"
-            )
-            return
+        when (verifyDownloadedApk(appCtx, file)) {
+            ApkVerificationResult.VALID_NEWER -> Unit
+            ApkVerificationResult.ALREADY_INSTALLED_OR_OLDER -> {
+                runCatching { file.delete() }
+                _state.value.availableUpdate?.let { rememberVerifiedSameRelease(appCtx, it) }
+                _state.update { curState -> curState.copy(
+                    downloadedApkFile = null,
+                    availableUpdate = null,
+                    statusNoteHe = "הגרסה כבר מותקנת — קובץ ההתקנה נמחק אוטומטית",
+                    statusNoteEn = "Already installed — installer APK deleted automatically"
+                ) }
+                vm?.notifyStatus(
+                    if (vm.uiState.value.strings.isEn) "Already installed — APK cleaned up"
+                    else "הגרסה כבר מותקנת — קובץ ה-APK נמחק"
+                )
+                return
+            }
+            ApkVerificationResult.CORRUPT_OR_INVALID -> {
+                runCatching { file.delete() }
+                _state.update { curState -> curState.copy(
+                    downloadedApkFile = null,
+                    statusNoteHe = "קובץ העדכון נפגם — לחץ להורדה מחדש",
+                    statusNoteEn = "Downloaded APK was incomplete — tap to download again"
+                ) }
+                vm?.notifyStatus(
+                    if (vm.uiState.value.strings.isEn) "Incomplete APK removed — tap Download to retry"
+                    else "קובץ עדכון חלקי נמחק — לחץ להורדה מחדש"
+                )
+                return
+            }
         }
         launchApkInstaller(appCtx, file, vm)
     }
@@ -874,7 +1166,10 @@ object AppAutoUpdaterEngine {
         listOfNotNull(apkStorageDir(appCtx), legacyCacheApkStorageDir(appCtx), legacyApkStorageDir(appCtx)).forEach { dir ->
             runCatching {
                 dir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name != keepFileName && f.name != "$keepFileName.part" &&
+                    if (f.isFile &&
+                        f.name != keepFileName &&
+                        f.name != "$keepFileName.part" &&
+                        f.name != "$keepFileName.s.part" &&
                         (f.name.endsWith(".apk", true) || f.name.endsWith(".part", true))
                     ) {
                         f.delete()
@@ -905,8 +1200,9 @@ object AppAutoUpdaterEngine {
         for (f in files) {
             if (!f.isFile) continue
             if (f.name.endsWith(".part", ignoreCase = true)) {
-                // Only purge stale crashed .part files older than 10 minutes
-                if ((nowMs - f.lastModified()) > 10 * 60_000L) {
+                // Keep recent resumable .s.part files up to 60 minutes; purge old/sparse .part files
+                val ttlMs = if (f.name.endsWith(".s.part", ignoreCase = true)) 60 * 60_000L else 10 * 60_000L
+                if ((nowMs - f.lastModified()) > ttlMs) {
                     runCatching { f.delete() }
                 }
                 continue
@@ -1002,9 +1298,12 @@ object AppAutoUpdaterEngine {
      *   compares the APK's SHA-256 against the currently installed base.apk so a genuinely newer build installs cleanly,
      *   while the exact same build is rejected & deleted immediately.
      */
-    private fun isApkStrictlyNewerThanInstalled(appCtx: Context, apkFile: File): Boolean {
-        val archiveInfo = getApkArchiveInfo(appCtx, apkFile) ?: return false
-        if (archiveInfo.packageName != appCtx.packageName) return false
+    private fun verifyDownloadedApk(appCtx: Context, apkFile: File): ApkVerificationResult {
+        if (!apkFile.exists() || apkFile.length() < 500_000L || !isValidZipHeader(apkFile)) {
+            return ApkVerificationResult.CORRUPT_OR_INVALID
+        }
+        val archiveInfo = getApkArchiveInfo(appCtx, apkFile) ?: return ApkVerificationResult.CORRUPT_OR_INVALID
+        if (archiveInfo.packageName != appCtx.packageName) return ApkVerificationResult.CORRUPT_OR_INVALID
 
         val installedVerName = installedVersionName(appCtx)
         val installedVerCode = installedVersionCode(appCtx)
@@ -1012,24 +1311,28 @@ object AppAutoUpdaterEngine {
         val apkVerCode = extractLongVersionCode(archiveInfo)
 
         // Never downgrade versionCode
-        if (installedVerCode > 0L && apkVerCode in 1L until installedVerCode) return false
+        if (installedVerCode > 0L && apkVerCode in 1L until installedVerCode) {
+            return ApkVerificationResult.ALREADY_INSTALLED_OR_OLDER
+        }
 
         val baseCmp = compareNumericVersions(extractBaseVersionString(apkVerName), extractBaseVersionString(installedVerName))
-        if (baseCmp != null && baseCmp < 0) return false
-        if (baseCmp != null && baseCmp > 0) return true
-        if (apkVerCode > installedVerCode) return true
+        if (baseCmp != null && baseCmp < 0) return ApkVerificationResult.ALREADY_INSTALLED_OR_OLDER
+        if (baseCmp != null && baseCmp > 0) return ApkVerificationResult.VALID_NEWER
+        if (apkVerCode > installedVerCode) return ApkVerificationResult.VALID_NEWER
 
         // Same base version & same versionCode: check if the binary itself is genuinely different from installed base.apk
-        val installedFile = installedApkFile(appCtx) ?: return false
-        if (installedFile.length() == apkFile.length()) {
-            val h1 = computeFileSha256(installedFile)
-            val h2 = computeFileSha256(apkFile)
-            if (h1 != null && h2 != null && h1 == h2) return false
-        }
+        val installedFile = installedApkFile(appCtx) ?: return ApkVerificationResult.VALID_NEWER
         val hInstalled = computeFileSha256(installedFile)
         val hCandidate = computeFileSha256(apkFile)
-        return hInstalled != null && hCandidate != null && hInstalled != hCandidate
+        return if (hInstalled != null && hCandidate != null && hInstalled == hCandidate) {
+            ApkVerificationResult.ALREADY_INSTALLED_OR_OLDER
+        } else {
+            ApkVerificationResult.VALID_NEWER
+        }
     }
+
+    private fun isApkStrictlyNewerThanInstalled(appCtx: Context, apkFile: File): Boolean =
+        verifyDownloadedApk(appCtx, apkFile) == ApkVerificationResult.VALID_NEWER
 
     private fun releaseFingerprint(appCtx: Context, info: AppReleaseUpdateInfo): String {
         val installedVer = installedVersionName(appCtx)
