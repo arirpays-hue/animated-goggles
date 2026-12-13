@@ -170,9 +170,13 @@ internal fun AppViewModel.isTrackHiddenOrSnoozed(trackId: String): Boolean {
 }
 
 internal fun AppViewModel.isAutoSkippedByVersionShield(track: Track): Boolean {
-    val skipped = VersionSkipShieldStore.shouldAutoSkip(getApplication(), track)
-    if (skipped) VersionSkipShieldStore.recordSkipped(getApplication(), 1)
-    return skipped
+    val ctx = getApplication<Application>()
+    val skippedVer = VersionSkipShieldStore.shouldAutoSkip(ctx, track)
+    if (skippedVer) {
+        VersionSkipShieldStore.recordSkipped(ctx, 1)
+        return true
+    }
+    return TrackDurationGuardStore.shouldAutoSkip(ctx, track)
 }
 
 fun AppViewModel.toggleSnoozeTrack(track: Track) {
@@ -680,8 +684,12 @@ fun AppViewModel.playTrack(
     val s = state.strings
 
     val prevTrack = state.currentTrack
-    if (prevTrack != null && prevTrack.id != track.id && prevTrack.isPodcastOrAudiobook && state.positionMs > 0L && state.samplesFeed == null) {
-        savePodcastProgress(prevTrack.id, state.positionMs, forceDisk = true)
+    if (prevTrack != null && prevTrack.id != track.id && state.positionMs > 0L && state.samplesFeed == null) {
+        if (prevTrack.isPodcastOrAudiobook) {
+            savePodcastProgress(prevTrack.id, state.positionMs, forceDisk = true)
+        } else if (!state.settings.privateSession) {
+            LongTrackResumeStore.saveProgressIfEligible(getApplication(), prevTrack, state.positionMs, state.durationMs)
+        }
     }
 
     val offlineFile = repo.getOfflineFile(track.id)
@@ -801,6 +809,8 @@ fun AppViewModel.playTrack(
                 else -> 0L
             }
         }
+        !isSamplePreview && LongTrackResumeStore.getResumePositionMs(getApplication(), track) > 0L ->
+            LongTrackResumeStore.getResumePositionMs(getApplication(), track)
         !isSamplePreview && customTrimStartMs > 0L && (track.durationMs == 0L || customTrimStartMs < track.durationMs - 5_000L) ->
             customTrimStartMs
         else -> 0L
@@ -822,6 +832,7 @@ fun AppViewModel.playTrack(
     if (!isSamplePreview) {
         ShuffleDeckManager.onTrackStarted(track.id, finalQueue, recordInHistory = true)
         TrackRepeatCounterManager.clearIfTrackChanged(track.id)
+        ArtistCooldownStore.recordArtistPlayed(track.artist)
     }
 
     // Start live Personal Taste AI session (finalizes previous track as quick-skip or completed listen!).
@@ -1596,11 +1607,22 @@ fun AppViewModel.skipNext(announceDjIfEnabled: Boolean = false) {
 
     val nextIdx = when {
         state.shuffleEnabled && effectiveQueue.size > 1 -> {
-            ShuffleDeckManager.nextShuffledIndex(
+            var candidateIdx = ShuffleDeckManager.nextShuffledIndex(
                 queue = effectiveQueue,
                 currentIndex = curIdxInEffective,
                 repeatAll = state.repeatMode == RepeatMode.ALL
             )
+            if (candidateIdx in effectiveQueue.indices &&
+                ArtistCooldownStore.isInCooldown(getApplication(), effectiveQueue[candidateIdx].artist)
+            ) {
+                val cooledPool = effectiveQueue.indices.filter { i ->
+                    i != curIdxInEffective && !ArtistCooldownStore.isInCooldown(getApplication(), effectiveQueue[i].artist)
+                }
+                if (cooledPool.isNotEmpty()) {
+                    candidateIdx = cooledPool.random()
+                }
+            }
+            candidateIdx
         }
         curIdxInEffective + 1 < effectiveQueue.size -> curIdxInEffective + 1
         state.repeatMode == RepeatMode.ALL -> 0
@@ -1680,10 +1702,15 @@ internal fun AppViewModel.handleTrackEnded() {
     }
     PersonalTasteAiEngine.finalizeCurrentSession(getApplication(), naturalEnd = true)
     val finished = state.currentTrack
-    if (finished != null && finished.isPodcastOrAudiobook) {
-        val updated = state.podcastProgressMap.toMutableMap().apply { remove(finished.id) }
-        prefs.edit().putString("podcast_progress_map", AppStatePersistence.encodePodcastProgress(updated)).apply()
-        _uiState.update { it.copy(podcastProgressMap = updated) }
+    if (finished != null) {
+        ListenLaterInboxStore.onTrackFinishedPlaying(getApplication(), finished.id)
+        if (finished.isPodcastOrAudiobook) {
+            val updated = state.podcastProgressMap.toMutableMap().apply { remove(finished.id) }
+            prefs.edit().putString("podcast_progress_map", AppStatePersistence.encodePodcastProgress(updated)).apply()
+            _uiState.update { it.copy(podcastProgressMap = updated) }
+        } else {
+            LongTrackResumeStore.clearEntry(getApplication(), finished.id)
+        }
     }
     if (SmartSleepByTracksManager.onTrackEndedShouldStop()) {
         setPlayingExplicit(false)
@@ -2076,4 +2103,3 @@ fun AppViewModel.setSleepAfterSongs(songCount: Int) {
         )
     }
 }
-
