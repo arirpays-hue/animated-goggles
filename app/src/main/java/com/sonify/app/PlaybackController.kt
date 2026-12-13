@@ -543,23 +543,35 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
     val st0 = _uiState.value
     val settings = st0.settings
     val power = SonifyPowerPrefsStore.ensureLoaded(getApplication())
-    if (settings.offlineMode || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
-    if (power.weakSignalProfileEnabled && !repo.isOnWifi()) return
+    // Data-First Guard: skip background prefetching when offline, Data Saver is ON, or prewarm is paused
+    if (settings.offlineMode || settings.dataSaver || settings.ytEngineMode == YouTubeEngineMode.WEB_DIRECT || st0.isVideoMode || st0.isFindingVideoClip || power.prewarmPausedByUser) return
+    val onWifiNow = repo.isOnWifi()
+    if (power.weakSignalProfileEnabled && !onWifiNow) return
 
-    val next1 = queue.getOrNull(currentIndex + 1)
-    val next2 = queue.getOrNull(currentIndex + 2)
-    val next3 = queue.getOrNull(currentIndex + 3)
-    val next4 = queue.getOrNull(currentIndex + 4)
-    if (next1 == null && next2 == null) return
+    val anchorTrackId = st0.currentTrack?.id ?: return
+    val next1 = queue.getOrNull(currentIndex + 1) ?: return
+    val next2 = if (onWifiNow) queue.getOrNull(currentIndex + 2) else null
 
     prefetchJob = viewModelScope.launch(Dispatchers.IO) {
-        // Audio-First: Reactively wait until the newly selected track is actually playing (0 Main-thread polling!)
-        withTimeoutOrNull(6_000L) {
-            _uiState.first { it.isPlaying && !it.isResolvingStream && !it.isPlayerBuffering }
+        // Audio-First: Reactively wait until the newly selected track is actually playing
+        withTimeoutOrNull(8_000L) {
+            _uiState.first { it.currentTrack?.id != anchorTrackId || (it.isPlaying && !it.isResolvingStream && !it.isPlayerBuffering) }
         }
-        if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
-        delay(350L)
-        if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
+        if (!isActive || _uiState.value.currentTrack?.id != anchorTrackId || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
+
+        // Anti-Skip Bandwidth Guard: wait until the user actually commits to listening (past quick-skip window or near track end)
+        // so skipping through songs NEVER burns mobile or Wi-Fi data on unplayed tracks!
+        val minCommitMs = if (onWifiNow) 14_000L else 28_000L
+        withTimeoutOrNull(45_000L) {
+            _uiState.first { s ->
+                s.currentTrack?.id != anchorTrackId ||
+                    (s.isPlaying && !s.isPlayerBuffering && (
+                        s.positionMs >= minCommitMs ||
+                            (s.durationMs > 30_000L && (s.durationMs - s.positionMs) <= 32_000L)
+                        ))
+            }
+        }
+        if (!isActive || _uiState.value.currentTrack?.id != anchorTrackId || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
 
         val offlineSet = _uiState.value.offlineTrackIds
         fun isAlreadyOffline(t: Track): Boolean =
@@ -567,11 +579,11 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
                 t.id in offlineSet ||
                 repo.getOfflineFile(t.id).let { it.exists() && it.length() > 4096L }
 
-        // Lightweight InnerTube URL prefetch for next 4 ONLINE tracks AFTER current song is playing (never touch offline songs!)
-        val upcomingYtIds = listOfNotNull(next1, next2, next3, next4)
+        // Lightweight URL-only prefetch: 1 track on Cellular, max 2 tracks on Wi-Fi (never downloads audio bytes!)
+        val upcomingYtIds = listOfNotNull(next1, next2)
             .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 && !isAlreadyOffline(it) }
             .map { it.id }
-        if (upcomingYtIds.isNotEmpty() && !settings.dataSaver) {
+        if (upcomingYtIds.isNotEmpty() && !_uiState.value.settings.dataSaver) {
             val prefKbps = repo.effectiveQuality(settings, forDownload = false).kbps.coerceIn(48, 320)
             runCatching {
                 InnerTubeTurboStreamEngine.prefetchQueueTracks(
@@ -582,36 +594,29 @@ internal fun AppViewModel.prefetchNextTracksInQueue(queue: List<Track>, currentI
             }
         }
 
+        // Only pre-buffer next track audio bytes on Wi-Fi (NEVER pre-download unplayed tracks on Cellular!)
+        if (!repo.isOnWifi() || !settings.gaplessPlayback || _uiState.value.settings.dataSaver) return@launch
+
         var waited = 0
-        while (waited < 16 && isActive) {
+        while (waited < 12 && isActive) {
+            if (_uiState.value.currentTrack?.id != anchorTrackId) return@launch
             val ready = withContext(Dispatchers.Main) { audioEngine.isComfortablyBuffered() }
             if (ready) break
-            delay(450L)
+            delay(500L)
             waited++
         }
-        if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
+        if (!isActive || _uiState.value.currentTrack?.id != anchorTrackId || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
 
-        val allowFullPrecache = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).allowFullNextTrackPrecache
-        if (next1 != null && next1.source == StreamSource.YOUTUBE && !isAlreadyOffline(next1)) {
-            val cachedFull = if (allowFullPrecache && settings.gaplessPlayback && !settings.dataSaver) {
+        // Pre-warm ONLY next1 (never full-download next2 in advance) — preserves gapless quality while cutting wasted traffic!
+        if (next1.source == StreamSource.YOUTUBE && !isAlreadyOffline(next1)) {
+            val allowFullPrecache = LowEndDeviceTurboBooster.ensureLoaded(getApplication()).allowFullNextTrackPrecache
+            val cachedFull = if (allowFullPrecache) {
                 runCatching { repo.precacheTrackAudio(next1, settings) }.getOrDefault(false)
             } else false
             if (!cachedFull) {
                 val res1 = resolveFastWithCache(next1, settings, attempt = 0)
                 if (res1 != null && !res1.isOffline) {
                     audioEngine.prewarmNextTrackDiskCache(next1, res1)
-                }
-            }
-        }
-
-        if (next2 != null && next2.source == StreamSource.YOUTUBE && !isAlreadyOffline(next2) && repo.isOnWifi() && settings.gaplessPlayback && !settings.dataSaver) {
-            delay(1200L)
-            if (!isActive || _uiState.value.isVideoMode || _uiState.value.isFindingVideoClip) return@launch
-            val cached2 = runCatching { repo.precacheTrackAudio(next2, settings) }.getOrDefault(false)
-            if (!cached2) {
-                val res2 = resolveFastWithCache(next2, settings, attempt = 0)
-                if (res2 != null && !res2.isOffline) {
-                    audioEngine.prewarmNextTrackDiskCache(next2, res2)
                 }
             }
         }
@@ -937,6 +942,7 @@ fun AppViewModel.playTrack(
     if (!isSamplePreview) {
         prefetchNextTracksInQueue(finalQueue, idx)
         if (audioLabPrefs.sponsorBlockAutoSkipEnabled &&
+            !settings.dataSaver &&
             !track.isPodcastOrAudiobook &&
             track.source == StreamSource.YOUTUBE &&
             track.id.length == 11 &&
@@ -982,6 +988,13 @@ fun AppViewModel.playTrack(
                     }
                 }
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
+                // Data-Saving Anti-Skip Window: if full Now Playing screen isn't open, wait briefly so rapid skips spend 0 bytes on lyrics!
+                if (!_uiState.value.showNowPlaying && !settings.offlineMode) {
+                    withTimeoutOrNull(2_000L) {
+                        _uiState.first { it.currentTrack?.id != track.id || it.showNowPlaying }
+                    }
+                    if (_uiState.value.currentTrack?.id != track.id) return@launch
+                }
                 val decodedDurMs = withContext(Dispatchers.Main) { audioEngine.getExactDecodedDurationMs(track.id) }
                 val actualDurMs = decodedDurMs.takeIf { it > 15_000L }
                     ?: _uiState.value.durationMs.takeIf { it > 15_000L }
@@ -1005,12 +1018,19 @@ fun AppViewModel.playTrack(
         }
 
         extrasJob?.cancel()
-        if (cachedExtras == null && track.source != StreamSource.LOCAL) {
+        if (cachedExtras == null && track.source != StreamSource.LOCAL && !settings.offlineMode && !settings.dataSaver) {
             extrasJob = viewModelScope.launch {
+                // Lazy on-demand fetch: wait until the user actually opens the Now Playing screen (zero background bytes while listening with screen off or mini-player!)
+                if (!_uiState.value.showNowPlaying) {
+                    _uiState.first { it.currentTrack?.id != track.id || it.showNowPlaying }
+                    if (_uiState.value.currentTrack?.id != track.id) return@launch
+                }
                 if (needsAudioHeadStart) {
-                    withTimeoutOrNull(2_200L) {
+                    withTimeoutOrNull(2_400L) {
                         _uiState.first { it.currentTrack?.id != track.id || (!it.isResolvingStream && it.isPlaying) }
                     }
+                } else {
+                    delay(900L)
                 }
                 if (_uiState.value.currentTrack?.id != track.id) return@launch
                 val extras = runCatching { repo.fetchNowPlayingExtras(track, settings) }.getOrNull()
@@ -1019,6 +1039,8 @@ fun AppViewModel.playTrack(
                     _uiState.update { it.copy(nowPlayingExtras = extras, isLoadingNowPlayingExtras = false) }
                 }
             }
+        } else if (cachedExtras == null && (settings.dataSaver || settings.offlineMode)) {
+            _uiState.update { it.copy(isLoadingNowPlayingExtras = false) }
         }
     }
 }
