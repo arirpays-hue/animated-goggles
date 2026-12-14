@@ -32,6 +32,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -71,6 +73,7 @@ jobs:
             echo "No new voice clips to commit."
           else
             git commit -m "audio: generate V29 cinema-acted naval radio voices (Gemini 2.5 TTS)"
+            git pull --rebase origin main
             git push
           fi
 
