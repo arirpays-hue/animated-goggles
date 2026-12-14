@@ -1,0 +1,92 @@
+{
+  "radio_hit_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_hit_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_hit_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_hit_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_hit_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_hit_06": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_hit_07": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_streak_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_streak_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_streak_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_streak_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_streak_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_streak_06": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_sunk_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_sunk_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_sunk_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_sunk_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_sunk_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  }
+}
