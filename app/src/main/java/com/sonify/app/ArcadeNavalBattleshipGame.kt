@@ -4386,13 +4386,17 @@ private fun generateFractalLightning(w: Float, h: Float): FractalLightningBolt {
  * @Composable cuts Compose Compiler IR memory usage by ~90% and eliminates OOM builds!
  */
 /**
- * V23 Crystal-Clear Military Radio Comms, Wildlife & Ocean Atmosphere Engine!
+ * V25 Gritty Human Military Naval Radio Comms, Wildlife & Ocean Atmosphere Engine!
  * - Plays the authentic "Target acquired" clip directly from `assets/naval_audio/comms_hit_target.mp3`
- * - Uses Android's offline neural `TextToSpeech.synthesizeToFile` + pure-Kotlin Studio Military VHF Radio DSP
- *   (360Hz-3600Hz biquad bandpass + 1950Hz presence boost + soft overdrive + crisp PTT click/squelch/Roger beep)
- *   to render all 11 English tactical callouts into cached crystal-clear WAVs in `cacheDir/naval_radio_v23/`
- * - Dual MediaPlayer seamless background loops (Open Ocean + dynamic Storm/Arctic/Abyss layer)
- * - 100% crash-safe, zero-latency SoundPool playback, and cleanly lifecycle-disposed.
+ * - Uses pre-baked neural military radio WAVs if built via `scripts/build_naval_radio_voices.py` (>26KB),
+ *   OR synthesizes all 11 English tactical callouts sequentially via multi-crew on-device Android TTS
+ *   (natural human pitch/urgency per crew role, zero robotic pitch-down!) followed by heavy V25 Military VHF Radio DSP:
+ *     * Steel CIC / cockpit micro-reflections
+ *     * Steep 4th-order VHF bandpass (460Hz-2550Hz) + handset horn resonances (1220Hz & 2180Hz)
+ *     * Real-time Radio AGC compressor + asymmetric carbon-mic overdrive + voice-coupled VHF fuzz
+ *     * Subtle 9.5kHz radio codec crunch + pumping VHF static bed + organic RF crackles & signal flutter
+ *     * Gritty PTT mic clicks, squelch tails, CIC klaxon & Roger beep
+ * - Caches rendered WAVs in `cacheDir/naval_radio_v25/` and cleans up legacy V23/V24 caches.
  */
 private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     @Volatile private var prepared = false
@@ -4411,7 +4415,10 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     private var tts: TextToSpeech? = null
     private val dspExecutor = Executors.newSingleThreadExecutor()
     private val radioCacheDir: File by lazy {
-        File(appCtx.cacheDir, "naval_radio_v23").apply { mkdirs() }
+        // Clean obsolete too-clean V23/V24 cached radio files automatically
+        runCatching { File(appCtx.cacheDir, "naval_radio_v23").deleteRecursively() }
+        runCatching { File(appCtx.cacheDir, "naval_radio_v24").deleteRecursively() }
+        File(appCtx.cacheDir, "naval_radio_v25").apply { mkdirs() }
     }
 
     private var lastRadioMs = 0L
@@ -4421,23 +4428,27 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     private data class RadioPhraseSpec(
         val assetName: String,
         val spokenText: String,
+        val crewSlot: Int = 0,          // 0=Commander, 1=Weapons, 2=Air/Radar
+        val naturalPitch: Float = 1.0f, // Subtle human pitch (0.94..1.04) — never robotic!
+        val speechRate: Float = 1.04f,  // Expressive combat urgency
+        val grit: Float = 1.0f,         // VHF radio overdrive & interference intensity
         val withKlaxon: Boolean = false,
         val withRogerBeep: Boolean = true
     )
 
-    // Priority order: core combat phrases synthesize first (~60ms each) and cache permanently on disk!
+    // Authentic multi-crew naval callouts with natural human cadence & urgency!
     private val radioPhraseSpecs = listOf(
-        RadioPhraseSpec("comms_direct_hit.wav", "Direct hit! Keep firing!"),
-        RadioPhraseSpec("comms_target_sunk.wav", "Target destroyed! Enemy ship sunk!"),
-        RadioPhraseSpec("comms_roger_launch.wav", "Roger! Missile away!"),
-        RadioPhraseSpec("comms_incoming_alert.wav", "Warning! Incoming enemy missile!", withKlaxon = true, withRogerBeep = false),
-        RadioPhraseSpec("comms_miss_splash.wav", "Splash! Missed target, adjusting range!"),
-        RadioPhraseSpec("comms_sonar_contact.wav", "Sonar active! Hostile contacts detected!"),
-        RadioPhraseSpec("comms_torpedo_away.wav", "Torpedo in the water, locked on target!"),
-        RadioPhraseSpec("comms_airstrike.wav", "Fighter jets inbound, engaging target!"),
-        RadioPhraseSpec("comms_salvo_launch.wav", "Full missile salvo away!"),
-        RadioPhraseSpec("comms_ambient_chatter_0.wav", "Bridge to C I C, all systems nominal, over."),
-        RadioPhraseSpec("comms_ambient_chatter_1.wav", "Radar sweep clear, standing by, over.")
+        RadioPhraseSpec("comms_direct_hit.wav",        "Good hit! Stay on target, keep firing!",               crewSlot = 1, naturalPitch = 0.99f, speechRate = 1.12f, grit = 1.08f),
+        RadioPhraseSpec("comms_target_sunk.wav",       "Target's going down! Scratch one enemy warship!",      crewSlot = 0, naturalPitch = 0.95f, speechRate = 1.08f, grit = 1.12f),
+        RadioPhraseSpec("comms_roger_launch.wav",      "Copy that... missile away.",                           crewSlot = 1, naturalPitch = 0.97f, speechRate = 1.05f, grit = 0.96f),
+        RadioPhraseSpec("comms_incoming_alert.wav",    "Heads up! Incoming enemy fire, brace for impact!",     crewSlot = 0, naturalPitch = 1.04f, speechRate = 1.16f, grit = 1.24f, withKlaxon = true, withRogerBeep = false),
+        RadioPhraseSpec("comms_miss_splash.wav",       "Splash, no joy... adjusting fire.",                    crewSlot = 2, naturalPitch = 0.96f, speechRate = 1.03f, grit = 0.96f),
+        RadioPhraseSpec("comms_sonar_contact.wav",     "Sonar contact! Bearing marked... hostile hull below.", crewSlot = 2, naturalPitch = 1.00f, speechRate = 1.04f, grit = 1.02f),
+        RadioPhraseSpec("comms_torpedo_away.wav",      "Torpedo in the water! Running hot, locked on target.", crewSlot = 0, naturalPitch = 0.95f, speechRate = 1.08f, grit = 1.08f),
+        RadioPhraseSpec("comms_airstrike.wav",         "Viper flight inbound! Rolling in hot on target!",      crewSlot = 2, naturalPitch = 1.03f, speechRate = 1.14f, grit = 1.20f),
+        RadioPhraseSpec("comms_salvo_launch.wav",      "Firing full salvo... all rockets away!",               crewSlot = 1, naturalPitch = 0.98f, speechRate = 1.10f, grit = 1.14f),
+        RadioPhraseSpec("comms_ambient_chatter_0.wav", "Bridge to C I C... all stations report green, over.",  crewSlot = 0, naturalPitch = 0.95f, speechRate = 0.96f, grit = 0.94f),
+        RadioPhraseSpec("comms_ambient_chatter_1.wav", "Radar sweep's clear... holding steady, over.",         crewSlot = 2, naturalPitch = 1.01f, speechRate = 0.98f, grit = 0.94f)
     )
 
     private val sfxAssetNames = listOf(
@@ -4487,14 +4498,31 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             val ttsMap = radioPhraseSpecs.associateBy { it.assetName }
 
             for (name in sfxAssetNames) {
-                val cachedVoice = if (ttsMap.containsKey(name)) File(radioCacheDir, name) else null
-                if (cachedVoice != null && cachedVoice.exists() && cachedVoice.length() > 4096L) {
+                val ttsSpec = ttsMap[name]
+                var assetPreBakedVoice = false
+                if (ttsSpec != null) {
+                    // Real neural voice WAVs built by scripts/build_naval_radio_voices.py are > 26 KB!
+                    runCatching {
+                        appCtx.assets.openFd("naval_audio/$name").use { afd ->
+                            if (afd.length > 26_000L) {
+                                assetPreBakedVoice = true
+                                val sid = sp.load(afd, 1)
+                                pendingLoads[sid] = name
+                                sfxIds[name] = sid
+                            }
+                        }
+                    }
+                }
+                if (assetPreBakedVoice) continue
+
+                val cachedVoice = if (ttsSpec != null) File(radioCacheDir, name) else null
+                if (cachedVoice != null && cachedVoice.exists() && cachedVoice.length() > 26_000L) {
                     runCatching {
                         val sid = sp.load(cachedVoice.absolutePath, 1)
                         pendingLoads[sid] = name
                     }
                 } else {
-                    ttsMap[name]?.let { missingTtsSpecs.add(it) }
+                    ttsSpec?.let { missingTtsSpecs.add(it) }
                     runCatching {
                         appCtx.assets.openFd("naval_audio/$name").use { afd ->
                             val sid = sp.load(afd, 1)
@@ -4515,12 +4543,13 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     }
 
     private fun startClearVoiceRadioSynthesis(specs: List<RadioPhraseSpec>) {
-        Handler(Looper.getMainLooper()).post {
+        val mainHandler = Handler(Looper.getMainLooper())
+        mainHandler.post {
             if (released) return@post
             runCatching {
-                val specByName = specs.associateBy { it.assetName }
                 val rawFiles = ConcurrentHashMap<String, File>()
-                val remaining = java.util.concurrent.atomic.AtomicInteger(specs.size)
+                val specByName = specs.associateBy { it.assetName }
+                val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
 
                 var engineRef: TextToSpeech? = null
                 engineRef = TextToSpeech(appCtx) { status ->
@@ -4534,33 +4563,61 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                         if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                             t.setLanguage(Locale.ENGLISH)
                         }
-                        // Pick the crispest offline English voice (prefer deep/authoritative US voice)
-                        val voices = runCatching { t.voices }.getOrNull().orEmpty()
-                        val bestVoice = voices
+                        // Cast up to 3 distinct offline English voices for realistic multi-crew bridge/CIC variety!
+                        val allLocalEn = runCatching { t.voices }.getOrNull().orEmpty()
                             .filter { v ->
                                 !v.isNetworkConnectionRequired &&
                                     v.locale != null &&
                                     v.locale.language.equals("en", ignoreCase = true)
                             }
-                            .maxByOrNull { v ->
+                            .sortedByDescending { v ->
                                 val n = v.name.lowercase(Locale.US)
                                 var sc = v.quality
-                                if (v.locale.country.equals("US", ignoreCase = true)) sc += 200
-                                if (n.contains("male") || n.contains("iol") || n.contains("iob") || n.contains("tpd") || n.contains("tpc") || n.contains("rjs")) sc += 120
+                                if (v.locale.country.equals("US", ignoreCase = true)) sc += 180
+                                if (n.contains("male") || n.contains("iol") || n.contains("iob") || n.contains("tpd") || n.contains("tpc") || n.contains("rjs") || n.contains("iom")) sc += 140
                                 if (n.contains("local")) sc += 40
                                 sc
                             }
-                        if (bestVoice != null) t.voice = bestVoice
-                        t.setPitch(0.86f)
-                        t.setSpeechRate(1.06f)
+                        val crewVoices = allLocalEn.take(3)
+
+                        fun enqueueNextPhrase() {
+                            if (released) {
+                                runCatching { tts?.shutdown() }
+                                tts = null
+                                return
+                            }
+                            val idx = nextIndex.getAndIncrement()
+                            if (idx >= specs.size) {
+                                runCatching { tts?.shutdown() }
+                                tts = null
+                                return
+                            }
+                            val spec = specs[idx]
+                            runCatching {
+                                if (crewVoices.isNotEmpty()) {
+                                    t.voice = crewVoices[spec.crewSlot % crewVoices.size]
+                                }
+                                t.setPitch(spec.naturalPitch)
+                                t.setSpeechRate(spec.speechRate)
+                                val rawF = File(radioCacheDir, "raw_${spec.assetName}")
+                                rawFiles[spec.assetName] = rawF
+                                val res = t.synthesizeToFile(spec.spokenText, Bundle(), rawF, spec.assetName)
+                                if (res != TextToSpeech.SUCCESS) {
+                                    rawFiles.remove(spec.assetName)?.delete()
+                                    mainHandler.post { enqueueNextPhrase() }
+                                }
+                            }.onFailure {
+                                mainHandler.post { enqueueNextPhrase() }
+                            }
+                        }
 
                         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) {}
                             override fun onDone(utteranceId: String?) {
                                 val id = utteranceId ?: return
-                                val spec = specByName[id] ?: return
-                                val rawF = rawFiles.remove(id) ?: return
-                                if (!released) {
+                                val spec = specByName[id]
+                                val rawF = rawFiles.remove(id)
+                                if (spec != null && rawF != null && !released) {
                                     dspExecutor.execute {
                                         if (released) {
                                             rawF.delete()
@@ -4568,7 +4625,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                                         }
                                         val finalF = File(radioCacheDir, spec.assetName)
                                         val ok = runCatching {
-                                            applyMilitaryRadioDspToWav(rawF, finalF, spec.withKlaxon, spec.withRogerBeep)
+                                            applyMilitaryRadioDspToWav(rawF, finalF, spec.grit, spec.withKlaxon, spec.withRogerBeep)
                                         }.getOrDefault(false)
                                         rawF.delete()
                                         if (ok && !released) {
@@ -4578,35 +4635,21 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                                                 pendingLoads[newSid] = spec.assetName
                                             }
                                         }
-                                        if (remaining.decrementAndGet() <= 0) {
-                                            Handler(Looper.getMainLooper()).post {
-                                                runCatching { tts?.shutdown() }
-                                                tts = null
-                                            }
-                                        }
                                     }
                                 } else {
-                                    rawF.delete()
+                                    rawF?.delete()
                                 }
+                                // Synthesize next phrase sequentially so each line keeps its own crew voice, pitch & rate!
+                                mainHandler.post { enqueueNextPhrase() }
                             }
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
                                 utteranceId?.let { rawFiles.remove(it)?.delete() }
-                                if (remaining.decrementAndGet() <= 0) {
-                                    Handler(Looper.getMainLooper()).post {
-                                        runCatching { tts?.shutdown() }
-                                        tts = null
-                                    }
-                                }
+                                mainHandler.post { enqueueNextPhrase() }
                             }
                         })
 
-                        for (spec in specs) {
-                            if (released) break
-                            val rawF = File(radioCacheDir, "raw_${spec.assetName}")
-                            rawFiles[spec.assetName] = rawF
-                            t.synthesizeToFile(spec.spokenText, Bundle(), rawF, spec.assetName)
-                        }
+                        enqueueNextPhrase()
                     }
                 }
                 tts = engineRef
@@ -4615,14 +4658,19 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     }
 
     /**
-     * Studio Military VHF Radio DSP Post-Processor:
-     * Parses any 16-bit PCM WAV from Android TTS -> trims silence -> 360Hz-3600Hz biquad bandpass
-     * + 1950Hz crisp presence boost (+4.2dB) -> subtle radio saturation & micro-static ->
-     * crisp PTT click + optional CIC alert klaxon + Roger beep!
+     * V25 Heavy Military VHF Radio DSP Post-Processor:
+     * Transforms clean TTS into authentic gritty battlefield/bridge radio comms:
+     * 1. Steel CIC/cockpit micro-reflections (7ms / 15.5ms / 26ms)
+     * 2. Steep 4th-order VHF bandpass (460Hz - 2550Hz) + handset horn resonances (1220Hz & 2180Hz)
+     * 3. Real-time Radio AGC compressor (lifts breaths & squashes peaks)
+     * 4. Asymmetric carbon-mic overdrive + voice-modulated VHF intermodulation fuzz
+     * 5. Subtle 9.5kHz radio codec crunch + pumping VHF static bed + organic RF crackles & flutter + faint ship hum
+     * 6. Gritty PTT mic click/squelch + optional CIC alert klaxon + Roger beep!
      */
     private fun applyMilitaryRadioDspToWav(
         rawWav: File,
         outWav: File,
+        grit: Float,
         withKlaxon: Boolean,
         withRogerBeep: Boolean
     ): Boolean {
@@ -4672,56 +4720,130 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             rawFloat[i] = sample
         }
 
-        // Trim leading & trailing silence for zero-lag tactical playback
+        // Trim leading & trailing silence tightly
         var firstIdx = 0
         while (firstIdx < totalFrames && abs(rawFloat[firstIdx]) < 0.015f) firstIdx++
         var lastIdx = totalFrames - 1
         while (lastIdx > firstIdx && abs(rawFloat[lastIdx]) < 0.015f) lastIdx--
         if (lastIdx - firstIdx < (sampleRate * 0.12f).toInt()) return false
-        firstIdx = (firstIdx - (sampleRate * 0.014f).toInt()).coerceAtLeast(0)
-        lastIdx = (lastIdx + (sampleRate * 0.024f).toInt()).coerceAtMost(totalFrames - 1)
+        firstIdx = (firstIdx - (sampleRate * 0.018f).toInt()).coerceAtLeast(0)
+        lastIdx = (lastIdx + (sampleRate * 0.032f).toInt()).coerceAtMost(totalFrames - 1)
 
         val speech = rawFloat.copyOfRange(firstIdx, lastIdx + 1)
+        var rawPeak = 0.001f
+        for (v in speech) { val a = abs(v); if (a > rawPeak) rawPeak = a }
+        for (i in speech.indices) speech[i] = (speech[i] / rawPeak) * 0.80f
 
-        // 1. High-Pass @ 360 Hz (tight tactical radio low-cut)
-        applyBiquadInPlace(speech, sampleRate, freq = 360f, q = 0.707f, type = 0, gainDb = 0f)
-        // 2. Low-Pass @ 3650 Hz (crisp military VHF upper bandwidth — preserves full consonant clarity!)
-        applyBiquadInPlace(speech, sampleRate, freq = 3650f, q = 0.707f, type = 1, gainDb = 0f)
-        // 3. Mid-Presence Peaking Boost @ 1950 Hz (+4.2 dB) — matches the ultra-clear meme voice presence!
-        applyBiquadInPlace(speech, sampleRate, freq = 1950f, q = 1.10f, type = 2, gainDb = 4.2f)
+        // 1. Steel CIC Bridge / Helmet-Mic micro-box reflections
+        val dryCopy = speech.copyOf()
+        val refDelays = intArrayOf((sampleRate * 0.007f).toInt(), (sampleRate * 0.0155f).toInt(), (sampleRate * 0.026f).toInt())
+        val refGains = floatArrayOf(0.16f, 0.10f, 0.06f)
+        for (r in refDelays.indices) {
+            val d = refDelays[r]
+            val g = refGains[r]
+            if (d in 1 until speech.size) {
+                for (i in d until speech.size) speech[i] += dryCopy[i - d] * g
+            }
+        }
 
-        // Normalize speech & apply warm radio limiting + ultra-clean VHF carrier floor
+        // 2. Steep 4th-order Military VHF Bandpass (460 Hz - 2550 Hz: authentic blurred handset bandwidth!)
+        applyBiquadInPlace(speech, sampleRate, freq = 460f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(speech, sampleRate, freq = 460f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(speech, sampleRate, freq = 2550f, q = 0.707f, type = 1, gainDb = 0f)
+        applyBiquadInPlace(speech, sampleRate, freq = 2550f, q = 0.707f, type = 1, gainDb = 0f)
+
+        // 3. Handset / Cockpit Speaker Horn Resonances
+        applyBiquadInPlace(speech, sampleRate, freq = 1220f, q = 1.35f, type = 2, gainDb = 5.0f)
+        applyBiquadInPlace(speech, sampleRate, freq = 2180f, q = 1.55f, type = 2, gainDb = 4.4f)
+
+        // 4. Heavy Radio AGC Compressor (lifts breaths & consonants, squashes peaks like live walkie-talkie!)
+        val att = exp(-1.0 / (sampleRate * 0.004)).toFloat()
+        val rel = exp(-1.0 / (sampleRate * 0.065)).toFloat()
+        var env = 0.08f
+        for (i in speech.indices) {
+            val a = abs(speech[i])
+            env = if (a > env) (att * env + (1f - att) * a) else (rel * env + (1f - rel) * a)
+            val gain = min(4.2f, 0.30f / max(env, 0.045f))
+            speech[i] *= gain
+        }
+
+        // 5. Asymmetric Carbon-Mic Overdrive + Voice-Modulated VHF Fuzz
         var peakVal = 0.001f
         for (v in speech) { val a = abs(v); if (a > peakVal) peakVal = a }
-        val invTanh = 1f / tanh(1.42f)
+        val drive = 2.65f * grit
+        val invTanhDrive = 1f / tanh(drive)
+
         var rngState = 0x51A7F321L xor outWav.name.hashCode().toLong()
         fun nextNoise(): Float {
             rngState = rngState * 6364136223846793005L + 1442695040888963407L
             return (((rngState ushr 33).toInt() and 0xFFFF) / 32767.5f) - 1f
         }
-        val staticBed = FloatArray(speech.size) { nextNoise() }
-        applyBiquadInPlace(staticBed, sampleRate, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(staticBed, sampleRate, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
 
+        val fuzzNoise = FloatArray(speech.size) { nextNoise() }
+        applyBiquadInPlace(fuzzNoise, sampleRate, freq = 800f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(fuzzNoise, sampleRate, freq = 2950f, q = 0.707f, type = 1, gainDb = 0f)
+
+        val driven = FloatArray(speech.size)
         for (i in speech.indices) {
-            val norm = (speech[i] / peakVal) * 0.90f
-            val sat = tanh(norm * 1.42f) * invTanh
-            speech[i] = (sat * 0.90f + staticBed[i] * 0.013f).coerceIn(-0.98f, 0.98f)
+            val nrm = (speech[i] / peakVal) * 0.92f
+            val drv = tanh(nrm * drive + 0.16f * nrm * nrm) * invTanhDrive
+            driven[i] = drv + fuzzNoise[i] * abs(drv) * (0.14f * grit)
         }
 
-        // Build opening PTT mic click + squelch (+ optional CIC two-tone klaxon) + speech + closing Roger beep & squelch
-        val sq1Len = (sampleRate * 0.030f).toInt()
+        // 6. Subtle 9.5 kHz Tactical Radio Codec Sample-Hold Crunch (26% blend)
+        val holdStep = max(2, (sampleRate / 9500f).roundToInt())
+        val crunched = FloatArray(driven.size)
+        var held = 0f
+        for (i in driven.indices) {
+            if (i % holdStep == 0) held = driven[i]
+            crunched[i] = held
+        }
+        applyBiquadInPlace(crunched, sampleRate, freq = 2550f, q = 0.707f, type = 1, gainDb = 0f)
+
+        // 7. Living VHF Carrier Static Bed + Sparse Organic RF Crackles + Subtle RF Flutter + Faint Ship Bridge Hum
+        val staticBed = FloatArray(speech.size) { nextNoise() }
+        applyBiquadInPlace(staticBed, sampleRate, freq = 650f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(staticBed, sampleRate, freq = 3200f, q = 0.707f, type = 1, gainDb = 0f)
+
+        val crackle = FloatArray(speech.size) {
+            val r = nextNoise()
+            if (abs(r) > (1f - 0.0013f * grit)) (if (r > 0f) 0.55f else -0.55f) else 0f
+        }
+        applyBiquadInPlace(crackle, sampleRate, freq = 900f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(crackle, sampleRate, freq = 3300f, q = 0.707f, type = 1, gainDb = 0f)
+
+        val flutterFreq = 4.3f + ((outWav.name.hashCode() and 0x7) * 0.55f)
+        for (i in speech.indices) {
+            val t = i.toFloat() / sampleRate
+            val flutter = 1f - (0.11f * grit) * (0.5f + 0.5f * sin(2.0 * PI * flutterFreq * t + 0.6).toFloat())
+            val hum = sin(2.0 * PI * 180.0 * t).toFloat() * 0.008f + sin(2.0 * PI * 360.0 * t).toFloat() * 0.005f
+            val blendedVoice = (driven[i] * 0.74f + crunched[i] * 0.26f) * flutter
+            speech[i] = blendedVoice * 0.86f + staticBed[i] * (0.072f * grit) + crackle[i] * 0.50f + hum
+        }
+
+        // Fuse voice + static + crackle through final VHF speaker band-limit & soft limiter
+        applyBiquadInPlace(speech, sampleRate, freq = 420f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(speech, sampleRate, freq = 2850f, q = 0.707f, type = 1, gainDb = 0f)
+        val invTanhFin = 1f / tanh(1.35f)
+        var finPeak = 0.001f
+        for (v in speech) { val a = abs(v); if (a > finPeak) finPeak = a }
+        for (i in speech.indices) {
+            speech[i] = (tanh((speech[i] / finPeak) * 1.35f) * invTanhFin * 0.90f).coerceIn(-0.98f, 0.98f)
+        }
+
+        // Opening gritty PTT squelch + double-harmonic relay click (+ optional CIC klaxon) + speech + Roger beep + gritty PTT tail
+        val sq1Len = (sampleRate * 0.042f).toInt()
         val sq1 = FloatArray(sq1Len) { nextNoise() }
-        applyBiquadInPlace(sq1, sampleRate, freq = 1100f, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(sq1, sampleRate, freq = 3500f, q = 0.707f, type = 1, gainDb = 0f)
+        applyBiquadInPlace(sq1, sampleRate, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(sq1, sampleRate, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
         for (i in 0 until sq1Len) {
             val w = sin(PI * i / sq1Len.coerceAtLeast(1)).toFloat()
-            sq1[i] *= w * 0.34f
+            sq1[i] *= w * 0.48f
         }
-        val clkLen = (sampleRate * 0.010f).toInt()
+        val clkLen = (sampleRate * 0.014f).toInt()
         val clk = FloatArray(clkLen) { i ->
             val t = i.toFloat() / sampleRate
-            sin(2.0 * PI * 1880.0 * t).toFloat() * exp(-t / 0.0028f) * 0.28f
+            (sin(2.0 * PI * 1760.0 * t).toFloat() + 0.5f * sin(2.0 * PI * 920.0 * t).toFloat()) * exp(-t / 0.0032f) * 0.34f
         }
 
         val klaxLen = if (withKlaxon) (sampleRate * 0.40f).toInt() else 0
@@ -4729,23 +4851,23 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             val t = i.toFloat() / sampleRate
             val active = (t < 0.15f) || (t in 0.21f..0.36f)
             if (!active) 0f else {
-                (sin(2.0 * PI * 540.0 * t).toFloat() + 0.65f * sin(2.0 * PI * 810.0 * t).toFloat()) * 0.32f
+                (sin(2.0 * PI * 540.0 * t).toFloat() + 0.65f * sin(2.0 * PI * 810.0 * t).toFloat()) * 0.36f
             }
         }
 
-        val rbLen = if (withRogerBeep) (sampleRate * 0.052f).toInt() else 0
+        val rbLen = if (withRogerBeep) (sampleRate * 0.056f).toInt() else 0
         val rb = FloatArray(rbLen) { i ->
             val t = i.toFloat() / sampleRate
             val w = sin(PI * i / rbLen.coerceAtLeast(1)).toFloat()
-            sin(2.0 * PI * 1340.0 * t).toFloat() * w * 0.26f
+            sin(2.0 * PI * 1340.0 * t).toFloat() * w * 0.28f
         }
-        val sq2Len = (sampleRate * 0.028f).toInt()
+        val sq2Len = (sampleRate * 0.046f).toInt()
         val sq2 = FloatArray(sq2Len) { nextNoise() }
-        applyBiquadInPlace(sq2, sampleRate, freq = 1150f, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(sq2, sampleRate, freq = 3500f, q = 0.707f, type = 1, gainDb = 0f)
+        applyBiquadInPlace(sq2, sampleRate, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(sq2, sampleRate, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
         for (i in 0 until sq2Len) {
             val w = sin(PI * i / sq2Len.coerceAtLeast(1)).toFloat()
-            sq2[i] *= w * 0.30f
+            sq2[i] *= w * 0.44f
         }
 
         val totalOut = sq1Len + clkLen + klaxLen + speech.size + rbLen + sq2Len
@@ -4900,8 +5022,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
         val now = System.currentTimeMillis()
         if (now - lastRadioMs < minGapMs) return
         lastRadioMs = now
-        val playRate = if (assetName.endsWith(".mp3")) 1.0f else (0.98f + Random.nextFloat() * 0.04f)
-        playClip(assetName, volume = volume, rate = playRate, priority = 2)
+        playClip(assetName, volume = volume, rate = 1.0f, priority = 2)
     }
 
     fun playPredationSplash(volume: Float = 0.28f) {
