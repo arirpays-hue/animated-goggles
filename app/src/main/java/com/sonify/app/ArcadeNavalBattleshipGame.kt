@@ -79,6 +79,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 // =====================================================================
@@ -413,7 +414,17 @@ private object NavalTextureAtlas {
     var schoolClownfishSprite: Bitmap? = null
     var schoolHerringSprite: Bitmap? = null
 
-    // V15 Living Multi-Angle Single-Fish Sprites (10 consistent Nano Banana angles for real-time Boids schools!)
+    // V16 Multi-Species Multi-Angle Fish Pose Set (7 distinct species x 7 consistent angles!)
+    class FishAngleSet(
+        val straight: Bitmap,
+        val swimLeft: Bitmap,
+        val swimRight: Bitmap,
+        val turnLeft: Bitmap,
+        val turnRight: Bitmap,
+        val flash: Bitmap,
+        val dive: Bitmap
+    )
+
     var fishSingleStraight: Bitmap? = null
     var fishSingleSprint: Bitmap? = null
     var fishSingleSwimLeft: Bitmap? = null
@@ -425,8 +436,16 @@ private object NavalTextureAtlas {
     var fishSingleDive: Bitmap? = null
     var fishSingleRise: Bitmap? = null
 
+    var fishSetMackerel: FishAngleSet? = null
+    var fishSetTuna: FishAngleSet? = null
+    var fishSetBarracuda: FishAngleSet? = null
+    var fishSetClownfish: FishAngleSet? = null
+    var fishSetBlueTang: FishAngleSet? = null
+    var fishSetAnthias: FishAngleSet? = null
+    var fishSetLanternfish: FishAngleSet? = null
+
     val hasLiveMultiAngleFish: Boolean
-        get() = ready && fishSingleStraight != null
+        get() = ready && (fishSetMackerel != null || fishSetTuna != null || fishSingleStraight != null)
 
     // Pre-allocated zero-GC species color filters for biome-authentic living schools
     val fishTintTuna = PorterDuffColorFilter(0x220E4F8A.toInt(), PorterDuff.Mode.SRC_ATOP)
@@ -745,7 +764,7 @@ private object NavalTextureAtlas {
             schoolReefSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_reef.png", 190)
             schoolClownfishSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_clownfish.png", 200)
             schoolHerringSprite = loadAssetBitmap(context, "naval_hd/wildlife_school_herring.png", 200)
-            // Load V15 Multi-Angle Single-Fish Sprites (10 angles -> real-time Boids living schools!)
+            // Load V15/V16 Multi-Species Multi-Angle Fish Sprites (7 species x 7-10 consistent angles!)
             fishSingleStraight = loadAssetBitmap(context, "naval_hd/fish_single_straight.png", 160)
             fishSingleSprint = loadAssetBitmap(context, "naval_hd/fish_single_sprint.png", 160)
             fishSingleSwimLeft = loadAssetBitmap(context, "naval_hd/fish_single_swim_left.png", 160)
@@ -756,6 +775,34 @@ private object NavalTextureAtlas {
             fishSingleFlashRight = loadAssetBitmap(context, "naval_hd/fish_single_flash_right.png", 160)
             fishSingleDive = loadAssetBitmap(context, "naval_hd/fish_single_dive.png", 160)
             fishSingleRise = loadAssetBitmap(context, "naval_hd/fish_single_rise.png", 160)
+
+            fishSingleStraight?.let { st ->
+                fishSetMackerel = FishAngleSet(
+                    straight = st,
+                    swimLeft = fishSingleSwimLeft ?: st,
+                    swimRight = fishSingleSwimRight ?: st,
+                    turnLeft = fishSingleTurnLeft ?: fishSingleSwimLeft ?: st,
+                    turnRight = fishSingleTurnRight ?: fishSingleSwimRight ?: st,
+                    flash = fishSingleFlashRight ?: st,
+                    dive = fishSingleDive ?: st
+                )
+            }
+            fun loadFishSpeciesSet(prefix: String): FishAngleSet? {
+                val st = loadAssetBitmap(context, "naval_hd/${prefix}_straight.png", 160) ?: return null
+                val swL = loadAssetBitmap(context, "naval_hd/${prefix}_swim_left.png", 160) ?: st
+                val swR = loadAssetBitmap(context, "naval_hd/${prefix}_swim_right.png", 160) ?: st
+                val tnL = loadAssetBitmap(context, "naval_hd/${prefix}_turn_left.png", 160) ?: swL
+                val tnR = loadAssetBitmap(context, "naval_hd/${prefix}_turn_right.png", 160) ?: swR
+                val fl = loadAssetBitmap(context, "naval_hd/${prefix}_flash.png", 160) ?: st
+                val dv = loadAssetBitmap(context, "naval_hd/${prefix}_dive.png", 160) ?: st
+                return FishAngleSet(st, swL, swR, tnL, tnR, fl, dv)
+            }
+            fishSetTuna = loadFishSpeciesSet("fish_tuna")
+            fishSetBarracuda = loadFishSpeciesSet("fish_barracuda")
+            fishSetClownfish = loadFishSpeciesSet("fish_clownfish")
+            fishSetBlueTang = loadFishSpeciesSet("fish_bluetang")
+            fishSetAnthias = loadFishSpeciesSet("fish_anthias")
+            fishSetLanternfish = loadFishSpeciesSet("fish_lanternfish")
             crabSprite = loadAssetBitmap(context, "naval_hd/wildlife_crab.png", 112)
             lobsterSprite = loadAssetBitmap(context, "naval_hd/wildlife_lobster.png", 128)
             nautilusSprite = loadAssetBitmap(context, "naval_hd/wildlife_nautilus.png", 124)
@@ -1680,99 +1727,98 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         }
     }
 
-    // 3. LAYER 2: LIVING MULTI-ANGLE BOIDS FISH SCHOOLS (V15 — Dynamic Formations, Splitting/Merging & 10-Angle Fish Sprites!)
+    // 3. LAYER 2: LIVING MULTI-SPECIES BOIDS FISH SCHOOLS (V16 — 7 Distinct Species x Multi-Angle Poses!)
+    // kind: 0=Yellowfin Tuna, 1=Great Barracuda, 2=Royal Blue Tang, 3=Lyretail Anthias, 4=Silver Mackerel/Sardines, 5=Clownfish & Blue Tang, 6=Bioluminescent Lanternfish, 7=Arctic Herring
     if (NavalTextureAtlas.ready) {
         val useLiveBoids = NavalTextureAtlas.hasLiveMultiAngleFish
-        val bmpStraight = NavalTextureAtlas.fishSingleStraight
-        val bmpSprint = NavalTextureAtlas.fishSingleSprint ?: bmpStraight
-        val bmpSwimL = NavalTextureAtlas.fishSingleSwimLeft ?: bmpStraight
-        val bmpSwimR = NavalTextureAtlas.fishSingleSwimRight ?: bmpStraight
-        val bmpTurnL = NavalTextureAtlas.fishSingleTurnLeft ?: bmpSwimL
-        val bmpTurnR = NavalTextureAtlas.fishSingleTurnRight ?: bmpSwimR
-        val bmpFlashL = NavalTextureAtlas.fishSingleFlashLeft ?: bmpStraight
-        val bmpFlashR = NavalTextureAtlas.fishSingleFlashRight ?: bmpStraight
-        val bmpDive = NavalTextureAtlas.fishSingleDive ?: bmpStraight
-        val bmpRise = NavalTextureAtlas.fishSingleRise ?: bmpStraight
+        val fallbackSet = NavalTextureAtlas.fishSetMackerel
 
         for (fs in fishSchools) {
-            if (useLiveBoids && fs.members.isNotEmpty() && bmpStraight != null) {
-                // Species-calibrated biological individual fish length & elongation
+            val primarySet = when (fs.kind) {
+                0 -> NavalTextureAtlas.fishSetTuna ?: fallbackSet
+                1 -> NavalTextureAtlas.fishSetBarracuda ?: fallbackSet
+                2 -> NavalTextureAtlas.fishSetBlueTang ?: fallbackSet
+                3 -> NavalTextureAtlas.fishSetAnthias ?: fallbackSet
+                5 -> NavalTextureAtlas.fishSetClownfish ?: fallbackSet
+                6 -> NavalTextureAtlas.fishSetLanternfish ?: fallbackSet
+                else -> fallbackSet
+            }
+            val secondarySet = if (fs.kind == 5) (NavalTextureAtlas.fishSetBlueTang ?: primarySet) else primarySet
+
+            if (useLiveBoids && fs.members.isNotEmpty() && primarySet != null) {
+                // Species-calibrated biological individual fish size
                 val baseFishLen = cellPx * when (fs.kind) {
-                    0 -> 0.145f // Pelagic Tuna (larger, muscular)
-                    1 -> 0.165f // Sleek Barracuda
-                    2 -> 0.105f // Reef Damselfish
-                    3 -> 0.112f // Tropical Anthias
-                    4 -> 0.098f // Silver Sardines (dense tight shimmering shoal)
-                    5 -> 0.110f // Clownfish & Blue Tang
-                    6 -> 0.115f // Cold-Water Herring
-                    else -> 0.115f
+                    0 -> 0.148f // Pelagic Yellowfin Tuna (muscular, larger)
+                    1 -> 0.172f // Sleek Great Barracuda
+                    2 -> 0.104f // Royal Blue Tang
+                    3 -> 0.106f // Lyretail Anthias
+                    4 -> 0.098f // Silver Mackerel / Sardine shoal
+                    5 -> 0.100f // Clownfish & Blue Tang mixed reef school
+                    6 -> 0.104f // Deep-Sea Bioluminescent Lanternfish
+                    7 -> 0.112f // Cold-Water Arctic Herring
+                    else -> 0.110f
                 } * fs.scale
-                val aspectStretchX = if (fs.kind == 1) 1.24f else if (fs.kind == 2 || fs.kind == 5) 0.90f else 1.0f
 
                 for (fish in fs.members) {
+                    val activeSet = if (fs.kind == 5 && fish.colorVariant == 1 && secondarySet != null) secondarySet else primarySet
                     val fx = fish.xNorm * w
                     val fy = fish.yNorm * h
-                    // Depth parallax: shallower fish appear slightly larger & crisper; deeper fish cast closer seabed shadow
                     val depthScale = lerpF(1.12f, 0.78f, fish.zDepth.coerceIn(0f, 1f))
-                    val fishDrawW = baseFishLen * fish.sizeScale * depthScale * aspectStretchX
-                    val fishDrawH = baseFishLen * fish.sizeScale * depthScale
+                    val fishDrawSz = baseFishLen * fish.sizeScale * depthScale
 
-                    // Physics-driven multi-angle sprite selection (10 consistent Nano Banana poses!)
+                    // Physics-driven multi-angle sprite selection for each species!
                     val isFlashing = fish.flashTimer > 0.02f || abs(fish.angularVel) > 2.55f
                     val fishBmp = when {
-                        isFlashing -> if (fish.angularVel < 0f) (bmpFlashL ?: bmpStraight) else (bmpFlashR ?: bmpStraight)
-                        fish.angularVel < -1.05f -> bmpTurnL ?: bmpSwimL ?: bmpStraight
-                        fish.angularVel > 1.05f -> bmpTurnR ?: bmpSwimR ?: bmpStraight
-                        fish.zVel > 0.24f -> bmpDive ?: bmpStraight
-                        fish.zVel < -0.24f -> bmpRise ?: bmpStraight
+                        isFlashing -> activeSet.flash
+                        fish.angularVel < -1.05f -> activeSet.turnLeft
+                        fish.angularVel > 1.05f -> activeSet.turnRight
+                        fish.zVel > 0.24f -> activeSet.dive
                         else -> {
                             val stroke = sin(fish.swimPhase)
                             when {
-                                stroke < -0.34f -> bmpSwimL ?: bmpStraight
-                                stroke > 0.34f -> bmpSwimR ?: bmpStraight
-                                fish.scatterTimer > 0.08f -> bmpSprint ?: bmpStraight
-                                else -> bmpStraight
+                                stroke < -0.34f -> activeSet.swimLeft
+                                stroke > 0.34f -> activeSet.swimRight
+                                else -> activeSet.straight
                             }
                         }
                     }
 
                     val headDeg = (fish.headingRad * 180.0 / PI).toFloat()
-                    // 1) Soft underwater seabed shadow (offset scales with height above seabed)
-                    val shOff = cellPx * lerpF(0.065f, 0.022f, fish.zDepth.coerceIn(0f, 1f))
-                    nc.save()
-                    nc.rotate(headDeg, fx + shOff, fy + shOff * 1.15f)
-                    spritePaint.colorFilter = NavalTextureAtlas.fishShadowFilter
-                    spritePaint.alpha = lerpF(52f, 84f, fish.zDepth).roundToInt().coerceIn(28, 92)
-                    spriteRect.set(
-                        fx + shOff - fishDrawW * 0.50f,
-                        fy + shOff * 1.15f - fishDrawH * 0.50f,
-                        fx + shOff + fishDrawW * 0.50f,
-                        fy + shOff * 1.15f + fishDrawH * 0.50f
-                    )
-                    nc.drawBitmap(fishBmp, null, spriteRect, spritePaint)
-                    nc.restore()
+                    val isBiolumSchool = (fs.kind == 6)
 
-                    // 2) Live individual fish body with species biome tint & sunlit silver flash
+                    // 1) Soft underwater seabed shadow (omitted for glowing deep-sea lanternfish)
+                    if (!isBiolumSchool) {
+                        val shOff = cellPx * lerpF(0.062f, 0.020f, fish.zDepth.coerceIn(0f, 1f))
+                        nc.save()
+                        nc.rotate(headDeg, fx + shOff, fy + shOff * 1.15f)
+                        spritePaint.colorFilter = NavalTextureAtlas.fishShadowFilter
+                        spritePaint.alpha = lerpF(50f, 82f, fish.zDepth).roundToInt().coerceIn(26, 90)
+                        spriteRect.set(
+                            fx + shOff - fishDrawSz * 0.50f,
+                            fy + shOff * 1.15f - fishDrawSz * 0.50f,
+                            fx + shOff + fishDrawSz * 0.50f,
+                            fy + shOff * 1.15f + fishDrawSz * 0.50f
+                        )
+                        nc.drawBitmap(fishBmp, null, spriteRect, spritePaint)
+                        nc.restore()
+                    }
+
+                    // 2) Live individual fish body — dedicated species sprites render with their true natural colors!
                     val speciesFilter = when {
-                        isFlashing -> null // Pure sunlit metallic silver glint during turn/scatter!
-                        fs.kind == 0 -> NavalTextureAtlas.fishTintTuna
-                        fs.kind == 1 -> NavalTextureAtlas.fishTintBarracuda
-                        fs.kind == 2 -> NavalTextureAtlas.fishTintReefAqua
-                        fs.kind == 3 -> NavalTextureAtlas.fishTintTropicalGold
+                        isBiolumSchool || isFlashing -> null // Glowing cyan lanternfish & sunlit specular flashes stay pure!
                         fs.kind == 4 -> NavalTextureAtlas.fishTintSardineSilver
-                        fs.kind == 5 -> if (fish.colorVariant == 0) NavalTextureAtlas.fishTintClownOrange else NavalTextureAtlas.fishTintTangBlue
-                        fs.kind == 6 -> NavalTextureAtlas.fishTintHerringArctic
-                        else -> midDepthFilter
+                        fs.kind == 7 -> NavalTextureAtlas.fishTintHerringArctic
+                        else -> midDepthFilter // Subtle underwater depth integration preserving true species colors!
                     }
                     nc.save()
                     nc.rotate(headDeg, fx, fy)
                     spritePaint.colorFilter = speciesFilter
-                    spritePaint.alpha = if (isFlashing) 255 else lerpF(252f, 206f, fish.zDepth).roundToInt().coerceIn(190, 255)
+                    spritePaint.alpha = if (isFlashing || isBiolumSchool) 255 else lerpF(252f, 210f, fish.zDepth).roundToInt().coerceIn(195, 255)
                     spriteRect.set(
-                        fx - fishDrawW * 0.50f,
-                        fy - fishDrawH * 0.50f,
-                        fx + fishDrawW * 0.50f,
-                        fy + fishDrawH * 0.50f
+                        fx - fishDrawSz * 0.50f,
+                        fy - fishDrawSz * 0.50f,
+                        fx + fishDrawSz * 0.50f,
+                        fy + fishDrawSz * 0.50f
                     )
                     nc.drawBitmap(fishBmp, null, spriteRect, spritePaint)
                     nc.restore()
@@ -3848,30 +3894,31 @@ private class NavalBattleController(
                 else -> 0.84f + (idx % 3) * 0.12f
             }
         }
-        // Strictly biome-matched Fish Schools (12 schools across 7 species types!)
-        // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Sardines, 5=Clownfish & Blue Tang, 6=Cold-Water Herring
+        // Strictly biome-matched Living Fish Schools across 7 distinct multi-angle species!
+        // 0=Yellowfin Tuna, 1=Great Barracuda, 2=Royal Blue Tang, 3=Lyretail Anthias, 4=Silver Mackerel/Sardines, 5=Clownfish & Blue Tang, 6=Bioluminescent Lanternfish, 7=Arctic Herring
         val schoolPool: IntArray = when (th.region) {
-            BiomeRegion.TROPICAL, BiomeRegion.GREAT_BARRIER_REEF -> intArrayOf(5, 2, 3, 1, 5, 2, 3, 5, 1, 2, 3, 5)
-            BiomeRegion.CARIBBEAN_PIRATE -> intArrayOf(5, 1, 2, 3, 1, 5, 2, 3, 1, 5, 2, 3)
-            BiomeRegion.MANGROVE_DELTA -> intArrayOf(2, 3, 4, 2, 3, 4, 2, 3, 5, 2, 4, 3)
-            BiomeRegion.DESERT -> intArrayOf(5, 2, 1, 3, 5, 2, 1, 5, 3, 2, 1, 5)
-            BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(6, 6, 4, 6, 6, 4, 6, 6, 4, 6, 6, 4)
-            BiomeRegion.FJORD, BiomeRegion.NORTH_SEA_OILFIELD -> intArrayOf(6, 4, 6, 0, 6, 4, 6, 0, 6, 4, 6, 6)
-            BiomeRegion.KELP_FOREST -> intArrayOf(6, 4, 2, 6, 4, 0, 6, 4, 2, 6, 4, 0)
-            BiomeRegion.JAPAN_ARCHIPELAGO -> intArrayOf(0, 6, 4, 0, 2, 6, 0, 4, 0, 6, 2, 4)
-            BiomeRegion.MEDITERRANEAN, BiomeRegion.ANCIENT_ATLANTIS -> intArrayOf(0, 4, 1, 0, 4, 0, 1, 4, 0, 4, 1, 0)
-            BiomeRegion.ATLANTIC -> intArrayOf(0, 6, 4, 0, 6, 0, 4, 6, 0, 4, 6, 0)
-            BiomeRegion.VOLCANIC -> intArrayOf(1, 4, 0, 1, 4, 1, 0, 4, 1, 4, 0, 1)
-            BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> intArrayOf(4, 6, 4, 6, 4, 6, 4, 6, 4, 6, 4, 6)
+            BiomeRegion.TROPICAL, BiomeRegion.GREAT_BARRIER_REEF -> intArrayOf(5, 2, 3, 1, 5, 3, 2, 0)
+            BiomeRegion.CARIBBEAN_PIRATE -> intArrayOf(5, 1, 2, 3, 1, 5, 2, 4)
+            BiomeRegion.MANGROVE_DELTA -> intArrayOf(3, 5, 4, 2, 3, 4, 5, 1)
+            BiomeRegion.DESERT -> intArrayOf(3, 2, 5, 1, 3, 2, 0, 5)
+            BiomeRegion.ARCTIC, BiomeRegion.ANTARCTIC -> intArrayOf(7, 4, 7, 7, 4, 7, 4, 7)
+            BiomeRegion.FJORD, BiomeRegion.NORTH_SEA_OILFIELD -> intArrayOf(7, 4, 0, 7, 4, 0, 7, 4)
+            BiomeRegion.KELP_FOREST -> intArrayOf(7, 4, 2, 0, 7, 4, 3, 0)
+            BiomeRegion.JAPAN_ARCHIPELAGO -> intArrayOf(0, 3, 4, 2, 0, 7, 3, 4)
+            BiomeRegion.MEDITERRANEAN, BiomeRegion.ANCIENT_ATLANTIS -> intArrayOf(0, 4, 1, 3, 0, 4, 1, 2)
+            BiomeRegion.ATLANTIC -> intArrayOf(0, 4, 7, 1, 0, 4, 7, 0)
+            BiomeRegion.VOLCANIC -> intArrayOf(1, 6, 0, 4, 1, 6, 0, 4)
+            BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> intArrayOf(6, 6, 4, 6, 6, 7, 6, 6)
         }
         for ((idx, fs) in fishSchools.withIndex()) {
             fs.kind = schoolPool[idx % schoolPool.size]
-            fs.speed = when (fs.kind) { 1 -> 0.034f; 0, 6 -> 0.029f; 4 -> 0.030f; 5 -> 0.021f; else -> 0.024f } + (idx % 3) * 0.003f
+            fs.speed = when (fs.kind) { 1 -> 0.035f; 0, 7 -> 0.030f; 4 -> 0.031f; 6 -> 0.025f; 5 -> 0.021f; else -> 0.024f } + (idx % 3) * 0.003f
             val targetCount = when (fs.kind) {
-                4 -> 24 // Dense shimmering sardine shoal
-                0, 6 -> 20 // Pelagic tuna / herring school
-                1 -> 14 // Sleek barracuda pack
-                else -> 18 // Tropical / reef school
+                4 -> 24 // Dense shimmering silver mackerel/sardine shoal
+                0, 7 -> 20 // Pelagic yellowfin tuna / herring school
+                6 -> 18 // Bioluminescent lanternfish constellation
+                1 -> 14 // Sleek great barracuda pack
+                else -> 18 // Clownfish / Royal Blue Tang / Lyretail Anthias reef school
             }
             if (fs.members.size != targetCount) {
                 fs.populateMembers(targetCount, seedOffset = idx * 31 + fs.kind + 7)
@@ -4436,7 +4483,7 @@ private class NavalBattleController(
             smokePuffs = smokePuffs,
             torpedoes = torpedoes,
             explosions = explosions,
-            gridSizeN = n
+            gridSizeN = gridSize
         )
         wakeRings.clear()
         val clIt = cellLocks.iterator(); while (clIt.hasNext()) { val cl = clIt.next(); cl.progress += dt * 2.4f; if (cl.progress >= 1f) clIt.remove() }
