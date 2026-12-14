@@ -1327,7 +1327,8 @@ private class LiveSchoolFish(
     var scatterTimer: Float = 0f, // > 0 = high-speed predator/explosion escape burst
     val sizeScale: Float = 1f,
     val phaseOffset: Float = 0f,
-    val colorVariant: Int = 0
+    val colorVariant: Int = 0,
+    var spawnAlpha: Float = 1f
 )
 
 private class AmbientFishSchool(
@@ -1937,11 +1938,18 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                     else -> 0.110f
                 } * fs.scale
 
+                val atlasFade = sim.atlasFadeAlpha.coerceIn(0f, 1f)
                 for (fish in fs.members) {
+                    val sAlpha = fish.spawnAlpha.coerceIn(0f, 1f) * atlasFade
+                    if (sAlpha <= 0.02f) continue
+                    val edgeMargin = min(min(fish.xNorm, 1f - fish.xNorm), min(fish.yNorm, 1f - fish.yNorm))
+                    val edgeFade = ((edgeMargin - 0.015f) / 0.060f).coerceIn(0f, 1f)
+                    val visFade = sAlpha * edgeFade
+                    if (visFade <= 0.02f) continue
                     val activeSet = if (fs.kind == 5 && fish.colorVariant == 1 && secondarySet != null) secondarySet else primarySet
                     val fx = fish.xNorm * w
                     val fy = fish.yNorm * h
-                    val depthScale = lerpF(1.12f, 0.78f, fish.zDepth.coerceIn(0f, 1f))
+                    val depthScale = lerpF(1.12f, 0.78f, fish.zDepth.coerceIn(0f, 1f)) * lerpF(0.76f, 1.0f, fish.spawnAlpha.coerceIn(0f, 1f))
                     val fishDrawSz = baseFishLen * fish.sizeScale * depthScale
 
                     // Physics-driven multi-angle sprite selection for each species!
@@ -1970,7 +1978,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                         nc.save()
                         nc.rotate(headDeg, fx + shOff, fy + shOff * 1.15f)
                         spritePaint.colorFilter = NavalTextureAtlas.fishShadowFilter
-                        spritePaint.alpha = lerpF(50f, 82f, fish.zDepth).roundToInt().coerceIn(26, 90)
+                        spritePaint.alpha = (lerpF(50f, 82f, fish.zDepth) * visFade).roundToInt().coerceIn(0, 90)
                         spriteRect.set(
                             fx + shOff - fishDrawSz * 0.50f,
                             fy + shOff * 1.15f - fishDrawSz * 0.50f,
@@ -1991,7 +1999,8 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                     nc.save()
                     nc.rotate(headDeg, fx, fy)
                     spritePaint.colorFilter = speciesFilter
-                    spritePaint.alpha = if (isFlashing || isBiolumSchool) 255 else lerpF(252f, 210f, fish.zDepth).roundToInt().coerceIn(195, 255)
+                    val baseFishAlpha = if (isFlashing || isBiolumSchool) 255f else lerpF(252f, 210f, fish.zDepth)
+                    spritePaint.alpha = (baseFishAlpha * visFade).roundToInt().coerceIn(0, 255)
                     spriteRect.set(
                         fx - fishDrawSz * 0.50f,
                         fy - fishDrawSz * 0.50f,
@@ -2936,10 +2945,12 @@ private fun stepNavalAmbientEcosystem(
                         vy = sin(fs.headingRad) * fs.speed * 0.65f,
                         headingRad = fs.headingRad,
                         swimPhase = Random.nextFloat() * twoPi,
-                        zDepth = 0.28f + Random.nextFloat() * 0.42f,
+                        zDepth = 0.88f,
+                        zVel = -0.20f,
                         sizeScale = 0.80f + Random.nextFloat() * 0.38f,
                         phaseOffset = Random.nextFloat() * twoPi,
-                        colorVariant = fs.members.size % 2
+                        colorVariant = fs.members.size % 2,
+                        spawnAlpha = 0f
                     )
                 )
             }
@@ -3318,6 +3329,7 @@ private fun stepNavalAmbientEcosystem(
             fish.zVel += (zAccel - fish.zVel) * (dt * 3.0f).coerceAtMost(1f)
             fish.zDepth = (fish.zDepth + fish.zVel * dt).coerceIn(0.12f, 0.88f)
 
+            if (fish.spawnAlpha < 1f) fish.spawnAlpha = (fish.spawnAlpha + dt * 0.72f).coerceAtMost(1f)
             if (fish.flashTimer > 0f) fish.flashTimer = (fish.flashTimer - dt).coerceAtLeast(0f)
             if (fish.scatterTimer > 0f) fish.scatterTimer = (fish.scatterTimer - dt).coerceAtLeast(0f)
         }
@@ -3868,6 +3880,7 @@ private class NavalSim60Fps(initialTilt: Float) {
     var emberAmt: Float = 0f
     var lastTintKey: Int = -1
     var cachedAtmoFilter: PorterDuffColorFilter? = null
+    var atlasFadeAlpha: Float = 0f
 }
 
 /**
@@ -4386,14 +4399,19 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     private var lastSplashMs = 0L
 
     private val sfxAssetNames = listOf(
-        "comms_roger_launch.wav",
+        "comms_hit_target.wav",
         "comms_direct_hit.wav",
         "comms_target_sunk.wav",
-        "comms_incoming_alert.wav",
+        "comms_roger_launch.wav",
+        "comms_torpedo_away.wav",
+        "comms_airstrike.wav",
+        "comms_salvo_launch.wav",
         "comms_sonar_contact.wav",
-        "comms_morse_bridge.wav",
+        "comms_incoming_alert.wav",
+        "comms_miss_splash.wav",
         "comms_ambient_chatter_0.wav",
         "comms_ambient_chatter_1.wav",
+        "comms_morse_bridge.wav",
         "env_seagull_call.wav",
         "env_whale_song.wav",
         "env_dolphin_clicks.wav",
@@ -4435,7 +4453,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
         mp.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
-                .setContentType(AudioAttributes.CONTENT_TYPE_AMBIENT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
         )
         appCtx.assets.openFd("naval_audio/$assetName").use { afd ->
@@ -5511,9 +5529,10 @@ private class NavalBattleController(
             if (anyHit || anyMine) {
                 ArcadeOfflineSoundBank.play(ctx, if (sunkShip != null || anyMine) ArcadeSoundId.NAVAL_SINK else ArcadeSoundId.NAVAL_HIT, volume = 0.92f)
                 if (sunkShip != null) {
-                    audioEngine.playRadio("comms_target_sunk.wav", volume = 0.58f, minGapMs = 1800L)
+                    audioEngine.playRadio("comms_target_sunk.wav", volume = 0.66f, minGapMs = 1600L)
                 } else if (anyHit) {
-                    audioEngine.playRadio("comms_direct_hit.wav", volume = 0.48f, minGapMs = 3400L)
+                    val hitClip = if (hitStreak % 2 == 1) "comms_hit_target.wav" else "comms_direct_hit.wav"
+                    audioEngine.playRadio(hitClip, volume = 0.62f, minGapMs = 2000L)
                 }
                 onHaptic(HapticFeedbackType.LongPress)
                 onShake(14f)
@@ -5547,6 +5566,7 @@ private class NavalBattleController(
             hitStreak = 0
             turnHitsInRow = 0
             ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SPLASH, volume = 0.80f)
+            if (Random.nextFloat() < 0.42f) audioEngine.playRadio("comms_miss_splash.wav", volume = 0.48f, minGapMs = 5200L)
             onHaptic(HapticFeedbackType.TextHandleMove)
             bannerMsg = if (isEn) "Splash! Enemy returning fire..." else "החטאה במים! האויב משיב אש..."
             runEnemyCounterStrike()
@@ -5557,6 +5577,9 @@ private class NavalBattleController(
     fun stepFrame(dt: Float, nowNs: Long) {
         sim.timeSec += dt
         sim.radarSweepDeg = (sim.radarSweepDeg + dt * 52f) % 360f
+        if (NavalTextureAtlas.ready && sim.atlasFadeAlpha < 1f) {
+            sim.atlasFadeAlpha = (sim.atlasFadeAlpha + dt * 1.15f).coerceAtMost(1f)
+        }
 
         // GRADUAL STAGE-DRIVEN WEATHER INTERPOLATION (Smoothly shifts over time per biome — never snaps!)
         val wCycle = theater.weatherCycle
@@ -6069,7 +6092,7 @@ private class NavalBattleController(
                 }
                 torpedoes.add(UnderwaterTorpedo(col = c, currentGy = n.toFloat(), stopRow = if (hitRow >= 0) hitRow else 0, hitTarget = (hitRow >= 0)))
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_TORPEDO, volume = 0.88f)
-                audioEngine.playRadio("comms_roger_launch.wav", volume = 0.50f, minGapMs = 2200L)
+                audioEngine.playRadio("comms_torpedo_away.wav", volume = 0.62f, minGapMs = 1800L)
                 onHaptic(HapticFeedbackType.LongPress)
                 bannerMsg = if (isEn) "TORPEDO AWAY IN COLUMN ${'A' + c}!" else "טורפדו שוגר בטור ${'A' + c}!"
                 return
@@ -6080,7 +6103,7 @@ private class NavalBattleController(
                 airstrikeCharges--; activeWeapon = "CANNON"; shotsFired++
                 jetSquadrons.add(FighterJetSquadron3D(rowIndex = r, pendingCols = rowUnknowns, progress = 0f))
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_JET_FLYBY, volume = 0.92f)
-                audioEngine.playRadio("comms_roger_launch.wav", volume = 0.52f, minGapMs = 2200L)
+                audioEngine.playRadio("comms_airstrike.wav", volume = 0.64f, minGapMs = 1800L)
                 onHaptic(HapticFeedbackType.LongPress)
                 bannerMsg = if (isEn) "FIGHTER JETS INBOUND ON ROW ${r + 1}!" else "מטוסי קרב תוקפים את שורה ${r + 1}!"
                 return
@@ -6091,6 +6114,7 @@ private class NavalBattleController(
                 if (targets.isEmpty()) return
                 salvoCharges--; activeWeapon = "CANNON"; shotsFired++
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.78f)
+                audioEngine.playRadio("comms_salvo_launch.wav", volume = 0.62f, minGapMs = 1800L)
                 for ((idx, pt) in targets.withIndex()) {
                     spawnAnimatedMissile(n * (0.22f + idx * 0.14f), n + 0.58f, pt.first, pt.second, 2.05f, isEnemyShell = false, isSalvo = true)
                 }
