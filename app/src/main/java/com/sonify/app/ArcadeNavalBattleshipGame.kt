@@ -4405,15 +4405,14 @@ private enum class NavalRadioCategory {
 }
 
 /**
- * V26 Full Multi-Crew Naval Radio Conversations Engine (56 Distinct Voice Calls & Exchanges!)
- * - Supports 1-, 2-, and 3-speaker back-and-forth VHF radio conversations with authentic PTT handoffs
- * - Dedicated Male + Female crew casting:
- *     * Verified Android TTS Male voice matching + automatic acoustic deep-male fallback if no local male voice is installed
- *     * Or instant playback of all 55 pre-baked Neural Voice MP3s from `scripts/build_naval_radio_voices.py`
- * - Preserves the user's authentic "Target acquired" clip (`assets/naval_audio/comms_hit_target.mp3`)
- * - Dedicated half-duplex VHF Radio `MediaPlayer` channel (runs off UI thread, zero SoundPool 1MB limit, zero overlapping voices!)
- * - Heavy V26 Military VHF DSP: steel CIC reflections, 4th-order 410-2550Hz bandpass, handset resonances,
- *   real-time AGC compressor, carbon-mic overdrive, voice-coupled fuzz, 9.5kHz codec crunch, static, crackles & flutter.
+ * V28 Raw Human & Panicked Battlefield Naval Radio Conversations Engine (76 Distinct Clips!)
+ * - Authentic human dialogue: stutters, slang, natural interruptions, frantic shouting under fire
+ * - True multi-track overlap mixer (negative gapMs = speakers cutting over each other on VHF!)
+ * - Scene-matched live background chaos INSIDE the radio mic:
+ *     0 = Bridge/Sea wind | 1 = Fighter Jet Cockpit | 2 = Sonar Room | 3 = Wailing Panic Alarm + Fire + Blasts | 4 = Sinking Ship Chaos
+ * - Dedicated Male + Female crew casting + adrenaline vocal stress (hard carbon-mic shout overdrive,
+ *   shouting formant boost, vocal tremor, mid-word static cutoffs & RF dropouts)
+ * - 7 seamless looping biome/weather ambience beds + 38 layered wildlife, ocean & warship SFX!
  */
 private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     @Volatile private var prepared = false
@@ -4429,7 +4428,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     private var lastOceanVol = -1f
     private var lastWeatherVol = -1f
 
-    // Dedicated Half-Duplex VHF Radio Channel (prevents overlapping voices & removes SoundPool size limits!)
+    // Dedicated Half-Duplex VHF Radio Channel
     private var radioPlayer: MediaPlayer? = null
     private val radioPlayExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var radioBusy = false
@@ -4443,12 +4442,12 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
         runCatching { File(appCtx.cacheDir, "naval_radio_v24").deleteRecursively() }
         runCatching { File(appCtx.cacheDir, "naval_radio_v25").deleteRecursively() }
         runCatching { File(appCtx.cacheDir, "naval_radio_v26").deleteRecursively() }
-        File(appCtx.cacheDir, "naval_radio_v27").apply { mkdirs() }
+        runCatching { File(appCtx.cacheDir, "naval_radio_v27").deleteRecursively() }
+        File(appCtx.cacheDir, "naval_radio_v28").apply { mkdirs() }
     }
 
-    // Track ready voice clips (either pre-baked assets/*.mp3 OR synthesized cacheDir/*.wav)
-    private val readyAssetMp3s = ConcurrentHashMap<String, String>() // clipId -> "naval_audio/xxx.mp3"
-    private val readyCachedWavs = ConcurrentHashMap<String, File>()  // clipId -> File
+    private val readyAssetMp3s = ConcurrentHashMap<String, String>()
+    private val readyCachedWavs = ConcurrentHashMap<String, File>()
     private val recentHistory = ConcurrentHashMap<NavalRadioCategory, ArrayDeque<String>>()
 
     private var lastRadioMs = 0L
@@ -4459,339 +4458,316 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
 
     private data class RadioTurn(
         val isMale: Boolean,
-        val roleSlot: Int,      // Male: 0=Commander, 1=Weapons, 2=Pilot/Spotter, 3=Bridge; Female: 0=CIC, 1=Sonar
+        val roleSlot: Int,        // Male: 0=Commander, 1=Weapons, 2=Pilot, 3=Bridge; Female: 0=CIC, 1=Sonar
         val speechRate: Float,
-        val grit: Float,
+        val panicLevel: Float,    // 0.10 (calm banter) .. 1.00 (raw Mayday screaming!)
+        val gapMs: Int,           // < 0 = real overlapping talk-over / interruption!
+        val cutoffAbrupt: Boolean,
         val spokenText: String
     )
 
     private data class RadioConversationSpec(
         val clipId: String,
         val category: NavalRadioCategory,
-        val synthPriority: Int, // 0 = synthesize first so every category has real speech immediately!
-        val withKlaxon: Boolean = false,
+        val synthPriority: Int,
+        val sceneBg: Int = 0, // 0=Bridge, 1=Cockpit, 2=Sonar, 3=PanicAlarm, 4=SinkingChaos
         val withRogerBeep: Boolean = true,
         val turns: List<RadioTurn>
     )
 
-    // 55 rich naval calls & complete 2-3 speaker conversations (76 Male turns + 19 Female turns!)
+    // All 75 V28 raw human & panicked conversations (1:1 synced with scripts/build_naval_radio_voices.py!)
     private val conversationSpecs = listOf(
-        // --- 1. DIRECT HITS (7 conversations + user's comms_hit_target.mp3 = 8 total!) ---
-        RadioConversationSpec("radio_hit_01", NavalRadioCategory.HIT_STANDARD, 0, turns = listOf(
-            RadioTurn(true, 1, 1.10f, 1.08f, "Direct hit on their hull! Black smoke rising!"),
-            RadioTurn(false, 0, 1.08f, 1.00f, "Copy that, Weapons! Hold that bearing and keep pouring it on!")
-        )),
-        RadioConversationSpec("radio_hit_02", NavalRadioCategory.HIT_STANDARD, 1, turns = listOf(
-            RadioTurn(true, 2, 1.11f, 1.15f, "Boom! Right through their deck armor, secondary explosions confirmed!"),
-            RadioTurn(true, 0, 1.08f, 1.04f, "Outstanding shot! Reload and hit em again!")
-        )),
-        RadioConversationSpec("radio_hit_03", NavalRadioCategory.HIT_STANDARD, 2, turns = listOf(
-            RadioTurn(true, 1, 1.09f, 1.10f, "Solid impact! Enemy superstructure is burning!")
-        )),
-        RadioConversationSpec("radio_hit_04", NavalRadioCategory.HIT_STANDARD, 3, turns = listOf(
-            RadioTurn(false, 0, 1.08f, 1.02f, "Radar confirms heavy hull breach on that grid! They are hurting!"),
-            RadioTurn(true, 1, 1.10f, 1.08f, "Roger! Next round is already in the tube!")
-        )),
-        RadioConversationSpec("radio_hit_05", NavalRadioCategory.HIT_STANDARD, 4, turns = listOf(
-            RadioTurn(true, 0, 1.08f, 1.05f, "Right on the money! Stay locked on that sector!")
-        )),
-        RadioConversationSpec("radio_hit_06", NavalRadioCategory.HIT_STANDARD, 5, turns = listOf(
-            RadioTurn(true, 3, 1.07f, 1.04f, "Visual on fire and debris off their port bow, Commander!"),
-            RadioTurn(true, 0, 1.08f, 1.04f, "Good! Do not give em a second to recover!")
-        )),
-        RadioConversationSpec("radio_hit_07", NavalRadioCategory.HIT_STANDARD, 6, turns = listOf(
-            RadioTurn(true, 1, 1.10f, 1.12f, "Target struck! Sparks and flames across their deck!")
-        )),
-
-        // --- 2. HOT STREAKS / MULTI-HIT COMBOS (6 conversations) ---
-        RadioConversationSpec("radio_streak_01", NavalRadioCategory.HIT_STREAK, 0, turns = listOf(
-            RadioTurn(true, 1, 1.11f, 1.12f, "Another direct hit! We are tearing right through their armor!"),
-            RadioTurn(true, 0, 1.09f, 1.08f, "That is how we fight! Keep the pressure on, do not let up!")
-        )),
-        RadioConversationSpec("radio_streak_02", NavalRadioCategory.HIT_STREAK, 1, turns = listOf(
-            RadioTurn(false, 0, 1.09f, 1.04f, "Back to back hits! Enemy damage control is completely overwhelmed!"),
-            RadioTurn(true, 1, 1.10f, 1.12f, "Copy! Walking fire right down their keel!")
-        )),
-        RadioConversationSpec("radio_streak_03", NavalRadioCategory.HIT_STREAK, 2, turns = listOf(
-            RadioTurn(true, 3, 1.08f, 1.06f, "Three in a row, sir! Their whole midsection is an inferno!"),
-            RadioTurn(true, 0, 1.10f, 1.10f, "Finish that warship! All batteries stay hot!")
-        )),
-        RadioConversationSpec("radio_streak_04", NavalRadioCategory.HIT_STREAK, 3, turns = listOf(
-            RadioTurn(true, 1, 1.11f, 1.14f, "Dead center again! They have got nowhere to run!")
-        )),
-        RadioConversationSpec("radio_streak_05", NavalRadioCategory.HIT_STREAK, 4, turns = listOf(
-            RadioTurn(true, 2, 1.10f, 1.16f, "Unbelievable shooting down there! Every shell is finding steel!"),
-            RadioTurn(false, 0, 1.08f, 1.02f, "Roger that, Spotter! Locking next strike coordinates now!")
-        )),
-        RadioConversationSpec("radio_streak_06", NavalRadioCategory.HIT_STREAK, 5, turns = listOf(
-            RadioTurn(true, 0, 1.09f, 1.10f, "Hammering em nonstop! Push the advantage!")
-        )),
-
-        // --- 3. ENEMY SHIP SUNK (7 full dramatic conversations!) ---
-        RadioConversationSpec("radio_sunk_01", NavalRadioCategory.TARGET_SUNK, 0, turns = listOf(
-            RadioTurn(true, 1, 1.10f, 1.12f, "She is breaking in half! Enemy warship is going under!"),
-            RadioTurn(false, 0, 1.08f, 1.02f, "Confirmed, contact lost on surface radar! Target destroyed!"),
-            RadioTurn(true, 0, 1.08f, 1.08f, "Scratch one hostile! Shift fire to the next bogey!")
-        )),
-        RadioConversationSpec("radio_sunk_02", NavalRadioCategory.TARGET_SUNK, 1, turns = listOf(
-            RadioTurn(true, 3, 1.08f, 1.08f, "Massive magazine blast! Enemy vessel just went beneath the waves!"),
-            RadioTurn(true, 0, 1.07f, 1.05f, "Roger! Mark her sunk and keep scanning the horizon!")
-        )),
-        RadioConversationSpec("radio_sunk_03", NavalRadioCategory.TARGET_SUNK, 2, turns = listOf(
-            RadioTurn(false, 1, 1.08f, 1.02f, "Hull implosion confirmed on hydrophones! Enemy submarine is history!"),
-            RadioTurn(true, 0, 1.08f, 1.06f, "Outstanding work, Sonar! Clear that sector!")
-        )),
-        RadioConversationSpec("radio_sunk_04", NavalRadioCategory.TARGET_SUNK, 3, turns = listOf(
-            RadioTurn(true, 2, 1.11f, 1.16f, "Capital ship going down! Oil slick and wreckage everywhere!"),
-            RadioTurn(true, 1, 1.09f, 1.10f, "Copy! That is a major blow to their fleet!")
-        )),
-        RadioConversationSpec("radio_sunk_05", NavalRadioCategory.TARGET_SUNK, 4, turns = listOf(
-            RadioTurn(true, 0, 1.09f, 1.12f, "Target eliminated! Send the rest of em to the bottom!")
-        )),
-        RadioConversationSpec("radio_sunk_06", NavalRadioCategory.TARGET_SUNK, 5, turns = listOf(
-            RadioTurn(true, 1, 1.10f, 1.12f, "Direct kill shot! She is rolling over and sinking fast!"),
-            RadioTurn(false, 0, 1.08f, 1.02f, "Affirmative! Updating tactical plot, one fewer threat!")
-        )),
-        RadioConversationSpec("radio_sunk_07", NavalRadioCategory.TARGET_SUNK, 6, turns = listOf(
-            RadioTurn(true, 3, 1.07f, 1.05f, "Enemy vessel completely neutralized, Commander! Nothing left but foam!"),
-            RadioTurn(true, 0, 1.07f, 1.04f, "Copy, Bridge! Stay sharp, they still have ships out there!")
-        )),
-
-        // --- 4. CANNON & MISSILE LAUNCHES (5 clips) ---
-        RadioConversationSpec("radio_launch_01", NavalRadioCategory.LAUNCH_CANNON, 0, turns = listOf(
-            RadioTurn(true, 0, 1.08f, 1.02f, "Weapons, fire solution approved! Let em have it!"),
-            RadioTurn(true, 1, 1.10f, 1.06f, "Copy! Cruise missile away!")
-        )),
-        RadioConversationSpec("radio_launch_02", NavalRadioCategory.LAUNCH_CANNON, 2, turns = listOf(
-            RadioTurn(true, 1, 1.09f, 1.04f, "Shot out! Bird is in the air, tracking to target!")
-        )),
-        RadioConversationSpec("radio_launch_03", NavalRadioCategory.LAUNCH_CANNON, 3, turns = listOf(
-            RadioTurn(false, 0, 1.08f, 1.00f, "Coordinates locked! Cleared hot to engage!"),
-            RadioTurn(true, 1, 1.10f, 1.06f, "Roger that, missile away!")
-        )),
-        RadioConversationSpec("radio_launch_04", NavalRadioCategory.LAUNCH_CANNON, 4, turns = listOf(
-            RadioTurn(true, 0, 1.08f, 1.05f, "Firing main battery! Splash in three, two, one!")
-        )),
-        RadioConversationSpec("radio_launch_05", NavalRadioCategory.LAUNCH_CANNON, 5, turns = listOf(
-            RadioTurn(true, 1, 1.09f, 1.06f, "Vertical launch hot! Missile away on your mark!")
-        )),
-
-        // --- 5. TORPEDO LAUNCHES (3 clips) ---
-        RadioConversationSpec("radio_torp_01", NavalRadioCategory.WEAPON_TORPEDO, 1, turns = listOf(
-            RadioTurn(true, 0, 1.08f, 1.05f, "Flood tube one and fire! Sweep that whole column!"),
-            RadioTurn(true, 1, 1.10f, 1.08f, "Torpedo in the water! Running hot and straight!")
-        )),
-        RadioConversationSpec("radio_torp_02", NavalRadioCategory.WEAPON_TORPEDO, 3, turns = listOf(
-            RadioTurn(true, 1, 1.09f, 1.06f, "Fish away! Acoustic seeker armed!"),
-            RadioTurn(false, 1, 1.07f, 1.00f, "Tracking torpedo wake... fast and quiet, Commander!")
-        )),
-        RadioConversationSpec("radio_torp_03", NavalRadioCategory.WEAPON_TORPEDO, 5, turns = listOf(
-            RadioTurn(true, 3, 1.08f, 1.06f, "Heavy torpedo launched! Locking onto enemy keel!")
-        )),
-
-        // --- 6. FIGHTER JETS AIRSTRIKE (3 clips) ---
-        RadioConversationSpec("radio_jets_01", NavalRadioCategory.WEAPON_JETS, 1, turns = listOf(
-            RadioTurn(true, 2, 1.12f, 1.20f, "Viper flight on approach! Diving hot along that row, bombs away!"),
-            RadioTurn(true, 0, 1.08f, 1.05f, "Copy, Viper! Light up everything in that lane!")
-        )),
-        RadioConversationSpec("radio_jets_02", NavalRadioCategory.WEAPON_JETS, 4, turns = listOf(
-            RadioTurn(false, 1, 1.09f, 1.04f, "Strike package, you are cleared hot for low altitude bombing run!"),
-            RadioTurn(true, 2, 1.12f, 1.20f, "Roger control! Afterburners lit, rolling in now!")
-        )),
-        RadioConversationSpec("radio_jets_03", NavalRadioCategory.WEAPON_JETS, 6, turns = listOf(
-            RadioTurn(true, 2, 1.12f, 1.22f, "Twin stealth jets screaming overhead! Dropping ordnance now!")
-        )),
-
-        // --- 7. 5-MISSILE SALVO (3 clips) ---
-        RadioConversationSpec("radio_salvo_01", NavalRadioCategory.WEAPON_SALVO, 1, turns = listOf(
-            RadioTurn(true, 0, 1.09f, 1.08f, "Open all launch cells! Saturate that grid with a full salvo!"),
-            RadioTurn(true, 1, 1.11f, 1.14f, "Rockets away! Five birds outbound, impact imminent!")
-        )),
-        RadioConversationSpec("radio_salvo_02", NavalRadioCategory.WEAPON_SALVO, 4, turns = listOf(
-            RadioTurn(true, 1, 1.10f, 1.14f, "Unleashing full missile barrage! Rain fire on em!")
-        )),
-        RadioConversationSpec("radio_salvo_03", NavalRadioCategory.WEAPON_SALVO, 6, turns = listOf(
-            RadioTurn(false, 0, 1.08f, 1.02f, "Cross pattern salvo programmed! Cleared to launch!"),
-            RadioTurn(true, 1, 1.10f, 1.10f, "Copy! Firing all five missiles now!")
-        )),
-
-        // --- 8. SONAR & SATELLITE RECON (4 clips) ---
-        RadioConversationSpec("radio_recon_01", NavalRadioCategory.WEAPON_RECON, 1, turns = listOf(
-            RadioTurn(false, 1, 1.07f, 1.00f, "Active sonar ping complete! Picking up metallic hull echoes below!"),
-            RadioTurn(true, 0, 1.07f, 1.04f, "Good catch! Mark those contacts on the tactical chart!")
-        )),
-        RadioConversationSpec("radio_recon_02", NavalRadioCategory.WEAPON_RECON, 2, turns = listOf(
-            RadioTurn(true, 0, 1.07f, 1.02f, "Orbital spy satellite passing overhead, give me a thermal sweep!"),
-            RadioTurn(false, 0, 1.08f, 1.00f, "Copy, Commander! Locking enemy heat signatures now!")
-        )),
-        RadioConversationSpec("radio_recon_03", NavalRadioCategory.WEAPON_RECON, 4, turns = listOf(
-            RadioTurn(true, 3, 1.07f, 1.02f, "Sonar pulse out! Watch the scope for mines and hidden hulls!")
-        )),
-        RadioConversationSpec("radio_recon_04", NavalRadioCategory.WEAPON_RECON, 6, turns = listOf(
-            RadioTurn(true, 2, 1.09f, 1.08f, "Recon telemetry received! We have got eyes on their formation!"),
-            RadioTurn(true, 0, 1.08f, 1.04f, "Roger! Prepare weapons to engage!")
-        )),
-
-        // --- 9. MISS / SPLASH (4 clips) ---
-        RadioConversationSpec("radio_miss_01", NavalRadioCategory.MISS_SPLASH, 0, turns = listOf(
-            RadioTurn(true, 2, 1.08f, 1.04f, "Splash in open water, no joy on that grid!"),
-            RadioTurn(true, 1, 1.07f, 1.00f, "Copy, adjusting firing solution for the next round!")
-        )),
-        RadioConversationSpec("radio_miss_02", NavalRadioCategory.MISS_SPLASH, 2, turns = listOf(
-            RadioTurn(true, 3, 1.06f, 0.98f, "Clean water there! Shift our aim and try another sector!")
-        )),
-        RadioConversationSpec("radio_miss_03", NavalRadioCategory.MISS_SPLASH, 4, turns = listOf(
-            RadioTurn(false, 0, 1.07f, 0.98f, "Negative impact, just ocean spray!"),
-            RadioTurn(true, 0, 1.06f, 1.00f, "Stay calm, narrow down the search pattern!")
-        )),
-        RadioConversationSpec("radio_miss_04", NavalRadioCategory.MISS_SPLASH, 6, turns = listOf(
-            RadioTurn(true, 1, 1.08f, 1.00f, "Missed em! Recalibrating range now!")
-        )),
-
-        // --- 10. INCOMING ENEMY ALERT & FLEET UNDER FIRE (5 urgent klaxon conversations!) ---
-        RadioConversationSpec("radio_alert_01", NavalRadioCategory.ENEMY_ALERT, 0, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 0, 1.12f, 1.16f, "Warning! Multiple hostile launches detected on radar!"),
-            RadioTurn(true, 0, 1.12f, 1.22f, "All hands, brace for impact! Evasive maneuvers!")
-        )),
-        RadioConversationSpec("radio_alert_02", NavalRadioCategory.ENEMY_ALERT, 1, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.11f, 1.18f, "We are taking fire! Hull breach on deck two, damage control scrambling!"),
-            RadioTurn(true, 0, 1.10f, 1.16f, "Hold her together, Bridge! Return fire on my mark!")
-        )),
-        RadioConversationSpec("radio_alert_03", NavalRadioCategory.ENEMY_ALERT, 2, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 1, 1.12f, 1.22f, "Mayday! Enemy just sunk one of our warships!"),
-            RadioTurn(true, 0, 1.10f, 1.18f, "Stay focused! Make em pay for that ship!")
-        )),
-        RadioConversationSpec("radio_alert_04", NavalRadioCategory.ENEMY_ALERT, 4, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.12f, 1.22f, "Heads up! Crimson Armada smart weapon inbound!")
-        )),
-        RadioConversationSpec("radio_alert_05", NavalRadioCategory.ENEMY_ALERT, 5, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 0, 1.11f, 1.14f, "Alert! Enemy fire hitting our fleet! Pumps at maximum!"),
-            RadioTurn(true, 3, 1.10f, 1.16f, "Copy, C I C! Fighting the fires now!")
-        )),
-
-        // --- 10B. PANICKED FLEET HIT DISTRESS CALLS (12 intense frantic calls & conversations!) ---
-        RadioConversationSpec("radio_panic_hit_01", NavalRadioCategory.PLAYER_SHIP_HIT, 0, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 1, 1.16f, 1.28f, "We're hit! Oh God, we're hit! Fire spreading across the main deck!"),
-            RadioTurn(false, 0, 1.15f, 1.22f, "Damage control teams to deck two right now! Seal those bulkheads!")
-        )),
-        RadioConversationSpec("radio_panic_hit_02", NavalRadioCategory.PLAYER_SHIP_HIT, 0, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.16f, 1.30f, "Direct hit on our starboard side! Water is pouring into the engine room!"),
-            RadioTurn(true, 0, 1.14f, 1.24f, "Close the watertight doors! Get every pump running, move it!")
-        )),
-        RadioConversationSpec("radio_panic_hit_03", NavalRadioCategory.PLAYER_SHIP_HIT, 1, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 0, 1.16f, 1.26f, "Brace! Brace! That missile tore right through our hull! We are losing power!"),
-            RadioTurn(true, 3, 1.15f, 1.28f, "Switching to backup generators! Hold on, we're listing hard to port!")
-        )),
-        RadioConversationSpec("radio_panic_hit_04", NavalRadioCategory.PLAYER_SHIP_HIT, 1, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 1, 1.17f, 1.32f, "Ah! Smoke everywhere down here! I can't see the console! Need fire suppression NOW!")
-        )),
-        RadioConversationSpec("radio_panic_hit_05", NavalRadioCategory.PLAYER_SHIP_HIT, 2, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 2, 1.16f, 1.30f, "Flight deck is on fire! Fuel lines ruptured, get the crews clear!"),
-            RadioTurn(true, 0, 1.15f, 1.26f, "Foam on the deck immediately! Do not let that fire reach the hangar!")
-        )),
-        RadioConversationSpec("radio_panic_hit_06", NavalRadioCategory.PLAYER_SHIP_HIT, 2, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 1, 1.16f, 1.26f, "Hull breach in compartment three! Pressure dropping fast, we're taking on water!"),
-            RadioTurn(true, 0, 1.14f, 1.24f, "Blow emergency ballast! Keep that submarine afloat!")
-        )),
-        RadioConversationSpec("radio_panic_hit_07", NavalRadioCategory.PLAYER_SHIP_HIT, 3, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.15f, 1.28f, "They got our range! Another blast like that and we're finished!"),
-            RadioTurn(true, 1, 1.16f, 1.28f, "Working as fast as I can, Bridge! Rerouting targeting power!")
-        )),
-        RadioConversationSpec("radio_panic_hit_08", NavalRadioCategory.PLAYER_SHIP_HIT, 3, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 1, 1.17f, 1.32f, "Secondary explosion in turret two! Medics to the gun deck, hurry!"),
-            RadioTurn(false, 0, 1.15f, 1.24f, "Medical teams en route! Keep fighting, do not abandon your post!")
-        )),
-        RadioConversationSpec("radio_panic_hit_09", NavalRadioCategory.PLAYER_SHIP_HIT, 4, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 0, 1.16f, 1.28f, "We're taking a beating out here! Fire teams, report status!"),
-            RadioTurn(true, 3, 1.16f, 1.30f, "Fires raging on two decks, Captain! Hull integrity is critical!")
-        )),
-        RadioConversationSpec("radio_panic_hit_10", NavalRadioCategory.PLAYER_SHIP_HIT, 5, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 0, 1.17f, 1.28f, "Emergency! Steering is jammed and fires are spreading toward the magazine!"),
-            RadioTurn(true, 0, 1.15f, 1.26f, "Flood the forward sprinkler system right now! Save the ship!")
-        )),
-        RadioConversationSpec("radio_panic_hit_11", NavalRadioCategory.PLAYER_SHIP_HIT, 5, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 2, 1.16f, 1.30f, "Our warship is burning heavy down there! Thick black smoke billowing off the stern!")
-        )),
-        RadioConversationSpec("radio_panic_hit_12", NavalRadioCategory.PLAYER_SHIP_HIT, 6, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.17f, 1.32f, "Hit amidships! Alarms screaming on every panel! We can barely stay upright!"),
-            RadioTurn(true, 0, 1.15f, 1.26f, "Counter-flood starboard tanks! Hang on, crew, hit em back!")
-        )),
-
-        // --- 10C. PANICKED PLAYER SHIP SUNK / MAYDAY ABANDON SHIP (8 intense calls & conversations!) ---
-        RadioConversationSpec("radio_panic_sunk_01", NavalRadioCategory.PLAYER_SHIP_SUNK, 0, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.17f, 1.34f, "Mayday! Mayday! She is breaking apart! Abandon ship! Abandon ship!"),
-            RadioTurn(false, 0, 1.15f, 1.26f, "All hands into the lifeboats! We've lost her, Commander!"),
-            RadioTurn(true, 0, 1.14f, 1.22f, "Damn it! Rescue choppers move in! Remaining ships, avenge them!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_02", NavalRadioCategory.PLAYER_SHIP_SUNK, 1, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 1, 1.18f, 1.34f, "The magazine just blew! We're going under! Get to the rafts, MOVE!"),
-            RadioTurn(true, 0, 1.14f, 1.24f, "We just lost a ship! Keep your heads, do not let them sink another!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_03", NavalRadioCategory.PLAYER_SHIP_SUNK, 2, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 1, 1.17f, 1.30f, "Submarine hull just collapsed! Lost all contact! She's gone!"),
-            RadioTurn(true, 0, 1.14f, 1.22f, "No! Mark their position and tear that enemy fleet apart!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_04", NavalRadioCategory.PLAYER_SHIP_SUNK, 2, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 2, 1.17f, 1.34f, "Our carrier is capsizing! She's going down fast! Launch every lifeboat!"),
-            RadioTurn(false, 0, 1.16f, 1.28f, "All escort vessels, scramble rescue boats! We lost the flagship!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_05", NavalRadioCategory.PLAYER_SHIP_SUNK, 3, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.17f, 1.34f, "Water over the bridge! We can't hold her! Every man for himself, get out!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_06", NavalRadioCategory.PLAYER_SHIP_SUNK, 4, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(false, 0, 1.16f, 1.28f, "SOS! Our destroyer just split in two! Survivors in the water!"),
-            RadioTurn(true, 0, 1.14f, 1.24f, "Copy! Deploying rescue flares! All surviving ships, open fire!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_07", NavalRadioCategory.PLAYER_SHIP_SUNK, 5, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 1, 1.17f, 1.32f, "She's sinking! Bulkheads failed, get off the deck before she drags us down!"),
-            RadioTurn(true, 3, 1.15f, 1.28f, "Sound the abandon ship horn! Go, go, go!")
-        )),
-        RadioConversationSpec("radio_panic_sunk_08", NavalRadioCategory.PLAYER_SHIP_SUNK, 6, withKlaxon = true, withRogerBeep = false, turns = listOf(
-            RadioTurn(true, 3, 1.16f, 1.32f, "Mayday! Mayday! Our vessel is going beneath the waves!"),
-            RadioTurn(true, 0, 1.14f, 1.22f, "Hold the line, fleet! Make them pay for every hull we lost!")
-        )),
-
-        // --- 11. SPECIAL COMBAT EVENTS: MINE, CRATE & BATTLE START (3 conversations) ---
-        RadioConversationSpec("radio_mine_01", NavalRadioCategory.SPECIAL_MINE, 2, turns = listOf(
-            RadioTurn(true, 1, 1.11f, 1.16f, "Whoa! We clipped an underwater sea mine! Chain reaction across three sectors!"),
-            RadioTurn(true, 0, 1.09f, 1.12f, "Brace yourselves! The enemy definitely heard that blast!")
-        )),
-        RadioConversationSpec("radio_crate_01", NavalRadioCategory.SPECIAL_CRATE, 3, turns = listOf(
-            RadioTurn(true, 3, 1.08f, 1.02f, "Supply crate recovered! Extra ordnance and repair kits aboard!"),
-            RadioTurn(true, 0, 1.08f, 1.02f, "Outstanding! Patch the hull and load those weapons!")
-        )),
-        RadioConversationSpec("radio_start_01", NavalRadioCategory.BATTLE_START, 0, turns = listOf(
-            RadioTurn(true, 0, 1.08f, 1.06f, "All stations, battle stations! Enemy armada spotted on the horizon!"),
-            RadioTurn(false, 0, 1.08f, 1.02f, "Weapons hot and radar spinning, Commander! Ready to engage!")
-        )),
-
-        // --- 12. LIVING BRIDGE & CIC AMBIENT CONVERSATIONS (5 full exchanges!) ---
-        RadioConversationSpec("radio_chatter_01", NavalRadioCategory.AMBIENT_CHATTER, 0, turns = listOf(
-            RadioTurn(true, 3, 1.02f, 0.94f, "Bridge to C I C, how is the surface picture looking?"),
-            RadioTurn(false, 0, 1.03f, 0.94f, "All stations report green, Bridge. Holding radar sweep steady, over.")
-        )),
-        RadioConversationSpec("radio_chatter_02", NavalRadioCategory.AMBIENT_CHATTER, 2, turns = listOf(
-            RadioTurn(true, 2, 1.05f, 1.10f, "Recon chopper checking in... seas are choppy, visibility holding."),
-            RadioTurn(true, 3, 1.02f, 0.96f, "Copy, Recon. Keep an eye on their flank and report any movement, over.")
-        )),
-        RadioConversationSpec("radio_chatter_03", NavalRadioCategory.AMBIENT_CHATTER, 3, turns = listOf(
-            RadioTurn(true, 1, 1.05f, 0.98f, "Weapons deck to Commander, magazines full and launchers pressurized."),
-            RadioTurn(true, 0, 1.02f, 0.96f, "Roger that, Weapons. Stand by for targeting orders, over.")
-        )),
-        RadioConversationSpec("radio_chatter_04", NavalRadioCategory.AMBIENT_CHATTER, 5, turns = listOf(
-            RadioTurn(false, 1, 1.02f, 0.94f, "Sonar watch here... picking up whale pods beneath the thermocline, no hostile subs yet."),
-            RadioTurn(true, 3, 1.02f, 0.96f, "Copy, Sonar. Keep those hydrophones sharp, out.")
-        )),
-        RadioConversationSpec("radio_chatter_05", NavalRadioCategory.AMBIENT_CHATTER, 6, turns = listOf(
-            RadioTurn(true, 0, 1.02f, 0.96f, "Helm, maintain current heading into the swell."),
-            RadioTurn(true, 3, 1.04f, 0.96f, "Aye, Captain! Holding course steady at twelve knots, over.")
+        RadioConversationSpec("radio_hit_01", NavalRadioCategory.HIT_STANDARD, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.16f, 0.35f, 0, false, "Oh! Direct hit! Yeah, right in their side— smoke's pouring out!"),
+            RadioTurn(false, 0, 1.14f, 0.25f, -80, false, "Nice! Hold that bearing, hit 'em again before they turn!")
+        )),
+        RadioConversationSpec("radio_hit_02", NavalRadioCategory.HIT_STANDARD, 1, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.18f, 0.40f, 0, false, "Whoa, boom! Right through the deck— got secondary blasts down there!"),
+            RadioTurn(true, 0, 1.1f, 0.20f, -40, false, "Haha, good shot! Reload, keep pouring it on!")
+        )),
+        RadioConversationSpec("radio_hit_03", NavalRadioCategory.HIT_STANDARD, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.15f, 0.30f, 0, false, "Got 'em! Solid hit— their whole bridge is lighting up!")
+        )),
+        RadioConversationSpec("radio_hit_04", NavalRadioCategory.HIT_STANDARD, 3, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 0, 1.13f, 0.25f, 0, false, "Yeah, radar confirms hull breach on that grid— they're definitely hurting!"),
+            RadioTurn(true, 1, 1.15f, 0.25f, -60, false, "Copy that, next round's already loaded!")
+        )),
+        RadioConversationSpec("radio_hit_05", NavalRadioCategory.HIT_STANDARD, 4, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.12f, 0.20f, 0, false, "Right on the money! Stay locked right there, don't lose 'em!")
+        )),
+        RadioConversationSpec("radio_hit_06", NavalRadioCategory.HIT_STANDARD, 5, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.11f, 0.25f, 0, false, "Uh, Commander— I've got fire and debris off their port bow!"),
+            RadioTurn(true, 0, 1.12f, 0.25f, -50, false, "Good! Don't give 'em a second to breathe!")
+        )),
+        RadioConversationSpec("radio_hit_07", NavalRadioCategory.HIT_STANDARD, 6, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.16f, 0.35f, 0, false, "Target nailed! Sparks and black smoke all across their deck!")
+        )),
+        RadioConversationSpec("radio_streak_01", NavalRadioCategory.HIT_STREAK, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.18f, 0.45f, 0, false, "Yes! Another direct hit— we're chewing right through their armor!"),
+            RadioTurn(true, 0, 1.14f, 0.35f, -90, false, "That's what I'm talking about! Keep the pressure on, don't let up!")
+        )),
+        RadioConversationSpec("radio_streak_02", NavalRadioCategory.HIT_STREAK, 1, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 0, 1.16f, 0.35f, 0, false, "Back-to-back hits! Their damage control can't keep up—"),
+            RadioTurn(true, 1, 1.18f, 0.40f, -100, false, "Walking fire right down their keel, watch this!")
+        )),
+        RadioConversationSpec("radio_streak_03", NavalRadioCategory.HIT_STREAK, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.14f, 0.35f, 0, false, "Three in a row, sir! Their whole midsection's an inferno!"),
+            RadioTurn(true, 0, 1.15f, 0.40f, -70, false, "Finish her! All batteries stay hot!")
+        )),
+        RadioConversationSpec("radio_streak_04", NavalRadioCategory.HIT_STREAK, 3, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.18f, 0.45f, 0, false, "Dead center again! Nowhere to run now, boys!")
+        )),
+        RadioConversationSpec("radio_streak_05", NavalRadioCategory.HIT_STREAK, 4, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.17f, 0.40f, 0, false, "Man, unbelievable shooting down there! Every shell's finding steel!"),
+            RadioTurn(false, 0, 1.12f, 0.25f, 30, false, "Heh, copy that Spotter— locking the next grid now!")
+        )),
+        RadioConversationSpec("radio_streak_06", NavalRadioCategory.HIT_STREAK, 5, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.15f, 0.35f, 0, false, "Hammering 'em nonstop! Push the advantage, finish that fleet!")
+        )),
+        RadioConversationSpec("radio_sunk_01", NavalRadioCategory.TARGET_SUNK, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.18f, 0.45f, 0, false, "Whoa— she's breaking in half! Enemy warship's going under!"),
+            RadioTurn(false, 0, 1.14f, 0.30f, -80, false, "Confirmed! Contact just vanished off surface radar— target destroyed!"),
+            RadioTurn(true, 0, 1.12f, 0.25f, -40, false, "Scratch one hostile! Shift fire, find the next bogey!")
+        )),
+        RadioConversationSpec("radio_sunk_02", NavalRadioCategory.TARGET_SUNK, 1, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.15f, 0.40f, 0, false, "Huge magazine blast! She just rolled over and went under!"),
+            RadioTurn(true, 0, 1.1f, 0.25f, 30, false, "Roger, mark her sunk. Stay sharp on the horizon!")
+        )),
+        RadioConversationSpec("radio_sunk_03", NavalRadioCategory.TARGET_SUNK, 2, sceneBg = 2, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 1, 1.14f, 0.35f, 0, false, "Wait— got a loud hull collapse on hydrophones! Yeah, enemy sub's gone!"),
+            RadioTurn(true, 0, 1.12f, 0.25f, -50, false, "Awesome work, Sonar! Clear that sector!")
+        )),
+        RadioConversationSpec("radio_sunk_04", NavalRadioCategory.TARGET_SUNK, 3, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.19f, 0.45f, 0, false, "Capital ship's going down! Oil slick and wreckage everywhere down here!"),
+            RadioTurn(true, 1, 1.15f, 0.35f, -90, false, "Yeah! That's gonna leave a dent in their fleet!")
+        )),
+        RadioConversationSpec("radio_sunk_05", NavalRadioCategory.TARGET_SUNK, 4, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.14f, 0.35f, 0, false, "Target eliminated! Send the rest of 'em to the bottom!")
+        )),
+        RadioConversationSpec("radio_sunk_06", NavalRadioCategory.TARGET_SUNK, 5, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.18f, 0.45f, 0, false, "Kill shot! Look at her tilt— she's sinking fast!"),
+            RadioTurn(false, 0, 1.12f, 0.25f, -50, false, "Copy, updating the plot— one less threat out there!")
+        )),
+        RadioConversationSpec("radio_sunk_07", NavalRadioCategory.TARGET_SUNK, 6, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.1f, 0.25f, 0, false, "Nothing left but foam out there, Commander. She's history."),
+            RadioTurn(true, 0, 1.1f, 0.20f, 80, false, "Good. Don't relax yet, they still have hulls out there.")
+        )),
+        RadioConversationSpec("radio_launch_01", NavalRadioCategory.LAUNCH_CANNON, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.12f, 0.20f, 0, false, "Weapons, solution's good— let 'em have it!"),
+            RadioTurn(true, 1, 1.14f, 0.25f, -40, false, "Copy, bird away!")
+        )),
+        RadioConversationSpec("radio_launch_02", NavalRadioCategory.LAUNCH_CANNON, 1, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.13f, 0.25f, 0, false, "Shot out! Missile's up and tracking!")
+        )),
+        RadioConversationSpec("radio_launch_03", NavalRadioCategory.LAUNCH_CANNON, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 0, 1.11f, 0.20f, 0, false, "Grid locked— you're cleared hot, Weapons."),
+            RadioTurn(true, 1, 1.14f, 0.25f, 20, false, "Roger that, firing now!")
+        )),
+        RadioConversationSpec("radio_launch_04", NavalRadioCategory.LAUNCH_CANNON, 3, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.12f, 0.25f, 0, false, "Main battery, fire! Splash in three... two...")
+        )),
+        RadioConversationSpec("radio_launch_05", NavalRadioCategory.LAUNCH_CANNON, 4, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.14f, 0.25f, 0, false, "V L S hot! Cruise missile away!")
+        )),
+        RadioConversationSpec("radio_torp_01", NavalRadioCategory.WEAPON_TORPEDO, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.13f, 0.25f, 0, false, "Flood tube one and shoot— sweep that whole lane!"),
+            RadioTurn(true, 1, 1.15f, 0.30f, -50, false, "Torpedo in the water! Running hot and straight!")
+        )),
+        RadioConversationSpec("radio_torp_02", NavalRadioCategory.WEAPON_TORPEDO, 1, sceneBg = 2, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.13f, 0.25f, 0, false, "Fish away, seeker's live!"),
+            RadioTurn(false, 1, 1.1f, 0.20f, 40, false, "Got her on hydrophones— fast and clean, Commander.")
+        )),
+        RadioConversationSpec("radio_torp_03", NavalRadioCategory.WEAPON_TORPEDO, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.12f, 0.25f, 0, false, "Heavy torpedo out! Heading straight for their keel!")
+        )),
+        RadioConversationSpec("radio_jets_01", NavalRadioCategory.WEAPON_JETS, 0, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.2f, 0.45f, 0, false, "Viper flight rolling in! Coming in low and fast— bombs away!"),
+            RadioTurn(true, 0, 1.12f, 0.25f, -60, false, "Copy Viper, light up that whole row!")
+        )),
+        RadioConversationSpec("radio_jets_02", NavalRadioCategory.WEAPON_JETS, 1, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 1, 1.13f, 0.25f, 0, false, "Viper flight, you are cleared hot for bombing run!"),
+            RadioTurn(true, 2, 1.19f, 0.45f, -70, false, "Roger that! Burners lit, diving in now— hold onto your hats!")
+        )),
+        RadioConversationSpec("radio_jets_03", NavalRadioCategory.WEAPON_JETS, 2, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.2f, 0.50f, 0, false, "Twin jets screaming right over the deck! Dropping ordnance now!")
+        )),
+        RadioConversationSpec("radio_salvo_01", NavalRadioCategory.WEAPON_SALVO, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.15f, 0.35f, 0, false, "Open every launch cell! Hammer that grid with a full salvo!"),
+            RadioTurn(true, 1, 1.18f, 0.45f, -70, false, "Five birds out! Watch the sky light up!")
+        )),
+        RadioConversationSpec("radio_salvo_02", NavalRadioCategory.WEAPON_SALVO, 1, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.17f, 0.40f, 0, false, "Unleashing full barrage! Rain hell on 'em!")
+        )),
+        RadioConversationSpec("radio_salvo_03", NavalRadioCategory.WEAPON_SALVO, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 0, 1.13f, 0.25f, 0, false, "Five-rocket cross pattern programmed— cleared to fire!"),
+            RadioTurn(true, 1, 1.16f, 0.35f, -50, false, "Copy! Salvo away!")
+        )),
+        RadioConversationSpec("radio_recon_01", NavalRadioCategory.WEAPON_RECON, 0, sceneBg = 2, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 1, 1.11f, 0.25f, 0, false, "Hold on— active ping's back! Got metallic hull echoes right below us!"),
+            RadioTurn(true, 0, 1.11f, 0.20f, -30, false, "Good catch! Put 'em on the chart right now!")
+        )),
+        RadioConversationSpec("radio_recon_02", NavalRadioCategory.WEAPON_RECON, 1, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.1f, 0.20f, 0, false, "Spy sat's passing overhead— give me a thermal sweep!"),
+            RadioTurn(false, 0, 1.12f, 0.20f, 50, false, "On it, sir. Pulling enemy heat signatures now.")
+        )),
+        RadioConversationSpec("radio_recon_03", NavalRadioCategory.WEAPON_RECON, 2, sceneBg = 2, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.1f, 0.20f, 0, false, "Sonar pulse out— keep an eye out for mines and hidden hulls.")
+        )),
+        RadioConversationSpec("radio_recon_04", NavalRadioCategory.WEAPON_RECON, 3, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.14f, 0.30f, 0, false, "Recon feed's live! Yeah, we've got eyes on their formation!"),
+            RadioTurn(true, 0, 1.11f, 0.20f, -40, false, "Roger, weapons ready to engage!")
+        )),
+        RadioConversationSpec("radio_miss_01", NavalRadioCategory.MISS_SPLASH, 0, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.1f, 0.20f, 0, false, "Ah, splash— nothing there, just open water."),
+            RadioTurn(true, 1, 1.1f, 0.20f, -30, false, "Damn... alright, shifting fire for the next shot.")
+        )),
+        RadioConversationSpec("radio_miss_02", NavalRadioCategory.MISS_SPLASH, 1, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.08f, 0.15f, 0, false, "Clean water... missed 'em. Let's try another sector.")
+        )),
+        RadioConversationSpec("radio_miss_03", NavalRadioCategory.MISS_SPLASH, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 0, 1.1f, 0.15f, 0, false, "Uh, negative impact— just ocean spray."),
+            RadioTurn(true, 0, 1.08f, 0.15f, 90, false, "Alright, stay calm. Narrow down the grid.")
+        )),
+        RadioConversationSpec("radio_miss_04", NavalRadioCategory.MISS_SPLASH, 3, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.11f, 0.20f, 0, false, "Missed 'em! Hang on, recalibrating range...")
+        )),
+        RadioConversationSpec("radio_alert_01", NavalRadioCategory.ENEMY_ALERT, 0, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 0, 1.24f, 0.85f, 0, false, "Wait— INCOMING! Multiple bogeys just launched on radar!"),
+            RadioTurn(true, 0, 1.22f, 0.80f, -110, false, "BRACE! All hands, brace for impact! Hard to port!")
+        )),
+        RadioConversationSpec("radio_alert_02", NavalRadioCategory.ENEMY_ALERT, 1, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.24f, 0.85f, 0, false, "Incoming fire! Heads down— shells coming right at us!"),
+            RadioTurn(true, 0, 1.2f, 0.78f, -90, false, "Hold on! Damage control stand by!")
+        )),
+        RadioConversationSpec("radio_alert_03", NavalRadioCategory.ENEMY_ALERT, 2, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 1, 1.25f, 0.88f, 0, false, "Oh crap— enemy salvo in the air! Right over our sector!"),
+            RadioTurn(true, 0, 1.2f, 0.80f, -100, false, "Everybody take cover! Brace!")
+        )),
+        RadioConversationSpec("radio_alert_04", NavalRadioCategory.ENEMY_ALERT, 3, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.24f, 0.88f, 0, false, "Heads up! Crimson Armada smart weapon— it's locked onto us!")
+        )),
+        RadioConversationSpec("radio_alert_05", NavalRadioCategory.ENEMY_ALERT, 4, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 0, 1.23f, 0.82f, 0, false, "Enemy aircraft inbound! Radar's going crazy—"),
+            RadioTurn(true, 3, 1.22f, 0.82f, -120, false, "Get the flak up! Brace on deck!")
+        )),
+        RadioConversationSpec("radio_panic_hit_01", NavalRadioCategory.PLAYER_SHIP_HIT, 0, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 1, 1.27f, 0.96f, 0, false, "WAIT— NO! WE'RE HIT! WE'RE HIT!"),
+            RadioTurn(true, 1, 1.23f, 0.92f, 45, false, "Deck two's on fire— ah, it's spreading fast!"),
+            RadioTurn(false, 0, 1.22f, 0.88f, -130, false, "Seal the bulkhead! SEAL IT NOW! Get fire teams down there!")
+        )),
+        RadioConversationSpec("radio_panic_hit_02", NavalRadioCategory.PLAYER_SHIP_HIT, 1, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.26f, 0.95f, 0, false, "Starboard hit! Ah— water's pouring into the engine room!"),
+            RadioTurn(true, 0, 1.23f, 0.90f, -110, false, "Shut the hatches! Shut 'em! Every pump on max, MOVE!")
+        )),
+        RadioConversationSpec("radio_panic_hit_03", NavalRadioCategory.PLAYER_SHIP_HIT, 2, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 0, 1.25f, 0.94f, 0, false, "BRACE! That missile went right through the hull— we're losing power!"),
+            RadioTurn(true, 3, 1.24f, 0.92f, -120, false, "Switching to backup— hang on, hang on, we're tilting hard to port!")
+        )),
+        RadioConversationSpec("radio_panic_hit_04", NavalRadioCategory.PLAYER_SHIP_HIT, 3, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 1, 1.28f, 0.98f, 0, true, "Hey! HEY! Smoke's everywhere down here, I can't breathe, I can't see the—"),
+            RadioTurn(false, 0, 1.24f, 0.90f, -30, false, "Weapons?! Say again, Weapons! Get out of there, rescue team's coming!")
+        )),
+        RadioConversationSpec("radio_panic_hit_05", NavalRadioCategory.PLAYER_SHIP_HIT, 4, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 2, 1.26f, 0.96f, 0, false, "Flight deck's burning! Fuel line just blew— GET THE CREWS BACK!"),
+            RadioTurn(true, 0, 1.22f, 0.88f, -100, false, "Foam on that deck RIGHT NOW! Don't let it hit the hangar!")
+        )),
+        RadioConversationSpec("radio_panic_hit_06", NavalRadioCategory.PLAYER_SHIP_HIT, 5, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 1, 1.26f, 0.95f, 0, false, "Hull breach in compartment three! Pressure's dropping— we're taking water fast!"),
+            RadioTurn(true, 0, 1.23f, 0.90f, -110, false, "Blow emergency ballast! Blow it now, keep her up!")
+        )),
+        RadioConversationSpec("radio_panic_hit_07", NavalRadioCategory.PLAYER_SHIP_HIT, 6, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.25f, 0.92f, 0, false, "They've got our range! One more like that and we're done!"),
+            RadioTurn(true, 1, 1.26f, 0.92f, -100, false, "I'm trying, I'm trying! Rerouting power to the guns!")
+        )),
+        RadioConversationSpec("radio_panic_hit_08", NavalRadioCategory.PLAYER_SHIP_HIT, 7, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 1, 1.28f, 0.98f, 0, false, "Ah! Turret two just blew! Men down— MEDICS! NEED MEDICS UP HERE!"),
+            RadioTurn(false, 0, 1.22f, 0.88f, -110, false, "Medics are on the way! Hang in there, keep fighting!")
+        )),
+        RadioConversationSpec("radio_panic_hit_09", NavalRadioCategory.PLAYER_SHIP_HIT, 8, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 0, 1.24f, 0.90f, 0, false, "We're getting hammered out here! Fire teams, talk to me!"),
+            RadioTurn(true, 3, 1.26f, 0.95f, -90, false, "Two decks burning, Captain! Alarms won't stop— hull's barely holding!")
+        )),
+        RadioConversationSpec("radio_panic_hit_10", NavalRadioCategory.PLAYER_SHIP_HIT, 9, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 0, 1.27f, 0.96f, 0, false, "Emergency! Rudder's jammed and fire's heading straight for the ammo!"),
+            RadioTurn(true, 0, 1.24f, 0.92f, -120, false, "Flood the forward magazine! DO IT NOW! Save the ship!")
+        )),
+        RadioConversationSpec("radio_panic_hit_11", NavalRadioCategory.PLAYER_SHIP_HIT, 10, sceneBg = 1, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 2, 1.25f, 0.92f, 0, false, "Whoa— our ship down there just took a massive hit! Black smoke everywhere!")
+        )),
+        RadioConversationSpec("radio_panic_hit_12", NavalRadioCategory.PLAYER_SHIP_HIT, 11, sceneBg = 3, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.28f, 0.98f, 0, false, "Hit amidships! Everything's shaking— every alarm's screaming up here!"),
+            RadioTurn(true, 0, 1.23f, 0.90f, -110, false, "Counter-flood starboard! Hold on— stay on your feet and shoot back!")
+        )),
+        RadioConversationSpec("radio_panic_sunk_01", NavalRadioCategory.PLAYER_SHIP_SUNK, 0, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.28f, 1.00f, 0, false, "Mayday! MAYDAY! She's breaking apart— ABANDON SHIP!"),
+            RadioTurn(true, 1, 1.27f, 1.00f, -150, true, "GET OUT! Water's coming over the deck, get to the—"),
+            RadioTurn(false, 0, 1.18f, 0.85f, 160, false, "Captain... we just lost her. She's gone..."),
+            RadioTurn(true, 0, 1.18f, 0.85f, -60, false, "Damn it! Choppers over those rafts! Everyone else, make 'em pay!")
+        )),
+        RadioConversationSpec("radio_panic_sunk_02", NavalRadioCategory.PLAYER_SHIP_SUNK, 1, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 1, 1.28f, 1.00f, 0, true, "The magazine just blew! WE'RE GOING DOWN! Get to the rafts, MOVE—"),
+            RadioTurn(true, 0, 1.2f, 0.88f, 60, false, "We lost a ship! Keep your heads— do NOT let 'em sink another!")
+        )),
+        RadioConversationSpec("radio_panic_sunk_03", NavalRadioCategory.PLAYER_SHIP_SUNK, 2, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 1, 1.25f, 0.96f, 0, false, "No— NO! Our sub's hull just collapsed! I lost all contact! She's gone!"),
+            RadioTurn(true, 0, 1.18f, 0.86f, -80, false, "Mark that enemy bearing and tear 'em apart!")
+        )),
+        RadioConversationSpec("radio_panic_sunk_04", NavalRadioCategory.PLAYER_SHIP_SUNK, 3, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 2, 1.27f, 0.98f, 0, false, "The carrier's flipping! She's capsizing— LAUNCH EVERY LIFEBOAT!"),
+            RadioTurn(false, 0, 1.24f, 0.94f, -130, false, "All escorts, scramble rescue boats NOW! We're losing the flagship!")
+        )),
+        RadioConversationSpec("radio_panic_sunk_05", NavalRadioCategory.PLAYER_SHIP_SUNK, 4, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.28f, 1.00f, 0, true, "Water's over the bridge! We can't hold her— JUMP! EVERYBODY OUT—")
+        )),
+        RadioConversationSpec("radio_panic_sunk_06", NavalRadioCategory.PLAYER_SHIP_SUNK, 5, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(false, 0, 1.26f, 0.96f, 0, false, "S O S! Our destroyer just split in two! Sailors in the water!"),
+            RadioTurn(true, 0, 1.2f, 0.88f, -90, false, "Pop rescue flares! All surviving hulls, open fire NOW!")
+        )),
+        RadioConversationSpec("radio_panic_sunk_07", NavalRadioCategory.PLAYER_SHIP_SUNK, 6, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 1, 1.27f, 0.98f, 0, false, "Bulkheads failed! She's dragging us under— GET OFF THE DECK!"),
+            RadioTurn(true, 3, 1.25f, 0.96f, -130, true, "Abandon ship! Go, go, GO—")
+        )),
+        RadioConversationSpec("radio_panic_sunk_08", NavalRadioCategory.PLAYER_SHIP_SUNK, 7, sceneBg = 4, withRogerBeep = false, turns = listOf(
+            RadioTurn(true, 3, 1.27f, 0.98f, 0, true, "Mayday! Mayday! Going beneath the waves, we're losing—"),
+            RadioTurn(true, 0, 1.19f, 0.86f, 90, false, "Hold the line, fleet! Make 'em pay for every ship we lost!")
+        )),
+        RadioConversationSpec("radio_mine_01", NavalRadioCategory.SPECIAL_MINE, 0, sceneBg = 3, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.2f, 0.65f, 0, false, "Whoa! We just clipped a sea mine! Whole sector's blowing up!"),
+            RadioTurn(true, 0, 1.17f, 0.60f, -80, false, "Brace up! They definitely heard that blast— incoming any second!")
+        )),
+        RadioConversationSpec("radio_crate_01", NavalRadioCategory.SPECIAL_CRATE, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.11f, 0.20f, 0, false, "Hey, supply crate's aboard! Got repair kits and extra rounds!"),
+            RadioTurn(true, 0, 1.1f, 0.18f, 40, false, "Awesome! Patch the hull and load those tubes!")
+        )),
+        RadioConversationSpec("radio_start_01", NavalRadioCategory.BATTLE_START, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.14f, 0.30f, 0, false, "Alright people, battle stations! Enemy armada's right over the horizon!"),
+            RadioTurn(false, 0, 1.12f, 0.25f, -40, false, "Copy, Captain! Radar's hot and launchers are armed— ready when you are!")
+        )),
+        RadioConversationSpec("radio_chatter_01", NavalRadioCategory.AMBIENT_CHATTER, 0, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 3, 1.03f, 0.10f, 0, false, "Uh, Bridge to C I C... how's the surface picture looking?"),
+            RadioTurn(false, 0, 1.05f, 0.10f, 240, false, "Pretty quiet so far, Bridge. All stations green, holding sweep steady.")
+        )),
+        RadioConversationSpec("radio_chatter_02", NavalRadioCategory.AMBIENT_CHATTER, 1, sceneBg = 1, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 2, 1.07f, 0.20f, 0, false, "Hey Bridge, chopper one— wind's kicking up out here, kinda bumpy."),
+            RadioTurn(true, 3, 1.03f, 0.12f, 190, false, "Yeah, copy that. Keep an eye on their flank and yell if anything moves.")
+        )),
+        RadioConversationSpec("radio_chatter_03", NavalRadioCategory.AMBIENT_CHATTER, 2, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 1, 1.06f, 0.15f, 0, false, "Weapons to Commander, magazines are topped off and tubes are pressurized."),
+            RadioTurn(true, 0, 1.03f, 0.12f, 210, false, "Got it, Weapons. Stand by for coordinates.")
+        )),
+        RadioConversationSpec("radio_chatter_04", NavalRadioCategory.AMBIENT_CHATTER, 3, sceneBg = 2, withRogerBeep = true, turns = listOf(
+            RadioTurn(false, 1, 1.04f, 0.10f, 0, false, "Sonar watch... uh, just whale pods down deep. No enemy props yet."),
+            RadioTurn(true, 3, 1.03f, 0.12f, 230, false, "Copy, Sonar. Keep listening, they're out there somewhere.")
+        )),
+        RadioConversationSpec("radio_chatter_05", NavalRadioCategory.AMBIENT_CHATTER, 4, sceneBg = 0, withRogerBeep = true, turns = listOf(
+            RadioTurn(true, 0, 1.03f, 0.12f, 0, false, "Helm, keep her nose into the swell."),
+            RadioTurn(true, 3, 1.05f, 0.12f, 160, false, "Aye, Captain. Holding steady at twelve knots.")
         ))
     )
 
     private val clipsByCategory: Map<NavalRadioCategory, List<String>> by lazy {
         val m = HashMap<NavalRadioCategory, MutableList<String>>()
         for (cat in NavalRadioCategory.entries) m[cat] = mutableListOf()
-        // Include the user's authentic "Target acquired" meme in HIT_STANDARD & WEAPON_RECON!
         m[NavalRadioCategory.HIT_STANDARD]?.add("comms_hit_target")
         m[NavalRadioCategory.WEAPON_RECON]?.add("comms_hit_target")
         for (spec in conversationSpecs) {
@@ -4800,7 +4776,6 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
         m
     }
 
-    // 38 polyphonic wildlife, ocean, weather, warship & bridge atmosphere SFX on SoundPool for rich layering!
     private val envSfxAssets = listOf(
         "comms_morse_bridge.wav",
         "env_seagull_call.wav",
@@ -4872,7 +4847,6 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             }
             soundPool = sp
 
-            // Discover all pre-baked MP3 radio assets (including user's comms_hit_target.mp3 and GitHub Actions neural radio_*.mp3!)
             val assetList = runCatching { appCtx.assets.list("naval_audio")?.toSet().orEmpty() }.getOrDefault(emptySet())
             if ("comms_hit_target.mp3" in assetList) {
                 readyAssetMp3s["comms_hit_target"] = "naval_audio/comms_hit_target.mp3"
@@ -4897,7 +4871,6 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             prepared = true
 
             if (missingSpecs.isNotEmpty() && !released) {
-                // Sort by synthPriority so 1 clip from EVERY category finishes first within ~2 seconds!
                 startMultiCrewRadioSynthesis(missingSpecs.sortedBy { it.synthPriority })
             }
         }
@@ -4970,7 +4943,6 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                             return sc
                         }
 
-                        // Strictly separate verified Male voices from Female voices!
                         val maleVoices = allLocalEn
                             .filter { isVerifiedMaleVoiceName(it.name.lowercase(Locale.US)) }
                             .sortedByDescending { scoreVoice(it) }
@@ -5007,17 +4979,17 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                                 }
                                 if (chosenVoice != null) t.voice = chosenVoice
 
-                                // Natural human pitch when a real male voice exists; unmistakable deep male shift if device lacks local male TTS!
-                                val pitchToSet = if (turn.isMale) {
+                                // Real human adrenaline raises pitch noticeably when panicked/shouting!
+                                val adrenalinePitchLift = (turn.panicLevel * 0.16f).coerceIn(0f, 0.17f)
+                                val basePitch = if (turn.isMale) {
                                     if (hasTrueMaleVoice) {
                                         when (turn.roleSlot) {
-                                            3 -> 0.92f // Deep Bridge Watch Officer
-                                            0 -> 0.96f // Commander
-                                            1 -> 0.99f // Weapons Officer
-                                            else -> 1.02f // Pilot / Spotter
+                                            3 -> 0.90f
+                                            0 -> 0.95f
+                                            1 -> 0.98f
+                                            else -> 1.01f
                                         }
                                     } else {
-                                        // Guaranteed deep masculine vocal pitch when phone only has a female local voice!
                                         when (turn.roleSlot) {
                                             3 -> 0.69f
                                             0 -> 0.72f
@@ -5028,8 +5000,8 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                                 } else {
                                     if (turn.roleSlot == 0) 1.02f else 1.06f
                                 }
-                                t.setPitch(pitchToSet)
-                                t.setSpeechRate(turn.speechRate)
+                                t.setPitch((basePitch + adrenalinePitchLift).coerceIn(0.65f, 1.32f))
+                                t.setSpeechRate((turn.speechRate + turn.panicLevel * 0.12f).coerceIn(0.95f, 1.44f))
 
                                 val rawF = File(radioCacheDir, "raw_${job.utterId}.wav")
                                 jobById[job.utterId] = job
@@ -5062,7 +5034,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                                                 if (!released && orderedFiles.size == job.spec.turns.size) {
                                                     val finalF = File(radioCacheDir, "${job.spec.clipId}.wav")
                                                     val ok = runCatching {
-                                                        stitchConversationTurnsToWav(
+                                                        mixConversationTurnsToWav(
                                                             turnFiles = orderedFiles,
                                                             spec = job.spec,
                                                             outWav = finalF,
@@ -5102,8 +5074,9 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
         rawWav: File,
         targetSampleRateOut: IntArray,
         seed: Long,
-        grit: Float,
+        panicLvl: Float,
         isMale: Boolean,
+        cutoffAbrupt: Boolean,
         boostMaleChestFormant: Boolean
     ): FloatArray? {
         if (!rawWav.exists() || rawWav.length() < 44L) return null
@@ -5147,24 +5120,26 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             rawFloat[i] = if (channels == 1) (s16(base) / 32768f) else ((s16(base) + s16(base + 2)) / 65536f)
         }
 
-        // Trim silence tightly
         var firstIdx = 0
         while (firstIdx < totalFrames && abs(rawFloat[firstIdx]) < 0.015f) firstIdx++
         var lastIdx = totalFrames - 1
         while (lastIdx > firstIdx && abs(rawFloat[lastIdx]) < 0.015f) lastIdx--
-        if (lastIdx - firstIdx < (sampleRate * 0.09f).toInt()) return null
-        firstIdx = (firstIdx - (sampleRate * 0.015f).toInt()).coerceAtLeast(0)
-        lastIdx = (lastIdx + (sampleRate * 0.024f).toInt()).coerceAtMost(totalFrames - 1)
+        if (lastIdx - firstIdx < (sampleRate * 0.08f).toInt()) return null
+        firstIdx = (firstIdx - (sampleRate * 0.014f).toInt()).coerceAtLeast(0)
+        lastIdx = (lastIdx + (sampleRate * 0.020f).toInt()).coerceAtMost(totalFrames - 1)
+        if (cutoffAbrupt && (lastIdx - firstIdx) > (sampleRate * 0.25f).toInt()) {
+            lastIdx -= (sampleRate * 0.075f).toInt()
+        }
 
         val speech = rawFloat.copyOfRange(firstIdx, lastIdx + 1)
         var rawPeak = 0.001f
         for (v in speech) { val a = abs(v); if (a > rawPeak) rawPeak = a }
-        for (i in speech.indices) speech[i] = (speech[i] / rawPeak) * 0.80f
+        for (i in speech.indices) speech[i] = (speech[i] / rawPeak) * 0.84f
 
         // 1. Steel CIC / Cockpit micro-box reflections
         val dryCopy = speech.copyOf()
-        val refDelays = intArrayOf((sampleRate * 0.007f).toInt(), (sampleRate * 0.0155f).toInt(), (sampleRate * 0.026f).toInt())
-        val refGains = floatArrayOf(0.16f, 0.10f, 0.06f)
+        val refDelays = intArrayOf((sampleRate * 0.0065f).toInt(), (sampleRate * 0.0145f).toInt(), (sampleRate * 0.025f).toInt())
+        val refGains = floatArrayOf(0.17f, 0.11f, 0.07f)
         for (r in refDelays.indices) {
             val d = refDelays[r]; val g = refGains[r]
             if (d in 1 until speech.size) {
@@ -5172,38 +5147,41 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             }
         }
 
-        // 2. Steep 4th-order Military VHF Bandpass (400-470Hz HPF -> 2550Hz LPF)
-        val hpFreq = if (isMale) 405f else 470f
+        // 2. Steep 4th-order Military VHF Bandpass (tighter/harsher when shouting under fire!)
+        val hpFreq = (if (isMale) 420f else 490f) + panicLvl * 65f
+        val lpFreq = 2580f - panicLvl * 180f
         applyBiquadInPlace(speech, sampleRate, freq = hpFreq, q = 0.707f, type = 0, gainDb = 0f)
         applyBiquadInPlace(speech, sampleRate, freq = hpFreq, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(speech, sampleRate, freq = 2550f, q = 0.707f, type = 1, gainDb = 0f)
-        applyBiquadInPlace(speech, sampleRate, freq = 2550f, q = 0.707f, type = 1, gainDb = 0f)
+        applyBiquadInPlace(speech, sampleRate, freq = lpFreq, q = 0.707f, type = 1, gainDb = 0f)
+        applyBiquadInPlace(speech, sampleRate, freq = lpFreq, q = 0.707f, type = 1, gainDb = 0f)
 
-        // 3. Handset Horn Resonances + Masculine Chest Warmth EQ
+        // 3. Handset Horn & Shouting Vocal-Stress Formants
         if (isMale) {
-            val chestGain = if (boostMaleChestFormant) 4.4f else 2.2f
-            applyBiquadInPlace(speech, sampleRate, freq = 480f, q = 1.05f, type = 2, gainDb = chestGain)
+            val chestGain = if (boostMaleChestFormant) 4.2f else 2.0f
+            applyBiquadInPlace(speech, sampleRate, freq = 520f, q = 1.05f, type = 2, gainDb = chestGain)
             if (boostMaleChestFormant) {
-                applyBiquadInPlace(speech, sampleRate, freq = 1650f, q = 1.2f, type = 2, gainDb = -2.2f)
+                applyBiquadInPlace(speech, sampleRate, freq = 1650f, q = 1.2f, type = 2, gainDb = -2.0f)
             }
         }
-        applyBiquadInPlace(speech, sampleRate, freq = 1220f, q = 1.35f, type = 2, gainDb = 4.8f)
-        applyBiquadInPlace(speech, sampleRate, freq = 2180f, q = 1.55f, type = 2, gainDb = 4.2f)
+        applyBiquadInPlace(speech, sampleRate, freq = 1280f, q = 1.35f, type = 2, gainDb = 4.8f + panicLvl * 2.4f)
+        applyBiquadInPlace(speech, sampleRate, freq = 2320f, q = 1.55f, type = 2, gainDb = 4.0f + panicLvl * 3.4f)
 
         // 4. Heavy Radio AGC Compressor
-        val att = exp(-1.0 / (sampleRate * 0.004)).toFloat()
-        val rel = exp(-1.0 / (sampleRate * 0.065)).toFloat()
+        val att = exp(-1.0 / (sampleRate * 0.003)).toFloat()
+        val rel = exp(-1.0 / (sampleRate * 0.055)).toFloat()
+        val targetRms = 0.31f + panicLvl * 0.05f
+        val maxGain = 4.4f + panicLvl * 1.2f
         var env = 0.08f
         for (i in speech.indices) {
             val a = abs(speech[i])
             env = if (a > env) (att * env + (1f - att) * a) else (rel * env + (1f - rel) * a)
-            speech[i] *= min(4.2f, 0.30f / max(env, 0.045f))
+            speech[i] *= min(maxGain, targetRms / max(env, 0.040f))
         }
 
-        // 5. Asymmetric Carbon-Mic Overdrive + Voice-Modulated VHF Fuzz
+        // 5. Asymmetric Carbon-Mic Shout Overdrive + Voice-Coupled VHF Fuzz
         var peakVal = 0.001f
         for (v in speech) { val a = abs(v); if (a > peakVal) peakVal = a }
-        val drive = 2.65f * grit
+        val drive = 2.45f + panicLvl * 2.25f
         val invTanhDrive = 1f / tanh(drive)
 
         var rngState = 0x51A7F321L xor seed
@@ -5218,58 +5196,50 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
 
         val driven = FloatArray(speech.size)
         for (i in speech.indices) {
-            val nrm = (speech[i] / peakVal) * 0.92f
-            val drv = tanh(nrm * drive + 0.16f * nrm * nrm) * invTanhDrive
-            driven[i] = drv + fuzzNoise[i] * abs(drv) * (0.14f * grit)
+            val nrm = (speech[i] / peakVal) * 0.94f
+            val drv = tanh(nrm * drive + (0.16f + panicLvl * 0.14f) * nrm * nrm) * invTanhDrive
+            driven[i] = drv + fuzzNoise[i] * abs(drv) * (0.11f + panicLvl * 0.11f)
         }
 
-        // 6. Subtle 9.5kHz Tactical Radio Codec Sample-Hold Crunch
-        val holdStep = max(2, (sampleRate / 9500f).roundToInt())
+        // 6. Tactical Radio Codec Sample-Hold Crunch
+        val holdStep = max(2, (sampleRate / (9600f - panicLvl * 1200f)).roundToInt())
         val crunched = FloatArray(driven.size)
         var held = 0f
         for (i in driven.indices) {
             if (i % holdStep == 0) held = driven[i]
             crunched[i] = held
         }
-        applyBiquadInPlace(crunched, sampleRate, freq = 2550f, q = 0.707f, type = 1, gainDb = 0f)
+        applyBiquadInPlace(crunched, sampleRate, freq = lpFreq, q = 0.707f, type = 1, gainDb = 0f)
 
-        // 7. Living VHF Carrier Static + Organic RF Crackles + Signal Flutter + Faint Bridge Hum
-        val staticBed = FloatArray(speech.size) { nextNoise() }
-        applyBiquadInPlace(staticBed, sampleRate, freq = 650f, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(staticBed, sampleRate, freq = 3200f, q = 0.707f, type = 1, gainDb = 0f)
-
-        val crackle = FloatArray(speech.size) {
-            val r = nextNoise()
-            if (abs(r) > (1f - 0.0013f * grit)) (if (r > 0f) 0.55f else -0.55f) else 0f
-        }
-        applyBiquadInPlace(crackle, sampleRate, freq = 900f, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(crackle, sampleRate, freq = 3300f, q = 0.707f, type = 1, gainDb = 0f)
-
-        val flutterFreq = 4.3f + ((seed.toInt() and 0x7) * 0.55f)
+        // 7. Adrenaline Vocal Tremor + High-Panic RF Signal Breakup Dropouts
+        val tremFreq = 6.8f + ((seed.toInt() and 0x3) * 1.1f)
+        val dryMix = 0.76f - panicLvl * 0.10f
+        val crunchMix = 0.24f + panicLvl * 0.10f
         for (i in speech.indices) {
             val t = i.toFloat() / sampleRate
-            val flutter = 1f - (0.11f * grit) * (0.5f + 0.5f * sin(2.0 * PI * flutterFreq * t + 0.6).toFloat())
-            val hum = sin(2.0 * PI * 180.0 * t).toFloat() * 0.008f + sin(2.0 * PI * 360.0 * t).toFloat() * 0.005f
-            val blendedVoice = (driven[i] * 0.74f + crunched[i] * 0.26f) * flutter
-            speech[i] = blendedVoice * 0.86f + staticBed[i] * (0.072f * grit) + crackle[i] * 0.50f + hum
+            val trem = 1f - (0.08f + panicLvl * 0.16f) * (0.5f + 0.5f * sin(2.0 * PI * tremFreq * t + 0.4).toFloat())
+            speech[i] = (driven[i] * dryMix + crunched[i] * crunchMix) * trem
         }
-
-        applyBiquadInPlace(speech, sampleRate, freq = 400f, q = 0.707f, type = 0, gainDb = 0f)
-        applyBiquadInPlace(speech, sampleRate, freq = 2850f, q = 0.707f, type = 1, gainDb = 0f)
-        val invTanhFin = 1f / tanh(1.35f)
-        var finPeak = 0.001f
-        for (v in speech) { val a = abs(v); if (a > finPeak) finPeak = a }
-        for (i in speech.indices) {
-            speech[i] = (tanh((speech[i] / finPeak) * 1.35f) * invTanhFin * 0.90f).coerceIn(-0.98f, 0.98f)
+        if (panicLvl > 0.70f && speech.size > (sampleRate * 0.35f).toInt()) {
+            val drops = 1 + ((seed.toInt() and 1))
+            for (dIdx in 0 until drops) {
+                val g0 = ((0.22f + dIdx * 0.38f) * speech.size).toInt().coerceIn(0, speech.size - 1)
+                val gn = min((sampleRate * 0.024f).toInt(), speech.size - g0)
+                for (k in 0 until gn) {
+                    speech[g0 + k] = speech[g0 + k] * 0.18f + fuzzNoise[g0 + k] * 0.30f
+                }
+            }
         }
         return speech
     }
 
     /**
-     * Stitches 1, 2, or 3 speakers into ONE seamless multi-turn VHF radio conversation WAV
-     * with authentic PTT mic release/key-up squelch clicks & radio handoff pauses between speakers!
+     * V28 True Multi-Track VHF Radio Mixer:
+     * - Supports real overlapping talk-overs / frantic interruptions (gapMs < 0)
+     * - Mixes live scene-matched compartment background chaos (wailing panic siren + fire + hull blasts,
+     *   jet cockpit whine, sonar pings, or bridge wind) directly inside the VHF channel!
      */
-    private fun stitchConversationTurnsToWav(
+    private fun mixConversationTurnsToWav(
         turnFiles: List<File>,
         spec: RadioConversationSpec,
         outWav: File,
@@ -5283,13 +5253,15 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
                 rawWav = turnFiles[i],
                 targetSampleRateOut = srHolder,
                 seed = spec.clipId.hashCode().toLong() * 31L + i * 97L,
-                grit = turn.grit,
+                panicLvl = turn.panicLevel,
                 isMale = turn.isMale,
+                cutoffAbrupt = turn.cutoffAbrupt,
                 boostMaleChestFormant = boostMaleChestFormant
             ) ?: return false
             processedTurns.add(arr)
         }
-        val sampleRate = srHolder[0]
+        val sr = srHolder[0]
+        val isPanicScene = (spec.sceneBg == 3 || spec.sceneBg == 4)
 
         var rngState = 0x72A1C9E3L xor spec.clipId.hashCode().toLong()
         fun nextNoise(): Float {
@@ -5297,16 +5269,18 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             return (((rngState ushr 33).toInt() and 0xFFFF) / 32767.5f) - 1f
         }
 
-        fun makePttOpen(): FloatArray {
-            val sqLen = (sampleRate * 0.040f).toInt()
+        fun makePttOpen(urgent: Boolean): FloatArray {
+            val sqLen = (sr * (if (urgent) 0.048f else 0.038f)).toInt()
             val sq = FloatArray(sqLen) { nextNoise() }
-            applyBiquadInPlace(sq, sampleRate, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
-            applyBiquadInPlace(sq, sampleRate, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
-            for (i in 0 until sqLen) sq[i] *= sin(PI * i / sqLen.coerceAtLeast(1)).toFloat() * 0.46f
-            val clkLen = (sampleRate * 0.013f).toInt()
+            applyBiquadInPlace(sq, sr, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
+            applyBiquadInPlace(sq, sr, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
+            for (i in 0 until sqLen) sq[i] *= sin(PI * i / sqLen.coerceAtLeast(1)).toFloat() * (if (urgent) 0.54f else 0.42f)
+            val clkLen = (sr * 0.014f).toInt()
             val clk = FloatArray(clkLen) { i ->
-                val t = i.toFloat() / sampleRate
-                (sin(2.0 * PI * 1760.0 * t).toFloat() + 0.5f * sin(2.0 * PI * 920.0 * t).toFloat()) * exp(-t / 0.0032f) * 0.34f
+                val t = i.toFloat() / sr
+                val c = (sin(2.0 * PI * 1760.0 * t).toFloat() + 0.55f * sin(2.0 * PI * 920.0 * t).toFloat()) * exp(-t / 0.0032f) * 0.36f
+                val bump = if (urgent) sin(2.0 * PI * 140.0 * t).toFloat() * exp(-t / 0.005f) * 0.42f else 0f
+                c + bump
             }
             return FloatArray(sqLen + clkLen).also {
                 sq.copyInto(it, 0)
@@ -5314,82 +5288,187 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
             }
         }
 
-        fun makePttClose(withRoger: Boolean): FloatArray {
-            val rbLen = if (withRoger) (sampleRate * 0.052f).toInt() else 0
-            val rb = FloatArray(rbLen) { i ->
-                val t = i.toFloat() / sampleRate
-                sin(2.0 * PI * 1340.0 * t).toFloat() * sin(PI * i / rbLen.coerceAtLeast(1)).toFloat() * 0.27f
+        fun makePttClose(withRoger: Boolean, harshCutoff: Boolean): FloatArray {
+            if (harshCutoff) {
+                val crLen = (sr * 0.095f).toInt()
+                val cr = FloatArray(crLen) { nextNoise() }
+                applyBiquadInPlace(cr, sr, freq = 700f, q = 0.707f, type = 0, gainDb = 0f)
+                applyBiquadInPlace(cr, sr, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
+                for (i in 0 until crLen) cr[i] *= exp(-2.2f * i / crLen.coerceAtLeast(1)) * 0.72f
+                return cr
             }
-            val sqLen = (sampleRate * 0.044f).toInt()
+            val rbLen = if (withRoger) (sr * 0.048f).toInt() else 0
+            val rb = FloatArray(rbLen) { i ->
+                val t = i.toFloat() / sr
+                sin(2.0 * PI * 1340.0 * t).toFloat() * sin(PI * i / rbLen.coerceAtLeast(1)).toFloat() * 0.25f
+            }
+            val sqLen = (sr * 0.042f).toInt()
             val sq = FloatArray(sqLen) { nextNoise() }
-            applyBiquadInPlace(sq, sampleRate, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
-            applyBiquadInPlace(sq, sampleRate, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
-            for (i in 0 until sqLen) sq[i] *= sin(PI * i / sqLen.coerceAtLeast(1)).toFloat() * 0.42f
+            applyBiquadInPlace(sq, sr, freq = 950f, q = 0.707f, type = 0, gainDb = 0f)
+            applyBiquadInPlace(sq, sr, freq = 3400f, q = 0.707f, type = 1, gainDb = 0f)
+            for (i in 0 until sqLen) sq[i] *= sin(PI * i / sqLen.coerceAtLeast(1)).toFloat() * 0.40f
             return FloatArray(rbLen + sqLen).also {
                 if (rbLen > 0) rb.copyInto(it, 0)
                 sq.copyInto(it, rbLen)
             }
         }
 
-        val segments = ArrayList<FloatArray>()
-        segments.add(makePttOpen())
-        if (spec.withKlaxon) {
-            val isPanic = spec.clipId.startsWith("radio_panic_")
-            if (isPanic) {
-                val klaxLen = (sampleRate * 0.52f).toInt()
-                val klax = FloatArray(klaxLen) { i ->
-                    val t = i.toFloat() / sampleRate
-                    val active = (t < 0.12f) || (t in 0.17f..0.29f) || (t in 0.34f..0.48f)
-                    if (!active) 0f else (sin(2.0 * PI * 620.0 * t).toFloat() + 0.72f * sin(2.0 * PI * 930.0 * t).toFloat() + 0.30f * sin(2.0 * PI * 1240.0 * t).toFloat()) * 0.38f
-                }
-                segments.add(klax)
-                segments.add(FloatArray((sampleRate * 0.020f).toInt()))
-            } else {
-                val klaxLen = (sampleRate * 0.38f).toInt()
-                val klax = FloatArray(klaxLen) { i ->
-                    val t = i.toFloat() / sampleRate
-                    val active = (t < 0.14f) || (t in 0.20f..0.34f)
-                    if (!active) 0f else (sin(2.0 * PI * 540.0 * t).toFloat() + 0.65f * sin(2.0 * PI * 810.0 * t).toFloat()) * 0.36f
-                }
-                segments.add(klax)
-                segments.add(FloatArray((sampleRate * 0.025f).toInt()))
-            }
-        }
+        // Timeline event placement supporting TRUE negative-gap overlaps!
+        val events = ArrayList<Pair<Int, FloatArray>>()
+        val ptt0 = makePttOpen(isPanicScene)
+        events.add(0 to ptt0)
+        var cursor = ptt0.size
 
-        val gapSamples = (sampleRate * 0.14f).toInt()
         for (i in processedTurns.indices) {
-            segments.add(processedTurns[i])
-            val isLast = (i == processedTurns.size - 1)
-            if (!isLast) {
-                segments.add(makePttClose(withRoger = false))
-                segments.add(FloatArray(gapSamples))
-                segments.add(makePttOpen())
+            val arr = processedTurns[i]
+            val turn = spec.turns[i]
+            if (i > 0) {
+                val gapSamples = (sr * (turn.gapMs / 1000f)).toInt()
+                if (gapSamples < 0) {
+                    val startPos = max(ptt0.size, cursor + gapSamples)
+                    val pttCut = makePttOpen(turn.panicLevel > 0.55f)
+                    events.add(max(0, startPos - pttCut.size / 2) to pttCut)
+                    events.add(startPos to arr)
+                    cursor = max(cursor, startPos + arr.size)
+                } else {
+                    val prevCutoff = spec.turns[i - 1].cutoffAbrupt
+                    val pttRel = makePttClose(withRoger = false, harshCutoff = prevCutoff)
+                    events.add(cursor to pttRel)
+                    cursor += pttRel.size + gapSamples
+                    val pttIn = makePttOpen(turn.panicLevel > 0.55f)
+                    events.add(cursor to pttIn)
+                    cursor += pttIn.size
+                    events.add(cursor to arr)
+                    cursor += arr.size
+                }
             } else {
-                segments.add(makePttClose(withRoger = spec.withRogerBeep))
+                events.add(cursor to arr)
+                cursor += arr.size
             }
         }
 
-        val totalOut = segments.sumOf { it.size }
-        val outBuf = ByteArray(44 + totalOut * 2)
+        val lastCutoff = spec.turns.last().cutoffAbrupt
+        val pttEnd = makePttClose(withRoger = (spec.withRogerBeep && !lastCutoff), harshCutoff = lastCutoff)
+        events.add(cursor to pttEnd)
+        val totalLen = cursor + pttEnd.size
+
+        val mix = FloatArray(totalLen)
+        for ((st, seg) in events) {
+            val end = min(totalLen, st + seg.size)
+            for (k in st until end) mix[k] += seg[k - st]
+        }
+
+        // Build scene-matched in-compartment live chaos bed UNDER the voices!
+        val sceneBg = FloatArray(totalLen)
+        when (spec.sceneBg) {
+            3, 4 -> { // PANIC_ALARM or SINKING_CHAOS: continuous wailing klaxon + fire roar + muffled hull impact thuds!
+                val isSinking = (spec.sceneBg == 4)
+                val period = if (isSinking) 0.52f else 0.68f
+                val baseHz = if (isSinking) 680.0 else 590.0
+                val fireBed = FloatArray(totalLen) { nextNoise() }
+                applyBiquadInPlace(fireBed, sr, freq = 450f, q = 0.707f, type = 0, gainDb = 0f)
+                applyBiquadInPlace(fireBed, sr, freq = 2400f, q = 0.707f, type = 1, gainDb = 0f)
+                var ph = 0.0
+                var gPh = 0.0
+                val totSec = max(0.5f, totalLen.toFloat() / sr)
+                for (i in 0 until totalLen) {
+                    val t = i.toFloat() / sr
+                    val cyc = (t % period) / period
+                    val on = if (cyc < 0.58f) 1f else 0f
+                    val fS = baseHz + 75.0 * sin(2.0 * PI * cyc)
+                    ph += 2.0 * PI * fS / sr
+                    val siren = (sin(ph) + 0.62 * sin(2.0 * ph) + 0.28 * sin(3.0 * ph)).toFloat() * on * (if (isSinking) 0.13f else 0.10f)
+                    val fire = fireBed[i] * 0.075f * (0.7f + 0.3f * sin(2.0 * PI * 3.1 * t).toFloat())
+                    var groan = 0f
+                    if (isSinking) {
+                        gPh += 2.0 * PI * (430.0 - 70.0 * (t / totSec)) / sr
+                        groan = (sin(gPh) + 0.5 * sin(1.87 * gPh)).toFloat() * 0.042f * (0.5f + 0.5f * sin(2.0 * PI * 0.9 * t).toFloat())
+                    }
+                    sceneBg[i] = siren + fire + groan
+                }
+                // Add muffled nearby shell/bulkhead impact thuds!
+                for (thT in floatArrayOf(0.22f, 1.45f, 2.85f)) {
+                    if (thT < totSec - 0.15f) {
+                        val i0 = (thT * sr).toInt()
+                        val ln = min((0.42f * sr).toInt(), totalLen - i0)
+                        val th = FloatArray(ln) { nextNoise() }
+                        applyBiquadInPlace(th, sr, freq = 180f, q = 0.707f, type = 0, gainDb = 0f)
+                        applyBiquadInPlace(th, sr, freq = 900f, q = 0.707f, type = 1, gainDb = 0f)
+                        for (k in 0 until ln) sceneBg[i0 + k] += th[k] * exp(-7.5f * k / sr) * 0.28f
+                    }
+                }
+            }
+            1 -> { // COCKPIT_JET: jet turbine whine + rushing air hiss
+                val air = FloatArray(totalLen) { nextNoise() }
+                applyBiquadInPlace(air, sr, freq = 900f, q = 0.707f, type = 0, gainDb = 0f)
+                applyBiquadInPlace(air, sr, freq = 2700f, q = 0.707f, type = 1, gainDb = 0f)
+                for (i in 0 until totalLen) {
+                    val t = i.toFloat() / sr
+                    sceneBg[i] = air[i] * 0.055f + sin(2.0 * PI * (1480.0 + 90.0 * sin(2.0 * PI * 0.45 * t)) * t).toFloat() * 0.022f
+                }
+            }
+            2 -> { // SONAR_ROOM: faint muted sonar pings
+                for (pT in floatArrayOf(0.45f, 2.05f)) {
+                    val i0 = (pT * sr).toInt()
+                    if (i0 < totalLen - 64) {
+                        val ln = min((0.35f * sr).toInt(), totalLen - i0)
+                        for (k in 0 until ln) {
+                            val t = k.toFloat() / sr
+                            sceneBg[i0 + k] += sin(2.0 * PI * 1280.0 * t).toFloat() * exp(-9.0f * t) * 0.052f
+                        }
+                    }
+                }
+            }
+            else -> { // BRIDGE_SEA: subtle ocean wind
+                val wind = FloatArray(totalLen) { nextNoise() }
+                applyBiquadInPlace(wind, sr, freq = 450f, q = 0.707f, type = 0, gainDb = 0f)
+                applyBiquadInPlace(wind, sr, freq = 1800f, q = 0.707f, type = 1, gainDb = 0f)
+                for (i in 0 until totalLen) sceneBg[i] = wind[i] * 0.025f
+            }
+        }
+
+        // Add VHF carrier static + organic crackles and fuse through cohesive final VHF radio speaker band-limit!
+        val staticBed = FloatArray(totalLen) { nextNoise() }
+        applyBiquadInPlace(staticBed, sr, freq = 650f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(staticBed, sr, freq = 3200f, q = 0.707f, type = 1, gainDb = 0f)
+        val staticGain = if (isPanicScene) 0.095f else 0.058f
+        val crackleThresh = if (isPanicScene) (1f - 0.0022f) else (1f - 0.0011f)
+        val crackle = FloatArray(totalLen) {
+            val r = nextNoise()
+            if (abs(r) > crackleThresh) (if (r > 0f) 0.55f else -0.55f) else 0f
+        }
+        applyBiquadInPlace(crackle, sr, freq = 850f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(crackle, sr, freq = 3200f, q = 0.707f, type = 1, gainDb = 0f)
+
+        for (i in 0 until totalLen) {
+            mix[i] = mix[i] * 0.86f + sceneBg[i] + staticBed[i] * staticGain + crackle[i] * 0.45f
+        }
+        applyBiquadInPlace(mix, sr, freq = 390f, q = 0.707f, type = 0, gainDb = 0f)
+        applyBiquadInPlace(mix, sr, freq = 2880f, q = 0.707f, type = 1, gainDb = 0f)
+
+        var finPeak = 0.001f
+        for (v in mix) { val a = abs(v); if (a > finPeak) finPeak = a }
+        val invTanhFin = 1f / tanh(1.45f)
+
+        val outBuf = ByteArray(44 + totalLen * 2)
         fun putAscii(off: Int, s: String) { for (k in s.indices) outBuf[off + k] = s[k].code.toByte() }
         fun put16(off: Int, v: Int) { outBuf[off] = (v and 0xFF).toByte(); outBuf[off + 1] = ((v ushr 8) and 0xFF).toByte() }
         fun put32(off: Int, v: Int) {
             outBuf[off] = (v and 0xFF).toByte(); outBuf[off + 1] = ((v ushr 8) and 0xFF).toByte()
             outBuf[off + 2] = ((v ushr 16) and 0xFF).toByte(); outBuf[off + 3] = ((v ushr 24) and 0xFF).toByte()
         }
-        val pcmBytes = totalOut * 2
+        val pcmBytes = totalLen * 2
         putAscii(0, "RIFF"); put32(4, 36 + pcmBytes); putAscii(8, "WAVE")
         putAscii(12, "fmt "); put32(16, 16); put16(20, 1); put16(22, 1)
-        put32(24, sampleRate); put32(28, sampleRate * 2); put16(32, 2); put16(34, 16)
+        put32(24, sr); put32(28, sr * 2); put16(32, 2); put16(34, 16)
         putAscii(36, "data"); put32(40, pcmBytes)
 
         var wOff = 44
-        for (seg in segments) {
-            for (v in seg) {
-                val iv = (v.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767)
-                outBuf[wOff++] = (iv and 0xFF).toByte()
-                outBuf[wOff++] = ((iv shr 8) and 0xFF).toByte()
-            }
+        for (v in mix) {
+            val lim = (tanh((v / finPeak) * 1.45f) * invTanhFin * 0.91f).coerceIn(-0.98f, 0.98f)
+            val iv = (lim * 32767f).roundToInt().coerceIn(-32768, 32767)
+            outBuf[wOff++] = (iv and 0xFF).toByte()
+            outBuf[wOff++] = ((iv shr 8) and 0xFF).toByte()
         }
 
         val tmpOut = File(outWav.parentFile, "${outWav.name}.tmp")
@@ -5516,11 +5595,6 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     private fun isClipReady(clipId: String): Boolean =
         readyAssetMp3s.containsKey(clipId) || readyCachedWavs.containsKey(clipId)
 
-    /**
-     * Plays a context-matched, non-repeating VHF military radio callout or full multi-turn conversation!
-     * Uses half-duplex priority arbitration so crew members never talk over each other,
-     * while urgent combat events (Target Sunk / Incoming Alert) can cut over routine ambient chatter.
-     */
     fun playRadioCategory(
         category: NavalRadioCategory,
         volume: Float = 0.72f,
@@ -5530,8 +5604,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     ) {
         if (!prepared || released || !enabled) return
         val now = System.currentTimeMillis()
-        // Auto-clear stale busy flag after 9s safety timeout
-        if (radioBusy && (now - radioStartedMs > 9000L)) {
+        if (radioBusy && (now - radioStartedMs > 9500L)) {
             radioBusy = false
             radioCurrentPriority = 0
         }
