@@ -1,0 +1,83 @@
+name: Generate Naval Radio Voices (V29 Cinema Acted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Which clips to generate (all = 75 clips, panic_only = 25 panic/sunk/alert clips)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - panic_only
+      force:
+        description: 'Force regenerate already-created V29 clips?'
+        required: true
+        default: false
+        type: boolean
+      rpm:
+        description: 'Requests per minute (3.5 recommended for AI Studio Free Tier, 45 for Paid)'
+        required: true
+        default: '3.5'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  generate-voices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install DSP dependencies (numpy, scipy, ffmpeg)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install --quiet numpy scipy
+
+      - name: Generate V29 Acted Naval Radio Voices via Gemini 2.5 Flash TTS
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::Missing GEMINI_API_KEY secret! Add your free Google AI Studio key in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          FLAGS="--backend gemini --rpm ${{ inputs.rpm }}"
+          if [ "${{ inputs.mode }}" = "panic_only" ]; then
+            FLAGS="$FLAGS --only-panic"
+          fi
+          if [ "${{ inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          python3 scripts/build_naval_radio_voices.py $FLAGS
+
+      - name: Commit generated radio_*.mp3 into repo assets (permanent cache!)
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/naval_audio/radio_*.mp3 app/src/main/assets/naval_audio/.v29_acted_manifest.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "No new voice clips to commit."
+          else
+            git commit -m "audio: generate V29 cinema-acted naval radio voices (Gemini 2.5 TTS)"
+            git push
+          fi
+
+      - name: Upload acted radio MP3s as backup artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: naval-radio-v29-acted-mp3s
+          path: app/src/main/assets/naval_audio/radio_*.mp3
+          if-no-files-found: ignore
