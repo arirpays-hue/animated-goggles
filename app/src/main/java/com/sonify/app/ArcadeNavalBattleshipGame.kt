@@ -5604,7 +5604,7 @@ private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
     ) {
         if (!prepared || released || !enabled) return
         val now = System.currentTimeMillis()
-        if (radioBusy && (now - radioStartedMs > 9500L)) {
+        if (radioBusy && (now - radioStartedMs > 13000L)) {
             radioBusy = false
             radioCurrentPriority = 0
         }
@@ -6431,14 +6431,14 @@ private class NavalBattleController(
                     WarshipClass.DESTROYER -> if (Random.nextBoolean()) "radio_panic_sunk_06" else null
                     else -> null
                 }
-                audioEngine.playRadioCategory(NavalRadioCategory.PLAYER_SHIP_SUNK, volume = 0.84f, priority = 4, minGapMs = 1000L, preferredClipId = prefPanicSunk)
+                audioEngine.playRadioCategory(NavalRadioCategory.PLAYER_SHIP_SUNK, volume = 0.94f, priority = 4, minGapMs = 1000L, preferredClipId = prefPanicSunk)
             } else {
                 val prefPanicHit = when (hitPlayerShip?.shipClass) {
                     WarshipClass.CARRIER -> if (Random.nextFloat() < 0.45f) "radio_panic_hit_05" else null
                     WarshipClass.SUBMARINE -> if (Random.nextFloat() < 0.45f) "radio_panic_hit_06" else null
                     else -> null
                 }
-                audioEngine.playRadioCategory(NavalRadioCategory.PLAYER_SHIP_HIT, volume = 0.80f, priority = 3, minGapMs = 1400L, preferredClipId = prefPanicHit)
+                audioEngine.playRadioCategory(NavalRadioCategory.PLAYER_SHIP_HIT, volume = 0.88f, priority = 3, minGapMs = 1400L, preferredClipId = prefPanicHit)
             }
             onHaptic(HapticFeedbackType.LongPress)
             onShake(12f)
