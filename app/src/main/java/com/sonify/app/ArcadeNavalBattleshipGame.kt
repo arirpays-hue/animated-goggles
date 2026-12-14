@@ -3,6 +3,9 @@
 package com.sonify.app
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.SoundPool
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -4358,6 +4361,192 @@ private fun generateFractalLightning(w: Float, h: Float): FractalLightningBolt {
  * Extracting ALL combat logic, enemy AI, simulation stepping, and Canvas rendering out of
  * @Composable cuts Compose Compiler IR memory usage by ~90% and eliminates OOM builds!
  */
+/**
+ * V20 Living Maritime Atmosphere, Wildlife & Military Radio Comms Engine!
+ * Plays pre-rendered studio WAV files from `assets/naval_audio/`:
+ * - Dual MediaPlayer seamless background loops (Open Ocean + Weather/Biome layer)
+ * - SoundPool tactical VHF radio comms, CIC klaxon alerts, CW Morse code & wildlife calls
+ * - 100% crash-safe, lifecycle-disposed, and synced with `sfxOn`.
+ */
+private class NavalAudioAtmosphereEngine(private val appCtx: Context) {
+    @Volatile private var prepared = false
+    @Volatile private var released = false
+    @Volatile private var enabled = true
+
+    private var soundPool: SoundPool? = null
+    private val sfxIds = HashMap<String, Int>()
+    private var oceanPlayer: MediaPlayer? = null
+    private var weatherPlayer: MediaPlayer? = null
+    private var activeWeatherAsset: String = ""
+    private var lastOceanVol = -1f
+    private var lastWeatherVol = -1f
+
+    private var lastRadioMs = 0L
+    private var lastEnvMs = 0L
+    private var lastSplashMs = 0L
+
+    private val sfxAssetNames = listOf(
+        "comms_roger_launch.wav",
+        "comms_direct_hit.wav",
+        "comms_target_sunk.wav",
+        "comms_incoming_alert.wav",
+        "comms_sonar_contact.wav",
+        "comms_morse_bridge.wav",
+        "comms_ambient_chatter_0.wav",
+        "comms_ambient_chatter_1.wav",
+        "env_seagull_call.wav",
+        "env_whale_song.wav",
+        "env_dolphin_clicks.wav",
+        "env_ship_foghorn.wav",
+        "env_heli_blades.wav",
+        "env_predation_splash.wav",
+        "env_victory_fanfare.wav",
+        "env_defeat_horn.wav"
+    )
+
+    fun warmUp(initialEnabled: Boolean) {
+        enabled = initialEnabled
+        if (prepared || released) return
+        synchronized(this) {
+            if (prepared || released) return
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val sp = SoundPool.Builder()
+                .setMaxStreams(6)
+                .setAudioAttributes(attrs)
+                .build()
+            for (name in sfxAssetNames) {
+                runCatching {
+                    appCtx.assets.openFd("naval_audio/$name").use { afd ->
+                        sfxIds[name] = sp.load(afd, 1)
+                    }
+                }
+            }
+            soundPool = sp
+            oceanPlayer = createLoopPlayer("amb_ocean_calm.wav", if (enabled) 0.24f else 0f)
+            prepared = true
+        }
+    }
+
+    private fun createLoopPlayer(assetName: String, initVol: Float): MediaPlayer? = runCatching {
+        val mp = MediaPlayer()
+        mp.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_AMBIENT)
+                .build()
+        )
+        appCtx.assets.openFd("naval_audio/$assetName").use { afd ->
+            mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+        }
+        mp.isLooping = true
+        mp.setVolume(initVol, initVol)
+        mp.prepare()
+        if (enabled && !released) mp.start()
+        mp
+    }.getOrNull()
+
+    fun setEnabled(on: Boolean) {
+        enabled = on
+        runCatching {
+            if (!on) {
+                oceanPlayer?.let { if (it.isPlaying) it.pause() }
+                weatherPlayer?.let { if (it.isPlaying) it.pause() }
+                soundPool?.autoPause()
+            } else if (!released) {
+                oceanPlayer?.let { if (!it.isPlaying) it.start() }
+                weatherPlayer?.let { if (!it.isPlaying) it.start() }
+                soundPool?.autoResume()
+            }
+        }
+    }
+
+    fun updateAmbience(theater: NavalTheaterBiome, sim: NavalSim60Fps) {
+        if (!prepared || released) return
+        if (!enabled) return
+        val desiredWeatherAsset = when {
+            sim.rainAmt > 0.25f || sim.stormAmt > 0.35f -> "amb_storm_rain.wav"
+            theater.isArcticIce || sim.snowAmt > 0.25f -> "amb_arctic_wind.wav"
+            theater.isBioluminescent || theater.region == BiomeRegion.MARIANA_TRENCH -> "amb_abyss_deep.wav"
+            else -> ""
+        }
+        if (desiredWeatherAsset != activeWeatherAsset) {
+            activeWeatherAsset = desiredWeatherAsset
+            runCatching {
+                weatherPlayer?.stop()
+                weatherPlayer?.release()
+            }
+            weatherPlayer = if (desiredWeatherAsset.isNotEmpty()) {
+                createLoopPlayer(desiredWeatherAsset, 0.02f)
+            } else null
+            lastWeatherVol = -1f
+        }
+        val targetOcean = when {
+            theater.isBioluminescent -> 0.14f
+            theater.isArcticIce -> 0.18f
+            else -> (0.20f + (sim.waveAmp - 0.85f).coerceIn(0f, 0.6f) * 0.12f).coerceIn(0.16f, 0.30f)
+        }
+        val targetWeather = when (desiredWeatherAsset) {
+            "amb_storm_rain.wav" -> (0.14f + max(sim.rainAmt, sim.stormAmt) * 0.24f).coerceIn(0.12f, 0.38f)
+            "amb_arctic_wind.wav" -> (0.16f + sim.snowAmt * 0.14f).coerceIn(0.14f, 0.30f)
+            "amb_abyss_deep.wav" -> 0.24f
+            else -> 0f
+        }
+        if (abs(targetOcean - lastOceanVol) > 0.025f) {
+            lastOceanVol = targetOcean
+            runCatching { oceanPlayer?.setVolume(targetOcean, targetOcean) }
+        }
+        if (weatherPlayer != null && abs(targetWeather - lastWeatherVol) > 0.025f) {
+            lastWeatherVol = targetWeather
+            runCatching { weatherPlayer?.setVolume(targetWeather, targetWeather) }
+        }
+    }
+
+    fun playClip(assetName: String, volume: Float = 0.65f, rate: Float = 1.0f, priority: Int = 1) {
+        if (!prepared || released || !enabled) return
+        val id = sfxIds[assetName] ?: return
+        runCatching {
+            val v = volume.coerceIn(0.05f, 1.0f)
+            soundPool?.play(id, v, v, priority, 0, rate.coerceIn(0.82f, 1.18f))
+        }
+    }
+
+    fun playRadio(assetName: String, volume: Float = 0.56f, minGapMs: Long = 2200L) {
+        val now = System.currentTimeMillis()
+        if (now - lastRadioMs < minGapMs) return
+        lastRadioMs = now
+        playClip(assetName, volume = volume, rate = 0.96f + Random.nextFloat() * 0.08f, priority = 2)
+    }
+
+    fun playPredationSplash(volume: Float = 0.28f) {
+        val now = System.currentTimeMillis()
+        if (now - lastSplashMs < 2400L) return
+        lastSplashMs = now
+        playClip("env_predation_splash.wav", volume = volume, rate = 0.92f + Random.nextFloat() * 0.16f, priority = 1)
+    }
+
+    fun playEnvCall(assetName: String, volume: Float = 0.30f, minGapMs: Long = 7500L) {
+        val now = System.currentTimeMillis()
+        if (now - lastEnvMs < minGapMs) return
+        lastEnvMs = now
+        playClip(assetName, volume = volume, rate = 0.94f + Random.nextFloat() * 0.12f, priority = 1)
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        runCatching { oceanPlayer?.stop(); oceanPlayer?.release() }
+        runCatching { weatherPlayer?.stop(); weatherPlayer?.release() }
+        runCatching { soundPool?.release() }
+        oceanPlayer = null
+        weatherPlayer = null
+        soundPool = null
+        sfxIds.clear()
+    }
+}
+
 private class NavalBattleController(
     val ctx: Context,
     val scope: CoroutineScope,
@@ -4369,6 +4558,10 @@ private class NavalBattleController(
     private val sessionTheaterOrder: List<Int> = NAVAL_THEATERS.indices.shuffled()
     var battleSeed by mutableLongStateOf(System.nanoTime() xor Random.nextLong())
     var sfxOn by mutableStateOf(ArcadeOfflineSoundBank.enabled)
+    val audioEngine = NavalAudioAtmosphereEngine(ctx.applicationContext)
+    private var nextRadioChatterSec: Float = 11f
+    private var nextWildlifeAudioSec: Float = 8f
+    private var lastAmbUpdateSec: Float = 0f
     var cameraAngle by mutableStateOf(NavalCameraAngle.TACTICAL_TOP)
 
     fun biomeForBattle(st: Int): NavalTheaterBiome =
@@ -5016,6 +5209,7 @@ private class NavalBattleController(
         if (anyEnemyHit) {
             myFleetUnderFire = true
             ArcadeOfflineSoundBank.play(ctx, if (sunkPlayerShip != null) ArcadeSoundId.NAVAL_SINK else ArcadeSoundId.NAVAL_HIT, volume = 0.88f)
+            if (sunkPlayerShip != null) audioEngine.playRadio("comms_incoming_alert.wav", volume = 0.56f, minGapMs = 2600L)
             onHaptic(HapticFeedbackType.LongPress)
             onShake(12f)
             val pAlive = playerShips.count { !isShipSunk(it, nextBoard) }
@@ -5026,7 +5220,10 @@ private class NavalBattleController(
                 targets.size > 1 -> if (isEn) "ENEMY BARRAGE HIT YOUR FLEET at $lastCoordStr!" else "מטח האויב פגע בצי שלך ב-$lastCoordStr!"
                 else -> if (isEn) "Enemy hit your fleet at $lastCoordStr!" else "האויב פגע בספינה שלך ב-$lastCoordStr!"
             }
-            if (playerShips.all { isShipSunk(it, nextBoard) }) battleStatus = "DEFEAT"
+            if (playerShips.all { isShipSunk(it, nextBoard) }) {
+                battleStatus = "DEFEAT"
+                audioEngine.playClip("env_defeat_horn.wav", volume = 0.72f, priority = 3)
+            }
         } else {
             ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SPLASH, volume = 0.65f)
             val wLabel = if (isEn) weaponNameEn else weaponNameHe
@@ -5080,6 +5277,7 @@ private class NavalBattleController(
             // Briefly switch to My Fleet whenever the enemy deploys a Smart Weapon so the player sees the full Crimson Armada strike!
             if (plan.weapon != "CANNON") {
                 enemySpecialCooldown = 2
+                audioEngine.playRadio("comms_incoming_alert.wav", volume = 0.58f, minGapMs = 2500L)
                 if (!showPlayerBoard) {
                     autoReturnToEnemyBoard = true
                     showPlayerBoard = true
@@ -5275,6 +5473,7 @@ private class NavalBattleController(
             val finalScore = max(battleScore, 300) + stage * 30
             ArcadeProgressStore.updateBestScore(ctx, "battleship", finalScore)
             ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.VICTORY, volume = 0.90f)
+            audioEngine.playClip("env_victory_fanfare.wav", volume = 0.76f, priority = 3)
             scope.launch {
                 delay(1500L)
                 battleStatus = "VICTORY"
@@ -5311,6 +5510,11 @@ private class NavalBattleController(
             }
             if (anyHit || anyMine) {
                 ArcadeOfflineSoundBank.play(ctx, if (sunkShip != null || anyMine) ArcadeSoundId.NAVAL_SINK else ArcadeSoundId.NAVAL_HIT, volume = 0.92f)
+                if (sunkShip != null) {
+                    audioEngine.playRadio("comms_target_sunk.wav", volume = 0.58f, minGapMs = 1800L)
+                } else if (anyHit) {
+                    audioEngine.playRadio("comms_direct_hit.wav", volume = 0.48f, minGapMs = 3400L)
+                }
                 onHaptic(HapticFeedbackType.LongPress)
                 onShake(14f)
             }
@@ -5729,6 +5933,44 @@ private class NavalBattleController(
             if (p.life <= 0f) sIt.remove()
         }
         val rIt = ripples.iterator(); while (rIt.hasNext()) { val r = rIt.next(); r.progress += dt * 2.0f; if (r.progress >= 1f) rIt.remove() }
+
+        // V20 Living Ocean Ambience, Bridge Radio Chatter & Ecosystem Audio Scheduler
+        if (sim.timeSec - lastAmbUpdateSec >= 0.45f) {
+            lastAmbUpdateSec = sim.timeSec
+            audioEngine.updateAmbience(theater, sim)
+        }
+        // Play subtle splash when a bird plunge-dives or a predator strikes near the surface
+        if (surfaceSplashes.any { it.progress < 0.08f }) {
+            audioEngine.playPredationSplash(volume = 0.26f)
+        }
+        nextRadioChatterSec -= dt
+        if (nextRadioChatterSec <= 0f && battleStatus == "PLAYING") {
+            nextRadioChatterSec = 17f + Random.nextFloat() * 14f
+            val clip = when (Random.nextInt(3)) {
+                0 -> "comms_ambient_chatter_0.wav"
+                1 -> "comms_ambient_chatter_1.wav"
+                else -> "comms_morse_bridge.wav"
+            }
+            audioEngine.playRadio(clip, volume = if (clip == "comms_morse_bridge.wav") 0.22f else 0.30f, minGapMs = 6000L)
+        }
+        nextWildlifeAudioSec -= dt
+        if (nextWildlifeAudioSec <= 0f) {
+            nextWildlifeAudioSec = 11f + Random.nextFloat() * 12f
+            val hasSeagulls = seaBirds.take(envProfile.activeBirds.coerceAtMost(seaBirds.size)).any { it.birdKind == 0 || it.birdKind == 3 }
+            val hasWhale = marineLife.any { it.respawnTimerSec <= 0f && (it.species == 0 || it.species == 4 || it.species == 13 || it.species == 14) }
+            val heliNearCenter = hypot(heliState.xNorm - 0.5f, heliState.yNorm - 0.5f) < 0.38f
+            val roll = Random.nextFloat()
+            when {
+                heliNearCenter && roll < 0.34f -> audioEngine.playEnvCall("env_heli_blades.wav", volume = 0.24f)
+                (sim.fogAmt > 0.35f || theater.region == BiomeRegion.FJORD || theater.region == BiomeRegion.NORTH_SEA_OILFIELD) && roll < 0.42f ->
+                    audioEngine.playEnvCall("env_ship_foghorn.wav", volume = 0.26f)
+                theater.supportsDolphins && jumpingDolphins.any { it.jumpTimer >= 0f } ->
+                    audioEngine.playEnvCall("env_dolphin_clicks.wav", volume = 0.28f)
+                hasSeagulls && roll < 0.55f -> audioEngine.playEnvCall("env_seagull_call.wav", volume = 0.26f)
+                hasWhale -> audioEngine.playEnvCall("env_whale_song.wav", volume = 0.28f)
+                theater.supportsDolphins -> audioEngine.playEnvCall("env_dolphin_clicks.wav", volume = 0.24f)
+            }
+        }
         frameTick = nowNs
     }
 
@@ -5742,6 +5984,7 @@ private class NavalBattleController(
         showPlayerBoard = false
         sim.satelliteSweep = SatelliteSweepBeam(progress = 0f)
         ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SATELLITE, volume = 0.90f)
+        audioEngine.playRadio("comms_sonar_contact.wav", volume = 0.50f, minGapMs = 2000L)
         onHaptic(HapticFeedbackType.LongPress)
         bannerMsg = if (isEn) "ORBITAL SATELLITE SCANNING OCEAN..." else "לוויין צבאי סורק את האוקיינוס..."
     }
@@ -5812,6 +6055,7 @@ private class NavalBattleController(
                 }
                 enemyFog = nextFog
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_SONAR, volume = 0.90f)
+                audioEngine.playRadio("comms_sonar_contact.wav", volume = 0.52f, minGapMs = 1800L)
                 onHaptic(HapticFeedbackType.LongPress)
                 bannerMsg = if (isEn) "Sonar scan: $detectedCount hull contacts & mines revealed!" else "סונאר פעיל: זוהו $detectedCount מטרות ונחשפו מוקשים!"
                 return
@@ -5825,6 +6069,7 @@ private class NavalBattleController(
                 }
                 torpedoes.add(UnderwaterTorpedo(col = c, currentGy = n.toFloat(), stopRow = if (hitRow >= 0) hitRow else 0, hitTarget = (hitRow >= 0)))
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_TORPEDO, volume = 0.88f)
+                audioEngine.playRadio("comms_roger_launch.wav", volume = 0.50f, minGapMs = 2200L)
                 onHaptic(HapticFeedbackType.LongPress)
                 bannerMsg = if (isEn) "TORPEDO AWAY IN COLUMN ${'A' + c}!" else "טורפדו שוגר בטור ${'A' + c}!"
                 return
@@ -5835,6 +6080,7 @@ private class NavalBattleController(
                 airstrikeCharges--; activeWeapon = "CANNON"; shotsFired++
                 jetSquadrons.add(FighterJetSquadron3D(rowIndex = r, pendingCols = rowUnknowns, progress = 0f))
                 ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_JET_FLYBY, volume = 0.92f)
+                audioEngine.playRadio("comms_roger_launch.wav", volume = 0.52f, minGapMs = 2200L)
                 onHaptic(HapticFeedbackType.LongPress)
                 bannerMsg = if (isEn) "FIGHTER JETS INBOUND ON ROW ${r + 1}!" else "מטוסי קרב תוקפים את שורה ${r + 1}!"
                 return
@@ -5855,6 +6101,7 @@ private class NavalBattleController(
         if (enemyFog[r][c] == 1 || enemyFog[r][c] == 2) return
         shotsFired++
         ArcadeOfflineSoundBank.play(ctx, ArcadeSoundId.NAVAL_CANNON, volume = 0.72f)
+        if (Random.nextFloat() < 0.34f) audioEngine.playRadio("comms_roger_launch.wav", volume = 0.40f, minGapMs = 5500L)
         spawnAnimatedMissile(n * 0.50f, n + 0.56f, c, r, 1.75f, isEnemyShell = false, isSalvo = false)
     }
 
@@ -7341,7 +7588,11 @@ fun NavalBattleshipGameDialog(
         ArcadeOfflineSoundBank.warmUp(ctx)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             NavalTextureAtlas.ensureBuilt(ctx.applicationContext)
+            ctrl.audioEngine.warmUp(ctrl.sfxOn)
         }
+    }
+    DisposableEffect(ctrl) {
+        onDispose { ctrl.audioEngine.release() }
     }
 
     LaunchedEffect(Unit) { ctrl.initCampaign(1) }
@@ -7389,7 +7640,7 @@ fun NavalBattleshipGameDialog(
                     Box(
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF38C6FF).copy(alpha = 0.20f)).border(1.dp, Color(0xFF38C6FF).copy(alpha = 0.55f), RoundedCornerShape(50)).clickable { ctrl.cameraAngle = ctrl.cameraAngle.next(); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }.padding(horizontal = 9.dp, vertical = 5.dp)
                     ) { Text(ctrl.cameraAngle.label(isEn), color = Color(0xFF7CE8FF), fontSize = 10.sp, fontWeight = FontWeight.Black) }
-                    IconButton(onClick = { ctrl.sfxOn = !ctrl.sfxOn; ArcadeOfflineSoundBank.enabled = ctrl.sfxOn }, modifier = Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
+                    IconButton(onClick = { ctrl.sfxOn = !ctrl.sfxOn; ArcadeOfflineSoundBank.enabled = ctrl.sfxOn; ctrl.audioEngine.setEnabled(ctrl.sfxOn) }, modifier = Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f))) {
                         Icon(if (ctrl.sfxOn) Icons.Rounded.VolumeUp else Icons.Rounded.DoNotDisturbOn, null, tint = if (ctrl.sfxOn) Color(0xFF2EE6A6) else SpotifySubtle, modifier = Modifier.size(16.dp))
                     }
                 }
