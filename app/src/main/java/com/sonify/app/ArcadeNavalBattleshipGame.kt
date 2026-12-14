@@ -502,6 +502,19 @@ private object NavalTextureAtlas {
     var seabedPropKelpCanopy: Bitmap? = null
     var sailingSchoonerSprite: Bitmap? = null
 
+    // V17 Real-Life Marine Predation, Bite Strikes & Plunge-Diving Seabirds
+    var sharkBiteSprite: Bitmap? = null
+    var orcaBiteSprite: Bitmap? = null
+    var hammerheadBiteSprite: Bitmap? = null
+    var swordfishStrikeSprite: Bitmap? = null
+    var dolphinStrikeSprite: Bitmap? = null
+    var seagullDiveSprite: Bitmap? = null
+    var seagullCatchSprite: Bitmap? = null
+    var albatrossDiveSprite: Bitmap? = null
+    var albatrossCatchSprite: Bitmap? = null
+    var predationScalesSprite: Bitmap? = null
+    var predationVortexSprite: Bitmap? = null
+
     fun seabedShaderFor(region: BiomeRegion): BitmapShader? = if (ready) seabedShaders[region] else null
     fun seabedSizeFor(region: BiomeRegion): Float = seabedTexSizes[region] ?: 512f
 
@@ -848,6 +861,19 @@ private object NavalTextureAtlas {
             seabedPropKelpCanopy = loadAssetBitmap(context, "naval_hd/seabed_prop_kelp_canopy.png", 220)
             sailingSchoonerSprite = loadAssetBitmap(context, "naval_hd/obj_sailing_schooner.png", 240)
 
+            // Load V17 Real-Life Marine Predation, Bite Strikes & Plunge-Diving Seabirds
+            sharkBiteSprite = loadAssetBitmap(context, "naval_hd/wildlife_shark_bite.png", 176)
+            orcaBiteSprite = loadAssetBitmap(context, "naval_hd/wildlife_orca_bite.png", 176)
+            hammerheadBiteSprite = loadAssetBitmap(context, "naval_hd/wildlife_hammerhead_bite.png", 176)
+            swordfishStrikeSprite = loadAssetBitmap(context, "naval_hd/wildlife_swordfish_strike.png", 176)
+            dolphinStrikeSprite = loadAssetBitmap(context, "naval_hd/wildlife_dolphin_strike.png", 176)
+            seagullDiveSprite = loadAssetBitmap(context, "naval_hd/bird_seagull_dive.png", 148)
+            seagullCatchSprite = loadAssetBitmap(context, "naval_hd/bird_seagull_catch.png", 148)
+            albatrossDiveSprite = loadAssetBitmap(context, "naval_hd/bird_albatross_dive.png", 148)
+            albatrossCatchSprite = loadAssetBitmap(context, "naval_hd/bird_albatross_catch.png", 148)
+            predationScalesSprite = loadAssetBitmap(context, "naval_hd/vfx_predation_scales.png", 180)
+            predationVortexSprite = loadAssetBitmap(context, "naval_hd/vfx_predation_vortex.png", 180)
+
             oceanDeepShader = BitmapShader(oceanDeepBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             oceanSheenShader = BitmapShader(oceanSheenBmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
 
@@ -1183,6 +1209,30 @@ private class StormRainDrop(
     val lenPx: Float
 )
 
+private enum class PredatorHuntState {
+    CRUISING,      // Calm patrol while hunger builds
+    STALKING,      // Closing in on matched-diet prey school or target
+    CHASING,       // Full-speed sprint targeting an edge/straggler fish
+    LUNGING_BITE,  // Active open-jaw bite/strike animation frame
+    DIGESTING      // Satiated calm recovery before next hunt
+}
+
+private enum class BirdHuntState {
+    SOARING,            // Thermal gliding / scanning surface waters for shallow fish
+    CIRCLING_LOCK,      // Tightening turn directly over a shallow prey fish
+    PLUNGE_DIVING,      // Wings tucked back into sleek aerodynamic dart plunge
+    CLIMBING_WITH_FISH  // Rising back up with gleaming silver fish held in beak!
+}
+
+private class AmbientPredationVfx(
+    val xNorm: Float,
+    val yNorm: Float,
+    val sizeScale: Float,
+    var progress: Float = 0f,
+    val rotDeg: Float = 0f,
+    val isScales: Boolean = true
+)
+
 private class AmbientSeaBird(
     var xNorm: Float,
     var yNorm: Float,
@@ -1194,9 +1244,16 @@ private class AmbientSeaBird(
     var wingPhase: Float,
     var flapBurstSec: Float, // > 0 = active wingbeats; <= 0 = graceful thermal glide!
     var glideTimerSec: Float,
-    var altitude: Float, // 0.78..1.25 — drives scale & shadow offset
+    var altitude: Float, // 0.06 (water strike) .. 1.25 (high soar) — drives scale & shadow offset
     val scale: Float,
-    var birdKind: Int = 0 // 0=Seagull, 1=Scarlet Macaw Parrot, 2=Tropical Toucan, 3=Wandering Albatross
+    var birdKind: Int = 0, // 0=Seagull, 1=Scarlet Macaw Parrot, 2=Tropical Toucan, 3=Wandering Albatross
+    var hunger: Float = 0.35f,
+    var huntState: BirdHuntState = BirdHuntState.SOARING,
+    var targetSchoolIdx: Int = -1,
+    var targetX: Float = xNorm,
+    var targetY: Float = yNorm,
+    var stateTimerSec: Float = 0f,
+    var hasCaughtFish: Boolean = false
 )
 
 private class AmbientJumpingDolphin(
@@ -1213,7 +1270,12 @@ private class AmbientJumpingDolphin(
     var cooldownSec: Float,
     var exitSplashed: Boolean = false,
     var entrySplashed: Boolean = false,
-    val scale: Float
+    val scale: Float,
+    var hunger: Float = 0.45f,
+    var huntState: PredatorHuntState = PredatorHuntState.CRUISING,
+    var targetSchoolIdx: Int = -1,
+    var lungeTimerSec: Float = 0f,
+    var digestTimerSec: Float = 0f
 )
 
 private enum class FishSchoolFormation {
@@ -1250,7 +1312,7 @@ private class AmbientFishSchool(
     var turnRate: Float,
     var targetTurnRate: Float,
     var steerTimerSec: Float,
-    var kind: Int, // 0=Tuna, 1=Barracuda, 2=Reef Damselfish, 3=Tropical Fish, 4=Silver Sardines, 5=Clownfish & Tang, 6=Cold-Water Herring
+    var kind: Int, // 0=Yellowfin Tuna, 1=Great Barracuda, 2=Royal Blue Tang, 3=Lyretail Anthias, 4=Silver Mackerel/Sardines, 5=Clownfish & Blue Tang, 6=Bioluminescent Lanternfish, 7=Arctic Herring
     val scale: Float,
     val phase: Float,
     var formation: FishSchoolFormation = FishSchoolFormation.STREAM,
@@ -1264,9 +1326,17 @@ private class AmbientFishSchool(
     var splitTurnRate: Float = 0f,
     var splitTargetTurnRate: Float = 0f,
     var splitSteerTimerSec: Float = 2.4f,
+    var targetMemberCount: Int = 18,
+    var underAttackTimerSec: Float = 0f,
+    var replenishTimerSec: Float = 0f,
+    var panicWaveOriginX: Float = xNorm,
+    var panicWaveOriginY: Float = yNorm,
+    var panicWaveRadius: Float = 0f,
+    var panicWaveActive: Boolean = false,
     val members: MutableList<LiveSchoolFish> = mutableListOf()
 ) {
     fun populateMembers(count: Int, seedOffset: Int) {
+        targetMemberCount = count
         members.clear()
         val rng = Random(seedOffset * 7919 + 1337)
         for (i in 0 until count) {
@@ -1303,7 +1373,8 @@ private class AmbientSeabedCrab(
     var pauseTimerSec: Float,
     val scale: Float,
     val phase: Float,
-    var kind: Int = 0 // -1=None, 0=Giant Crab, 1=Spiny Rock Lobster, 2=Chambered Nautilus
+    var kind: Int = 0, // -1=None, 0=Giant Crab, 1=Spiny Rock Lobster, 2=Chambered Nautilus
+    var respawnTimerSec: Float = 0f
 )
 
 private class AmbientSurfaceSplash(
@@ -1327,10 +1398,60 @@ private class AmbientMarineCreature(
     var depth: Float, // 0.15 = near surface (clearer), 0.85 = deep water (fainter)
     var targetDepth: Float,
     var swimAnimPhase: Float,
-    var species: Int, // 0=Whale, 1=Manta Ray, 2=Shark, 3=Sea Turtle, 4=Arctic Orca, 5=Biolum Jellyfish, 6=Swimming Penguin
+    var species: Int, // 0=Whale, 1=Manta Ray, 2=Shark, 3=Sea Turtle, 4=Orca, 5=Jellyfish, 6=Penguin, 7=Swordfish, 8=Octopus, 9=EagleRay, 10=Hammerhead, 11=Seal, 12=GiantSquid, 13=Beluga, 14=Narwhal, 15=Walrus, 16=WhaleShark, 17=Lionfish, 18=MorayEel, 19=Dugong, 20=Anglerfish, 21=Oarfish
     var scale: Float,
-    val phase: Float
+    val phase: Float,
+    var hunger: Float = 0.35f,
+    var huntState: PredatorHuntState = PredatorHuntState.CRUISING,
+    var targetSchoolIdx: Int = -1,
+    var targetCreatureIdx: Int = -1,
+    var targetCrabIdx: Int = -1,
+    var lungeTimerSec: Float = 0f,
+    var digestTimerSec: Float = 0f,
+    var killsThisMeal: Int = 0,
+    var fleeTimerSec: Float = 0f,
+    var respawnTimerSec: Float = 0f
 )
+
+// =====================================================================
+// V17 REAL-LIFE MARINE FOOD WEB — BIOLOGICALLY ACCURATE DIETS ONLY!
+// =====================================================================
+private fun predatorEatsSchoolKind(species: Int, schoolKind: Int): Boolean = when (species) {
+    2 -> schoolKind == 0 || schoolKind == 1 || schoolKind == 4 || schoolKind == 7 // Shark: Tuna, Barracuda, Mackerel/Sardines, Herring
+    10 -> schoolKind == 1 || schoolKind == 2 || schoolKind == 4 || schoolKind == 7 // Hammerhead: Barracuda, Blue Tang, Mackerel, Herring
+    4 -> schoolKind == 0 || schoolKind == 4 || schoolKind == 7 // Orca: Herring, Tuna, Mackerel
+    7 -> schoolKind == 0 || schoolKind == 4 || schoolKind == 7 // Swordfish: Mackerel, Herring, Tuna
+    17, 18 -> schoolKind == 2 || schoolKind == 3 || schoolKind == 5 // Lionfish & Moray Eel: Reef Anthias, Clownfish, Blue Tang
+    12, 20 -> schoolKind == 6 // Giant Squid & Abyssal Anglerfish: Deep-Sea Bioluminescent Lanternfish
+    6, 11 -> schoolKind == 4 || schoolKind == 7 // Penguin & Seal: Cold-Water Herring & Sardines
+    13, 14 -> schoolKind == 7 || schoolKind == 4 // Beluga & Narwhal: Arctic Herring & Mackerel
+    else -> false // Whales, Whale Sharks, Mantas (filter feeders), Dugongs (herbivore), Turtles (jellyfish), Crabs/Octopus/Walrus (benthic) NEVER chase fish schools!
+}
+
+private fun predatorEatsMarineSpecies(predSpecies: Int, preySpecies: Int): Boolean = when (predSpecies) {
+    4 -> preySpecies == 6 || preySpecies == 11 // Orcas genuinely hunt Penguins & Seals!
+    2 -> preySpecies == 11 // Great/Reef Sharks hunt Seals!
+    10 -> preySpecies == 9 || preySpecies == 8 // Hammerheads famously hunt Eagle Rays & Octopus!
+    3 -> preySpecies == 5 // Sea Turtles genuinely eat Jellyfish!
+    else -> false
+}
+
+private fun predatorEatsCrab(species: Int, crabKind: Int): Boolean = when (species) {
+    8, 9, 15 -> crabKind == 0 || crabKind == 1 // Octopus, Eagle Rays & Walruses eat seabed Crabs & Lobsters!
+    else -> false
+}
+
+private fun dolphinEatsSchoolKind(schoolKind: Int): Boolean =
+    schoolKind == 4 || schoolKind == 7 // Bottlenose Dolphins herd & hunt Sardines, Mackerel & Herring!
+
+private fun birdEatsSchoolKind(birdKind: Int, schoolKind: Int): Boolean = when (birdKind) {
+    0 -> schoolKind == 4 || schoolKind == 7 || schoolKind == 3 // Seagulls snatch shallow Sardines, Herring & small surface Anthias (NEVER giant Tuna/Barracuda!)
+    3 -> schoolKind == 4 || schoolKind == 7 || schoolKind == 0 // Wandering Albatrosses skim Herring, Mackerel & juvenile surface Tuna
+    else -> false // Scarlet Macaws (1) & Toucans (2) are fruit-eaters — NEVER dive for fish!
+}
+
+private fun isPredatorThreatToSchool(species: Int, schoolKind: Int): Boolean =
+    predatorEatsSchoolKind(species, schoolKind)
 
 private class AmbientWhitecap(
     var xNorm: Float,
@@ -1538,6 +1659,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
     fishSchools: List<AmbientFishSchool>,
     marineLife: List<AmbientMarineCreature>,
     jumpingDolphins: List<AmbientJumpingDolphin>,
+    predationFx: List<AmbientPredationVfx>,
     whitecaps: List<AmbientWhitecap>,
     kelpPatches: List<AmbientDriftingKelp>,
     texPaint: Paint,
@@ -1700,7 +1822,7 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
 
         // Biome-Authentic Seabed Crawlers (Reef Crabs, Spiny Rock Lobsters & Glowing Deep-Sea Chambered Nautiluses!)
         for (cr in seabedCrabs) {
-            if (cr.kind < 0) continue
+            if (cr.kind < 0 || cr.respawnTimerSec > 0f) continue
             val cBmp = when (cr.kind) {
                 1 -> NavalTextureAtlas.lobsterSprite ?: NavalTextureAtlas.crabSprite
                 2 -> NavalTextureAtlas.nautilusSprite ?: NavalTextureAtlas.crabSprite
@@ -1851,7 +1973,33 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
         }
     }
 
+    // V17 Underwater Predation VFX (Hydrodynamic Lunge Vortex & Gleaming Silver Fish Scales Burst!)
+    if (NavalTextureAtlas.ready && predationFx.isNotEmpty()) {
+        val scalesBmp = NavalTextureAtlas.predationScalesSprite
+        val vortexBmp = NavalTextureAtlas.predationVortexSprite
+        for (fx in predationFx) {
+            val p = fx.progress.coerceIn(0f, 1f)
+            val bmp = if (fx.isScales) (scalesBmp ?: vortexBmp) else (vortexBmp ?: scalesBmp)
+            if (bmp != null) {
+                val px = fx.xNorm * w; val py = fx.yNorm * h
+                val rad = cellPx * (if (fx.isScales) (0.20f + 0.30f * p) else (0.18f + 0.34f * p)) * fx.sizeScale
+                val alpha = (sin((1f - p * 0.72f) * PI * 0.5).toFloat().coerceIn(0f, 1f) * (1f - p * p) * (if (fx.isScales) 245f else 205f)).roundToInt().coerceIn(0, 250)
+                if (alpha > 6) {
+                    nc.save()
+                    nc.rotate(fx.rotDeg + p * (if (fx.isScales) 32f else 68f), px, py)
+                    spritePaint.colorFilter = null
+                    spritePaint.alpha = alpha
+                    spriteRect.set(px - rad, py - rad, px + rad, py + rad)
+                    nc.drawBitmap(bmp, null, spriteRect, spritePaint)
+                    nc.restore()
+                }
+            }
+        }
+        spritePaint.colorFilter = atmoFilter
+    }
+
     for (ml in marineLife) {
+        if (ml.respawnTimerSec > 0f) continue
         val mx = ml.xNorm * w; val my = ml.yNorm * h
         val angDeg = (ml.headingRad * 180.0 / PI).toFloat()
         val frames = if (NavalTextureAtlas.ready) {
@@ -1923,16 +2071,38 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 )
             }
 
+            val isBiting = (ml.huntState == PredatorHuntState.LUNGING_BITE && ml.lungeTimerSec > 0f)
+            val biteSprite: Bitmap? = if (isBiting && NavalTextureAtlas.ready) {
+                when (ml.species) {
+                    2 -> NavalTextureAtlas.sharkBiteSprite
+                    4 -> NavalTextureAtlas.orcaBiteSprite
+                    10 -> NavalTextureAtlas.hammerheadBiteSprite
+                    7 -> NavalTextureAtlas.swordfishStrikeSprite
+                    else -> null
+                }
+            } else null
+            // Dynamic jaw-snap lunge stretch & slight lateral head thrash during active bite!
+            val lungeFrac = if (isBiting) (ml.lungeTimerSec / 0.44f).coerceIn(0f, 1f) else 0f
+            val lungeStretchX = if (isBiting) (1.0f + 0.14f * sin(lungeFrac * PI).toFloat()) else 1.0f
+            val lungeSnapDeg = if (isBiting) (sin(lungeFrac * PI * 2.5).toFloat() * 7.5f) else 0f
+
             nc.save()
-            nc.rotate(if (ml.species == 5) (sim.timeSec * 12f + ml.phase * 40f) else angDeg, mx, my)
+            nc.translate(mx, my)
+            nc.rotate((if (ml.species == 5) (sim.timeSec * 12f + ml.phase * 40f) else angDeg) + lungeSnapDeg)
+            if (isBiting) nc.scale(lungeStretchX, 1.0f + 0.05f * sin(lungeFrac * PI).toFloat())
             spritePaint.colorFilter = when {
                 isBiolum -> null
                 ml.depth > 0.56f -> deepDepthFilter
                 ml.depth > 0.28f -> midDepthFilter
                 else -> atmoFilter
             }
-            spriteRect.set(mx - boxSz * 0.5f, my - boxSz * 0.5f, mx + boxSz * 0.5f, my + boxSz * 0.5f)
-            drawCrossfadedBitmapFrames(nc, frames, ml.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = solidAlpha, paint = spritePaint)
+            spriteRect.set(-boxSz * 0.5f, -boxSz * 0.5f, boxSz * 0.5f, boxSz * 0.5f)
+            if (biteSprite != null) {
+                spritePaint.alpha = solidAlpha
+                nc.drawBitmap(biteSprite, null, spriteRect, spritePaint)
+            } else {
+                drawCrossfadedBitmapFrames(nc, frames, ml.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = solidAlpha, paint = spritePaint)
+            }
             spritePaint.colorFilter = atmoFilter
             nc.restore()
         }
@@ -1953,11 +2123,20 @@ private fun DrawScope.drawTransparentSeabedAndOcean(
                 Brush.radialGradient(listOf(Color(0x24010B14), Color.Transparent), Offset(dx + 6.dp.toPx(), dy + 8.dp.toPx()), shRad),
                 shRad, Offset(dx + 6.dp.toPx(), dy + 8.dp.toPx())
             )
+            val dStrikeBmp = if (dp.huntState == PredatorHuntState.LUNGING_BITE && dp.lungeTimerSec > 0f && NavalTextureAtlas.ready) NavalTextureAtlas.dolphinStrikeSprite else null
+            val dLungeStretch = if (dStrikeBmp != null) (1.0f + 0.12f * sin((dp.lungeTimerSec / 0.42f).coerceIn(0f, 1f) * PI).toFloat()) else 1.0f
             nc.save()
-            nc.rotate(dDeg, dx, dy)
-            spritePaint.colorFilter = if (approachingSurface) atmoFilter else midDepthFilter
-            spriteRect.set(dx - dBox * 0.5f, dy - dBox * 0.5f, dx + dBox * 0.5f, dy + dBox * 0.5f)
-            drawCrossfadedBitmapFrames(nc, dSwimFrames, dp.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = 254, paint = spritePaint)
+            nc.translate(dx, dy)
+            nc.rotate(dDeg)
+            if (dStrikeBmp != null) nc.scale(dLungeStretch, 1.02f)
+            spritePaint.colorFilter = if (approachingSurface || dStrikeBmp != null) atmoFilter else midDepthFilter
+            spriteRect.set(-dBox * 0.5f, -dBox * 0.5f, dBox * 0.5f, dBox * 0.5f)
+            if (dStrikeBmp != null) {
+                spritePaint.alpha = 255
+                nc.drawBitmap(dStrikeBmp, null, spriteRect, spritePaint)
+            } else {
+                drawCrossfadedBitmapFrames(nc, dSwimFrames, dp.swimAnimPhase, loop = true, rect = spriteRect, baseAlpha = 254, paint = spritePaint)
+            }
             spritePaint.colorFilter = atmoFilter
             nc.restore()
         }
@@ -2144,6 +2323,7 @@ private fun stepNavalAmbientEcosystem(
     seaBirds: List<AmbientSeaBird>,
     jumpingDolphins: List<AmbientJumpingDolphin>,
     surfaceSplashes: MutableList<AmbientSurfaceSplash>,
+    predationFx: MutableList<AmbientPredationVfx>,
     marineLife: List<AmbientMarineCreature>,
     heliState: HeliPatrolState,
     whitecaps: List<AmbientWhitecap>,
@@ -2206,49 +2386,317 @@ private fun stepNavalAmbientEcosystem(
         }
     }
 
-    // 1) Birds
-    for (b in seaBirds) {
-        b.turnTimerSec -= dt
-        if (b.turnTimerSec <= 0f) {
-            b.turnTimerSec = 1.8f + Random.nextFloat() * 2.8f
-            b.targetTurnRate = (Random.nextFloat() - 0.5f) * 0.95f
-        }
-        if (b.xNorm < 0.08f || b.xNorm > 0.92f || b.yNorm < 0.07f || b.yNorm > 0.93f) {
-            val toCenter = atan2((0.50f - b.yNorm).toDouble(), (0.50f - b.xNorm).toDouble()).toFloat()
-            var diff = (toCenter - b.headingRad) % (2f * PI.toFloat())
-            if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
-            if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
-            b.targetTurnRate = diff.coerceIn(-1.1f, 1.1f)
-        }
-        b.turnRate += (b.targetTurnRate - b.turnRate) * (dt * 2.2f).coerceAtMost(1f)
-        b.headingRad += b.turnRate * dt
-        if (b.flapBurstSec > 0f) {
-            b.flapBurstSec -= dt
-            b.wingPhase = (b.wingPhase + dt * 11.2f) % 8f
-            b.speed += (0.076f - b.speed) * (dt * 2.5f).coerceAtMost(1f)
-            b.altitude = (b.altitude + dt * 0.06f).coerceAtMost(1.22f)
-            if (b.flapBurstSec <= 0f) b.glideTimerSec = 1.8f + Random.nextFloat() * 2.6f
-        } else {
-            b.glideTimerSec -= dt
-            val distToZero = if (b.wingPhase > 4f) (8f - b.wingPhase) else -b.wingPhase
-            b.wingPhase = (b.wingPhase + distToZero * (dt * 7.5f).coerceAtMost(1f) + 8f) % 8f
-            b.speed += (0.052f - b.speed) * (dt * 1.4f).coerceAtMost(1f)
-            b.altitude = (b.altitude - dt * 0.035f).coerceAtLeast(0.80f)
-            if (b.glideTimerSec <= 0f) b.flapBurstSec = 1.2f + Random.nextFloat() * 1.4f
-        }
-        b.xNorm += cos(b.headingRad) * b.speed * dt
-        b.yNorm += sin(b.headingRad) * b.speed * 0.62f * dt
-    }
-
+    val twoPi = 2f * PI.toFloat()
+    val piF = PI.toFloat()
+    val invGridN = 1f / gridSizeN.coerceAtLeast(1).toFloat()
     val islandCenters = arrayOf(0.08f to 0.07f, 0.91f to 0.08f, 0.11f to 0.92f, 0.89f to 0.91f)
 
-    // 2) Continuous Underwater-to-Surface Playful Dolphins (ONLY in warm/temperate dolphin seas!)
+    // Step underwater predation VFX (scales burst & vortex rings)
+    val pfxIt = predationFx.iterator()
+    while (pfxIt.hasNext()) {
+        val fx = pfxIt.next()
+        fx.progress += dt * (if (fx.isScales) 0.92f else 1.25f)
+        if (fx.progress >= 1f) pfxIt.remove()
+    }
+    if (predationFx.size > 26) predationFx.subList(0, predationFx.size - 26).clear()
+
+    fun spawnPredationBurst(xN: Float, yN: Float, sizeScale: Float = 1.0f, withScales: Boolean = true) {
+        predationFx.add(AmbientPredationVfx(xN, yN, sizeScale = sizeScale, progress = 0f, rotDeg = Random.nextFloat() * 360f, isScales = false))
+        if (withScales) {
+            predationFx.add(AmbientPredationVfx(xN, yN, sizeScale = sizeScale * 1.05f, progress = 0f, rotDeg = Random.nextFloat() * 360f, isScales = true))
+        }
+    }
+
+    fun triggerSchoolPanicAt(fs: AmbientFishSchool, px: Float, py: Float, forceBaitBall: Boolean = false, diveDeeper: Boolean = false) {
+        fs.underAttackTimerSec = max(fs.underAttackTimerSec, 5.2f)
+        fs.panicWaveOriginX = px
+        fs.panicWaveOriginY = py
+        fs.panicWaveRadius = 0.01f
+        fs.panicWaveActive = true
+        if (forceBaitBall && (fs.kind == 4 || fs.kind == 7 || fs.kind == 3)) {
+            fs.formation = FishSchoolFormation.BAIT_BALL
+            fs.formationTimerSec = 5.5f + Random.nextFloat() * 3.5f
+        }
+        // Flash-expansion wave on nearby schoolmates
+        for (m in fs.members) {
+            val mdx = m.xNorm - px; val mdy = m.yNorm - py
+            val md = hypot(mdx, mdy)
+            if (md < 0.13f && md > 0.0005f) {
+                val panic = ((0.13f - md) / 0.13f)
+                m.vx += (mdx / md) * panic * 0.055f
+                m.vy += (mdy / md) * panic * 0.042f
+                m.scatterTimer = max(m.scatterTimer, 1.1f + panic * 1.1f)
+                m.flashTimer = max(m.flashTimer, 0.18f + panic * 0.22f)
+                if (diveDeeper) {
+                    m.zVel += 0.36f * panic
+                } else {
+                    // Underwater predators drive bait-ball prey shallower toward the sunlit surface — attracting plunging Seagulls!
+                    m.zVel -= 0.24f * panic
+                }
+            }
+        }
+    }
+
+    // 1) V17 REAL-LIFE SEABIRDS — Seagulls & Albatrosses Plunge-Dive for Shallow Fish (Macaws & Toucans NEVER dive!)
+    val activeBirdLimit = envProfile.activeBirds.coerceAtMost(seaBirds.size)
+    for ((bIdx, b) in seaBirds.withIndex()) {
+        val canDiveHunt = (bIdx < activeBirdLimit) && (b.birdKind == 0 || b.birdKind == 3)
+        if (canDiveHunt && b.huntState == BirdHuntState.SOARING) {
+            b.hunger = (b.hunger + dt * 0.045f).coerceAtMost(1f)
+        }
+
+        when (b.huntState) {
+            BirdHuntState.SOARING -> {
+                // Scan for shallow prey fish (especially Bait Balls pushed near the surface by marine predators!)
+                if (canDiveHunt && b.hunger > 0.66f && b.altitude > 0.72f) {
+                    var bestSchool = -1
+                    var bestX = 0f; var bestY = 0f
+                    var bestScore = 999f
+                    for ((sIdx, fs) in fishSchools.withIndex()) {
+                        if (!birdEatsSchoolKind(b.birdKind, fs.kind) || fs.members.size < 4) continue
+                        val dSchool = hypot(fs.xNorm - b.xNorm, fs.yNorm - b.yNorm)
+                        if (dSchool > 0.34f) continue
+                        // Look for a shallow edge fish near the surface (zDepth < 0.42)
+                        for (fish in fs.members) {
+                            if (fish.zDepth > 0.44f && fs.underAttackTimerSec <= 0f) continue
+                            if (fish.xNorm !in 0.14f..0.86f || fish.yNorm !in 0.14f..0.86f) continue
+                            val df = hypot(fish.xNorm - b.xNorm, fish.yNorm - b.yNorm)
+                            val surfaceBonus = if (fs.underAttackTimerSec > 0f || fs.formation == FishSchoolFormation.BAIT_BALL) -0.10f else 0f
+                            val sc = df + fish.zDepth * 0.14f + surfaceBonus
+                            if (df in 0.06f..0.30f && sc < bestScore) {
+                                bestScore = sc; bestSchool = sIdx; bestX = fish.xNorm; bestY = fish.yNorm
+                            }
+                        }
+                    }
+                    if (bestSchool >= 0) {
+                        b.huntState = BirdHuntState.CIRCLING_LOCK
+                        b.targetSchoolIdx = bestSchool
+                        b.targetX = bestX; b.targetY = bestY
+                        b.stateTimerSec = 2.6f
+                        b.flapBurstSec = 1.6f
+                    }
+                }
+                b.turnTimerSec -= dt
+                if (b.turnTimerSec <= 0f) {
+                    b.turnTimerSec = 1.8f + Random.nextFloat() * 2.8f
+                    b.targetTurnRate = (Random.nextFloat() - 0.5f) * 0.95f
+                }
+                if (b.xNorm < 0.08f || b.xNorm > 0.92f || b.yNorm < 0.07f || b.yNorm > 0.93f) {
+                    val toCenter = atan2((0.50f - b.yNorm).toDouble(), (0.50f - b.xNorm).toDouble()).toFloat()
+                    var diff = (toCenter - b.headingRad) % twoPi
+                    if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                    b.targetTurnRate = diff.coerceIn(-1.1f, 1.1f)
+                }
+                b.turnRate += (b.targetTurnRate - b.turnRate) * (dt * 2.2f).coerceAtMost(1f)
+                b.headingRad += b.turnRate * dt
+                if (b.flapBurstSec > 0f) {
+                    b.flapBurstSec -= dt
+                    b.wingPhase = (b.wingPhase + dt * 11.2f) % 8f
+                    b.speed += (0.076f - b.speed) * (dt * 2.5f).coerceAtMost(1f)
+                    b.altitude = (b.altitude + dt * 0.08f).coerceAtMost(1.20f)
+                    if (b.flapBurstSec <= 0f) b.glideTimerSec = 1.8f + Random.nextFloat() * 2.6f
+                } else {
+                    b.glideTimerSec -= dt
+                    val distToZero = if (b.wingPhase > 4f) (8f - b.wingPhase) else -b.wingPhase
+                    b.wingPhase = (b.wingPhase + distToZero * (dt * 7.5f).coerceAtMost(1f) + 8f) % 8f
+                    b.speed += (0.052f - b.speed) * (dt * 1.4f).coerceAtMost(1f)
+                    b.altitude = (b.altitude - dt * 0.035f).coerceAtLeast(0.82f)
+                    if (b.glideTimerSec <= 0f) b.flapBurstSec = 1.2f + Random.nextFloat() * 1.4f
+                }
+                b.xNorm += cos(b.headingRad) * b.speed * dt
+                b.yNorm += sin(b.headingRad) * b.speed * 0.62f * dt
+            }
+            BirdHuntState.CIRCLING_LOCK -> {
+                b.stateTimerSec -= dt
+                val fs = fishSchools.getOrNull(b.targetSchoolIdx)
+                if (fs == null || fs.members.isEmpty() || b.stateTimerSec <= 0f) {
+                    b.huntState = BirdHuntState.SOARING; b.targetSchoolIdx = -1
+                } else {
+                    // Track nearest shallow fish in target school
+                    var bestFish: LiveSchoolFish? = null
+                    var bestD = 999f
+                    for (fish in fs.members) {
+                        val d = hypot(fish.xNorm - b.xNorm, fish.yNorm - b.yNorm)
+                        if (d < bestD) { bestD = d; bestFish = fish }
+                    }
+                    if (bestFish != null) {
+                        b.targetX = bestFish.xNorm; b.targetY = bestFish.yNorm
+                    }
+                    val dx = b.targetX - b.xNorm; val dy = b.targetY - b.yNorm
+                    val dist = hypot(dx, dy)
+                    val wantH = atan2((dy * 1.45f).toDouble(), dx.toDouble()).toFloat()
+                    var diff = (wantH - b.headingRad) % twoPi
+                    if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                    b.turnRate += (diff.coerceIn(-2.8f, 2.8f) - b.turnRate) * (dt * 5.5f).coerceAtMost(1f)
+                    b.headingRad += b.turnRate * dt
+                    b.wingPhase = (b.wingPhase + dt * 14.5f) % 8f
+                    b.speed += (0.095f - b.speed) * (dt * 3.5f).coerceAtMost(1f)
+                    b.altitude = (b.altitude + dt * 0.14f).coerceAtMost(1.24f)
+                    b.xNorm = (b.xNorm + cos(b.headingRad) * b.speed * dt).coerceIn(0.05f, 0.95f)
+                    b.yNorm = (b.yNorm + sin(b.headingRad) * b.speed * 0.62f * dt).coerceIn(0.05f, 0.95f)
+
+                    if (dist < 0.145f && abs(diff) < 0.55f) {
+                        b.huntState = BirdHuntState.PLUNGE_DIVING
+                        b.stateTimerSec = 1.65f
+                    }
+                }
+            }
+            BirdHuntState.PLUNGE_DIVING -> {
+                b.stateTimerSec -= dt
+                val fs = fishSchools.getOrNull(b.targetSchoolIdx)
+                if (fs != null && fs.members.isNotEmpty()) {
+                    var nearFish: LiveSchoolFish? = null
+                    var nearD = 999f
+                    for (fish in fs.members) {
+                        val d = hypot(fish.xNorm - b.xNorm, fish.yNorm - b.yNorm)
+                        if (d < nearD) { nearD = d; nearFish = fish }
+                    }
+                    if (nearFish != null) {
+                        b.targetX = nearFish.xNorm; b.targetY = nearFish.yNorm
+                    }
+                }
+                val dx = b.targetX - b.xNorm; val dy = b.targetY - b.yNorm
+                val dist = hypot(dx, dy)
+                val wantH = atan2((dy * 1.45f).toDouble(), dx.toDouble()).toFloat()
+                var diff = (wantH - b.headingRad) % twoPi
+                if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                b.headingRad += diff.coerceIn(-4.2f, 4.2f) * dt
+                val diveSpd = if (b.birdKind == 3) 0.155f else 0.175f
+                b.speed += (diveSpd - b.speed) * (dt * 6.5f).coerceAtMost(1f)
+                b.xNorm = (b.xNorm + cos(b.headingRad) * b.speed * dt).coerceIn(0.04f, 0.96f)
+                b.yNorm = (b.yNorm + sin(b.headingRad) * b.speed * 0.62f * dt).coerceIn(0.04f, 0.96f)
+                b.altitude = (b.altitude - dt * 1.38f).coerceAtLeast(0.05f)
+
+                if (b.altitude <= 0.08f || dist < 0.022f || b.stateTimerSec <= 0f) {
+                    // WATER STRIKE! Splash + attempt genuine snatch from fish school!
+                    surfaceSplashes.add(AmbientSurfaceSplash(b.xNorm, b.yNorm, sizeDp = 34f * b.scale, progress = 0f, speed = 1.25f, rotDeg = Random.nextFloat() * 360f))
+                    var caught = false
+                    if (fs != null && fs.members.isNotEmpty()) {
+                        var victimIdx = -1
+                        var bestDist = 0.054f
+                        for (mi in 0 until fs.members.size) {
+                            val m = fs.members[mi]
+                            val d = hypot(m.xNorm - b.xNorm, m.yNorm - b.yNorm)
+                            if (d < bestDist && m.zDepth < 0.56f) {
+                                bestDist = d; victimIdx = mi
+                            }
+                        }
+                        if (victimIdx >= 0 && Random.nextFloat() < 0.82f) {
+                            val eaten = fs.members.removeAt(victimIdx)
+                            caught = true
+                            spawnPredationBurst(eaten.xNorm, eaten.yNorm, sizeScale = 0.78f, withScales = true)
+                        }
+                        // Surviving fish immediately dive deeper & flash-expand away from the plunging bird!
+                        triggerSchoolPanicAt(fs, b.xNorm, b.yNorm, forceBaitBall = false, diveDeeper = true)
+                    }
+                    b.hasCaughtFish = caught
+                    b.hunger = if (caught) 0.0f else (b.hunger - 0.18f).coerceAtLeast(0.25f)
+                    b.huntState = BirdHuntState.CLIMBING_WITH_FISH
+                    b.stateTimerSec = if (caught) (4.6f + Random.nextFloat() * 3.0f) else 1.8f
+                    b.targetSchoolIdx = -1
+                }
+            }
+            BirdHuntState.CLIMBING_WITH_FISH -> {
+                b.stateTimerSec -= dt
+                b.wingPhase = (b.wingPhase + dt * (if (b.altitude < 0.82f) 13.5f else 8.2f)) % 8f
+                b.altitude = (b.altitude + dt * 0.42f).coerceAtMost(1.12f)
+                b.speed += (0.072f - b.speed) * (dt * 2.4f).coerceAtMost(1f)
+                if (b.xNorm < 0.10f || b.xNorm > 0.90f || b.yNorm < 0.10f || b.yNorm > 0.90f) {
+                    val toCenter = atan2((0.50f - b.yNorm).toDouble(), (0.50f - b.xNorm).toDouble()).toFloat()
+                    var diff = (toCenter - b.headingRad) % twoPi
+                    if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                    b.headingRad += diff.coerceIn(-1.2f, 1.2f) * dt
+                } else {
+                    b.headingRad += sin(sim.timeSec * 0.9f + bIdx) * 0.22f * dt
+                }
+                b.xNorm = (b.xNorm + cos(b.headingRad) * b.speed * dt).coerceIn(0.04f, 0.96f)
+                b.yNorm = (b.yNorm + sin(b.headingRad) * b.speed * 0.62f * dt).coerceIn(0.04f, 0.96f)
+                if (b.stateTimerSec <= 0f) {
+                    b.hasCaughtFish = false
+                    b.huntState = BirdHuntState.SOARING
+                    b.flapBurstSec = 0.9f
+                }
+            }
+        }
+    }
+
+    // 2) Continuous Underwater-to-Surface Playful & Hunting Dolphins (Herd & hunt Sardines, Mackerel & Herring!)
     if (theater.supportsDolphins) for (dp in jumpingDolphins) {
         if (dp.jumpTimer < 0f) {
-            dp.steerTimerSec -= dt
-            if (dp.steerTimerSec <= 0f) {
-                dp.steerTimerSec = 1.6f + Random.nextFloat() * 2.4f
-                dp.targetTurnRate = (Random.nextFloat() - 0.5f) * 1.05f
+            // Update dolphin hunger & satiation
+            if (dp.huntState == PredatorHuntState.DIGESTING) {
+                dp.digestTimerSec -= dt
+                if (dp.digestTimerSec <= 0f) dp.huntState = PredatorHuntState.CRUISING
+            } else if (dp.huntState == PredatorHuntState.LUNGING_BITE) {
+                dp.lungeTimerSec -= dt
+                if (dp.lungeTimerSec <= 0f) {
+                    dp.huntState = if (dp.hunger < 0.30f) PredatorHuntState.DIGESTING else PredatorHuntState.CHASING
+                    if (dp.huntState == PredatorHuntState.DIGESTING) dp.digestTimerSec = 14f + Random.nextFloat() * 10f
+                }
+            } else {
+                dp.hunger = (dp.hunger + dt * 0.036f).coerceAtMost(1f)
+            }
+
+            if (dp.huntState == PredatorHuntState.CRUISING && dp.hunger > 0.62f) {
+                var bestS = -1; var bestD = 0.38f
+                for ((sIdx, fs) in fishSchools.withIndex()) {
+                    if (!dolphinEatsSchoolKind(fs.kind) || fs.members.size < 4) continue
+                    val d = hypot(fs.xNorm - dp.xNorm, fs.yNorm - dp.baseYNorm)
+                    if (d < bestD) { bestD = d; bestS = sIdx }
+                }
+                if (bestS >= 0) {
+                    dp.targetSchoolIdx = bestS
+                    dp.huntState = PredatorHuntState.CHASING
+                }
+            }
+
+            var huntingSteer = false
+            if (dp.huntState == PredatorHuntState.CHASING || dp.huntState == PredatorHuntState.LUNGING_BITE) {
+                val fs = fishSchools.getOrNull(dp.targetSchoolIdx)
+                if (fs == null || fs.members.isEmpty() || !dolphinEatsSchoolKind(fs.kind)) {
+                    dp.huntState = PredatorHuntState.CRUISING; dp.targetSchoolIdx = -1
+                } else {
+                    var victimIdx = -1; var bestD = 999f
+                    for (mi in 0 until fs.members.size) {
+                        val m = fs.members[mi]
+                        val d = hypot(m.xNorm - dp.xNorm, m.yNorm - dp.baseYNorm)
+                        if (d < bestD) { bestD = d; victimIdx = mi }
+                    }
+                    if (victimIdx >= 0 && bestD < 0.45f) {
+                        val prey = fs.members[victimIdx]
+                        val wantH = atan2(((prey.yNorm - dp.baseYNorm) * 1.45f).toDouble(), (prey.xNorm - dp.xNorm).toDouble()).toFloat()
+                        var diff = (wantH - dp.headingRad) % twoPi
+                        if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                        dp.targetTurnRate = diff.coerceIn(-2.8f, 2.8f)
+                        huntingSteer = true
+                        if (bestD < 0.085f) {
+                            // Herding prey into defensive shallow bait-ball!
+                            fs.underAttackTimerSec = max(fs.underAttackTimerSec, 4.0f)
+                            if (fs.formation != FishSchoolFormation.BAIT_BALL) {
+                                fs.formation = FishSchoolFormation.BAIT_BALL
+                                fs.formationTimerSec = 6.0f
+                            }
+                        }
+                        if (bestD < 0.028f && dp.huntState == PredatorHuntState.CHASING) {
+                            val eaten = fs.members.removeAt(victimIdx)
+                            dp.huntState = PredatorHuntState.LUNGING_BITE
+                            dp.lungeTimerSec = 0.42f
+                            dp.hunger = (dp.hunger - 0.52f).coerceAtLeast(0f)
+                            spawnPredationBurst(eaten.xNorm, eaten.yNorm, sizeScale = 0.92f, withScales = true)
+                            triggerSchoolPanicAt(fs, eaten.xNorm, eaten.yNorm, forceBaitBall = true, diveDeeper = false)
+                        }
+                    } else {
+                        dp.huntState = PredatorHuntState.CRUISING; dp.targetSchoolIdx = -1
+                    }
+                }
+            }
+
+            if (!huntingSteer) {
+                dp.steerTimerSec -= dt
+                if (dp.steerTimerSec <= 0f) {
+                    dp.steerTimerSec = 1.6f + Random.nextFloat() * 2.4f
+                    dp.targetTurnRate = (Random.nextFloat() - 0.5f) * 1.05f
+                }
             }
             var avoidX = 0f; var avoidY = 0f
             if (dp.xNorm < 0.12f) avoidX += (0.12f - dp.xNorm) * 4.2f
@@ -2266,23 +2714,26 @@ private fun stepNavalAmbientEcosystem(
             }
             if (avoidX != 0f || avoidY != 0f) {
                 val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
-                var diff = (wantH - dp.headingRad) % (2f * PI.toFloat())
-                if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
-                if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
-                dp.targetTurnRate = diff.coerceIn(-1.25f, 1.25f)
+                var diff = (wantH - dp.headingRad) % twoPi
+                if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                dp.targetTurnRate = diff.coerceIn(-1.45f, 1.45f)
             }
-            dp.turnRate += (dp.targetTurnRate - dp.turnRate) * (dt * 2.4f).coerceAtMost(1f)
+            dp.turnRate += (dp.targetTurnRate - dp.turnRate) * (dt * (if (huntingSteer) 4.8f else 2.4f)).coerceAtMost(1f)
             dp.headingRad += dp.turnRate * dt
 
             dp.cooldownSec -= dt
-            val accel = if (dp.cooldownSec < 0.65f) 1.32f else 1.0f
+            val accel = when (dp.huntState) {
+                PredatorHuntState.LUNGING_BITE -> 1.85f
+                PredatorHuntState.CHASING -> 1.55f
+                else -> if (dp.cooldownSec < 0.65f) 1.32f else 1.0f
+            }
             val curSpd = dp.speed * accel
             dp.swimAnimPhase = (dp.swimAnimPhase + dt * (5.2f * accel)) % 4f
             dp.xNorm = (dp.xNorm + cos(dp.headingRad) * curSpd * dt).coerceIn(0.05f, 0.95f)
             dp.baseYNorm = (dp.baseYNorm + sin(dp.headingRad) * curSpd * 0.62f * dt).coerceIn(0.05f, 0.95f)
             dp.yNorm = dp.baseYNorm
 
-            if (dp.cooldownSec <= 0f && dp.xNorm in 0.16f..0.84f && dp.baseYNorm in 0.14f..0.86f) {
+            if (dp.cooldownSec <= 0f && dp.huntState != PredatorHuntState.CHASING && dp.huntState != PredatorHuntState.LUNGING_BITE && dp.xNorm in 0.16f..0.84f && dp.baseYNorm in 0.14f..0.86f) {
                 dp.jumpTimer = 0.001f
                 dp.exitSplashed = true
                 dp.entrySplashed = false
@@ -2313,22 +2764,50 @@ private fun stepNavalAmbientEcosystem(
     }
     if (surfaceSplashes.size > 18) surfaceSplashes.subList(0, surfaceSplashes.size - 18).clear()
 
-    // 2B) V15 Living Boids Fish Schools — Dynamic Formations, Spontaneous & Predator-Triggered Splitting & Rejoining!
-    val twoPi = 2f * PI.toFloat()
-    val piF = PI.toFloat()
-    val invGridN = 1f / gridSizeN.coerceAtLeast(1).toFloat()
+    // 2B) V17 LIVING BOIDS FISH SCHOOLS — Natural Predator-Only Evasion, Trafalgar Panic Wave, Defensive Bait Balls & Edge Replenishment!
+    for ((fsIdx, fs) in fishSchools.withIndex()) {
+        if (fs.underAttackTimerSec > 0f) fs.underAttackTimerSec = (fs.underAttackTimerSec - dt).coerceAtLeast(0f)
 
-    for (fs in fishSchools) {
-        // ---- (a) Organic Formation Morphing (every 6.5 - 13.5 sec) ----
+        // Propagate Trafalgar Wave of alarm across the school
+        if (fs.panicWaveActive) {
+            fs.panicWaveRadius += dt * 0.34f
+            if (fs.panicWaveRadius > 0.28f) fs.panicWaveActive = false
+        }
+
+        // Natural ecological replenishment: if heavily predated & currently safe, new recruits swim in gently from the ocean edge!
+        if (fs.members.size < fs.targetMemberCount && fs.underAttackTimerSec <= 0f) {
+            fs.replenishTimerSec -= dt
+            if (fs.replenishTimerSec <= 0f) {
+                fs.replenishTimerSec = if (fs.members.size < 6) 2.2f else 5.0f
+                val ang = Random.nextFloat() * twoPi
+                val edgeX = (fs.xNorm - cos(fs.headingRad) * 0.055f + cos(ang) * 0.025f).coerceIn(0.03f, 0.97f)
+                val edgeY = (fs.yNorm - sin(fs.headingRad) * 0.040f + sin(ang) * 0.020f).coerceIn(0.03f, 0.97f)
+                fs.members.add(
+                    LiveSchoolFish(
+                        xNorm = edgeX,
+                        yNorm = edgeY,
+                        vx = cos(fs.headingRad) * fs.speed,
+                        vy = sin(fs.headingRad) * fs.speed * 0.65f,
+                        headingRad = fs.headingRad,
+                        swimPhase = Random.nextFloat() * twoPi,
+                        zDepth = 0.28f + Random.nextFloat() * 0.42f,
+                        sizeScale = 0.80f + Random.nextFloat() * 0.38f,
+                        phaseOffset = Random.nextFloat() * twoPi,
+                        colorVariant = fs.members.size % 2
+                    )
+                )
+            }
+        }
+
+        // ---- (a) Organic Formation Morphing (every 6.5 - 13.5 sec; holds BAIT_BALL while under predator siege!) ----
         fs.formationTimerSec -= dt
-        if (fs.formationTimerSec <= 0f) {
+        if (fs.formationTimerSec <= 0f && fs.underAttackTimerSec <= 0f) {
             fs.formationTimerSec = 6.5f + Random.nextFloat() * 7.0f
             val forms = FishSchoolFormation.entries
             var nextForm = forms[Random.nextInt(forms.size)]
             if (nextForm == fs.formation) nextForm = forms[(fs.formation.ordinal + 1 + Random.nextInt(forms.size - 1)) % forms.size]
             fs.formation = nextForm
             if (Random.nextFloat() < 0.45f) fs.swirlDir = -fs.swirlDir
-            // Trigger subtle synchronous silver glint wave when the whole school shifts formation!
             for (m in fs.members) {
                 if (Random.nextFloat() < 0.35f) m.flashTimer = max(m.flashTimer, 0.14f + Random.nextFloat() * 0.18f)
             }
@@ -2338,18 +2817,15 @@ private fun stepNavalAmbientEcosystem(
         fs.splitTimerSec -= dt
         if (!fs.isSplit && fs.splitTimerSec <= 0f && fs.members.size >= 10) {
             fs.isSplit = true
-            fs.splitTimerSec = 5.5f + Random.nextFloat() * 5.0f // Stay split 5.5-10.5s before curving back to reunite
+            fs.splitTimerSec = 5.5f + Random.nextFloat() * 5.0f
             val peel = 0.62f + Random.nextFloat() * 0.42f
-            fs.splitAnchorX = fs.xNorm
-            fs.splitAnchorY = fs.yNorm
+            fs.splitAnchorX = fs.xNorm; fs.splitAnchorY = fs.yNorm
             fs.splitHeadingRad = fs.headingRad + peel
             fs.headingRad -= peel * 0.72f
             fs.splitTurnRate = 0.25f
             fs.splitTargetTurnRate = 0.15f + Random.nextFloat() * 0.35f
             fs.targetTurnRate = -(0.15f + Random.nextFloat() * 0.35f)
-            // Divide fish naturally along the lateral axis (left half -> branch 0, right half -> branch 1)
-            val perpX = -sin(fs.headingRad)
-            val perpY = cos(fs.headingRad)
+            val perpX = -sin(fs.headingRad); val perpY = cos(fs.headingRad)
             for ((idx, m) in fs.members.withIndex()) {
                 val side = (m.xNorm - fs.xNorm) * perpX + (m.yNorm - fs.yNorm) * perpY
                 m.splitBranch = if (side >= 0f || (abs(side) < 0.002f && idx % 2 == 1)) 1 else 0
@@ -2357,9 +2833,7 @@ private fun stepNavalAmbientEcosystem(
                 m.scatterTimer = max(m.scatterTimer, 0.85f)
             }
         } else if (fs.isSplit && fs.splitTimerSec <= 0f) {
-            // Pull split sub-school smoothly back toward main school until they naturally merge!
-            val mdx = fs.xNorm - fs.splitAnchorX
-            val mdy = fs.yNorm - fs.splitAnchorY
+            val mdx = fs.xNorm - fs.splitAnchorX; val mdy = fs.yNorm - fs.splitAnchorY
             val sepDist = hypot(mdx, mdy)
             if (sepDist < 0.095f) {
                 fs.isSplit = false
@@ -2376,9 +2850,61 @@ private fun stepNavalAmbientEcosystem(
             }
         }
 
-        // ---- (c) Steer Primary School Anchor ----
+        // ---- (c) Detect TRUE Biological Threats ONLY! (Herbivores/Turtles/Dugongs/Filter-Feeders NEVER scare fish!) ----
+        var threatX = -1f; var threatY = -1f
+        var minThreatDist = 0.165f
+        var threatIsActiveHunter = false
+        for (ml in marineLife) {
+            if (ml.respawnTimerSec > 0f) continue
+            if (!isPredatorThreatToSchool(ml.species, fs.kind)) continue
+            val d = hypot(ml.xNorm - fs.xNorm, ml.yNorm - fs.yNorm)
+            val senseRange = if (ml.huntState == PredatorHuntState.CHASING || ml.huntState == PredatorHuntState.LUNGING_BITE) 0.19f else 0.13f
+            if (d < senseRange && d < minThreatDist) {
+                minThreatDist = d; threatX = ml.xNorm; threatY = ml.yNorm
+                threatIsActiveHunter = (ml.huntState == PredatorHuntState.CHASING || ml.huntState == PredatorHuntState.LUNGING_BITE)
+            }
+        }
+        if (theater.supportsDolphins && dolphinEatsSchoolKind(fs.kind)) {
+            for (dp in jumpingDolphins) {
+                val d = hypot(dp.xNorm - fs.xNorm, dp.baseYNorm - fs.yNorm)
+                if (d < minThreatDist) {
+                    minThreatDist = d; threatX = dp.xNorm; threatY = dp.baseYNorm
+                    threatIsActiveHunter = (dp.huntState == PredatorHuntState.CHASING || dp.huntState == PredatorHuntState.LUNGING_BITE)
+                }
+            }
+        }
+        // Plunging seabirds cast an overhead shadow that startles shallow fish right before splash!
+        for ((bi, b) in seaBirds.withIndex()) {
+            if (bi >= activeBirdLimit) break
+            if (b.huntState == BirdHuntState.PLUNGE_DIVING && b.altitude < 0.55f && birdEatsSchoolKind(b.birdKind, fs.kind)) {
+                val d = hypot(b.xNorm - fs.xNorm, b.yNorm - fs.yNorm)
+                if (d < minThreatDist) {
+                    minThreatDist = d; threatX = b.xNorm; threatY = b.yNorm; threatIsActiveHunter = true
+                }
+            }
+        }
+        for (tp in torpedoes) {
+            val tx = (tp.col + 0.5f) * invGridN; val ty = (tp.currentGy + 0.5f) * invGridN
+            val d = hypot(tx - fs.xNorm, ty - fs.yNorm)
+            if (d < 0.16f && d < minThreatDist + 0.04f) { minThreatDist = d; threatX = tx; threatY = ty; threatIsActiveHunter = true }
+        }
+        for (ex in explosions) {
+            if (ex.progress < 0.55f) {
+                val exX = (ex.gx + 0.5f) * invGridN; val exY = (ex.gy + 0.5f) * invGridN
+                val d = hypot(exX - fs.xNorm, exY - fs.yNorm)
+                if (d < 0.20f) { minThreatDist = d; threatX = exX; threatY = exY; threatIsActiveHunter = true }
+            }
+        }
+
+        // ---- (d) Steer Primary School Anchor (actively curves away from true predators!) ----
         fs.steerTimerSec -= dt
-        if (fs.steerTimerSec <= 0f) {
+        if (threatX >= 0f && threatIsActiveHunter) {
+            fs.underAttackTimerSec = max(fs.underAttackTimerSec, 2.5f)
+            val fleeAng = atan2(((fs.yNorm - threatY) * 1.35f).toDouble(), (fs.xNorm - threatX).toDouble()).toFloat()
+            var fDiff = (fleeAng - fs.headingRad) % twoPi
+            if (fDiff > piF) fDiff -= twoPi; if (fDiff < -piF) fDiff += twoPi
+            fs.targetTurnRate = fDiff.coerceIn(-2.2f, 2.2f)
+        } else if (fs.steerTimerSec <= 0f) {
             fs.steerTimerSec = 1.6f + Random.nextFloat() * 2.6f
             fs.targetTurnRate = (Random.nextFloat() - 0.5f) * 1.15f
         }
@@ -2391,21 +2917,22 @@ private fun stepNavalAmbientEcosystem(
             val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
             var diff = (wantH - fs.headingRad) % twoPi
             if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
-            fs.targetTurnRate = diff.coerceIn(-1.4f, 1.4f)
+            fs.targetTurnRate = diff.coerceIn(-1.55f, 1.55f)
         }
-        fs.turnRate += (fs.targetTurnRate - fs.turnRate) * (dt * 2.2f).coerceAtMost(1f)
+        fs.turnRate += (fs.targetTurnRate - fs.turnRate) * (dt * (if (threatIsActiveHunter) 4.0f else 2.2f)).coerceAtMost(1f)
         fs.headingRad += fs.turnRate * dt
-        val anchorSpeedFactor = when (fs.formation) {
-            FishSchoolFormation.BAIT_BALL, FishSchoolFormation.TORUS -> 0.42f
-            FishSchoolFormation.FORAGING -> 0.58f
-            FishSchoolFormation.WEDGE -> 1.12f
-            FishSchoolFormation.STREAM -> 1.0f
+        val anchorSpeedFactor = when {
+            threatIsActiveHunter && fs.formation != FishSchoolFormation.BAIT_BALL -> 1.48f
+            fs.formation == FishSchoolFormation.BAIT_BALL || fs.formation == FishSchoolFormation.TORUS -> 0.42f
+            fs.formation == FishSchoolFormation.FORAGING -> 0.58f
+            fs.formation == FishSchoolFormation.WEDGE -> 1.12f
+            else -> 1.0f
         }
         val burst = (0.86f + 0.24f * sin(sim.timeSec * 1.5f + fs.phase)) * anchorSpeedFactor
         fs.xNorm = (fs.xNorm + cos(fs.headingRad) * fs.speed * burst * dt).coerceIn(0.04f, 0.96f)
         fs.yNorm = (fs.yNorm + sin(fs.headingRad) * fs.speed * burst * 0.64f * dt).coerceIn(0.04f, 0.96f)
 
-        // ---- (d) Steer Secondary Split Anchor (when split) ----
+        // ---- (e) Steer Secondary Split Anchor (when split) ----
         if (fs.isSplit) {
             if (fs.splitTimerSec > 0f) {
                 fs.splitSteerTimerSec -= dt
@@ -2431,61 +2958,28 @@ private fun stepNavalAmbientEcosystem(
             fs.splitAnchorX = (fs.splitAnchorX + cos(fs.splitHeadingRad) * splitSpd * dt).coerceIn(0.04f, 0.96f)
             fs.splitAnchorY = (fs.splitAnchorY + sin(fs.splitHeadingRad) * splitSpd * 0.64f * dt).coerceIn(0.04f, 0.96f)
         } else {
-            fs.splitAnchorX = fs.xNorm
-            fs.splitAnchorY = fs.yNorm
-            fs.splitHeadingRad = fs.headingRad
+            fs.splitAnchorX = fs.xNorm; fs.splitAnchorY = fs.yNorm; fs.splitHeadingRad = fs.headingRad
         }
 
-        // ---- (e) Detect Nearby Threats for Real-Life Fountain-Effect Splitting & Flash-Expansion! ----
-        var threatX = -1f
-        var threatY = -1f
-        var minThreatDist = 0.135f
-        for (ml in marineLife) {
-            val d = hypot(ml.xNorm - fs.xNorm, ml.yNorm - fs.yNorm)
-            if (d < minThreatDist) { minThreatDist = d; threatX = ml.xNorm; threatY = ml.yNorm }
-        }
-        if (theater.supportsDolphins) {
-            for (dp in jumpingDolphins) {
-                val d = hypot(dp.xNorm - fs.xNorm, dp.yNorm - fs.yNorm)
-                if (d < minThreatDist) { minThreatDist = d; threatX = dp.xNorm; threatY = dp.yNorm }
-            }
-        }
-        val rhibD = hypot(rhibBoat.xNorm - fs.xNorm, rhibBoat.yNorm - fs.yNorm)
-        if (rhibD < minThreatDist) { minThreatDist = rhibD; threatX = rhibBoat.xNorm; threatY = rhibBoat.yNorm }
-        for (tp in torpedoes) {
-            val tx = (tp.col + 0.5f) * invGridN
-            val ty = (tp.currentGy + 0.5f) * invGridN
-            val d = hypot(tx - fs.xNorm, ty - fs.yNorm)
-            if (d < 0.16f && d < minThreatDist + 0.04f) { minThreatDist = d; threatX = tx; threatY = ty }
-        }
-        for (ex in explosions) {
-            if (ex.progress < 0.55f) {
-                val exX = (ex.gx + 0.5f) * invGridN
-                val exY = (ex.gy + 0.5f) * invGridN
-                val d = hypot(exX - fs.xNorm, exY - fs.yNorm)
-                if (d < 0.20f) { minThreatDist = d; threatX = exX; threatY = exY }
-            }
-        }
-        // Trigger emergency Fountain Split around an incoming predator/torpedo/explosion!
-        if (threatX >= 0f && !fs.isSplit && minThreatDist < 0.105f && fs.members.size >= 10) {
+        // Trigger classic real-life Fountain Split when an active predator slices right into the school!
+        if (threatX >= 0f && threatIsActiveHunter && !fs.isSplit && minThreatDist < 0.095f && fs.members.size >= 10) {
             fs.isSplit = true
-            fs.splitTimerSec = 4.2f + Random.nextFloat() * 3.0f
+            fs.splitTimerSec = 3.8f + Random.nextFloat() * 2.8f
             val awayAng = atan2((fs.yNorm - threatY).toDouble(), (fs.xNorm - threatX).toDouble()).toFloat()
-            fs.headingRad = awayAng - 0.85f
-            fs.splitHeadingRad = awayAng + 0.85f
-            fs.splitAnchorX = (fs.xNorm + cos(fs.splitHeadingRad) * 0.035f).coerceIn(0.06f, 0.94f)
-            fs.splitAnchorY = (fs.yNorm + sin(fs.splitHeadingRad) * 0.025f).coerceIn(0.06f, 0.94f)
+            fs.headingRad = awayAng - 0.92f
+            fs.splitHeadingRad = awayAng + 0.92f
+            fs.splitAnchorX = (fs.xNorm + cos(fs.splitHeadingRad) * 0.036f).coerceIn(0.06f, 0.94f)
+            fs.splitAnchorY = (fs.yNorm + sin(fs.splitHeadingRad) * 0.026f).coerceIn(0.06f, 0.94f)
             val txPerpX = -sin(awayAng); val txPerpY = cos(awayAng)
             for (m in fs.members) {
                 val side = (m.xNorm - threatX) * txPerpX + (m.yNorm - threatY) * txPerpY
                 m.splitBranch = if (side >= 0f) 1 else 0
-                m.scatterTimer = 1.6f + Random.nextFloat() * 0.9f
-                m.flashTimer = 0.24f + Random.nextFloat() * 0.22f
-                m.zVel += 0.32f
+                m.scatterTimer = max(m.scatterTimer, 1.5f + Random.nextFloat() * 0.8f)
+                m.flashTimer = max(m.flashTimer, 0.22f + Random.nextFloat() * 0.22f)
             }
         }
 
-        // ---- (f) Individual Boids Simulation (Separation + Alignment + Formation Cohesion + Threat Avoidance) ----
+        // ---- (f) Individual Boids Simulation (Separation + Alignment + Formation Cohesion + Natural Predator Evasion) ----
         val members = fs.members
         val mCount = members.size
         val sepRadius = if (fs.kind == 4 || fs.formation == FishSchoolFormation.BAIT_BALL) 0.014f else 0.019f
@@ -2500,15 +2994,12 @@ private fun stepNavalAmbientEcosystem(
             val aY = if (isBranch1) fs.splitAnchorY else fs.yNorm
             val aHead = if (isBranch1) fs.splitHeadingRad else fs.headingRad
 
-            // Compute desired formation target slot for this fish
             val slotFrac = if (mCount > 1) i.toFloat() / (mCount - 1).toFloat() else 0.5f
             val fwdX = cos(aHead); val fwdY = sin(aHead)
             val latX = -fwdY; val latY = fwdX
 
-            var targetX = aX
-            var targetY = aY
-            var swirlFx = 0f
-            var swirlFy = 0f
+            var targetX = aX; var targetY = aY
+            var swirlFx = 0f; var swirlFy = 0f
 
             when (fs.formation) {
                 FishSchoolFormation.STREAM -> {
@@ -2519,13 +3010,13 @@ private fun stepNavalAmbientEcosystem(
                     targetY = aY + (fwdY * along + latY * lat) * 0.68f
                 }
                 FishSchoolFormation.BAIT_BALL -> {
-                    val rAngle = sim.timeSec * 1.65f * fs.swirlDir + slotFrac * twoPi + fish.phaseOffset * 0.3f
-                    val rDist = 0.014f + (i % 4) * 0.0085f
+                    val tight = if (fs.underAttackTimerSec > 0f) 0.80f else 1.0f
+                    val rAngle = sim.timeSec * (if (fs.underAttackTimerSec > 0f) 2.25f else 1.65f) * fs.swirlDir + slotFrac * twoPi + fish.phaseOffset * 0.3f
+                    val rDist = (0.012f + (i % 4) * 0.0075f) * tight
                     targetX = aX + cos(rAngle) * rDist
                     targetY = aY + sin(rAngle) * rDist * 0.72f
-                    // Tangential swirling push
-                    swirlFx = -sin(rAngle) * fs.swirlDir * baseSpd * 1.15f
-                    swirlFy = cos(rAngle) * fs.swirlDir * baseSpd * 0.80f
+                    swirlFx = -sin(rAngle) * fs.swirlDir * baseSpd * 1.25f
+                    swirlFy = cos(rAngle) * fs.swirlDir * baseSpd * 0.88f
                 }
                 FishSchoolFormation.TORUS -> {
                     val rAngle = sim.timeSec * 1.35f * fs.swirlDir + slotFrac * twoPi
@@ -2551,6 +3042,15 @@ private fun stepNavalAmbientEcosystem(
                 }
             }
 
+            // Trafalgar Alarm Wave flash propagation through the school
+            if (fs.panicWaveActive) {
+                val wd = hypot(fish.xNorm - fs.panicWaveOriginX, fish.yNorm - fs.panicWaveOriginY)
+                if (abs(wd - fs.panicWaveRadius) < 0.016f) {
+                    fish.flashTimer = max(fish.flashTimer, 0.16f)
+                    fish.scatterTimer = max(fish.scatterTimer, 0.55f)
+                }
+            }
+
             // Local Boids forces against schoolmates in the same branch
             var sepX = 0f; var sepY = 0f
             var aliX = 0f; var aliY = 0f; var aliN = 0
@@ -2568,17 +3068,11 @@ private fun stepNavalAmbientEcosystem(
                     sepY += dy * inv * push
                 }
                 if (dSq < alignRadiusSq) {
-                    aliX += other.vx
-                    aliY += other.vy
-                    aliN++
+                    aliX += other.vx; aliY += other.vy; aliN++
                 }
             }
-            if (aliN > 0) {
-                aliX /= aliN.toFloat()
-                aliY /= aliN.toFloat()
-            }
+            if (aliN > 0) { aliX /= aliN.toFloat(); aliY /= aliN.toFloat() }
 
-            // Attraction to formation slot + leader heading
             var steerX = (targetX - fish.xNorm) * 2.45f + sepX * 0.145f + aliX * 0.55f + swirlFx
             var steerY = (targetY - fish.yNorm) * 2.45f + sepY * 0.120f + aliY * 0.55f + swirlFy
 
@@ -2587,33 +3081,30 @@ private fun stepNavalAmbientEcosystem(
                 steerY += fwdY * baseSpd * 0.58f
             }
 
-            // Individual threat evasion (predator / dolphin / torpedo / explosion)
+            // Individual threat evasion ONLY from genuine predators / explosions / torpedoes!
             if (threatX >= 0f) {
-                val tdx = fish.xNorm - threatX
-                val tdy = fish.yNorm - threatY
+                val tdx = fish.xNorm - threatX; val tdy = fish.yNorm - threatY
                 val td = hypot(tdx, tdy)
-                if (td in 0.0005f..0.115f) {
-                    val panic = ((0.115f - td) / 0.115f)
-                    steerX += (tdx / td) * panic * 0.24f
-                    steerY += (tdy / td) * panic * 0.18f
-                    fish.scatterTimer = max(fish.scatterTimer, 0.85f + panic * 0.8f)
-                    if (panic > 0.45f) fish.flashTimer = max(fish.flashTimer, 0.20f)
+                if (td in 0.0005f..0.125f) {
+                    val panic = ((0.125f - td) / 0.125f)
+                    steerX += (tdx / td) * panic * (if (threatIsActiveHunter) 0.30f else 0.22f)
+                    steerY += (tdy / td) * panic * (if (threatIsActiveHunter) 0.22f else 0.16f)
+                    fish.scatterTimer = max(fish.scatterTimer, 0.90f + panic * 0.90f)
+                    if (panic > 0.42f) fish.flashTimer = max(fish.flashTimer, 0.22f)
                 }
             }
 
-            // Soft screen-edge containment
             if (fish.xNorm < 0.04f) steerX += (0.04f - fish.xNorm) * 2.5f
             if (fish.xNorm > 0.96f) steerX -= (fish.xNorm - 0.96f) * 2.5f
             if (fish.yNorm < 0.04f) steerY += (0.04f - fish.yNorm) * 2.5f
             if (fish.yNorm > 0.96f) steerY -= (fish.yNorm - 0.96f) * 2.5f
 
-            // Integrate smooth velocity & clamp speed
-            val accelBlend = (dt * (if (fish.scatterTimer > 0f) 6.5f else 3.8f)).coerceAtMost(1f)
+            val accelBlend = (dt * (if (fish.scatterTimer > 0f) 6.8f else 3.8f)).coerceAtMost(1f)
             fish.vx += (steerX - fish.vx) * accelBlend
             fish.vy += (steerY - fish.vy) * accelBlend
 
             val minSpd = baseSpd * 0.55f
-            val maxSpd = baseSpd * (if (fish.scatterTimer > 0f) 2.25f else 1.45f)
+            val maxSpd = baseSpd * (if (fish.scatterTimer > 0f) 2.35f else 1.45f)
             val curSpd = hypot(fish.vx, fish.vy).coerceAtLeast(0.0001f)
             val clampedSpd = curSpd.coerceIn(minSpd, maxSpd)
             fish.vx = (fish.vx / curSpd) * clampedSpd
@@ -2622,22 +3113,21 @@ private fun stepNavalAmbientEcosystem(
             fish.xNorm = (fish.xNorm + fish.vx * dt).coerceIn(0.02f, 0.98f)
             fish.yNorm = (fish.yNorm + fish.vy * dt).coerceIn(0.02f, 0.98f)
 
-            // Smooth heading & live angular velocity (drives turn_left / turn_right / silver flash!)
             val desiredHead = atan2(fish.vy.toDouble(), fish.vx.toDouble()).toFloat()
             var hDiff = (desiredHead - fish.headingRad) % twoPi
             if (hDiff > piF) hDiff -= twoPi; if (hDiff < -piF) hDiff += twoPi
-            val maxTurnStep = (if (fish.scatterTimer > 0f) 9.5f else 5.8f) * dt
+            val maxTurnStep = (if (fish.scatterTimer > 0f) 9.8f else 5.8f) * dt
             val actualTurn = hDiff.coerceIn(-maxTurnStep, maxTurnStep)
             fish.headingRad += actualTurn
             val instantAngVel = if (dt > 0.0005f) actualTurn / dt else 0f
             fish.angularVel += (instantAngVel - fish.angularVel) * (dt * 9f).coerceAtMost(1f)
 
-            // Tail-beat swim cycle accelerates naturally with speed & scatter bursts
-            val tailFreq = 7.5f + (clampedSpd / baseSpd.coerceAtLeast(0.005f)) * 5.2f + (if (fish.scatterTimer > 0f) 6.5f else 0f)
+            val tailFreq = 7.5f + (clampedSpd / baseSpd.coerceAtLeast(0.005f)) * 5.2f + (if (fish.scatterTimer > 0f) 6.8f else 0f)
             fish.swimPhase = (fish.swimPhase + dt * tailFreq) % twoPi
 
-            // Smooth vertical z-depth undulation (drives dive & rise sprites!)
-            val desiredZ = (0.46f + 0.24f * sin(sim.timeSec * 0.75f + fish.phaseOffset + fs.phase) + (if (fish.scatterTimer > 0f) 0.22f else 0f)).coerceIn(0.14f, 0.86f)
+            // Bait balls pushed upward toward the sunlit surface when chased from below — inviting Seagulls!
+            val surfacePush = if (fs.underAttackTimerSec > 0f && fs.formation == FishSchoolFormation.BAIT_BALL) -0.22f else 0f
+            val desiredZ = (0.44f + surfacePush + 0.22f * sin(sim.timeSec * 0.75f + fish.phaseOffset + fs.phase)).coerceIn(0.12f, 0.86f)
             val zAccel = (desiredZ - fish.zDepth) * 1.9f
             fish.zVel += (zAccel - fish.zVel) * (dt * 3.0f).coerceAtMost(1f)
             fish.zDepth = (fish.zDepth + fish.zVel * dt).coerceIn(0.12f, 0.88f)
@@ -2647,11 +3137,21 @@ private fun stepNavalAmbientEcosystem(
         }
     }
 
-    // 2C) 10 Biome Seabed Crawlers (Reef Crabs, Spiny Rock Lobsters & Gliding Chambered Nautiluses)
+    // 2C) 10 Biome Seabed Crawlers (Reef Crabs, Spiny Rock Lobsters & Gliding Chambered Nautiluses — with natural respawn if eaten!)
     for (cr in seabedCrabs) {
         if (cr.kind < 0) continue
+        if (cr.respawnTimerSec > 0f) {
+            cr.respawnTimerSec -= dt
+            if (cr.respawnTimerSec <= 0f) {
+                // New crab/lobster crawls in naturally from the edge of the reef
+                val edgeSide = Random.nextInt(4)
+                cr.xNorm = when (edgeSide) { 0 -> 0.08f; 1 -> 0.92f; else -> 0.15f + Random.nextFloat() * 0.70f }
+                cr.yNorm = when (edgeSide) { 2 -> 0.08f; 3 -> 0.92f; else -> 0.15f + Random.nextFloat() * 0.70f }
+                cr.headingRad = atan2((0.50f - cr.yNorm).toDouble(), (0.50f - cr.xNorm).toDouble()).toFloat()
+            }
+            continue
+        }
         if (cr.kind == 2) {
-            // Chambered Nautilus glides smoothly along the abyssal floor without hard stops
             cr.moveTimerSec -= dt
             if (cr.moveTimerSec <= 0f) {
                 cr.moveTimerSec = 2.2f + Random.nextFloat() * 2.8f
@@ -2659,36 +3159,247 @@ private fun stepNavalAmbientEcosystem(
             }
             cr.xNorm = (cr.xNorm + cos(cr.headingRad) * cr.speed * 1.35f * dt).coerceIn(0.08f, 0.92f)
             cr.yNorm = (cr.yNorm + sin(cr.headingRad) * cr.speed * 1.35f * 0.62f * dt).coerceIn(0.08f, 0.92f)
-            if (cr.xNorm <= 0.09f || cr.xNorm >= 0.91f || cr.yNorm <= 0.09f || cr.yNorm >= 0.91f) {
-                cr.headingRad += PI.toFloat() * 0.85f
-            }
+            if (cr.xNorm <= 0.09f || cr.xNorm >= 0.91f || cr.yNorm <= 0.09f || cr.yNorm >= 0.91f) cr.headingRad += piF * 0.85f
         } else if (cr.pauseTimerSec > 0f) {
             cr.pauseTimerSec -= dt
             if (cr.pauseTimerSec <= 0f) {
                 cr.moveTimerSec = 1.6f + Random.nextFloat() * 2.8f
-                cr.headingRad = Random.nextFloat() * 2f * PI.toFloat()
+                cr.headingRad = Random.nextFloat() * twoPi
             }
         } else {
             cr.moveTimerSec -= dt
             cr.xNorm = (cr.xNorm + cos(cr.headingRad) * cr.speed * dt).coerceIn(0.08f, 0.92f)
             cr.yNorm = (cr.yNorm + sin(cr.headingRad) * cr.speed * 0.62f * dt).coerceIn(0.08f, 0.92f)
-            if (cr.xNorm <= 0.09f || cr.xNorm >= 0.91f || cr.yNorm <= 0.09f || cr.yNorm >= 0.91f) {
-                cr.headingRad += PI.toFloat() * 0.8f
-            }
-            if (cr.moveTimerSec <= 0f) {
-                cr.pauseTimerSec = 1.2f + Random.nextFloat() * 2.5f
-            }
+            if (cr.xNorm <= 0.09f || cr.xNorm >= 0.91f || cr.yNorm <= 0.09f || cr.yNorm >= 0.91f) cr.headingRad += piF * 0.8f
+            if (cr.moveTimerSec <= 0f) cr.pauseTimerSec = 1.2f + Random.nextFloat() * 2.5f
         }
     }
 
-    // 3) 34 Diverse Biome-Authentic Animated Marine Creatures (22 distinct species!)
-    for (m in marineLife) {
-        m.steerTimerSec -= dt
-        if (m.steerTimerSec <= 0f) {
-            m.steerTimerSec = 2.0f + Random.nextFloat() * 3.0f
-            val maxTurn = when (m.species) { 0, 13, 14, 16 -> 0.24f; 1, 9, 15, 19 -> 0.42f; 2, 7, 10 -> 0.58f; 8, 12, 17, 18, 20, 21 -> 0.62f; else -> 0.42f }
-            m.targetTurnRate = (Random.nextFloat() - 0.5f) * maxTurn * 2f
-            m.targetDepth = 0.14f + Random.nextFloat() * 0.58f
+    // 3) V17 REAL-LIFE MARINE FOOD-WEB SIMULATION (34 Creatures across 22 Species — Hunger, Hunting, Real Bites & Evasion!)
+    for ((mIdx, m) in marineLife.withIndex()) {
+        if (m.respawnTimerSec > 0f) {
+            m.respawnTimerSec -= dt
+            if (m.respawnTimerSec <= 0f) {
+                val side = Random.nextInt(4)
+                m.xNorm = when (side) { 0 -> 0.04f; 1 -> 0.96f; else -> 0.14f + Random.nextFloat() * 0.72f }
+                m.yNorm = when (side) { 2 -> 0.04f; 3 -> 0.96f; else -> 0.14f + Random.nextFloat() * 0.72f }
+                m.headingRad = atan2((0.50f - m.yNorm).toDouble(), (0.50f - m.xNorm).toDouble()).toFloat()
+                m.huntState = PredatorHuntState.CRUISING
+                m.fleeTimerSec = 0f
+            }
+            continue
+        }
+        if (m.fleeTimerSec > 0f) m.fleeTimerSec = (m.fleeTimerSec - dt).coerceAtLeast(0f)
+
+        // (a) Check if a larger natural predator is chasing THIS creature (e.g., Orca hunting Seal/Penguin, Hammerhead hunting Ray, Turtle eating Jellyfish)
+        var fleeFromX = -1f; var fleeFromY = -1f
+        if (m.species == 6 || m.species == 11 || m.species == 9 || m.species == 8) {
+            for (pred in marineLife) {
+                if (pred === m || pred.respawnTimerSec > 0f) continue
+                if ((pred.huntState == PredatorHuntState.CHASING || pred.huntState == PredatorHuntState.LUNGING_BITE) && predatorEatsMarineSpecies(pred.species, m.species)) {
+                    val d = hypot(pred.xNorm - m.xNorm, pred.yNorm - m.yNorm)
+                    if (d < 0.18f) {
+                        fleeFromX = pred.xNorm; fleeFromY = pred.yNorm
+                        m.fleeTimerSec = 1.4f
+                        break
+                    }
+                }
+            }
+        }
+
+        // (b) Predator Hunger & State Machine
+        val canHuntSchools = when (m.species) { 2, 4, 6, 7, 10, 11, 12, 13, 14, 17, 18, 20 -> true; else -> false }
+        val canHuntCreatures = when (m.species) { 2, 3, 4, 10 -> true; else -> false }
+        val canHuntCrabs = when (m.species) { 8, 9, 15 -> true; else -> false }
+
+        if (m.huntState == PredatorHuntState.DIGESTING) {
+            m.digestTimerSec -= dt
+            if (m.digestTimerSec <= 0f) {
+                m.huntState = PredatorHuntState.CRUISING
+                m.killsThisMeal = 0
+            }
+        } else if (m.huntState == PredatorHuntState.LUNGING_BITE) {
+            m.lungeTimerSec -= dt
+            if (m.lungeTimerSec <= 0f) {
+                val maxKills = when (m.species) { 2, 4, 7, 10 -> 2; else -> 1 }
+                if (m.hunger < 0.25f || m.killsThisMeal >= maxKills) {
+                    m.huntState = PredatorHuntState.DIGESTING
+                    m.digestTimerSec = 15f + Random.nextFloat() * 14f
+                    m.targetSchoolIdx = -1; m.targetCreatureIdx = -1; m.targetCrabIdx = -1
+                } else {
+                    m.huntState = PredatorHuntState.CHASING
+                }
+            }
+        } else if (canHuntSchools || canHuntCreatures || canHuntCrabs) {
+            val hungerRate = when (m.species) {
+                2, 4, 7, 10 -> 0.042f // Active apex pelagic hunters get hungry faster
+                6, 11, 13, 14 -> 0.035f
+                17, 18, 20, 12 -> 0.032f // Ambush reef & abyssal hunters
+                else -> 0.026f // Sea turtles, octopus, rays, walrus
+            }
+            m.hunger = (m.hunger + dt * hungerRate).coerceAtMost(1f)
+        }
+
+        // (c) Acquire Diet-Authentic Prey when Hungry!
+        if (m.huntState == PredatorHuntState.CRUISING && m.fleeTimerSec <= 0f && m.hunger > 0.64f) {
+            var locked = false
+            // Priority 1: Fish schools in this predator's real-life diet
+            if (canHuntSchools) {
+                val senseRange = when (m.species) { 2, 4, 7, 10 -> 0.40f; 17, 18 -> 0.22f; else -> 0.32f }
+                var bestS = -1; var bestD = senseRange
+                for ((sIdx, fs) in fishSchools.withIndex()) {
+                    if (!predatorEatsSchoolKind(m.species, fs.kind) || fs.members.size < 3) continue
+                    val d = hypot(fs.xNorm - m.xNorm, fs.yNorm - m.yNorm)
+                    if (d < bestD) { bestD = d; bestS = sIdx }
+                }
+                if (bestS >= 0) {
+                    m.targetSchoolIdx = bestS; m.targetCreatureIdx = -1; m.targetCrabIdx = -1
+                    m.huntState = if (bestD < 0.22f) PredatorHuntState.CHASING else PredatorHuntState.STALKING
+                    locked = true
+                }
+            }
+            // Priority 2: Marine prey species (Orca->Seal/Penguin, Shark->Seal, Hammerhead->Ray/Octopus, Sea Turtle->Jellyfish)
+            if (!locked && canHuntCreatures) {
+                var bestC = -1; var bestD = 0.34f
+                for ((cIdx, prey) in marineLife.withIndex()) {
+                    if (cIdx == mIdx || prey.respawnTimerSec > 0f) continue
+                    if (!predatorEatsMarineSpecies(m.species, prey.species)) continue
+                    val d = hypot(prey.xNorm - m.xNorm, prey.yNorm - m.yNorm)
+                    if (d < bestD) { bestD = d; bestC = cIdx }
+                }
+                if (bestC >= 0) {
+                    m.targetCreatureIdx = bestC; m.targetSchoolIdx = -1; m.targetCrabIdx = -1
+                    m.huntState = PredatorHuntState.CHASING
+                    locked = true
+                }
+            }
+            // Priority 3: Seabed crabs & lobsters (Octopus, Eagle Ray, Walrus)
+            if (!locked && canHuntCrabs) {
+                var bestCr = -1; var bestD = 0.28f
+                for ((crIdx, cr) in seabedCrabs.withIndex()) {
+                    if (cr.kind < 0 || cr.respawnTimerSec > 0f || !predatorEatsCrab(m.species, cr.kind)) continue
+                    val d = hypot(cr.xNorm - m.xNorm, cr.yNorm - m.yNorm)
+                    if (d < bestD) { bestD = d; bestCr = crIdx }
+                }
+                if (bestCr >= 0) {
+                    m.targetCrabIdx = bestCr; m.targetSchoolIdx = -1; m.targetCreatureIdx = -1
+                    m.huntState = PredatorHuntState.CHASING
+                }
+            }
+        }
+
+        // (d) Execute Pursuit, Edge-Targeting, Bite Strike & REAL Prey Consumption!
+        var activePursuit = false
+        if (m.fleeTimerSec > 0f && fleeFromX >= 0f) {
+            val fleeH = atan2(((m.yNorm - fleeFromY) * 1.45f).toDouble(), (m.xNorm - fleeFromX).toDouble()).toFloat()
+            var diff = (fleeH - m.headingRad) % twoPi
+            if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+            m.targetTurnRate = diff.coerceIn(-2.8f, 2.8f)
+        } else if (m.huntState == PredatorHuntState.STALKING || m.huntState == PredatorHuntState.CHASING) {
+            if (m.targetSchoolIdx >= 0) {
+                val fs = fishSchools.getOrNull(m.targetSchoolIdx)
+                if (fs == null || fs.members.isEmpty() || !predatorEatsSchoolKind(m.species, fs.kind)) {
+                    m.huntState = PredatorHuntState.CRUISING; m.targetSchoolIdx = -1
+                } else {
+                    // Target an outer/nearest straggler fish (overcoming the biological confusion effect!)
+                    var victimIdx = -1; var bestScore = 999f; var victimDist = 999f
+                    for (mi in 0 until fs.members.size) {
+                        val fish = fs.members[mi]
+                        val d = hypot(fish.xNorm - m.xNorm, fish.yNorm - m.yNorm)
+                        val edgeDist = hypot(fish.xNorm - fs.xNorm, fish.yNorm - fs.yNorm)
+                        val sc = d - edgeDist * 0.35f
+                        if (sc < bestScore) { bestScore = sc; victimIdx = mi; victimDist = d }
+                    }
+                    if (victimIdx >= 0 && victimDist < 0.48f) {
+                        val prey = fs.members[victimIdx]
+                        if (victimDist < 0.22f) m.huntState = PredatorHuntState.CHASING
+                        val wantH = atan2(((prey.yNorm - m.yNorm) * 1.45f).toDouble(), (prey.xNorm - m.xNorm).toDouble()).toFloat()
+                        var diff = (wantH - m.headingRad) % twoPi
+                        if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                        m.targetTurnRate = diff.coerceIn(-2.9f, 2.9f)
+                        m.targetDepth = prey.zDepth.coerceIn(0.14f, 0.78f)
+                        activePursuit = true
+
+                        val biteRange = when (m.species) { 4 -> 0.036f; 2, 10, 7 -> 0.031f; else -> 0.024f }
+                        if (victimDist < biteRange && abs(diff) < 0.85f) {
+                            // REAL CONSUMPTION: Remove the eaten fish from school.members!
+                            val eaten = fs.members.removeAt(victimIdx)
+                            m.huntState = PredatorHuntState.LUNGING_BITE
+                            m.lungeTimerSec = 0.44f
+                            m.killsThisMeal++
+                            m.hunger = (m.hunger - 0.50f).coerceAtLeast(0f)
+                            val fxScale = when (m.species) { 4 -> 1.25f; 2, 10, 7 -> 1.05f; else -> 0.82f }
+                            spawnPredationBurst(eaten.xNorm, eaten.yNorm, sizeScale = fxScale, withScales = true)
+                            triggerSchoolPanicAt(fs, eaten.xNorm, eaten.yNorm, forceBaitBall = (m.species == 2 || m.species == 4 || m.species == 7 || m.species == 10), diveDeeper = false)
+                        }
+                    } else {
+                        m.huntState = PredatorHuntState.CRUISING; m.targetSchoolIdx = -1
+                    }
+                }
+            } else if (m.targetCreatureIdx >= 0) {
+                val prey = marineLife.getOrNull(m.targetCreatureIdx)
+                if (prey == null || prey.respawnTimerSec > 0f || !predatorEatsMarineSpecies(m.species, prey.species)) {
+                    m.huntState = PredatorHuntState.CRUISING; m.targetCreatureIdx = -1
+                } else {
+                    val d = hypot(prey.xNorm - m.xNorm, prey.yNorm - m.yNorm)
+                    if (d < 0.44f) {
+                        val wantH = atan2(((prey.yNorm - m.yNorm) * 1.45f).toDouble(), (prey.xNorm - m.xNorm).toDouble()).toFloat()
+                        var diff = (wantH - m.headingRad) % twoPi
+                        if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                        m.targetTurnRate = diff.coerceIn(-2.5f, 2.5f)
+                        m.targetDepth = prey.depth
+                        activePursuit = true
+                        if (d < 0.034f && abs(diff) < 0.90f) {
+                            // Real prey consumption! Prey vanishes & respawns naturally from ocean edge later
+                            spawnPredationBurst(prey.xNorm, prey.yNorm, sizeScale = 1.15f, withScales = (prey.species != 5))
+                            prey.respawnTimerSec = 22f + Random.nextFloat() * 14f
+                            prey.huntState = PredatorHuntState.CRUISING
+                            m.huntState = PredatorHuntState.LUNGING_BITE
+                            m.lungeTimerSec = 0.44f
+                            m.killsThisMeal += 2
+                            m.hunger = 0f
+                            m.targetCreatureIdx = -1
+                        }
+                    } else {
+                        m.huntState = PredatorHuntState.CRUISING; m.targetCreatureIdx = -1
+                    }
+                }
+            } else if (m.targetCrabIdx >= 0) {
+                val cr = seabedCrabs.getOrNull(m.targetCrabIdx)
+                if (cr == null || cr.kind < 0 || cr.respawnTimerSec > 0f || !predatorEatsCrab(m.species, cr.kind)) {
+                    m.huntState = PredatorHuntState.CRUISING; m.targetCrabIdx = -1
+                } else {
+                    val d = hypot(cr.xNorm - m.xNorm, cr.yNorm - m.yNorm)
+                    if (d < 0.38f) {
+                        val wantH = atan2(((cr.yNorm - m.yNorm) * 1.45f).toDouble(), (cr.xNorm - m.xNorm).toDouble()).toFloat()
+                        var diff = (wantH - m.headingRad) % twoPi
+                        if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+                        m.targetTurnRate = diff.coerceIn(-2.2f, 2.2f)
+                        m.targetDepth = 0.72f
+                        activePursuit = true
+                        if (d < 0.028f) {
+                            spawnPredationBurst(cr.xNorm, cr.yNorm, sizeScale = 0.78f, withScales = false)
+                            cr.respawnTimerSec = 20f + Random.nextFloat() * 12f
+                            m.huntState = PredatorHuntState.DIGESTING
+                            m.digestTimerSec = 18f + Random.nextFloat() * 12f
+                            m.hunger = 0f
+                            m.targetCrabIdx = -1
+                        }
+                    } else {
+                        m.huntState = PredatorHuntState.CRUISING; m.targetCrabIdx = -1
+                    }
+                }
+            }
+        }
+
+        if (!activePursuit && m.fleeTimerSec <= 0f) {
+            m.steerTimerSec -= dt
+            if (m.steerTimerSec <= 0f) {
+                m.steerTimerSec = 2.0f + Random.nextFloat() * 3.0f
+                val maxTurn = when (m.species) { 0, 13, 14, 16 -> 0.24f; 1, 9, 15, 19 -> 0.42f; 2, 7, 10 -> 0.58f; 8, 12, 17, 18, 20, 21 -> 0.62f; else -> 0.42f }
+                m.targetTurnRate = (Random.nextFloat() - 0.5f) * maxTurn * 2f
+                m.targetDepth = 0.14f + Random.nextFloat() * 0.58f
+            }
         }
         var avoidX = 0f; var avoidY = 0f
         if (m.xNorm < 0.09f) avoidX += (0.09f - m.xNorm) * 4f
@@ -2706,20 +3417,27 @@ private fun stepNavalAmbientEcosystem(
         }
         if (avoidX != 0f || avoidY != 0f) {
             val wantH = atan2(avoidY.toDouble(), avoidX.toDouble()).toFloat()
-            var diff = (wantH - m.headingRad) % (2f * PI.toFloat())
-            if (diff > PI.toFloat()) diff -= 2f * PI.toFloat()
-            if (diff < -PI.toFloat()) diff += 2f * PI.toFloat()
-            m.targetTurnRate = diff.coerceIn(-1.05f, 1.05f)
+            var diff = (wantH - m.headingRad) % twoPi
+            if (diff > piF) diff -= twoPi; if (diff < -piF) diff += twoPi
+            m.targetTurnRate = diff.coerceIn(-1.45f, 1.45f)
         }
-        m.turnRate += (m.targetTurnRate - m.turnRate) * (dt * 1.9f).coerceAtMost(1f)
+        m.turnRate += (m.targetTurnRate - m.turnRate) * (dt * (if (activePursuit || m.fleeTimerSec > 0f) 4.6f else 1.9f)).coerceAtMost(1f)
         m.headingRad += m.turnRate * dt
-        m.depth += (m.targetDepth - m.depth) * (dt * 0.45f).coerceAtMost(1f)
+        m.depth += (m.targetDepth - m.depth) * (dt * 0.65f).coerceAtMost(1f)
+
+        val huntSpeedMult = when {
+            m.huntState == PredatorHuntState.LUNGING_BITE -> 2.15f
+            m.huntState == PredatorHuntState.CHASING -> 1.72f
+            m.huntState == PredatorHuntState.STALKING -> 1.24f
+            m.fleeTimerSec > 0f -> 1.68f
+            else -> 1.0f
+        }
         val surge = when (m.species) {
-            3, 8, 12, 17 -> 0.60f + 0.62f * max(0f, sin(m.swimAnimPhase * PI.toFloat() * 0.5f))
+            3, 8, 12, 17 -> 0.60f + 0.62f * max(0f, sin(m.swimAnimPhase * piF * 0.5f))
             2, 7, 10, 18, 21 -> 0.88f + 0.32f * sin(sim.timeSec * 1.3f + m.phase)
             else -> 0.92f + 0.14f * sin(sim.timeSec * 0.9f + m.phase)
         }
-        m.speed = m.baseSpeed * surge
+        m.speed = m.baseSpeed * surge * huntSpeedMult
         val animRate = when (m.species) {
             0, 13, 14, 16, 19 -> 2.1f
             1, 9, 15, 20 -> 2.8f
@@ -2728,7 +3446,7 @@ private fun stepNavalAmbientEcosystem(
             8, 12, 17 -> 3.3f
             6, 11 -> 4.2f
             else -> 3.0f
-        }
+        } * (if (huntSpeedMult > 1.2f) 1.65f else 1.0f)
         m.swimAnimPhase = (m.swimAnimPhase + dt * animRate) % 4f
         m.xNorm = (m.xNorm + cos(m.headingRad) * m.speed * dt).coerceIn(0.03f, 0.97f)
         m.yNorm = (m.yNorm + sin(m.headingRad) * m.speed * 0.60f * dt).coerceIn(0.03f, 0.97f)
@@ -3534,6 +4252,7 @@ private class NavalBattleController(
         )
     }
     val surfaceSplashes = mutableListOf<AmbientSurfaceSplash>()
+    val predationFx = mutableListOf<AmbientPredationVfx>()
     val fishSchools = List(8) { i ->
         val forms = FishSchoolFormation.entries
         AmbientFishSchool(
@@ -3791,6 +4510,10 @@ private class NavalBattleController(
         // Assign strictly region-authentic aerial bird species:
         // 0=Coastal Seagull, 1=Scarlet Macaw Parrot (Tropical only!), 2=Keel-Billed Toucan (Tropical only!), 3=Wandering Albatross (Polar/Oceanic/Volcanic!)
         for ((idx, b) in seaBirds.withIndex()) {
+            b.huntState = BirdHuntState.SOARING
+            b.hasCaughtFish = false
+            b.targetSchoolIdx = -1
+            b.hunger = 0.25f + (idx % 3) * 0.22f
             b.birdKind = when (th.region) {
                 BiomeRegion.TROPICAL, BiomeRegion.MANGROVE_DELTA, BiomeRegion.CARIBBEAN_PIRATE, BiomeRegion.GREAT_BARRIER_REEF -> if (idx % 2 == 0) 1 else 2 // Scarlet Macaws & Toucans in tropical/mangrove/Caribbean skies!
                 BiomeRegion.ANTARCTIC, BiomeRegion.VOLCANIC, BiomeRegion.BIOLUMINESCENT, BiomeRegion.MARIANA_TRENCH -> 3 // Wandering Albatross
@@ -3875,6 +4598,10 @@ private class NavalBattleController(
         for ((idx, m) in marineLife.withIndex()) {
             val sp = speciesPool[idx % speciesPool.size]
             m.species = sp
+            m.huntState = PredatorHuntState.CRUISING
+            m.hunger = 0.20f + (idx % 5) * 0.16f
+            m.targetSchoolIdx = -1; m.targetCreatureIdx = -1; m.targetCrabIdx = -1
+            m.lungeTimerSec = 0f; m.digestTimerSec = 0f; m.killsThisMeal = 0; m.fleeTimerSec = 0f; m.respawnTimerSec = 0f
             m.baseSpeed = when (sp) {
                 0, 13, 14, 16, 19 -> 0.015f + (idx % 2) * 0.003f
                 15 -> 0.018f + (idx % 2) * 0.003f
@@ -3939,6 +4666,7 @@ private class NavalBattleController(
         }
         for ((idx, cr) in seabedCrabs.withIndex()) {
             cr.kind = crawlerPool[idx % crawlerPool.size]
+            cr.respawnTimerSec = 0f
             cr.speed = when (cr.kind) { 2 -> 0.014f; 1 -> 0.010f; else -> 0.009f } + (idx % 2) * 0.003f
         }
     }
@@ -3964,7 +4692,7 @@ private class NavalBattleController(
         playerHits = Array(n) { IntArray(n) }
         enemySinkAnims.clear(); playerSinkAnims.clear()
         missiles.clear(); launchBursts.clear(); torpedoes.clear(); jetSquadrons.clear(); sim.satelliteSweep = null
-        geysers.clear(); explosions.clear(); smokePuffs.clear(); sonarPulses.clear(); callouts.clear(); sparks.clear(); ripples.clear(); wakeRings.clear(); cellLocks.clear(); surfaceSplashes.clear()
+        geysers.clear(); explosions.clear(); smokePuffs.clear(); sonarPulses.clear(); callouts.clear(); sparks.clear(); ripples.clear(); wakeRings.clear(); cellLocks.clear(); surfaceSplashes.clear(); predationFx.clear()
         enemyAlertBanner = false; myFleetUnderFire = false; autoReturnToEnemyBoard = false
 
         // Player Special Weapons unlock gradually starting at Stage 50!
@@ -4476,6 +5204,7 @@ private class NavalBattleController(
             seaBirds = seaBirds,
             jumpingDolphins = jumpingDolphins,
             surfaceSplashes = surfaceSplashes,
+            predationFx = predationFx,
             marineLife = marineLife,
             heliState = heliState,
             whitecaps = whitecaps,
@@ -4925,6 +5654,7 @@ private class NavalBattleController(
                 nc = nc, w = w, h = h, cellPx = cellPx, sim = sim, theater = theater, envProfile = envProfile,
                 seabedProps = seabedProps, seabedBubbles = seabedBubbles, seabedCrabs = seabedCrabs,
                 fishSchools = fishSchools, marineLife = marineLife, jumpingDolphins = jumpingDolphins,
+                predationFx = predationFx,
                 whitecaps = whitecaps, kelpPatches = kelpPatches, texPaint = texPaint,
                 spritePaint = spritePaint, oceanMatA = oceanMatA, oceanMatB = oceanMatB,
                 spriteRect = spriteRect, atmoFilter = atmoFilter,
@@ -6155,19 +6885,39 @@ private class NavalBattleController(
                     0 -> 0.15f // Coastal Seagull (~1.3m wingspan)
                     else -> 0.16f // Tropical Macaw & Toucan
                 }
-                val gBox = basePx * bird.scale.coerceIn(0.85f, 1.15f) * bird.altitude
-                val bankSquash = (1f - (abs(bird.turnRate) * 0.24f).coerceAtMost(0.22f))
-                val shX = bx + cellPx * 0.18f * bird.altitude
-                val shY = by + cellPx * 0.24f * bird.altitude
-                drawCircle(Brush.radialGradient(listOf(Color(0x1E010812), Color.Transparent), Offset(shX, shY), gBox * 0.38f), gBox * 0.38f, Offset(shX, shY))
+                val altVis = bird.altitude.coerceIn(0.05f, 1.25f)
+                val altScale = lerpF(0.68f, 1.16f, (altVis / 1.25f).coerceIn(0f, 1f))
+                val gBox = basePx * bird.scale.coerceIn(0.85f, 1.15f) * altScale
+                val bankSquash = if (bird.huntState == BirdHuntState.PLUNGE_DIVING) 1.0f else (1f - (abs(bird.turnRate) * 0.24f).coerceAtMost(0.22f))
+                // Shadow converges tightly under the bird as it plunges down toward the ocean surface!
+                val shX = bx + cellPx * 0.18f * altVis
+                val shY = by + cellPx * 0.24f * altVis
+                val shAlpha = lerpF(0.32f, 0.12f, (altVis / 1.25f).coerceIn(0f, 1f))
+                drawCircle(Brush.radialGradient(listOf(Color(0xFF010812).copy(alpha = shAlpha), Color.Transparent), Offset(shX, shY), gBox * 0.38f), gBox * 0.38f, Offset(shX, shY))
+
+                val specialBirdBmp: Bitmap? = if (NavalTextureAtlas.ready) {
+                    when {
+                        bird.huntState == BirdHuntState.PLUNGE_DIVING && bird.birdKind == 0 -> NavalTextureAtlas.seagullDiveSprite
+                        bird.huntState == BirdHuntState.PLUNGE_DIVING && bird.birdKind == 3 -> NavalTextureAtlas.albatrossDiveSprite
+                        bird.hasCaughtFish && bird.birdKind == 0 -> NavalTextureAtlas.seagullCatchSprite
+                        bird.hasCaughtFish && bird.birdKind == 3 -> NavalTextureAtlas.albatrossCatchSprite
+                        else -> null
+                    }
+                } else null
+
                 nc.save()
                 nc.translate(bx, by)
                 nc.rotate(bAngle)
                 nc.scale(1f, bankSquash)
                 spriteRect.set(-gBox * 0.5f, -gBox * 0.5f, gBox * 0.5f, gBox * 0.5f)
-                val birdAlpha = lerpF(240f, 178f, sim.nightAmt).roundToInt()
-                val animPhase = if (frames.size == 4) (bird.wingPhase * 0.5f) else bird.wingPhase
-                drawCrossfaded(nc, frames, animPhase, loop = true, rect = spriteRect, baseAlpha = birdAlpha)
+                val birdAlpha = lerpF(244f, 182f, sim.nightAmt).roundToInt()
+                if (specialBirdBmp != null) {
+                    spritePaint.alpha = birdAlpha
+                    nc.drawBitmap(specialBirdBmp, null, spriteRect, spritePaint)
+                } else {
+                    val animPhase = if (frames.size == 4) (bird.wingPhase * 0.5f) else bird.wingPhase
+                    drawCrossfaded(nc, frames, animPhase, loop = true, rect = spriteRect, baseAlpha = birdAlpha)
+                }
                 nc.restore()
             }
         }
