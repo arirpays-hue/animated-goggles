@@ -164,11 +164,29 @@ enum class DjPadMode(val labelHe: String, val labelEn: String) {
     HOT_CUE("Hot Cues", "Hot Cues"),
     AUTO_LOOP("לופים", "Loops"),
     LOOP_ROLL("רול (Roll)", "Roll"),
+    SCRATCH("סקראץ'", "Scratch"),
     SLICER("סלייסר", "Slicer"),
     PITCH_PLAY("פיץ' פליי", "Pitch Play"),
     TONE_FX("FX רגעי", "Instant FX"),
     SAVED_LOOPS("לופים שמורים", "Saved Loops"),
     SAMPLER("סאמפלר", "Sampler")
+}
+
+enum class DjVinylScratchMode(val shortLabel: String, val labelHe: String, val labelEn: String) {
+    FULL("SCR", "שריטה מלאה (אחורה+קדימה)", "Full Vinyl Scratch (Fwd+Back)"),
+    BACKWARD_ONLY("SCR◄", "שריטה באחורה בלבד", "Backward Scratch Only"),
+    OFF("MUTE", "כבוי (חיפוש שקט)", "Off (Silent Cue)")
+}
+
+enum class DjAutoScratchPattern(val labelHe: String, val labelEn: String, val colorHex: Long) {
+    BABY("בייבי סקראץ'", "BABY SCRATCH", 0xFF00E5FF),
+    CHIRP("צ'ירפ חד", "CHIRP CUT", 0xFFFF2E93),
+    TRANSFORM("טרנספורמר", "TRANSFORM", 0xFFFFB020),
+    FLARE("פלייר כפול", "2-CLICK FLARE", 0xFF8B5CF6),
+    REVERSE_DRAG("גרירה אחורה", "HEAVY DRAG", 0xFFFF3B30),
+    TEAR("טיר כפול", "TEAR SCRATCH", 0xFF22C55E),
+    UZI("עוזי מהיר", "UZI STUTTER", 0xFF3B82F6),
+    BACKSPIN("בק-ספין", "SPIN BACK", 0xFFF97316)
 }
 
 enum class DjPortraitLayout(val labelHe: String, val labelEn: String) {
@@ -248,6 +266,9 @@ data class DjDeckUiState(
     val slipGhostPositionMs: Long = 0L,
     val jogAngleDeg: Float = 0f,
     val isTouchingJog: Boolean = false,
+    val scratchVelocity: Float = 0f,
+    val isScratchAudioActive: Boolean = false,
+    val activeScratchPattern: DjAutoScratchPattern? = null,
     val isCuePreviewHolding: Boolean = false,
     val isSlipReverseHolding: Boolean = false,
     val isBuildUpRunning: Boolean = false,
@@ -326,6 +347,9 @@ data class DjMixerUiState(
     val autoGainEnabled: Boolean = true,
     val autoCueSkipSilence: Boolean = true,
     val vinylBrakeSpeed: DjVinylBrakeSpeed = DjVinylBrakeSpeed.CLUB,
+    val vinylScratchMode: DjVinylScratchMode = DjVinylScratchMode.FULL,
+    val vinylNeedleTexture: Float = 0.55f, // 0.0..1.0 authentic stylus grit & groove zip
+    val motorStartTorque: Boolean = true,
     val jogSensitivity: Float = 1.0f,   // 0.5..2.0
     val waveformZoom: DjWaveformZoom = DjWaveformZoom.OVERVIEW_1X,
     val metronomeEnabled: Boolean = false,
@@ -1009,6 +1033,401 @@ class ProDjOnlineSfxManager(
     }
 }
 
+
+// =========================================================================
+// 2D. מנוע שריטת ויניל אמיתית בזמן אמת (ProDjVinylScratchEngine)
+//     מקליט בזמן אמת 10 שניות אחרונות מהשיר + מפענח חלון מקומי בעצירה,
+//     ומנגן את האודיו האמיתי של השיר אחורה/קדימה ב-AudioTrack Low-Latency
+//     עם אינרציה של פטיפון Technics וחיכוך מחט ויניל אותנטי!
+// =========================================================================
+
+class ProDjVinylScratchEngine(
+    private val context: Context,
+    private val deckId: DjDeckId,
+    private val scope: CoroutineScope,
+    private val recorderSink: ProDjMasterRecorder
+) {
+    private val ringCapacity = 44100 * 10 // 10 seconds @ 44.1kHz (~1.7MB)
+    private val ringBuf = FloatArray(ringCapacity)
+    @Volatile private var ringWritePos: Long = 0L
+    @Volatile private var ringSampleRate: Int = 44100
+    @Volatile private var validSamplesCount: Int = 0
+
+    // Optional decoded window around paused/seeked track position (6 seconds)
+    @Volatile private var windowBuf: FloatArray? = null
+    @Volatile private var windowStartMs: Long = -1L
+    @Volatile private var windowSampleRate: Int = 44100
+
+    // Active scratch session state
+    @Volatile var isScratching: Boolean = false
+        private set
+    @Volatile var targetVelocity: Float = 0f
+    @Volatile var currentVelocity: Float = 0f
+        private set
+    @Volatile var outputGain: Float = 0.90f
+    @Volatile var faderCutGate: Boolean = false
+    @Volatile var needleTexture: Float = 0.55f
+    @Volatile var scratchMode: DjVinylScratchMode = DjVinylScratchMode.FULL
+
+    @Volatile private var useWindowSource: Boolean = false
+    @Volatile private var readPosFloat: Double = 0.0
+    @Volatile private var anchorTrackPosMs: Long = 0L
+    @Volatile private var anchorReadPosFloat: Double = 0.0
+    @Volatile private var lastImpulseWallMs: Long = 0L
+
+    private var streamJob: Job? = null
+    private var decodeWindowJob: Job? = null
+    private var rngState: Int = 0x51A7C3 + deckId.ordinal * 997
+    private var bpState1: Float = 0f
+    private var bpState2: Float = 0f
+    private var satLp: Float = 0f
+
+    /**
+     * נקרא אוטומטית מתוך ProDjDeckDspProcessor בזמן ניגון השיר — 0 הקצאות זיכרון!
+     */
+    fun pushLiveMonoSamples(samples: FloatArray, count: Int, sr: Int) {
+        if (count <= 0) return
+        ringSampleRate = sr.coerceIn(8000, 96000)
+        var w = ringWritePos
+        for (i in 0 until count) {
+            ringBuf[(w % ringCapacity).toInt()] = samples[i]
+            w++
+        }
+        ringWritePos = w
+        val curValid = validSamplesCount + count
+        validSamplesCount = if (curValid > ringCapacity) ringCapacity else curValid
+    }
+
+    fun clearOnTrackLoad() {
+        stopScratch()
+        decodeWindowJob?.cancel()
+        ringWritePos = 0L
+        validSamplesCount = 0
+        windowBuf = null
+        windowStartMs = -1L
+    }
+
+    /**
+     * מפענח חלון של 6 שניות מסביב למיקום הנוכחי (4 שניות אחורה + 2 שניות קדימה)
+     * כדי שאפשר יהיה לעשות סקראץ' אמיתי גם כששיר עצור או אחרי קפיצה ל-Hot Cue!
+     */
+    fun primeWindowAround(uri: Uri, centerPosMs: Long) {
+        decodeWindowJob?.cancel()
+        decodeWindowJob = scope.launch(Dispatchers.IO) {
+            val startMs = (centerPosMs - 4000L).coerceAtLeast(0L)
+            val endMs = centerPosMs + 2200L
+            val decoded = decodeWindowPcm(uri, startMs, endMs)
+            if (decoded != null && decoded.first.size > 4000) {
+                windowBuf = decoded.first
+                windowStartMs = startMs
+                windowSampleRate = decoded.second
+            }
+        }
+    }
+
+    fun startScratch(trackPosMs: Long, mode: DjVinylScratchMode, initialGain: Float, texture: Float) {
+        scratchMode = mode
+        outputGain = initialGain.coerceIn(0f, 1.35f)
+        needleTexture = texture.coerceIn(0f, 1f)
+        if (mode == DjVinylScratchMode.OFF) return
+
+        anchorTrackPosMs = trackPosMs.coerceAtLeast(0L)
+        lastImpulseWallMs = System.currentTimeMillis()
+        targetVelocity = 0f
+        currentVelocity = 0f
+        faderCutGate = false
+
+        // Prefer live ring buffer if we have fresh played audio; otherwise use pre-decoded track window!
+        val wBuf = windowBuf
+        val winCovers = wBuf != null && windowStartMs >= 0L &&
+            trackPosMs in (windowStartMs + 150L)..(windowStartMs + ((wBuf.size.toLong() * 1000L) / windowSampleRate.coerceAtLeast(8000)) - 150L)
+
+        if (validSamplesCount >= ringSampleRate / 2 && !winCovers) {
+            useWindowSource = false
+            val headIdx = (ringWritePos - 128L).coerceAtLeast(0L)
+            readPosFloat = headIdx.toDouble()
+            anchorReadPosFloat = readPosFloat
+        } else if (winCovers && wBuf != null) {
+            useWindowSource = true
+            val offsetSamples = ((trackPosMs - windowStartMs).toDouble() / 1000.0) * windowSampleRate.toDouble()
+            readPosFloat = offsetSamples.coerceIn(0.0, (wBuf.size - 2).toDouble())
+            anchorReadPosFloat = readPosFloat
+        } else {
+            useWindowSource = false
+            val headIdx = (ringWritePos - 128L).coerceAtLeast(0L)
+            readPosFloat = headIdx.toDouble()
+            anchorReadPosFloat = readPosFloat
+        }
+
+        if (isScratching) return
+        isScratching = true
+        launchScratchAudioLoop()
+    }
+
+    /**
+     * מקבל תזוזת פלטה במעלות (שלילי = אחורה, חיובי = קדימה) וממיר למהירות ויניל מדויקת!
+     */
+    fun applyPlatterDelta(angleDeltaDeg: Float, sensitivity: Float) {
+        if (!isScratching || scratchMode == DjVinylScratchMode.OFF) return
+        val now = System.currentTimeMillis()
+        val dtSec = ((now - lastImpulseWallMs).coerceIn(8L, 85L)).toFloat() / 1000f
+        lastImpulseWallMs = now
+
+        // Standard Technics 33.3 RPM = 200 deg/sec == 1.0x audio speed
+        val rawVel = (angleDeltaDeg / (dtSec * 185f)) * sensitivity.coerceIn(0.5f, 2.0f)
+        val clamped = rawVel.coerceIn(-6.5f, 6.5f)
+        targetVelocity = if (scratchMode == DjVinylScratchMode.BACKWARD_ONLY && clamped > 0f) {
+            0f
+        } else {
+            clamped
+        }
+    }
+
+    /**
+     * משמש ל-Backspin, Slip Reverse ו-8 פדי Auto-Scratch לשליטה מדויקת במהירות ו-Fader Cut!
+     */
+    fun setDirectVelocity(velocity: Float, cutMuted: Boolean = false) {
+        if (!isScratching) return
+        lastImpulseWallMs = System.currentTimeMillis()
+        targetVelocity = velocity.coerceIn(-7.0f, 7.0f)
+        faderCutGate = cutMuted
+    }
+
+    fun estimatedTrackPositionMs(durationMs: Long): Long {
+        val sr = (if (useWindowSource) windowSampleRate else ringSampleRate).coerceAtLeast(8000).toDouble()
+        val deltaSamples = readPosFloat - anchorReadPosFloat
+        val deltaMs = ((deltaSamples / sr) * 1000.0).toLong()
+        return (anchorTrackPosMs + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
+    }
+
+    fun stopScratch() {
+        isScratching = false
+        targetVelocity = 0f
+        currentVelocity = 0f
+        faderCutGate = false
+        streamJob?.cancel()
+        streamJob = null
+    }
+
+    private fun nextNoise(): Float {
+        var x = rngState
+        x = x xor (x shl 13); x = x xor (x ushr 17); x = x xor (x shl 5)
+        rngState = x
+        return (x.toFloat() / Int.MAX_VALUE.toFloat()).coerceIn(-1f, 1f)
+    }
+
+    private fun launchScratchAudioLoop() {
+        streamJob?.cancel()
+        streamJob = scope.launch(Dispatchers.IO) {
+            val outSr = 44100
+            val chunkFrames = 512 // ~11.6ms ultra-responsive latency!
+            val minBuf = AudioTrack.getMinBufferSize(
+                outSr,
+                AndroidAudioFormat.CHANNEL_OUT_STEREO,
+                AndroidAudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(chunkFrames * 4)
+
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AndroidAudioAttributes.Builder()
+                            .setUsage(AndroidAudioAttributes.USAGE_MEDIA)
+                            .setContentType(AndroidAudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AndroidAudioFormat.Builder()
+                            .setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(outSr)
+                            .setChannelMask(AndroidAudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                    .build()
+            }.getOrNull() ?: return@launch
+
+            val pcmOut = ShortArray(chunkFrames * 2)
+            try {
+                track.play()
+                var smoothGate = 1f
+                while (isActive && isScratching) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastImpulseWallMs > 55L) {
+                        // Finger stopped moving on platter -> smooth vinyl friction stop!
+                        targetVelocity *= 0.72f
+                        if (abs(targetVelocity) < 0.04f) targetVelocity = 0f
+                    }
+
+                    val srcSr = (if (useWindowSource) windowSampleRate else ringSampleRate).coerceIn(8000, 96000)
+                    val srRatio = srcSr.toDouble() / outSr.toDouble()
+                    val wBuf = if (useWindowSource) windowBuf else null
+                    val hasRing = validSamplesCount > 512
+                    val maxRingEnd = (ringWritePos - 2L).coerceAtLeast(0L)
+                    val minRingStart = (ringWritePos - validSamplesCount.toLong() + 2L).coerceAtLeast(0L)
+
+                    val gain = outputGain.coerceIn(0f, 1.35f)
+                    val tex = needleTexture.coerceIn(0f, 1f)
+                    val gateTarget = if (faderCutGate) 0f else 1f
+                    var pos = readPosFloat
+                    var vel = currentVelocity
+                    val tVel = targetVelocity
+
+                    var outIdx = 0
+                    for (i in 0 until chunkFrames) {
+                        // Smooth vinyl inertia + click-free fader gate
+                        vel += (tVel - vel) * 0.018f
+                        smoothGate += (gateTarget - smoothGate) * 0.045f
+
+                        val absVel = abs(vel)
+                        val modeAllowed = when (scratchMode) {
+                            DjVinylScratchMode.OFF -> false
+                            DjVinylScratchMode.BACKWARD_ONLY -> vel < -0.02f
+                            DjVinylScratchMode.FULL -> absVel > 0.02f
+                        }
+
+                        var sample = 0f
+                        if (modeAllowed && absVel > 0.015f) {
+                            // Advance cursor (NEGATIVE vel reads real song BACKWARDS!)
+                            pos += vel.toDouble() * srRatio
+
+                            var rawTrack = 0f
+                            if (wBuf != null && wBuf.size > 4) {
+                                // Wrap gently inside 6-second decoded window if user scratches continuously
+                                val maxPos = (wBuf.size - 2).toDouble()
+                                if (pos < 0.0) pos += maxPos
+                                else if (pos >= maxPos) pos -= maxPos
+                                val i0 = pos.toInt().coerceIn(0, wBuf.size - 2)
+                                val frac = (pos - i0).toFloat()
+                                rawTrack = wBuf[i0] * (1f - frac) + wBuf[i0 + 1] * frac
+                            } else if (hasRing && maxRingEnd > minRingStart + 64L) {
+                                val span = (maxRingEnd - minRingStart).toDouble()
+                                if (pos < minRingStart.toDouble()) pos = maxRingEnd.toDouble() - ((minRingStart.toDouble() - pos) % span)
+                                else if (pos > maxRingEnd.toDouble()) pos = minRingStart.toDouble() + ((pos - minRingStart.toDouble()) % span)
+                                val idx0 = pos.toLong()
+                                val frac = (pos - idx0).toFloat()
+                                val s0 = ringBuf[(idx0 % ringCapacity).toInt()]
+                                val s1 = ringBuf[((idx0 + 1L) % ringCapacity).toInt()]
+                                rawTrack = s0 * (1f - frac) + s1 * frac
+                            }
+
+                            // Velocity loudness ramp (silent at stop, punchy when dragging)
+                            val velEnv = (absVel / 0.35f).coerceIn(0f, 1.15f)
+
+                            // Authentic Technics Cartridge Stylus Resonance & Vinyl Groove Zip!
+                            // Pitch of stylus friction tracks finger speed just like real wax!
+                            val stylusFreq = (750f + absVel * 1150f).coerceIn(600f, 5200f)
+                            val fCoeff = (2f * PI.toFloat() * stylusFreq / outSr).coerceIn(0.05f, 0.72f)
+                            val qDamp = 0.72f
+                            val excitation = nextNoise() * (0.14f + 0.10f * min(absVel, 4f)) + rawTrack * 0.40f
+                            bpState1 += fCoeff * (excitation - bpState1 - qDamp * bpState2)
+                            bpState2 += fCoeff * bpState1
+                            val vinylBite = bpState1 * tex * (if (vel < 0f) 0.58f else 0.40f)
+
+                            // Slight warm vinyl analog saturation + crisp top presence
+                            val combined = rawTrack * 1.18f + vinylBite
+                            satLp += 0.35f * (combined - satLp)
+                            val shaped = tanh(((combined * 0.78f + (combined - satLp) * 0.55f) * 1.25f).toDouble()).toFloat()
+                            sample = shaped * velEnv * gain * smoothGate
+                        } else {
+                            bpState1 *= 0.92f
+                            bpState2 *= 0.92f
+                        }
+
+                        val sh = (sample.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                        pcmOut[outIdx++] = sh
+                        pcmOut[outIdx++] = sh
+                    }
+
+                    readPosFloat = pos
+                    currentVelocity = vel
+                    track.write(pcmOut, 0, pcmOut.size)
+
+                    if (recorderSink.isRecording && abs(vel) > 0.03f) {
+                        recorderSink.pushDeckFrames(deckId, pcmOut, pcmOut.size, outSr)
+                    }
+                }
+            } finally {
+                runCatching { track.pause(); track.flush(); track.stop(); track.release() }
+            }
+        }
+    }
+
+    private fun decodeWindowPcm(uri: Uri, startMs: Long, endMs: Long): Pair<FloatArray, Int>? {
+        return runCatching {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, uri, null)
+                var trackIdx = -1; var fmt: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val f = extractor.getTrackFormat(i)
+                    if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                        trackIdx = i; fmt = f; break
+                    }
+                }
+                if (trackIdx < 0 || fmt == null) return@runCatching null
+                extractor.selectTrack(trackIdx)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                val sr = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 48000)
+                val ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                val maxSamples = ((endMs - startMs).coerceIn(1500L, 7000L) * sr / 1000L).toInt()
+                val outList = FloatArray(maxSamples)
+                var outPos = 0
+
+                extractor.seekTo(startMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                val codec = MediaCodec.createDecoderByType(mime)
+                try {
+                    codec.configure(fmt, null, null, 0)
+                    codec.start()
+                    val info = MediaCodec.BufferInfo()
+                    var sawIn = false; var sawOut = false; var iter = 0
+                    while (!sawOut && outPos < maxSamples && iter < 650) {
+                        iter++
+                        if (!sawIn) {
+                            val inIdx = codec.dequeueInputBuffer(5_000L)
+                            if (inIdx >= 0) {
+                                val buf = codec.getInputBuffer(inIdx)
+                                val sz = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                                if (sz < 0) {
+                                    codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); sawIn = true
+                                } else {
+                                    codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0); extractor.advance()
+                                }
+                            }
+                        }
+                        val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
+                        if (outIdx >= 0) {
+                            val outBuf = codec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0 && info.presentationTimeUs >= startMs * 1000L - 50_000L) {
+                                outBuf.position(info.offset); outBuf.limit(info.offset + info.size)
+                                val sb = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                val n = sb.remaining(); var p = 0
+                                while (p < n && outPos < maxSamples) {
+                                    val s = if (ch == 2 && p + 1 < n) {
+                                        (sb.get(p).toFloat() + sb.get(p + 1).toFloat()) / 65536f
+                                    } else {
+                                        sb.get(p).toFloat() / 32768f
+                                    }
+                                    outList[outPos++] = s
+                                    p += ch
+                                }
+                            }
+                            codec.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) sawOut = true
+                        } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && sawIn) break
+                    }
+                } finally {
+                    runCatching { codec.stop(); codec.release() }
+                }
+                if (outPos < 2000) null else outList.copyOf(outPos) to sr
+            } finally {
+                runCatching { extractor.release() }
+            }
+        }.getOrNull()
+    }
+}
+
 // =========================================================================
 // 3. ליבת DSP סטריאו מקצועית בזמן אמת לכל דק (16-bit Stereo PCM, Zero-Alloc)
 //    4-Band Stems + 3-Band EQ + 6 Color FX + 16 Beat FX + Freeze + Sub-Boost +
@@ -1018,7 +1437,8 @@ class ProDjOnlineSfxManager(
 @OptIn(UnstableApi::class)
 class ProDjDeckDspProcessor(
     private val deckId: DjDeckId,
-    private val recorderSink: ProDjMasterRecorder
+    private val recorderSink: ProDjMasterRecorder,
+    private val scratchSink: ProDjVinylScratchEngine? = null
 ) : BaseAudioProcessor() {
 
     @Volatile var trimGain: Float = 1.0f
@@ -1122,6 +1542,7 @@ class ProDjDeckDspProcessor(
     private var lastEchoMode = DjFxType.NONE
 
     private var recScratch = ShortArray(4096)
+    private var vinylCaptureScratch = FloatArray(2048)
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
@@ -1286,7 +1707,9 @@ class ProDjDeckDspProcessor(
         val recordingNow = recorderSink.isRecording
         val neededRecShorts = frameCount * 2
         if (recordingNow && recScratch.size < neededRecShorts) recScratch = ShortArray(neededRecShorts)
+        if (scratchSink != null && vinylCaptureScratch.size < frameCount) vinylCaptureScratch = FloatArray(frameCount)
         var recPos = 0
+        var capPos = 0
 
         var maxL = 0f; var maxR = 0f
         var sumLow = 0f; var sumMid = 0f; var sumHigh = 0f
@@ -1296,6 +1719,7 @@ class ProDjDeckDspProcessor(
             var sR = if (channels == 2) inputBuffer.short.toFloat() / 32768f else sL
 
             sL *= trim; sR *= trim
+            if (scratchSink != null) vinylCaptureScratch[capPos++] = (sL + sR) * 0.5f
 
             // 4-Band Continuous Stems
             if (stemsActive) {
@@ -1558,6 +1982,7 @@ class ProDjDeckDspProcessor(
         bandMidEnergy = ((sumMid * invN) * 3.8f).coerceIn(0f, 1f)
         bandHighEnergy = ((sumHigh * invN) * 4.5f).coerceIn(0f, 1f)
 
+        if (scratchSink != null && capPos > 0) scratchSink.pushLiveMonoSamples(vinylCaptureScratch, capPos, sampleRate)
         if (recordingNow && recPos > 0) recorderSink.pushDeckFrames(deckId, recScratch, recPos, sampleRate)
         outBuf.flip()
     }
@@ -2513,7 +2938,8 @@ class ProDjDeckController(
     private val onTrackLoadedForHistory: (DjCrateItem) -> Unit,
     private val onStateChanged: () -> Unit
 ) {
-    val dsp = ProDjDeckDspProcessor(deckId, recorder)
+    val scratchEngine = ProDjVinylScratchEngine(context, deckId, scope, recorder)
+    val dsp = ProDjDeckDspProcessor(deckId, recorder, scratchEngine)
 
     private val _state = MutableStateFlow(DjDeckUiState(deckId = deckId, isMasterDeck = (deckId == DjDeckId.A)))
     val state: StateFlow<DjDeckUiState> = _state.asStateFlow()
@@ -2522,6 +2948,8 @@ class ProDjDeckController(
     private var brakeJob: Job? = null
     private var buildUpJob: Job? = null
     private var slipRevJob: Job? = null
+    private var scratchPatternJob: Job? = null
+    private var motorSpinUpJob: Job? = null
     private var tapTimes = mutableListOf<Long>()
     private var lastTickMs = System.currentTimeMillis()
     private var rollPrePositionMs = 0L; private var rollStartWallMs = 0L
@@ -2567,7 +2995,8 @@ class ProDjDeckController(
     }
 
     fun loadTrack(item: DjCrateItem, autoPlay: Boolean = false, seekToInitialMs: Long = 0L) {
-        brakeJob?.cancel(); buildUpJob?.cancel(); slipRevJob?.cancel()
+        brakeJob?.cancel(); buildUpJob?.cancel(); slipRevJob?.cancel(); scratchPatternJob?.cancel(); motorSpinUpJob?.cancel()
+        scratchEngine.clearOnTrackLoad()
         lastAutoArmedLoopIdx = -1
         val savedCues = loadHotCuesForTrack(item.id)
         val savedLoops = loadSavedLoopsForTrack(item.id)
@@ -2600,6 +3029,7 @@ class ProDjDeckController(
 
             val useAutoCue = mx.autoCueSkipSilence && seekToInitialMs == 0L && wf.autoCueMs in 120L..12_000L && !player.isPlaying
             if (useAutoCue) player.seekTo(wf.autoCueMs)
+            scratchEngine.primeWindowAround(item.uri, if (useAutoCue) wf.autoCueMs else seekToInitialMs)
 
             _state.update { cur ->
                 if (cur.track?.id == item.id) {
@@ -2699,6 +3129,9 @@ class ProDjDeckController(
         val dur = _state.value.durationMs.coerceAtLeast(player.duration.coerceAtLeast(1L))
         val clamped = ms.coerceIn(0L, dur)
         player.seekTo(clamped); _state.update { it.copy(positionMs = clamped) }
+        if (!scratchEngine.isScratching) {
+            _state.value.track?.uri?.let { scratchEngine.primeWindowAround(it, clamped) }
+        }
     }
 
     fun seekToFraction(fraction: Float) {
@@ -2839,18 +3272,27 @@ class ProDjDeckController(
     fun onSlipReverseHold(active: Boolean) {
         if (!_state.value.isLoaded) return
         if (active) {
-            slipRevJob?.cancel()
+            slipRevJob?.cancel(); brakeJob?.cancel(); scratchPatternJob?.cancel()
+            val wasPlaying = player.isPlaying
             val startPos = player.currentPosition.coerceAtLeast(0L)
             val wallStart = System.currentTimeMillis()
-            _state.update { it.copy(isSlipReverseHolding = true, slipGhostPositionMs = startPos) }
+            val mx = mixerProvider()
+            if (wasPlaying) player.pause()
+            scratchEngine.startScratch(startPos, DjVinylScratchMode.FULL, dsp.finalMixGain.coerceAtLeast(0.45f), mx.vinylNeedleTexture)
+            scratchEngine.setDirectVelocity(-1.05f, cutMuted = false)
+            _state.update { it.copy(isSlipReverseHolding = true, isScratchAudioActive = true, scratchVelocity = -1.05f, slipGhostPositionMs = startPos) }
             slipRevJob = scope.launch {
                 while (isActive && _state.value.isSlipReverseHolding) {
-                    seekToMs((player.currentPosition - 95L).coerceAtLeast(0L))
-                    _state.update { it.copy(jogAngleDeg = (it.jogAngleDeg - 26f) % 360f) }
-                    delay(55L)
+                    val estPos = scratchEngine.estimatedTrackPositionMs(_state.value.durationMs)
+                    _state.update { it.copy(positionMs = estPos, jogAngleDeg = (it.jogAngleDeg - 14f) % 360f) }
+                    delay(30L)
                 }
+                scratchEngine.stopScratch()
                 val elapsed = ((System.currentTimeMillis() - wallStart) * (1f + _state.value.pitchPercent)).toLong()
-                seekToMs(startPos + elapsed)
+                val resumePos = (startPos + elapsed).coerceIn(0L, _state.value.durationMs.coerceAtLeast(1L))
+                player.seekTo(resumePos)
+                _state.update { it.copy(positionMs = resumePos, isScratchAudioActive = false, scratchVelocity = 0f) }
+                if (wasPlaying) { applyPlaybackSpeed(); player.play() }
             }
         } else {
             _state.update { it.copy(isSlipReverseHolding = false) }
@@ -3069,31 +3511,189 @@ class ProDjDeckController(
         player.playbackParameters = PlaybackParameters(speed, computePitchParam(speed))
     }
 
-    // --- Jog Wheel Scratch / Nudge / Variable-Torque Vinyl Brake / Backspin ---
+    // --- Jog Wheel REAL Vinyl Scratch / Nudge / Variable-Torque Vinyl Brake / Backspin ---
     fun onJogTouchStart() {
         if (!_state.value.isLoaded) return
-        brakeJob?.cancel(); preScratchWasPlaying = player.isPlaying
-        _state.update { it.copy(isTouchingJog = true, slipGhostPositionMs = player.currentPosition) }
-        if (_state.value.vinylMode && player.isPlaying) player.pause()
+        brakeJob?.cancel(); scratchPatternJob?.cancel(); motorSpinUpJob?.cancel()
+        preScratchWasPlaying = player.isPlaying
+        val posNow = player.currentPosition.coerceAtLeast(0L)
+        val mx = mixerProvider()
+        val scratchActive = _state.value.vinylMode && mx.vinylScratchMode != DjVinylScratchMode.OFF
+        _state.update {
+            it.copy(
+                isTouchingJog = true,
+                slipGhostPositionMs = posNow,
+                isScratchAudioActive = scratchActive,
+                scratchVelocity = 0f
+            )
+        }
+        if (_state.value.vinylMode) {
+            if (player.isPlaying) player.pause()
+            if (scratchActive) {
+                scratchEngine.startScratch(
+                    trackPosMs = posNow,
+                    mode = mx.vinylScratchMode,
+                    initialGain = dsp.finalMixGain.coerceAtLeast(0.50f),
+                    texture = mx.vinylNeedleTexture
+                )
+            }
+        }
     }
 
     fun onJogRotateDelta(angleDeltaDeg: Float) {
         if (!_state.value.isLoaded) return
-        val sens = mixerProvider().jogSensitivity.coerceIn(0.5f, 2.0f)
+        val mx = mixerProvider()
+        val sens = mx.jogSensitivity.coerceIn(0.5f, 2.0f)
         _state.update { it.copy(jogAngleDeg = (it.jogAngleDeg + angleDeltaDeg) % 360f) }
         if (_state.value.vinylMode) {
-            seekToMs(player.currentPosition + (angleDeltaDeg * 5.0f * sens).toLong())
+            if (scratchEngine.isScratching) {
+                scratchEngine.outputGain = dsp.finalMixGain.coerceAtLeast(0.50f)
+                scratchEngine.faderCutGate = dsp.momentaryTransformCut
+                scratchEngine.applyPlatterDelta(angleDeltaDeg, sens)
+                val estPos = scratchEngine.estimatedTrackPositionMs(_state.value.durationMs)
+                _state.update { it.copy(positionMs = estPos, scratchVelocity = scratchEngine.targetVelocity) }
+            } else {
+                seekToMs(player.currentPosition + (angleDeltaDeg * 5.0f * sens).toLong())
+            }
         } else {
             setPitchBend((angleDeltaDeg * 0.015f * sens).coerceIn(-0.18f, 0.18f))
         }
     }
 
     fun onJogTouchEnd() {
-        val cur = _state.value; _state.update { it.copy(isTouchingJog = false) }
+        val cur = _state.value
+        val mx = mixerProvider()
+        val finalPosMs = if (scratchEngine.isScratching) {
+            val est = scratchEngine.estimatedTrackPositionMs(cur.durationMs)
+            scratchEngine.stopScratch()
+            est
+        } else cur.positionMs
+
+        _state.update {
+            it.copy(
+                isTouchingJog = false,
+                isScratchAudioActive = false,
+                scratchVelocity = 0f,
+                positionMs = finalPosMs
+            )
+        }
         if (cur.vinylMode) {
-            if (cur.slipMode && preScratchWasPlaying && cur.slipGhostPositionMs > 0L) seekToMs(cur.slipGhostPositionMs)
-            if (preScratchWasPlaying) { applyPlaybackSpeed(); player.play() }
-        } else releasePitchBend()
+            val resumeTarget = if (cur.slipMode && preScratchWasPlaying && cur.slipGhostPositionMs > 0L) {
+                cur.slipGhostPositionMs
+            } else finalPosMs
+            player.seekTo(resumeTarget.coerceIn(0L, cur.durationMs.coerceAtLeast(1L)))
+            cur.track?.uri?.let { scratchEngine.primeWindowAround(it, resumeTarget) }
+            if (preScratchWasPlaying) {
+                if (mx.motorStartTorque) {
+                    // Authentic Technics direct-drive motor spin-up catch!
+                    motorSpinUpJob?.cancel()
+                    motorSpinUpJob = scope.launch {
+                        val targetSp = (1f + _state.value.pitchPercent).coerceIn(0.25f, 2.2f)
+                        player.playbackParameters = PlaybackParameters((targetSp * 0.55f).coerceAtLeast(0.25f), computePitchParam(targetSp * 0.55f))
+                        player.play()
+                        for (st in 1..5) {
+                            delay(28L)
+                            val frac = 0.55f + (st / 5f) * 0.45f
+                            val sp = (targetSp * frac).coerceIn(0.25f, 2.2f)
+                            player.playbackParameters = PlaybackParameters(sp, computePitchParam(sp))
+                        }
+                        applyPlaybackSpeed()
+                    }
+                } else {
+                    applyPlaybackSpeed()
+                    player.play()
+                }
+            }
+        } else {
+            releasePitchBend()
+        }
+    }
+
+    /**
+     * ביצוע 8 תבניות סקראץ' מקצועיות אמיתיות על אודיו השיר (Baby / Chirp / Transform / Flare / Drag / Tear / Uzi / Backspin)!
+     */
+    fun triggerAutoScratchPattern(pattern: DjAutoScratchPattern) {
+        if (!_state.value.isLoaded) return
+        if (pattern == DjAutoScratchPattern.BACKSPIN) {
+            triggerBackspin()
+            return
+        }
+        scratchPatternJob?.cancel(); brakeJob?.cancel(); motorSpinUpJob?.cancel()
+        val wasPlaying = player.isPlaying
+        val startPos = player.currentPosition.coerceAtLeast(0L)
+        val wallStart = System.currentTimeMillis()
+        val mx = mixerProvider()
+        val beatMs = beatDurationMs().coerceIn(280L, 700L)
+
+        scratchPatternJob = scope.launch {
+            if (wasPlaying) player.pause()
+            scratchEngine.startScratch(startPos, DjVinylScratchMode.FULL, dsp.finalMixGain.coerceAtLeast(0.65f), mx.vinylNeedleTexture)
+            _state.update { it.copy(isScratchAudioActive = true, activeScratchPattern = pattern, slipGhostPositionMs = startPos) }
+
+            // Each step: Triple(velocity, durationMs, faderMuted)
+            val steps: List<Triple<Float, Long, Boolean>> = when (pattern) {
+                DjAutoScratchPattern.BABY -> listOf(
+                    Triple(2.1f, beatMs / 4, false), Triple(-2.3f, beatMs / 4, false),
+                    Triple(2.4f, beatMs / 4, false), Triple(-2.5f, beatMs / 4, false),
+                    Triple(2.6f, beatMs / 3, false), Triple(-3.0f, beatMs / 3, false)
+                )
+                DjAutoScratchPattern.CHIRP -> listOf(
+                    Triple(3.2f, 95L, false), Triple(3.2f, 45L, true),
+                    Triple(-3.4f, 95L, false), Triple(-3.4f, 45L, true),
+                    Triple(3.5f, 90L, false), Triple(3.5f, 40L, true),
+                    Triple(-3.6f, 110L, false)
+                )
+                DjAutoScratchPattern.TRANSFORM -> listOf(
+                    Triple(-1.6f, 65L, false), Triple(-1.6f, 55L, true),
+                    Triple(-1.6f, 65L, false), Triple(-1.6f, 55L, true),
+                    Triple(1.8f, 65L, false), Triple(1.8f, 55L, true),
+                    Triple(1.8f, 70L, false), Triple(-2.4f, 110L, false)
+                )
+                DjAutoScratchPattern.FLARE -> listOf(
+                    Triple(2.4f, 75L, false), Triple(2.4f, 35L, true), Triple(2.4f, 75L, false),
+                    Triple(-2.6f, 75L, false), Triple(-2.6f, 35L, true), Triple(-2.6f, 80L, false),
+                    Triple(2.8f, 90L, false), Triple(-3.0f, 110L, false)
+                )
+                DjAutoScratchPattern.REVERSE_DRAG -> listOf(
+                    Triple(-0.65f, 220L, false), Triple(-1.15f, 260L, false), Triple(-1.85f, 240L, false), Triple(-0.45f, 140L, false)
+                )
+                DjAutoScratchPattern.TEAR -> listOf(
+                    Triple(2.4f, 140L, false), Triple(-1.8f, 95L, false), Triple(0f, 55L, false),
+                    Triple(-2.4f, 120L, false), Triple(2.6f, 130L, false), Triple(-2.0f, 100L, false)
+                )
+                DjAutoScratchPattern.UZI -> List(10) { idx ->
+                    Triple(if (idx % 2 == 0) 3.4f else -3.6f, 52L, false)
+                }
+                DjAutoScratchPattern.BACKSPIN -> emptyList()
+            }
+
+            for ((vel, durStep, cut) in steps) {
+                scratchEngine.setDirectVelocity(vel, cutMuted = cut)
+                val subSteps = (durStep / 22L).toInt().coerceAtLeast(1)
+                val subWait = durStep / subSteps
+                for (s in 0 until subSteps) {
+                    val estPos = scratchEngine.estimatedTrackPositionMs(_state.value.durationMs)
+                    _state.update {
+                        it.copy(
+                            positionMs = estPos,
+                            scratchVelocity = vel,
+                            jogAngleDeg = (it.jogAngleDeg + vel * 9.5f) % 360f
+                        )
+                    }
+                    delay(subWait)
+                }
+            }
+
+            val finalPos = scratchEngine.estimatedTrackPositionMs(_state.value.durationMs)
+            scratchEngine.stopScratch()
+            val targetPos = if (_state.value.slipMode && wasPlaying) {
+                (startPos + ((System.currentTimeMillis() - wallStart) * (1f + _state.value.pitchPercent)).toLong())
+                    .coerceIn(0L, _state.value.durationMs.coerceAtLeast(1L))
+            } else finalPos
+            player.seekTo(targetPos)
+            _state.update { it.copy(positionMs = targetPos, isScratchAudioActive = false, scratchVelocity = 0f, activeScratchPattern = null) }
+            if (wasPlaying) { applyPlaybackSpeed(); player.play() }
+        }
     }
 
     fun triggerVinylBrake() {
@@ -3116,14 +3716,33 @@ class ProDjDeckController(
 
     fun triggerBackspin() {
         if (!_state.value.isLoaded) return
-        brakeJob?.cancel(); val wasPlaying = player.isPlaying
+        brakeJob?.cancel(); scratchPatternJob?.cancel(); motorSpinUpJob?.cancel()
+        val wasPlaying = player.isPlaying
+        val startPos = player.currentPosition.coerceAtLeast(0L)
+        val mx = mixerProvider()
         brakeJob = scope.launch {
             if (wasPlaying) player.pause()
-            for (i in 1..14) {
-                val vel = (15 - i) * 32f
-                _state.update { it.copy(jogAngleDeg = (it.jogAngleDeg - vel) % 360f) }
-                seekToMs(player.currentPosition - (vel * 2.2f).toLong()); delay(22L)
+            scratchEngine.startScratch(startPos, DjVinylScratchMode.FULL, dsp.finalMixGain.coerceAtLeast(0.75f), mx.vinylNeedleTexture)
+            _state.update { it.copy(isScratchAudioActive = true, activeScratchPattern = DjAutoScratchPattern.BACKSPIN) }
+            val steps = 22
+            for (i in 0 until steps) {
+                val frac = 1f - (i.toFloat() / steps.toFloat())
+                val vel = -(0.55f + 5.2f * frac * frac)
+                scratchEngine.setDirectVelocity(vel, cutMuted = false)
+                val estPos = scratchEngine.estimatedTrackPositionMs(_state.value.durationMs)
+                _state.update {
+                    it.copy(
+                        positionMs = estPos,
+                        scratchVelocity = vel,
+                        jogAngleDeg = (it.jogAngleDeg + vel * 16f) % 360f
+                    )
+                }
+                delay(28L)
             }
+            val endPos = scratchEngine.estimatedTrackPositionMs(_state.value.durationMs)
+            scratchEngine.stopScratch()
+            player.seekTo(endPos)
+            _state.update { it.copy(positionMs = endPos, isScratchAudioActive = false, scratchVelocity = 0f, activeScratchPattern = null) }
             if (wasPlaying) { applyPlaybackSpeed(); player.play() }
         }
     }
@@ -3246,8 +3865,12 @@ class ProDjDeckController(
         val now = System.currentTimeMillis()
         val dtMs = (now - lastTickMs).coerceIn(1L, 250L); lastTickMs = now
         val cur = _state.value; if (!cur.isLoaded) return
-        val pos = player.currentPosition.coerceAtLeast(0L)
         val dur = player.duration.takeIf { it > 0L } ?: cur.durationMs
+        val pos = if (scratchEngine.isScratching) {
+            scratchEngine.estimatedTrackPositionMs(dur)
+        } else {
+            player.currentPosition.coerceAtLeast(0L)
+        }
 
         // Active Loop Enforcement
         if (cur.loopActive && cur.loopEndMs > cur.loopStartMs + 40L && pos >= cur.loopEndMs) {
@@ -3264,7 +3887,7 @@ class ProDjDeckController(
 
         val playing = player.isPlaying
         val speed = (1f + cur.pitchPercent).coerceIn(0.2f, 2.2f)
-        val nextAngle = if (playing && !cur.isTouchingJog && !cur.isSlipReverseHolding) (cur.jogAngleDeg + (dtMs * 0.20f * speed)) % 360f else cur.jogAngleDeg
+        val nextAngle = if (playing && !cur.isTouchingJog && !cur.isSlipReverseHolding && cur.activeScratchPattern == null) (cur.jogAngleDeg + (dtMs * 0.20f * speed)) % 360f else cur.jogAngleDeg
         val nextSlipGhost = if (cur.slipMode && (cur.loopActive || cur.isTouchingJog || cur.isSlipReverseHolding)) {
             (cur.slipGhostPositionMs + (dtMs * speed).toLong()).coerceAtMost(dur.coerceAtLeast(1L))
         } else pos
@@ -3278,12 +3901,17 @@ class ProDjDeckController(
                 positionMs = pos, durationMs = dur, isPlaying = playing, jogAngleDeg = nextAngle,
                 slipGhostPositionMs = nextSlipGhost, currentBar = bar, currentBeatInBar = beatInBar,
                 activeSliceIndex = sliceIdx, vuPeakL = dsp.peakL, vuPeakR = dsp.peakR,
-                lowEnergy = dsp.bandLowEnergy, midEnergy = dsp.bandMidEnergy, highEnergy = dsp.bandHighEnergy
+                lowEnergy = dsp.bandLowEnergy, midEnergy = dsp.bandMidEnergy, highEnergy = dsp.bandHighEnergy,
+                scratchVelocity = if (scratchEngine.isScratching) scratchEngine.currentVelocity else 0f
             )
         }
     }
 
-    fun release() { brakeJob?.cancel(); buildUpJob?.cancel(); slipRevJob?.cancel(); runCatching { player.stop(); player.release() } }
+    fun release() {
+        brakeJob?.cancel(); buildUpJob?.cancel(); slipRevJob?.cancel(); scratchPatternJob?.cancel(); motorSpinUpJob?.cancel()
+        scratchEngine.stopScratch()
+        runCatching { player.stop(); player.release() }
+    }
 }
 
 // =========================================================================
@@ -3381,6 +4009,25 @@ class ProDjConsoleController(private val context: Context) {
     }
 
     fun setJogSensitivity(v: Float) { _mixer.update { it.copy(jogSensitivity = v.coerceIn(0.5f, 2.0f)) } }
+
+    fun cycleVinylScratchMode() {
+        val all = DjVinylScratchMode.entries
+        val next = all[(all.indexOf(_mixer.value.vinylScratchMode) + 1) % all.size]
+        deckA.scratchEngine.scratchMode = next
+        deckB.scratchEngine.scratchMode = next
+        _mixer.update { it.copy(vinylScratchMode = next, statusBanner = "מצב שריטת ויניל: ${next.labelHe}") }
+    }
+
+    fun setVinylNeedleTexture(v: Float) {
+        val c = v.coerceIn(0f, 1f)
+        deckA.scratchEngine.needleTexture = c
+        deckB.scratchEngine.needleTexture = c
+        _mixer.update { it.copy(vinylNeedleTexture = c) }
+    }
+
+    fun toggleMotorStartTorque() {
+        _mixer.update { it.copy(motorStartTorque = !it.motorStartTorque) }
+    }
     fun toggleCrossfaderReverse() { _mixer.update { it.copy(crossfaderReverse = !it.crossfaderReverse) }; syncMixerGains() }
     fun toggleFaderStart() { _mixer.update { it.copy(faderStartEnabled = !it.faderStartEnabled) } }
     fun toggleAutoCueSkipSilence() { _mixer.update { it.copy(autoCueSkipSilence = !it.autoCueSkipSilence) } }
@@ -3621,8 +4268,12 @@ class ProDjConsoleController(private val context: Context) {
         }
 
         val stA = deckA.state.value; val stB = deckB.state.value
-        deckA.dsp.finalMixGain = (stA.channelVolume * xfA * m.masterVolume).coerceIn(0f, 1.35f)
-        deckB.dsp.finalMixGain = (stB.channelVolume * xfB * m.masterVolume).coerceIn(0f, 1.35f)
+        val gainA = (stA.channelVolume * xfA * m.masterVolume).coerceIn(0f, 1.35f)
+        val gainB = (stB.channelVolume * xfB * m.masterVolume).coerceIn(0f, 1.35f)
+        deckA.dsp.finalMixGain = gainA
+        deckB.dsp.finalMixGain = gainB
+        deckA.scratchEngine.outputGain = gainA
+        deckB.scratchEngine.outputGain = gainB
         deckA.dsp.splitCueMode = m.splitCueHeadphones; deckB.dsp.splitCueMode = m.splitCueHeadphones
         deckA.dsp.cuePflGain = if (stA.cueMonitorEnabled) 0.92f else 0f
         deckB.dsp.cuePflGain = if (stB.cueMonitorEnabled) 0.92f else 0f
