@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -539,15 +540,18 @@ class ProDjOnlineSfxManager(
             val allResults = mutableListOf<OnlineSfxResult>()
 
             coroutineScope {
-                val mixkitJob = if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.MIXKIT) {
-                    async { runCatching { searchMixkitStudio(engQuery) }.getOrDefault(emptyList()) }
-                } else null
-                val freesoundJob = if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.FREESOUND) {
-                    async { runCatching { searchFreesoundPro(engQuery) }.getOrDefault(emptyList()) }
-                } else null
-                val archiveJob = if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.ARCHIVE) {
-                    async { runCatching { searchArchiveOrgSfx(engQuery) }.getOrDefault(emptyList()) }
-                } else null
+                val mixkitJob: Deferred<List<OnlineSfxResult>>? =
+                    if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.MIXKIT) {
+                        async { runCatching { searchMixkitStudio(engQuery) }.getOrDefault(emptyList()) }
+                    } else null
+                val freesoundJob: Deferred<List<OnlineSfxResult>>? =
+                    if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.FREESOUND) {
+                        async { runCatching { searchFreesoundPro(engQuery) }.getOrDefault(emptyList()) }
+                    } else null
+                val archiveJob: Deferred<List<OnlineSfxResult>>? =
+                    if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.ARCHIVE) {
+                        async { runCatching { searchArchiveOrgSfx(engQuery) }.getOrDefault(emptyList()) }
+                    } else null
 
                 mixkitJob?.await()?.let { allResults.addAll(it) }
                 freesoundJob?.await()?.let { allResults.addAll(it) }
@@ -3295,8 +3299,9 @@ class ProDjConsoleController(private val context: Context) {
     private val _mixer = MutableStateFlow(DjMixerUiState())
     val mixer: StateFlow<DjMixerUiState> = _mixer.asStateFlow()
 
-    val sfxStore = ProDjOnlineSfxManager(context, scope, sampler) { msg ->
-        _mixer.update { it.copy(statusBanner = msg, customPadNames = sfxStore.currentCustomPadNames()) }
+    val sfxStore: ProDjOnlineSfxManager = ProDjOnlineSfxManager(context, scope, sampler) { msg ->
+        _mixer.update { it.copy(statusBanner = msg) }
+        refreshCustomPadNames()
     }
 
     val deckA = ProDjDeckController(context, DjDeckId.A, scope, recorder, sampler, { _mixer.value }, { logHistory(it) }) { syncMixerGains() }
