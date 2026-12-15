@@ -9,6 +9,7 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,7 +64,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 // =========================================================================
-// פלטת חומרה מקצועית (Pioneer DDJ / CDJ-3000 Obsidian + Neon Cyan/Magenta)
+// פלטת חומרה מקצועית (Pioneer DDJ-FLX10 / CDJ-3000 Obsidian + Neon Cyan/Magenta)
 // =========================================================================
 
 private val DjObsidian = Color(0xFF070A0F)
@@ -85,15 +86,15 @@ private val HotCuePalette = listOf(
 private enum class DjConsoleTab(val labelHe: String, val labelEn: String) {
     DECKS("פלטות", "DECKS"),
     MIXER_EQ("מיקסר & EQ", "MIXER"),
-    PADS("פדים & לופים", "PADS"),
+    PADS("פדים (8 מצבים)", "PADS"),
     FX_XY("אפקטים XY", "FX XY"),
-    STEMS("Stems", "STEMS"),
-    SAMPLER("סאמפלר", "SAMPLER")
+    STEMS("Stems 4-Band", "STEMS"),
+    DRUMS("מכונת תופים", "DRUMS"),
+    SAMPLER("סאמפלר 16", "SAMPLER")
 }
 
 // =========================================================================
-// 1. כפתור כניסה מעוצב ומוכן לשורה אחת בתוך תפריט ה-+ (CreateHubSheet)!
-//    שימוש: SonifyCreateHubProDjButton(isEn = isEn, onClick = { vm.setShowCreateSheet(false); SonifyProDjBridge.open(state.currentTrack) })
+// 1. כפתור כניסה לתפריט ה-+ (CreateHubSheet)
 // =========================================================================
 
 @Composable
@@ -112,9 +113,7 @@ fun SonifyCreateHubProDjButton(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.horizontalGradient(
-                        listOf(Color(0xFF0D2238), Color(0xFF1A1432), Color(0xFF30112A))
-                    ),
+                    Brush.horizontalGradient(listOf(Color(0xFF0D2238), Color(0xFF1A1432), Color(0xFF30112A))),
                     shape = RoundedCornerShape(18.dp)
                 )
                 .border(
@@ -124,10 +123,7 @@ fun SonifyCreateHubProDjButton(
                 )
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
                     modifier = Modifier
                         .size(46.dp)
@@ -135,16 +131,8 @@ fun SonifyCreateHubProDjButton(
                         .background(Brush.sweepGradient(listOf(DeckACyan, DjViolet, DeckBMagenta, DeckACyan))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(DjChassis),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Album,
-                            contentDescription = null,
-                            tint = DeckACyan,
-                            modifier = Modifier.size(24.dp)
-                        )
+                    Box(modifier = Modifier.size(40.dp).clip(CircleShape).background(DjChassis), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Album, contentDescription = null, tint = DeckACyan, modifier = Modifier.size(24.dp))
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -155,40 +143,27 @@ fun SonifyCreateHubProDjButton(
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
-                        Surface(
-                            color = DeckACyan.copy(alpha = 0.20f),
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = "PRO",
-                                color = DeckACyan,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Black,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
+                        Surface(color = DeckACyan.copy(alpha = 0.22f), shape = RoundedCornerShape(6.dp)) {
+                            Text("PRO v2", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                         }
                     }
                     Text(
-                        text = if (isEn) "Dual Decks • RGB Waveforms • 3-Band EQ • Stems • 6 FX • Loops • Live REC"
-                        else "2 פלטות • גלי RGB • אקולייזר 3 ערוצים • Stems • 6 אפקטים • לופים • הקלטת מיקס",
+                        text = if (isEn) "Portrait & Club Mode • 4-Band Stems • 12 Beat FX • 6 Color FX • Slicer • Drum Machine • WAV REC"
+                        else "מאונך נוח + אופקי • Stems 4 ערוצים • 12 אפקטים • 6 Color FX • סלייסר • מכונת תופים • הקלטת WAV",
                         color = Color(0xFFB4C0D4),
                         fontSize = 11.5.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.7f)
-                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
             }
         }
     }
 }
 
 // =========================================================================
-// 2. מסך הקונטרולר המלא (Landscape Club Console + Portrait Studio Console)
+// 2. מסך הקונטרולר המלא (Portrait Focus / Stacked / Dual + Landscape Club)
 // =========================================================================
 
 @Composable
@@ -207,10 +182,13 @@ fun SonifyProDjControllerOverlay(
     val deckAState by controller.deckA.state.collectAsState()
     val deckBState by controller.deckB.state.collectAsState()
     val mixerState by controller.mixer.collectAsState()
+    val drumState by controller.drumSequencer.state.collectAsState()
     val crateItems by controller.crate.collectAsState()
     val isLoadingCrate by controller.isLoadingCrate.collectAsState()
 
     var activeTab by remember { mutableStateOf(DjConsoleTab.DECKS) }
+    var portraitLayout by remember { mutableStateOf(DjPortraitLayout.FOCUS_SINGLE) }
+    var focusedDeckId by remember { mutableStateOf(DjDeckId.A) }
     var crateTargetDeck by remember { mutableStateOf<DjDeckId?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var landscapeLocked by remember { mutableStateOf(false) }
@@ -228,7 +206,6 @@ fun SonifyProDjControllerOverlay(
         }
     }
 
-    // השהיית הנגן הראשי בכניסה לקונסולה + שמירת מסך דלוק + שחרור מסודר ביציאה
     DisposableEffect(Unit) {
         dispatchMediaPause(context)
         val win = activity?.window
@@ -250,7 +227,6 @@ fun SonifyProDjControllerOverlay(
         controller.clearStatusBanner()
     }
 
-    // כפיית כיוון LTR פיזי לקונסולה (Deck A משמאל, Mixer באמצע, Deck B מימין — כמו בחומרה אמיתית!)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
             modifier = Modifier
@@ -260,18 +236,27 @@ fun SonifyProDjControllerOverlay(
                 .navigationBarsPadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // --- שורה עליונה: Top Command Bar ---
+                // --- שורת פקודה עליונה ---
                 ProDjTopCommandBar(
                     mixer = mixerState,
                     deckA = deckAState,
                     deckB = deckBState,
+                    isLandscape = isLandscape,
                     isLandscapeLocked = landscapeLocked,
+                    portraitLayout = portraitLayout,
                     crateCount = crateItems.size,
                     isEn = isEn,
                     onToggleRecord = { controller.toggleRecording() },
                     onToggleAutoMix = { controller.toggleAutoMix() },
-                    onToggleSplitCue = { controller.toggleSplitCue() },
-                    onOpenCrate = { crateTargetDeck = DjDeckId.A },
+                    onCyclePortraitLayout = {
+                        val all = DjPortraitLayout.entries
+                        portraitLayout = all[(all.indexOf(portraitLayout) + 1) % all.size]
+                        vm.notifyStatus(
+                            if (isEn) "Portrait layout: ${portraitLayout.labelEn}"
+                            else "תצוגת מסך מאונך: ${portraitLayout.labelHe}"
+                        )
+                    },
+                    onOpenCrate = { crateTargetDeck = focusedDeckId },
                     onToggleOrientation = {
                         landscapeLocked = !landscapeLocked
                         activity?.requestedOrientation = if (landscapeLocked) {
@@ -284,18 +269,18 @@ fun SonifyProDjControllerOverlay(
                     onExit = onDismiss
                 )
 
-                // --- שכבת גלי RGB כפולים מסונכרנים (Serato / Rekordbox Stacked Waveforms) ---
+                // --- גלי RGB כפולים מסונכרנים + מד פאזה + תאימות הרמונית Camelot ---
                 DualStackedRgbWaveforms(
                     deckA = deckAState,
                     deckB = deckBState,
-                    onScrubA = { frac -> controller.deckA.seekToFraction(frac) },
-                    onScrubB = { frac -> controller.deckB.seekToFraction(frac) },
+                    onScrubA = { controller.deckA.seekToFraction(it) },
+                    onScrubB = { controller.deckB.seekToFraction(it) },
                     onOpenCrateA = { crateTargetDeck = DjDeckId.A },
                     onOpenCrateB = { crateTargetDeck = DjDeckId.B },
                     compact = isLandscape
                 )
 
-                // --- פס בחירת תצוגה (Tabs) ---
+                // --- סרגל לשוניות (7 מצבי עבודה מקצועיים) ---
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -307,27 +292,25 @@ fun SonifyProDjControllerOverlay(
                 ) {
                     DjConsoleTab.entries.forEach { tab ->
                         val selected = activeTab == tab
+                        val activeCol = if (tab == DjConsoleTab.DRUMS && drumState.isPlaying) DjGreen else DeckACyan
                         Surface(
                             onClick = { activeTab = tab },
                             shape = RoundedCornerShape(10.dp),
-                            color = if (selected) DeckACyan.copy(alpha = 0.22f) else DjPanel,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (selected) DeckACyan else DjBorder
-                            )
+                            color = if (selected) activeCol.copy(alpha = 0.22f) else DjPanel,
+                            border = BorderStroke(1.dp, if (selected) activeCol else DjBorder)
                         ) {
                             Text(
                                 text = if (isEn) tab.labelEn else tab.labelHe,
-                                color = if (selected) DeckACyan else Color(0xFFAAB6C8),
-                                fontSize = 11.5.sp,
+                                color = if (selected) activeCol else Color(0xFFAAB6C8),
+                                fontSize = 11.sp,
                                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                     }
                 }
 
-                // --- אזור העבודה הראשי (מתאים אוטומטית ל-Landscape ו-Portrait!) ---
+                // --- אזור העבודה הראשי ---
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (activeTab) {
                         DjConsoleTab.DECKS -> {
@@ -336,28 +319,45 @@ fun SonifyProDjControllerOverlay(
                                     controller = controller,
                                     deckA = deckAState,
                                     deckB = deckBState,
-                                    mixer = mixerState,
                                     isEn = isEn,
                                     onLoadDeck = { crateTargetDeck = it }
                                 )
                             } else {
-                                PortraitDualDeckConsole(
-                                    controller = controller,
-                                    deckA = deckAState,
-                                    deckB = deckBState,
-                                    isEn = isEn,
-                                    onLoadDeck = { crateTargetDeck = it }
-                                )
+                                when (portraitLayout) {
+                                    DjPortraitLayout.FOCUS_SINGLE -> {
+                                        PortraitFocusDeckConsole(
+                                            controller = controller,
+                                            deckA = deckAState,
+                                            deckB = deckBState,
+                                            focusedDeckId = focusedDeckId,
+                                            onSelectFocusedDeck = { focusedDeckId = it },
+                                            isEn = isEn,
+                                            onLoadDeck = { crateTargetDeck = it }
+                                        )
+                                    }
+                                    DjPortraitLayout.STACKED_VERTICAL -> {
+                                        PortraitStackedDecksConsole(
+                                            controller = controller,
+                                            deckA = deckAState,
+                                            deckB = deckBState,
+                                            isEn = isEn,
+                                            onLoadDeck = { crateTargetDeck = it }
+                                        )
+                                    }
+                                    DjPortraitLayout.DUAL_COMPACT -> {
+                                        PortraitDualColumnConsole(
+                                            controller = controller,
+                                            deckA = deckAState,
+                                            deckB = deckBState,
+                                            isEn = isEn,
+                                            onLoadDeck = { crateTargetDeck = it }
+                                        )
+                                    }
+                                }
                             }
                         }
                         DjConsoleTab.MIXER_EQ -> {
-                            ProDjFullMixerAndEqPanel(
-                                controller = controller,
-                                deckA = deckAState,
-                                deckB = deckBState,
-                                mixer = mixerState,
-                                isEn = isEn
-                            )
+                            ProDjFullMixerAndEqPanel(controller, deckAState, deckBState, mixerState, isEn)
                         }
                         DjConsoleTab.PADS -> {
                             ProDjDualPadsAndLoopsPanel(
@@ -365,29 +365,30 @@ fun SonifyProDjControllerOverlay(
                                 deckBCtrl = controller.deckB,
                                 deckA = deckAState,
                                 deckB = deckBState,
+                                focusedDeckId = focusedDeckId,
+                                onSelectFocusedDeck = { focusedDeckId = it },
+                                isPortrait = !isLandscape,
                                 deleteModeA = cueDeleteModeA,
                                 deleteModeB = cueDeleteModeB,
                                 onToggleDeleteA = { cueDeleteModeA = !cueDeleteModeA },
                                 onToggleDeleteB = { cueDeleteModeB = !cueDeleteModeB },
                                 sampler = controller.sampler,
+                                mixer = mixerState,
+                                onToggleSamplerBank = { controller.toggleSamplerBank() },
                                 isEn = isEn
                             )
                         }
                         DjConsoleTab.FX_XY -> {
-                            ProDjDualFxAndXyPanel(
-                                deckACtrl = controller.deckA,
-                                deckBCtrl = controller.deckB,
-                                deckA = deckAState,
-                                deckB = deckBState,
-                                isEn = isEn
-                            )
+                            ProDjDualFxAndXyPanel(controller.deckA, controller.deckB, deckAState, deckBState, isEn)
                         }
                         DjConsoleTab.STEMS -> {
-                            ProDjDualStemsPanel(
-                                deckACtrl = controller.deckA,
-                                deckBCtrl = controller.deckB,
-                                deckA = deckAState,
-                                deckB = deckBState,
+                            ProDjDualStemsPanel(controller, deckAState, deckBState, isEn)
+                        }
+                        DjConsoleTab.DRUMS -> {
+                            ProDjDrumMachinePanel(
+                                sequencer = controller.drumSequencer,
+                                drumState = drumState,
+                                masterBpm = if (deckAState.isMasterDeck) deckAState.effectiveBpm else deckBState.effectiveBpm,
                                 isEn = isEn
                             )
                         }
@@ -396,31 +397,35 @@ fun SonifyProDjControllerOverlay(
                                 sampler = controller.sampler,
                                 mixer = mixerState,
                                 onVolumeChanged = { controller.setSamplerVolume(it) },
+                                onToggleBank = { controller.toggleSamplerBank() },
                                 isEn = isEn
                             )
                         }
                     }
                 }
 
-                // --- פס תחתון קבוע: Crossfader מקצועי + Auto-Fade + מדי Master VU ---
+                // --- פס תחתון קבוע: Crossfader + Transition FX + Auto-Fade + כפתור Play מהיר לדק המשני במאונך ---
                 ProDjBottomCrossfaderDock(
                     controller = controller,
                     mixer = mixerState,
                     deckA = deckAState,
                     deckB = deckBState,
+                    showOtherDeckQuickTransport = (!isLandscape && portraitLayout == DjPortraitLayout.FOCUS_SINGLE),
+                    focusedDeckId = focusedDeckId,
                     isEn = isEn
                 )
             }
 
-            // --- חלון בחירת שירים (Track Crate Browser) ---
+            // --- ספריית שירים (Track Crate Browser) ---
             crateTargetDeck?.let { initialDeck ->
                 ProDjTrackCrateSheet(
                     initialDeck = initialDeck,
+                    masterKey = if (deckAState.isMasterDeck) deckAState.camelotKey else deckBState.camelotKey,
                     items = crateItems,
                     isLoading = isLoadingCrate,
                     isEn = isEn,
-                    onLoadA = { item -> controller.deckA.loadTrack(item); crateTargetDeck = null },
-                    onLoadB = { item -> controller.deckB.loadTrack(item); crateTargetDeck = null },
+                    onLoadA = { controller.deckA.loadTrack(it); crateTargetDeck = null },
+                    onLoadB = { controller.deckB.loadTrack(it); crateTargetDeck = null },
                     onPickExternal = { target ->
                         pendingExternalDeck = target
                         externalAudioPicker.launch(arrayOf("audio/*"))
@@ -430,12 +435,14 @@ fun SonifyProDjControllerOverlay(
                 )
             }
 
-            // --- הגדרות מתקדמות לקונסולה (Crossfader Curve, Reverse, Limiter, Isolator EQ) ---
+            // --- הגדרות מתקדמות + היסטוריית סט ---
             if (showSettingsDialog) {
                 ProDjSettingsDialog(
                     controller = controller,
                     mixer = mixerState,
                     deckA = deckAState,
+                    portraitLayout = portraitLayout,
+                    onSelectPortraitLayout = { portraitLayout = it },
                     isEn = isEn,
                     onDismiss = { showSettingsDialog = false }
                 )
@@ -445,7 +452,7 @@ fun SonifyProDjControllerOverlay(
 }
 
 // =========================================================================
-// 3. שורת פקודה עליונה (REC + AUTOMIX + SPLIT CUE + CRATE + ROTATE + SETTINGS)
+// 3. שורת פקודה עליונה
 // =========================================================================
 
 @Composable
@@ -453,135 +460,107 @@ private fun ProDjTopCommandBar(
     mixer: DjMixerUiState,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
+    isLandscape: Boolean,
     isLandscapeLocked: Boolean,
+    portraitLayout: DjPortraitLayout,
     crateCount: Int,
     isEn: Boolean,
     onToggleRecord: () -> Unit,
     onToggleAutoMix: () -> Unit,
-    onToggleSplitCue: () -> Unit,
+    onCyclePortraitLayout: () -> Unit,
     onOpenCrate: () -> Unit,
     onToggleOrientation: () -> Unit,
     onOpenSettings: () -> Unit,
     onExit: () -> Unit
 ) {
+    val harmonicMatch = deckA.isLoaded && deckB.isLoaded && CamelotHarmony.areCompatible(deckA.camelotKey, deckB.camelotKey)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF0A0E16))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        // Exit
-        IconButton(onClick = onExit, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        IconButton(onClick = onExit, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
         }
 
-        // Brand + Master BPM readout
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "SONIFY PRO DJ",
-                    color = DeckACyan,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.8.sp
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("PRO DJ", color = DeckACyan, fontSize = 11.5.sp, fontWeight = FontWeight.Black, letterSpacing = 0.6.sp)
                 val masterBpm = if (deckA.isMasterDeck) deckA.effectiveBpm else deckB.effectiveBpm
-                Text(
-                    text = String.format("%.1f BPM", masterBpm),
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(String.format("%.1f", masterBpm), color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                if (harmonicMatch) {
+                    Surface(color = DjGreen.copy(alpha = 0.22f), shape = RoundedCornerShape(4.dp)) {
+                        Text("KEY✓", color = DjGreen, fontSize = 8.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                    }
+                }
             }
         }
 
-        // REC Live Mix Button
+        // REC Live WAV
         Surface(
             onClick = onToggleRecord,
-            shape = RoundedCornerShape(8.dp),
-            color = if (mixer.isRecording) DjRed.copy(alpha = 0.25f) else DjPanel,
-            border = androidx.compose.foundation.BorderStroke(1.dp, if (mixer.isRecording) DjRed else DjBorder)
+            shape = RoundedCornerShape(7.dp),
+            color = if (mixer.isRecording) DjRed.copy(alpha = 0.28f) else DjPanel,
+            border = BorderStroke(1.dp, if (mixer.isRecording) DjRed else DjBorder)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (mixer.isRecording) DjRed else Color(0xFF7A869A))
-                )
-                val recTxt = if (mixer.isRecording) {
-                    val m = mixer.recordingElapsedSec / 60
-                    val s = mixer.recordingElapsedSec % 60
-                    String.format("%02d:%02d", m, s)
-                } else "REC"
-                Text(recTxt, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (mixer.isRecording) DjRed else Color(0xFF7A869A)))
+                val recTxt = if (mixer.isRecording) String.format("%02d:%02d", mixer.recordingElapsedSec / 60, mixer.recordingElapsedSec % 60) else "REC"
+                Text(recTxt, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             }
         }
 
-        // AutoMix Pill
-        SmallHardwareToggle(
-            label = "AI MIX",
-            active = mixer.autoMixEnabled,
-            activeColor = DjGreen,
-            onClick = onToggleAutoMix
-        )
+        SmallHardwareToggle("AI", mixer.autoMixEnabled, DjGreen, onToggleAutoMix)
 
-        // Split Cue Headphones
-        SmallHardwareToggle(
-            label = "SPLIT",
-            active = mixer.splitCueHeadphones,
-            activeColor = DjAmber,
-            onClick = onToggleSplitCue
-        )
+        // Portrait Ergonomic Layout Switcher (1 tap: Focus / Stacked / Dual!)
+        if (!isLandscape) {
+            val layoutIcon = when (portraitLayout) {
+                DjPortraitLayout.FOCUS_SINGLE -> Icons.Rounded.CropPortrait
+                DjPortraitLayout.STACKED_VERTICAL -> Icons.Rounded.ViewAgenda
+                DjPortraitLayout.DUAL_COMPACT -> Icons.Rounded.ViewColumn
+            }
+            IconButton(onClick = onCyclePortraitLayout, modifier = Modifier.size(30.dp)) {
+                Icon(layoutIcon, contentDescription = null, tint = DjAmber, modifier = Modifier.size(18.dp))
+            }
+        }
 
         // Crate Browser
         Surface(
             onClick = onOpenCrate,
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(7.dp),
             color = DjPanel,
-            border = androidx.compose.foundation.BorderStroke(1.dp, DjBorder)
+            border = BorderStroke(1.dp, DjBorder)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = DeckACyan, modifier = Modifier.size(13.dp))
-                Text(
-                    text = if (crateCount > 0) "$crateCount" else if (isEn) "CRATE" else "שירים",
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(if (crateCount > 0) "$crateCount" else if (isEn) "CRATE" else "שירים", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        // Orientation Lock Toggle (Landscape Club Mode!)
-        IconButton(onClick = onToggleOrientation, modifier = Modifier.size(30.dp)) {
-            Icon(
-                imageVector = Icons.Rounded.ScreenRotation,
-                contentDescription = null,
-                tint = if (isLandscapeLocked) DeckACyan else Color(0xFF94A3B8),
-                modifier = Modifier.size(17.dp)
-            )
+        IconButton(onClick = onToggleOrientation, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Rounded.ScreenRotation, contentDescription = null, tint = if (isLandscapeLocked) DeckACyan else Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
         }
 
-        // Settings
-        IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(17.dp))
+        IconButton(onClick = onOpenSettings, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
         }
     }
 }
 
 // =========================================================================
-// 4. גלי RGB סטריאו כפולים מסונכרנים (Stacked Beatmatch Waveforms + Phase Meter)
+// 4. גלי RGB סטריאו כפולים מסונכרנים + מד פאזה (Stacked Beatmatch Waveforms)
 // =========================================================================
 
 @Composable
@@ -594,23 +573,16 @@ private fun DualStackedRgbWaveforms(
     onOpenCrateB: () -> Unit,
     compact: Boolean
 ) {
-    val laneHeight = if (compact) 36.dp else 44.dp
+    val laneHeight = if (compact) 34.dp else 40.dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF06090E))
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.spacedBy(2.5.dp)
     ) {
-        SingleDeckRgbWaveformLane(
-            deck = deckA,
-            accent = DeckACyan,
-            height = laneHeight,
-            onScrub = onScrubA,
-            onTapTitle = onOpenCrateA
-        )
+        SingleDeckRgbWaveformLane(deckA, DeckACyan, laneHeight, onScrubA, onOpenCrateA)
 
-        // Phase Alignment Bar between Deck A & Deck B
         val phaseDiff = remember(deckA.positionMs, deckB.positionMs, deckA.effectiveBpm, deckB.effectiveBpm) {
             val beatA = (60_000f / deckA.effectiveBpm.coerceIn(55f, 220f)).coerceAtLeast(180f)
             val beatB = (60_000f / deckB.effectiveBpm.coerceIn(55f, 220f)).coerceAtLeast(180f)
@@ -621,35 +593,22 @@ private fun DualStackedRgbWaveforms(
             if (d < -0.5f) d += 1f
             d.coerceIn(-0.5f, 0.5f)
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color(0xFF141B26))
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF141B26))) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val midX = size.width * 0.5f
                 drawLine(Color.White.copy(alpha = 0.35f), Offset(midX, 0f), Offset(midX, size.height), strokeWidth = 2f)
                 val barX = midX + (phaseDiff * size.width * 0.45f)
-                val aligned = abs(phaseDiff) < 0.08f
-                val col = if (aligned) DjGreen else DjAmber
+                val col = if (abs(phaseDiff) < 0.08f) DjGreen else DjAmber
                 drawRoundRect(
                     color = col,
-                    topLeft = Offset(min(midX, barX), 1f),
-                    size = Size(abs(barX - midX).coerceAtLeast(6f), size.height - 2f),
+                    topLeft = Offset(min(midX, barX), 0.5f),
+                    size = Size(abs(barX - midX).coerceAtLeast(6f), size.height - 1f),
                     cornerRadius = CornerRadius(3f, 3f)
                 )
             }
         }
 
-        SingleDeckRgbWaveformLane(
-            deck = deckB,
-            accent = DeckBMagenta,
-            height = laneHeight,
-            onScrub = onScrubB,
-            onTapTitle = onOpenCrateB
-        )
+        SingleDeckRgbWaveformLane(deckB, DeckBMagenta, laneHeight, onScrubB, onOpenCrateB)
     }
 }
 
@@ -669,151 +628,82 @@ private fun SingleDeckRgbWaveformLane(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(Color(0xFF0C121C))
-            .border(1.dp, accent.copy(alpha = if (deck.isPlaying) 0.55f else 0.22f), RoundedCornerShape(8.dp))
+            .border(1.dp, accent.copy(alpha = if (deck.isPlaying) 0.55f else 0.22f), RoundedCornerShape(7.dp))
             .pointerInput(deck.track?.id) {
                 detectTapGestures { offset ->
-                    if (!deck.isLoaded) {
-                        onTapTitle()
-                    } else {
-                        onScrub((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
-                    }
+                    if (!deck.isLoaded) onTapTitle()
+                    else onScrub((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
                 }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val midY = h * 0.5f
-
-            // Active loop highlight region
+            val w = size.width; val h = size.height; val midY = h * 0.5f
             if (deck.loopActive && deck.loopEndMs > deck.loopStartMs) {
                 val lx1 = (deck.loopStartMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) * w
                 val lx2 = (deck.loopEndMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) * w
-                drawRect(
-                    color = DjGreen.copy(alpha = 0.22f),
-                    topLeft = Offset(lx1, 0f),
-                    size = Size((lx2 - lx1).coerceAtLeast(3f), h)
-                )
+                drawRect(DjGreen.copy(alpha = 0.24f), Offset(lx1, 0f), Size((lx2 - lx1).coerceAtLeast(3f), h))
             }
-
             if (wf != null) {
                 val bins = wf.lowBins.size
                 val barW = (w / bins.toFloat()).coerceAtLeast(1.2f)
                 for (i in 0 until bins) {
                     val x = i * barW
                     val lowH = wf.lowBins[i] * (h * 0.44f)
-                    val midH = wf.midBins[i] * (h * 0.36f)
-                    val hiH = wf.highBins[i] * (h * 0.26f)
+                    val midH = wf.midBins[i] * (h * 0.35f)
+                    val hiH = wf.highBins[i] * (h * 0.25f)
                     val passed = (i.toFloat() / bins.toFloat()) <= progress
-                    val alphaMult = if (passed) 0.42f else 0.95f
-
-                    // RGB 3-band layered bars (Red/Amber = Bass, Emerald/Cyan = Mid, Blue/White = High)
-                    drawLine(
-                        color = Color(0xFFFF4D4D).copy(alpha = 0.85f * alphaMult),
-                        start = Offset(x, midY - lowH),
-                        end = Offset(x, midY + lowH),
-                        strokeWidth = barW * 0.85f
-                    )
-                    drawLine(
-                        color = Color(0xFF00E5A0).copy(alpha = 0.85f * alphaMult),
-                        start = Offset(x, midY - midH),
-                        end = Offset(x, midY + midH),
-                        strokeWidth = barW * 0.65f
-                    )
-                    drawLine(
-                        color = Color(0xFF7DD3FC).copy(alpha = 0.90f * alphaMult),
-                        start = Offset(x, midY - hiH),
-                        end = Offset(x, midY + hiH),
-                        strokeWidth = barW * 0.40f
-                    )
+                    val aM = if (passed) 0.40f else 0.95f
+                    drawLine(Color(0xFFFF4D4D).copy(alpha = 0.85f * aM), Offset(x, midY - lowH), Offset(x, midY + lowH), barW * 0.85f)
+                    drawLine(Color(0xFF00E5A0).copy(alpha = 0.85f * aM), Offset(x, midY - midH), Offset(x, midY + midH), barW * 0.65f)
+                    drawLine(Color(0xFF7DD3FC).copy(alpha = 0.90f * aM), Offset(x, midY - hiH), Offset(x, midY + hiH), barW * 0.40f)
                 }
             }
-
-            // Hot Cue markers along waveform
             deck.hotCuesMs.forEachIndexed { idx, cueMs ->
-                if (cueMs != null && dur > 0L) {
+                if (cueMs != null) {
                     val cx = (cueMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) * w
-                    drawLine(
-                        color = HotCuePalette[idx % HotCuePalette.size],
-                        start = Offset(cx, 0f),
-                        end = Offset(cx, h),
-                        strokeWidth = 2.2f
-                    )
+                    drawLine(HotCuePalette[idx % HotCuePalette.size], Offset(cx, 0f), Offset(cx, h), 2.2f)
                 }
             }
-
-            // Slip ghost playhead
             if (deck.slipMode && (deck.loopActive || deck.isTouchingJog)) {
                 val gx = (deck.slipGhostPositionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) * w
-                drawLine(DjAmber.copy(alpha = 0.85f), Offset(gx, 0f), Offset(gx, h), strokeWidth = 2.5f)
+                drawLine(DjAmber.copy(alpha = 0.85f), Offset(gx, 0f), Offset(gx, h), 2.5f)
             }
-
-            // Main playhead needle
             val px = progress * w
-            drawLine(Color.White, Offset(px, 0f), Offset(px, h), strokeWidth = 2.6f)
+            drawLine(Color.White, Offset(px, 0f), Offset(px, h), 2.6f)
         }
 
-        // Overlay HUD: Deck Badge + Title + Time + BPM + Key
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Surface(
-                    onClick = onTapTitle,
-                    shape = RoundedCornerShape(4.dp),
-                    color = accent.copy(alpha = 0.25f)
-                ) {
-                    Text(
-                        text = deck.deckId.name,
-                        color = accent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
+                Surface(onClick = onTapTitle, shape = RoundedCornerShape(4.dp), color = accent.copy(alpha = 0.26f)) {
+                    Text(deck.deckId.name, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                 }
                 Text(
                     text = deck.track?.title ?: "טען שיר לדק ${deck.deckId.name}...",
                     color = Color.White,
-                    fontSize = 10.5.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.clickable { onTapTitle() }
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (deck.isAnalyzing) {
-                    Text("ANALYZING...", color = DjAmber, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("BPM...", color = DjAmber, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 } else if (deck.isLoaded) {
-                    Text(
-                        text = deck.camelotKey,
-                        color = DjAmber,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Black,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        text = String.format("%.1f", deck.effectiveBpm),
-                        color = accent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace
-                    )
+                    Text(deck.camelotKey, color = DjAmber, fontSize = 9.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+                    Text(String.format("%.1f", deck.effectiveBpm), color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
                     val remMs = (deck.durationMs - deck.positionMs).coerceAtLeast(0L)
                     Text(
                         text = "-${formatDjTime(remMs)}",
                         color = if (remMs in 1L..20_000L && deck.isPlaying) DjRed else Color(0xFFCBD5E1),
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -824,11 +714,445 @@ private fun SingleDeckRgbWaveformLane(
 }
 
 // =========================================================================
-// 5. תצוגות דקים (Portrait + Landscape 3-Column Club Hardware!)
+// 5A. תצוגת מסך מאונך נוחה #1 — FOCUS DECK (ברירת מחדל — פלטת ענק וכפתורים מרווחים!)
 // =========================================================================
 
 @Composable
-private fun PortraitDualDeckConsole(
+private fun PortraitFocusDeckConsole(
+    controller: ProDjConsoleController,
+    deckA: DjDeckUiState,
+    deckB: DjDeckUiState,
+    focusedDeckId: DjDeckId,
+    onSelectFocusedDeck: (DjDeckId) -> Unit,
+    isEn: Boolean,
+    onLoadDeck: (DjDeckId) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val ctrl = if (focusedDeckId == DjDeckId.A) controller.deckA else controller.deckB
+    val deck = if (focusedDeckId == DjDeckId.A) deckA else deckB
+    val accent = if (focusedDeckId == DjDeckId.A) DeckACyan else DeckBMagenta
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // --- פס מעבר מהיר בין DECK A ל-DECK B עם מצב ניגון חי ו-Play/Pause מהיר ---
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PortraitDeckSwitchPill(
+                deck = deckA,
+                accent = DeckACyan,
+                selected = focusedDeckId == DjDeckId.A,
+                onSelect = { onSelectFocusedDeck(DjDeckId.A) },
+                onQuickPlay = { controller.deckA.togglePlayPause() },
+                modifier = Modifier.weight(1f)
+            )
+            PortraitDeckSwitchPill(
+                deck = deckB,
+                accent = DeckBMagenta,
+                selected = focusedDeckId == DjDeckId.B,
+                onSelect = { onSelectFocusedDeck(DjDeckId.B) },
+                onQuickPlay = { controller.deckB.togglePlayPause() },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // --- גוף הדק המרווח ---
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DjPanel)
+                .border(1.2.dp, accent.copy(alpha = if (deck.isPlaying) 0.60f else 0.25f), RoundedCornerShape(16.dp))
+                .padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top Controls Row: LOAD | SYNC | Q | SLIP | KEY | INSTANT DOUBLE
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SmallHardwareToggle(if (isEn) "LOAD" else "טען", false, accent) { onLoadDeck(deck.deckId) }
+                SmallHardwareToggle("SYNC", deck.isSyncActive, accent) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    controller.syncDeck(deck.deckId)
+                }
+                SmallHardwareToggle("Q", deck.quantizeEnabled, DjGreen) { ctrl.toggleQuantize() }
+                SmallHardwareToggle("SLIP", deck.slipMode, DjViolet) { ctrl.toggleSlipMode() }
+                SmallHardwareToggle("KEY", deck.keyLockEnabled, DjAmber) { ctrl.toggleKeyLock() }
+                SmallHardwareToggle(if (deck.deckId == DjDeckId.A) "A→B" else "B→A", false, Color.White) {
+                    controller.instantDouble(deck.deckId)
+                }
+                SmallHardwareToggle("A⇄B", false, Color.White) { controller.swapDecks() }
+            }
+
+            // Live 4-Beat Counter LEDs + Bar.Beat Digital Display
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (b in 1..4) {
+                        val lit = deck.isLoaded && deck.currentBeatInBar == b
+                        Box(
+                            modifier = Modifier
+                                .size(width = 22.dp, height = 7.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    when {
+                                        lit && b == 1 -> DjRed
+                                        lit -> accent
+                                        else -> Color(0xFF1F2A3E)
+                                    }
+                                )
+                        )
+                    }
+                }
+                Text(
+                    text = String.format("BAR %03d.%d • %s", deck.currentBar, deck.currentBeatInBar, formatDjTime(deck.positionMs)),
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // --- אזור פלטה ענקית + כפתורי צד נוחים לאגודלים! ---
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Left Thumb Column: VINYL/CDJ, BRAKE, SPIN, TAP
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(64.dp)
+                ) {
+                    SmallHardwareToggle(if (deck.vinylMode) "VINYL" else "CDJ", deck.vinylMode, accent) { ctrl.toggleVinylMode() }
+                    SmallHardwareToggle("BRAKE", false, DjRed) { ctrl.triggerVinylBrake() }
+                    SmallHardwareToggle("SPIN", false, DjAmber) { ctrl.triggerBackspin() }
+                    SmallHardwareToggle("TAP", false, DjGreen) { ctrl.tapBpm() }
+                }
+
+                // Giant Ergonomic Jog Wheel (188dp — super comfortable for scratching!)
+                ProDjJogWheel(
+                    deck = deck,
+                    accent = accent,
+                    diameter = 188.dp,
+                    onTouchStart = { ctrl.onJogTouchStart() },
+                    onRotateDelta = { ctrl.onJogRotateDelta(it) },
+                    onTouchEnd = { ctrl.onJogTouchEnd() }
+                )
+
+                // Right Thumb Column: Pitch Bend Hold (- / +), Semitone, Cue Monitor
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(64.dp)
+                ) {
+                    MomentaryHoldToggle("BEND+", accent, { ctrl.setPitchBend(+0.06f) }, { ctrl.releasePitchBend() })
+                    MomentaryHoldToggle("BEND-", accent, { ctrl.setPitchBend(-0.06f) }, { ctrl.releasePitchBend() })
+                    SmallHardwareToggle("🎧 PFL", deck.cueMonitorEnabled, DjAmber) { ctrl.toggleCueMonitor() }
+                    SmallHardwareToggle("GRID", false, Color.White) { ctrl.setBeatGridDownbeatHere() }
+                }
+            }
+
+            // --- Big Tactile CDJ Transport Row: CUE (True Hold Preview!) + PLAY/PAUSE + Quick Loops ---
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Big CDJ CUE + PLAY
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PioneerCueCircleButton(
+                        deck = deck,
+                        size = 64.dp,
+                        onDown = { ctrl.onCueButtonDown() },
+                        onUp = { ctrl.onCueButtonUp() }
+                    )
+                    PioneerPlayCircleButton(
+                        isPlaying = deck.isPlaying,
+                        size = 70.dp,
+                        onClick = { ctrl.togglePlayPause() }
+                    )
+                }
+
+                // Quick 2x2 Loop Cluster right next to Play!
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.width(134.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        QuickLoopMiniBtn("1B", deck.loopActive && deck.loopBeats == 1f, Modifier.weight(1f)) { ctrl.toggleAutoLoop(1f) }
+                        QuickLoopMiniBtn("4B", deck.loopActive && deck.loopBeats == 4f, Modifier.weight(1f)) { ctrl.toggleAutoLoop(4f) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        QuickLoopMiniBtn("÷2", false, Modifier.weight(1f)) { ctrl.halveLoop() }
+                        QuickLoopMiniBtn(if (deck.loopActive) "EXIT" else "8B", deck.loopActive, Modifier.weight(1f)) {
+                            if (deck.loopActive) ctrl.exitLoop() else ctrl.toggleAutoLoop(8f)
+                        }
+                    }
+                }
+            }
+
+            // --- Tempo / Pitch Fader Bar ---
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = String.format("TEMPO %+.1f%% (%.1f BPM)", deck.pitchPercent * 100f, deck.effectiveBpm),
+                        color = accent,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { ctrl.setPitchPercent(0f) }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SmallHardwareToggle(deck.pitchRange.label, false, Color.White) { ctrl.cyclePitchRange() }
+                        SmallHardwareToggle("♭", false, DjAmber) { ctrl.setSemitoneShift(deck.semitoneShift - 1) }
+                        Text(
+                            text = "${if (deck.semitoneShift > 0) "+" else ""}${deck.semitoneShift}st",
+                            color = if (deck.semitoneShift != 0) DjAmber else Color(0xFF94A3B8),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.clickable { ctrl.setSemitoneShift(0) }
+                        )
+                        SmallHardwareToggle("♯", false, DjAmber) { ctrl.setSemitoneShift(deck.semitoneShift + 1) }
+                    }
+                }
+                Slider(
+                    value = deck.pitchPercent,
+                    onValueChange = { ctrl.setPitchPercent(it) },
+                    valueRange = -deck.pitchRange.maxPercent..deck.pitchRange.maxPercent,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = DjBorder),
+                    modifier = Modifier.height(30.dp)
+                )
+            }
+
+            // --- Inline Quick EQ & 1-Knob Color FX Strip (Instant control without changing tabs!) ---
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0E1420))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ProDjRotaryKnob("LOW", deck.eqLow, if (deck.killLow) DjRed else accent, size = 48.dp, onChange = { ctrl.setEq(low = it) }, onReset = { ctrl.setEq(low = 0f) })
+                ProDjRotaryKnob("MID", deck.eqMid, if (deck.killMid) DjRed else accent, size = 48.dp, onChange = { ctrl.setEq(mid = it) }, onReset = { ctrl.setEq(mid = 0f) })
+                ProDjRotaryKnob("HIGH", deck.eqHigh, if (deck.killHigh) DjRed else accent, size = 48.dp, onChange = { ctrl.setEq(high = it) }, onReset = { ctrl.setEq(high = 0f) })
+                ProDjRotaryKnob(deck.colorFxType.shortLabel, deck.filterValue, DjAmber, size = 50.dp, onChange = { ctrl.setFilter(it) }, onReset = { ctrl.setFilter(0f) })
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    SmallHardwareToggle(deck.colorFxType.shortLabel, deck.colorFxType != DjColorFxType.FILTER, DjAmber) {
+                        val all = DjColorFxType.entries
+                        ctrl.setColorFxType(all[(all.indexOf(deck.colorFxType) + 1) % all.size])
+                    }
+                    SmallHardwareToggle("RST", false, Color.White) { ctrl.resetEqAndFilter() }
+                }
+            }
+
+            // --- Quick 4 Hot Cue Pads Strip ---
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (slot in 0 until 4) {
+                    val cueMs = deck.hotCuesMs[slot]
+                    val col = HotCuePalette[slot]
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            ctrl.triggerHotCue(slot)
+                        },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (cueMs != null) col.copy(alpha = 0.28f) else Color(0xFF0E131D),
+                        border = BorderStroke(1.3.dp, if (cueMs != null) col else DjBorder)
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (cueMs != null) "CUE ${slot + 1}" else "+ CUE ${slot + 1}", color = if (cueMs != null) Color.White else Color(0xFF7B879B), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                            if (cueMs != null) {
+                                Text(formatDjTime(cueMs), color = col, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortraitDeckSwitchPill(
+    deck: DjDeckUiState,
+    accent: Color,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onQuickPlay: () -> Unit,
+    modifier: Modifier
+) {
+    Surface(
+        onClick = onSelect,
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) accent.copy(alpha = 0.20f) else DjPanel,
+        border = BorderStroke(if (selected) 1.8.dp else 1.dp, if (selected) accent else DjBorder)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                onClick = onQuickPlay,
+                shape = CircleShape,
+                color = if (deck.isPlaying) DjGreen.copy(alpha = 0.28f) else Color(0xFF0C121D),
+                border = BorderStroke(1.2.dp, if (deck.isPlaying) DjGreen else accent.copy(alpha = 0.5f)),
+                modifier = Modifier.size(30.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (deck.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = if (deck.isPlaying) DjGreen else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "DECK ${deck.deckId.name} • ${String.format("%.1f", deck.effectiveBpm)}",
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = deck.track?.title ?: "---",
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 5B. תצוגת מסך מאונך נוחה #2 — STACKED VERTICAL (דק A מעל דק B ברוחב מלא!)
+// =========================================================================
+
+@Composable
+private fun PortraitStackedDecksConsole(
+    controller: ProDjConsoleController,
+    deckA: DjDeckUiState,
+    deckB: DjDeckUiState,
+    isEn: Boolean,
+    onLoadDeck: (DjDeckId) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        StackedHorizontalDeckCard(controller, controller.deckA, deckA, DeckACyan, isEn) { onLoadDeck(DjDeckId.A) }
+        StackedHorizontalDeckCard(controller, controller.deckB, deckB, DeckBMagenta, isEn) { onLoadDeck(DjDeckId.B) }
+    }
+}
+
+@Composable
+private fun StackedHorizontalDeckCard(
+    controller: ProDjConsoleController,
+    ctrl: ProDjDeckController,
+    deck: DjDeckUiState,
+    accent: Color,
+    isEn: Boolean,
+    onLoadClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(DjPanel)
+            .border(1.2.dp, accent.copy(alpha = if (deck.isPlaying) 0.55f else 0.24f), RoundedCornerShape(14.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("DECK ${deck.deckId.name}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                SmallHardwareToggle("LOAD", false, accent, onLoadClick)
+                SmallHardwareToggle("SYNC", deck.isSyncActive, accent) { controller.syncDeck(deck.deckId) }
+                SmallHardwareToggle("Q", deck.quantizeEnabled, DjGreen) { ctrl.toggleQuantize() }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallHardwareToggle("BRAKE", false, DjRed) { ctrl.triggerVinylBrake() }
+                SmallHardwareToggle("🎧", deck.cueMonitorEnabled, DjAmber) { ctrl.toggleCueMonitor() }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ProDjJogWheel(
+                deck = deck,
+                accent = accent,
+                diameter = 112.dp,
+                onTouchStart = { ctrl.onJogTouchStart() },
+                onRotateDelta = { ctrl.onJogRotateDelta(it) },
+                onTouchEnd = { ctrl.onJogTouchEnd() }
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    PioneerCueCircleButton(deck, size = 50.dp, onDown = { ctrl.onCueButtonDown() }, onUp = { ctrl.onCueButtonUp() })
+                    PioneerPlayCircleButton(deck.isPlaying, size = 54.dp, onClick = { ctrl.togglePlayPause() })
+                    ProDjRotaryKnob(deck.colorFxType.shortLabel, deck.filterValue, DjAmber, size = 44.dp, onChange = { ctrl.setFilter(it) }, onReset = { ctrl.setFilter(0f) })
+                }
+                Slider(
+                    value = deck.pitchPercent,
+                    onValueChange = { ctrl.setPitchPercent(it) },
+                    valueRange = -deck.pitchRange.maxPercent..deck.pitchRange.maxPercent,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = DjBorder),
+                    modifier = Modifier.height(24.dp)
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (slot in 0..3) {
+                        val set = deck.hotCuesMs[slot] != null
+                        val col = HotCuePalette[slot]
+                        Surface(
+                            onClick = { ctrl.triggerHotCue(slot) },
+                            modifier = Modifier.weight(1f).height(28.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (set) col.copy(alpha = 0.28f) else Color(0xFF0E131D),
+                            border = BorderStroke(1.dp, if (set) col else DjBorder)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(if (set) "C${slot + 1}" else "+${slot + 1}", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 5C. תצוגת 2 עמודות (Dual Columns) + תצוגת מועדון אופקית (Landscape 3-Col)
+// =========================================================================
+
+@Composable
+private fun PortraitDualColumnConsole(
     controller: ProDjConsoleController,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
@@ -842,24 +1166,8 @@ private fun PortraitDualDeckConsole(
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        ProDjSingleDeckColumn(
-            ctrl = controller.deckA,
-            deck = deckA,
-            accent = DeckACyan,
-            isEn = isEn,
-            onSync = { controller.syncDeck(DjDeckId.A) },
-            onLoadClick = { onLoadDeck(DjDeckId.A) },
-            modifier = Modifier.weight(1f)
-        )
-        ProDjSingleDeckColumn(
-            ctrl = controller.deckB,
-            deck = deckB,
-            accent = DeckBMagenta,
-            isEn = isEn,
-            onSync = { controller.syncDeck(DjDeckId.B) },
-            onLoadClick = { onLoadDeck(DjDeckId.B) },
-            modifier = Modifier.weight(1f)
-        )
+        ProDjCompactDeckColumn(controller, controller.deckA, deckA, DeckACyan, isEn, { onLoadDeck(DjDeckId.A) }, modifier = Modifier.weight(1f))
+        ProDjCompactDeckColumn(controller, controller.deckB, deckB, DeckBMagenta, isEn, { onLoadDeck(DjDeckId.B) }, modifier = Modifier.weight(1f))
     }
 }
 
@@ -868,28 +1176,16 @@ private fun LandscapeDualDeckConsole(
     controller: ProDjConsoleController,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
-    mixer: DjMixerUiState,
     isEn: Boolean,
     onLoadDeck: (DjDeckId) -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        ProDjSingleDeckColumn(
-            ctrl = controller.deckA,
-            deck = deckA,
-            accent = DeckACyan,
-            isEn = isEn,
-            onSync = { controller.syncDeck(DjDeckId.A) },
-            onLoadClick = { onLoadDeck(DjDeckId.A) },
-            compact = true,
-            modifier = Modifier.weight(1.15f).verticalScroll(rememberScrollState())
-        )
+        ProDjCompactDeckColumn(controller, controller.deckA, deckA, DeckACyan, isEn, { onLoadDeck(DjDeckId.A) }, compact = true, modifier = Modifier.weight(1.15f).verticalScroll(rememberScrollState()))
 
-        // Center Compact Club Mixer Strip (Landscape)
+        // Center Club Mixer Column
         Column(
             modifier = Modifier
                 .weight(0.95f)
@@ -916,9 +1212,9 @@ private fun LandscapeDualDeckConsole(
                 ProDjRotaryKnob("LOW B", deckB.eqLow, DeckBMagenta, size = 38.dp, onChange = { controller.deckB.setEq(low = it) }, onReset = { controller.deckB.setEq(low = 0f) })
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                ProDjRotaryKnob("FILT A", deckA.filterValue, DjAmber, size = 40.dp, onChange = { controller.deckA.setFilter(it) }, onReset = { controller.deckA.setFilter(0f) })
-                ProDjLedVuMeter(peakL = deckA.vuPeakL, peakR = deckB.vuPeakL, height = 44.dp)
-                ProDjRotaryKnob("FILT B", deckB.filterValue, DjAmber, size = 40.dp, onChange = { controller.deckB.setFilter(it) }, onReset = { controller.deckB.setFilter(0f) })
+                ProDjRotaryKnob(deckA.colorFxType.shortLabel, deckA.filterValue, DjAmber, size = 40.dp, onChange = { controller.deckA.setFilter(it) }, onReset = { controller.deckA.setFilter(0f) })
+                ProDjLedVuMeter(peakL = deckA.vuPeakL, peakR = deckB.vuPeakL, height = 46.dp)
+                ProDjRotaryKnob(deckB.colorFxType.shortLabel, deckB.filterValue, DjAmber, size = 40.dp, onChange = { controller.deckB.setFilter(it) }, onReset = { controller.deckB.setFilter(0f) })
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 SmallHardwareToggle("🎧 A", deckA.cueMonitorEnabled, DjAmber) { controller.deckA.toggleCueMonitor() }
@@ -926,32 +1222,21 @@ private fun LandscapeDualDeckConsole(
             }
         }
 
-        ProDjSingleDeckColumn(
-            ctrl = controller.deckB,
-            deck = deckB,
-            accent = DeckBMagenta,
-            isEn = isEn,
-            onSync = { controller.syncDeck(DjDeckId.B) },
-            onLoadClick = { onLoadDeck(DjDeckId.B) },
-            compact = true,
-            modifier = Modifier.weight(1.15f).verticalScroll(rememberScrollState())
-        )
+        ProDjCompactDeckColumn(controller, controller.deckB, deckB, DeckBMagenta, isEn, { onLoadDeck(DjDeckId.B) }, compact = true, modifier = Modifier.weight(1.15f).verticalScroll(rememberScrollState()))
     }
 }
 
 @Composable
-private fun ProDjSingleDeckColumn(
+private fun ProDjCompactDeckColumn(
+    controller: ProDjConsoleController,
     ctrl: ProDjDeckController,
     deck: DjDeckUiState,
     accent: Color,
     isEn: Boolean,
-    onSync: () -> Unit,
     onLoadClick: () -> Unit,
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
-
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
@@ -961,216 +1246,149 @@ private fun ProDjSingleDeckColumn(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // Deck Header + Load + Sync + Master
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallHardwareToggle("LOAD", false, accent, onClick = onLoadClick)
-                SmallHardwareToggle("SYNC", deck.isSyncActive, accent, onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSync()
-                })
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SmallHardwareToggle("LOAD", false, accent, onLoadClick)
+                SmallHardwareToggle("SYNC", deck.isSyncActive, accent) { controller.syncDeck(deck.deckId) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallHardwareToggle("KEY", deck.keyLockEnabled, DjAmber) { ctrl.toggleKeyLock() }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SmallHardwareToggle("Q", deck.quantizeEnabled, DjGreen) { ctrl.toggleQuantize() }
                 SmallHardwareToggle("SLIP", deck.slipMode, DjViolet) { ctrl.toggleSlipMode() }
             }
         }
 
-        // Motorized Interactive Jog Wheel
         ProDjJogWheel(
             deck = deck,
             accent = accent,
-            diameter = if (compact) 128.dp else 148.dp,
+            diameter = if (compact) 124.dp else 142.dp,
             onTouchStart = { ctrl.onJogTouchStart() },
             onRotateDelta = { ctrl.onJogRotateDelta(it) },
             onTouchEnd = { ctrl.onJogTouchEnd() }
         )
 
-        // Platter Mode + Vinyl Brake + Backspin + Tap BPM
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            SmallHardwareToggle(if (deck.vinylMode) "VINYL" else "CDJ", deck.vinylMode, accent) { ctrl.toggleVinylMode() }
-            SmallHardwareToggle("BRAKE", false, DjRed) { ctrl.triggerVinylBrake() }
-            SmallHardwareToggle("SPIN", false, DjAmber) { ctrl.triggerBackspin() }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            SmallHardwareToggle(if (deck.vinylMode) "VNL" else "CDJ", deck.vinylMode, accent) { ctrl.toggleVinylMode() }
+            SmallHardwareToggle("BRK", false, DjRed) { ctrl.triggerVinylBrake() }
+            SmallHardwareToggle("SPN", false, DjAmber) { ctrl.triggerBackspin() }
             SmallHardwareToggle("TAP", false, DjGreen) { ctrl.tapBpm() }
         }
 
-        // Pitch / Tempo Fader + Range + Bend
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = String.format("%+.1f%%", deck.pitchPercent * 100f),
-                    color = accent,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.clickable { ctrl.setPitchPercent(0f) }
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(String.format("%+.1f%%", deck.pitchPercent * 100f), color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.clickable { ctrl.setPitchPercent(0f) })
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     SmallHardwareToggle(deck.pitchRange.label, false, Color.White) { ctrl.cyclePitchRange() }
-                    SmallHardwareToggle("÷2", false, Color.White) { ctrl.scaleBpm(0.5f) }
-                    SmallHardwareToggle("×2", false, Color.White) { ctrl.scaleBpm(2.0f) }
+                    SmallHardwareToggle("KEY", deck.keyLockEnabled, DjAmber) { ctrl.toggleKeyLock() }
                 }
             }
             Slider(
                 value = deck.pitchPercent,
                 onValueChange = { ctrl.setPitchPercent(it) },
                 valueRange = -deck.pitchRange.maxPercent..deck.pitchRange.maxPercent,
-                colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = DjBorder
-                ),
-                modifier = Modifier.height(26.dp)
+                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = DjBorder),
+                modifier = Modifier.height(24.dp)
             )
-            // Quick Semitone Shift & Pitch Bend (- / +)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    SmallHardwareToggle("BEND-", false, Color.White) { ctrl.beatJump(-0.125f) }
-                    SmallHardwareToggle("BEND+", false, Color.White) { ctrl.beatJump(0.125f) }
+                    MomentaryHoldToggle("B-", Color.White, { ctrl.setPitchBend(-0.06f) }, { ctrl.releasePitchBend() })
+                    MomentaryHoldToggle("B+", Color.White, { ctrl.setPitchBend(+0.06f) }, { ctrl.releasePitchBend() })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
                     SmallHardwareToggle("♭", false, DjAmber) { ctrl.setSemitoneShift(deck.semitoneShift - 1) }
-                    Text(
-                        text = if (deck.semitoneShift == 0) "0st" else "${if (deck.semitoneShift > 0) "+" else ""}${deck.semitoneShift}st",
-                        color = if (deck.semitoneShift != 0) DjAmber else Color(0xFF94A3B8),
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.clickable { ctrl.setSemitoneShift(0) }
-                    )
+                    Text("${deck.semitoneShift}", color = DjAmber, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.clickable { ctrl.setSemitoneShift(0) })
                     SmallHardwareToggle("♯", false, DjAmber) { ctrl.setSemitoneShift(deck.semitoneShift + 1) }
                 }
             }
         }
 
-        // Quick 4-Pad Hot Cue / Loop Strip right on Deck View
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            for (slot in 0 until 4) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (slot in 0..3) {
                 val cueSet = deck.hotCuesMs[slot] != null
                 val col = HotCuePalette[slot]
                 Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        ctrl.triggerHotCue(slot)
-                    },
-                    modifier = Modifier.weight(1f).height(30.dp),
-                    shape = RoundedCornerShape(7.dp),
-                    color = if (cueSet) col.copy(alpha = 0.28f) else Color(0xFF0E131D),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (cueSet) col else DjBorder)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (cueSet) "C${slot + 1}" else "+${slot + 1}",
-                            color = if (cueSet) Color.White else Color(0xFF7B879B),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
-        }
-
-        // Quick Loop Bar (1, 2, 4, EXIT)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            listOf(1f to "1", 2f to "2", 4f to "4", 8f to "8").forEach { (b, lbl) ->
-                val active = deck.loopActive && deck.loopBeats == b
-                Surface(
-                    onClick = { ctrl.toggleAutoLoop(b) },
-                    modifier = Modifier.weight(1f).height(26.dp),
+                    onClick = { ctrl.triggerHotCue(slot) },
+                    modifier = Modifier.weight(1f).height(28.dp),
                     shape = RoundedCornerShape(6.dp),
-                    color = if (active) DjGreen.copy(alpha = 0.28f) else Color(0xFF0E131D),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) DjGreen else DjBorder)
+                    color = if (cueSet) col.copy(alpha = 0.28f) else Color(0xFF0E131D),
+                    border = BorderStroke(1.dp, if (cueSet) col else DjBorder)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(lbl, color = if (active) DjGreen else Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
+                    Box(contentAlignment = Alignment.Center) { Text(if (cueSet) "C${slot + 1}" else "+${slot + 1}", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
 
-        // Transport Buttons: CUE + PLAY/PAUSE (Hardware CDJ Circle Buttons!)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Pioneer-style CUE Button (Tap = set/return, Hold = temporary preview!)
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF1D1A12))
-                    .border(2.5.dp, DjAmber, CircleShape)
-                    .pointerInput(deck.track?.id) {
-                        detectTapGestures(
-                            onTap = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                ctrl.triggerMainCue()
-                            },
-                            onPress = {
-                                if (!deck.isPlaying && deck.isLoaded) {
-                                    val released = tryAwaitRelease()
-                                    if (released) { /* tap handled */ }
-                                }
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("CUE", color = DjAmber, fontSize = 12.sp, fontWeight = FontWeight.Black)
-            }
-
-            // Pioneer-style PLAY / PAUSE Button
-            val playGlow by animateColorAsState(
-                targetValue = if (deck.isPlaying) DjGreen else Color(0xFF334155),
-                label = "play_glow"
-            )
-            Box(
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape)
-                    .background(if (deck.isPlaying) DjGreen.copy(alpha = 0.22f) else Color(0xFF111922))
-                    .border(2.8.dp, playGlow, CircleShape)
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        ctrl.togglePlayPause()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (deck.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = if (deck.isPlaying) DjGreen else Color.White,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            PioneerCueCircleButton(deck, size = 50.dp, onDown = { ctrl.onCueButtonDown() }, onUp = { ctrl.onCueButtonUp() })
+            PioneerPlayCircleButton(deck.isPlaying, size = 56.dp, onClick = { ctrl.togglePlayPause() })
         }
     }
 }
 
 // =========================================================================
-// 6. פלטת Jog Wheel ממונעת אינטראקטיבית (Canvas Hardware Vinyl/CDJ Platter)
+// 6. פלטת Jog Wheel ממונעת + כפתורי CDJ CUE (True Hold!) ו-PLAY
 // =========================================================================
+
+@Composable
+private fun PioneerCueCircleButton(
+    deck: DjDeckUiState,
+    size: Dp,
+    onDown: () -> Unit,
+    onUp: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (deck.isCuePreviewHolding) DjAmber.copy(alpha = 0.32f) else Color(0xFF1D1A12))
+            .border(2.5.dp, DjAmber, CircleShape)
+            .pointerInput(deck.track?.id) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onDown()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                    }
+                    onUp()
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text("CUE", color = if (deck.isCuePreviewHolding) Color.White else DjAmber, fontSize = 12.sp, fontWeight = FontWeight.Black)
+    }
+}
+
+@Composable
+private fun PioneerPlayCircleButton(
+    isPlaying: Boolean,
+    size: Dp,
+    onClick: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val glow by animateColorAsState(if (isPlaying) DjGreen else Color(0xFF334155), label = "play_glow")
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (isPlaying) DjGreen.copy(alpha = 0.24f) else Color(0xFF111922))
+            .border(2.8.dp, glow, CircleShape)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = null,
+            tint = if (isPlaying) DjGreen else Color.White,
+            modifier = Modifier.size(size * 0.50f)
+        )
+    }
+}
 
 @Composable
 private fun ProDjJogWheel(
@@ -1188,27 +1406,20 @@ private fun ProDjJogWheel(
             .pointerInput(deck.track?.id, deck.vinylMode) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val cx = size.width * 0.5f
-                    val cy = size.height * 0.5f
+                    val cx = size.width * 0.5f; val cy = size.height * 0.5f
                     var lastAngle = atan2(down.position.y - cy, down.position.x - cx)
                     onTouchStart()
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            onTouchEnd()
-                            break
-                        }
+                        if (!change.pressed) { onTouchEnd(); break }
                         val curAngle = atan2(change.position.y - cy, change.position.x - cx)
                         var deltaRad = curAngle - lastAngle
                         if (deltaRad > PI) deltaRad -= (2.0 * PI).toFloat()
                         if (deltaRad < -PI) deltaRad += (2.0 * PI).toFloat()
                         lastAngle = curAngle
-                        val deltaDeg = (deltaRad * 180f / PI.toFloat())
-                        if (abs(deltaDeg) > 0.15f) {
-                            change.consume()
-                            onRotateDelta(deltaDeg)
-                        }
+                        val deltaDeg = deltaRad * 180f / PI.toFloat()
+                        if (abs(deltaDeg) > 0.15f) { change.consume(); onRotateDelta(deltaDeg) }
                     }
                 }
             },
@@ -1217,121 +1428,55 @@ private fun ProDjJogWheel(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val r = size.minDimension * 0.5f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            drawCircle(Brush.radialGradient(listOf(Color(0xFF283244), Color(0xFF141A24), Color(0xFF0A0D13)), center, r), r)
 
-            // Brushed aluminum outer platter ring
-            drawCircle(
-                brush = Brush.radialGradient(
-                    listOf(Color(0xFF283244), Color(0xFF141A24), Color(0xFF0A0D13)),
-                    center = center,
-                    radius = r
-                ),
-                radius = r
-            )
-
-            // Glowing LED status halo (brightens when touched or playing!)
             val ringAlpha = when {
                 deck.isTouchingJog -> 0.98f
-                deck.isPlaying -> 0.80f
+                deck.isPlaying -> 0.82f
                 else -> 0.30f
             }
-            drawCircle(
-                color = if (deck.isTouchingJog) DjAmber else accent.copy(alpha = ringAlpha),
-                radius = r - 3.dp.toPx(),
-                style = Stroke(width = 3.dp.toPx())
-            )
+            drawCircle(if (deck.isTouchingJog) DjAmber else accent.copy(alpha = ringAlpha), r - 3.dp.toPx(), style = Stroke(3.dp.toPx()))
 
-            // Rotating vinyl grooves + strobe dots + position needle
             rotate(degrees = deck.jogAngleDeg, pivot = center) {
-                // Dark vinyl surface
-                drawCircle(color = Color(0xFF0A0D12), radius = r * 0.86f)
-
-                // Micro vinyl grooves
+                drawCircle(Color(0xFF0A0D12), r * 0.86f)
                 for (g in 4..9) {
-                    val gr = r * (0.38f + g * 0.048f)
-                    drawCircle(
-                        color = Color.White.copy(alpha = if (g % 2 == 0) 0.07f else 0.03f),
-                        radius = gr,
-                        style = Stroke(width = 1f)
-                    )
+                    drawCircle(Color.White.copy(alpha = if (g % 2 == 0) 0.07f else 0.03f), r * (0.38f + g * 0.048f), style = Stroke(1f))
                 }
-
-                // Strobe dots around platter edge (24 dots)
                 val dotR = r * 0.90f
                 for (d in 0 until 24) {
                     val rad = (d * 15.0) * PI / 180.0
-                    val dx = center.x + cos(rad).toFloat() * dotR
-                    val dy = center.y + sin(rad).toFloat() * dotR
                     drawCircle(
                         color = if (d % 6 == 0) accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.25f),
                         radius = if (d % 6 == 0) 2.2f else 1.2f,
-                        center = Offset(dx, dy)
+                        center = Offset(center.x + cos(rad).toFloat() * dotR, center.y + sin(rad).toFloat() * dotR)
                     )
                 }
-
-                // Vinyl Specular sheen wedge
-                drawLine(
-                    color = accent.copy(alpha = 0.28f),
-                    start = center,
-                    end = Offset(center.x, center.y - r * 0.84f),
-                    strokeWidth = 4.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-
-                // Crisp LED position needle
-                drawLine(
-                    color = Color.White,
-                    start = Offset(center.x, center.y - r * 0.36f),
-                    end = Offset(center.x, center.y - r * 0.85f),
-                    strokeWidth = 2.6.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
+                drawLine(accent.copy(alpha = 0.30f), center, Offset(center.x, center.y - r * 0.84f), 4.dp.toPx(), StrokeCap.Round)
+                drawLine(Color.White, Offset(center.x, center.y - r * 0.37f), Offset(center.x, center.y - r * 0.85f), 2.6.dp.toPx(), StrokeCap.Round)
             }
-
-            // Inner metallic center hub ring
-            drawCircle(color = DjChassis, radius = r * 0.38f)
-            drawCircle(color = accent.copy(alpha = 0.6f), radius = r * 0.38f, style = Stroke(width = 1.6.dp.toPx()))
+            drawCircle(DjChassis, r * 0.38f)
+            drawCircle(accent.copy(alpha = 0.65f), r * 0.38f, style = Stroke(1.6.dp.toPx()))
         }
 
-        // Center Display: Artwork or BPM/Key Digital CDJ Screen
         Box(
-            modifier = Modifier
-                .size(diameter * 0.36f)
-                .clip(CircleShape)
-                .background(Color(0xFF0A0F18)),
+            modifier = Modifier.size(diameter * 0.36f).clip(CircleShape).background(Color(0xFF0A0F18)),
             contentAlignment = Alignment.Center
         ) {
             val artUrl = deck.track?.artworkUrl.orEmpty()
             if (artUrl.isNotBlank()) {
-                ArtworkImage(
-                    url = artUrl,
-                    contentDescription = deck.track?.title ?: "",
-                    modifier = Modifier.fillMaxSize(),
-                    trackId = deck.track?.id ?: "",
-                    targetSizePx = 160
-                )
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
+                ArtworkImage(artUrl, deck.track?.title ?: "", Modifier.fillMaxSize(), trackId = deck.track?.id ?: "", targetSizePx = 160)
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.44f)))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = String.format("%.1f", deck.effectiveBpm),
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = deck.camelotKey,
-                    color = accent,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(String.format("%.1f", deck.effectiveBpm), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+                Text("${deck.camelotKey} • ${deck.currentBeatInBar}/4", color = accent, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 // =========================================================================
-// 7. מיקסר מועדון מלא: 3-Band Isolator EQ + Kills + Filter + Trim + VU Meters
+// 7. מיקסר מועדון מלא (3-Band EQ + Kills + 6 Color FX + Master EQ + Cue Mix + Mono)
 // =========================================================================
 
 @Composable
@@ -1343,26 +1488,13 @@ private fun ProDjFullMixerAndEqPanel(
     isEn: Boolean
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(8.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Deck A Channel Strip
-            MixerChannelStripCard(
-                ctrl = controller.deckA,
-                deck = deckA,
-                accent = DeckACyan,
-                isEn = isEn,
-                modifier = Modifier.weight(1f)
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MixerChannelStripCard(controller.deckA, deckA, DeckACyan, isEn, Modifier.weight(1f))
 
-            // Center Master Strip + Dual Stereo LED VU Meters
+            // Master Column + 14-LED VU Meters
             Column(
                 modifier = Modifier
                     .width(74.dp)
@@ -1371,34 +1503,38 @@ private fun ProDjFullMixerAndEqPanel(
                     .border(1.dp, DjBorder, RoundedCornerShape(14.dp))
                     .padding(vertical = 8.dp, horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Text("MASTER", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
-                ProDjRotaryKnob(
-                    label = "VOL",
-                    value = (mixer.masterVolume / 1.2f),
-                    accent = DjGreen,
-                    bipolar = false,
-                    size = 46.dp,
-                    onChange = { controller.setMasterVolume(it * 1.2f) },
-                    onReset = { controller.setMasterVolume(0.95f) }
-                )
-                ProDjLedVuMeter(peakL = mixer.masterPeakL, peakR = mixer.masterPeakR, height = 115.dp)
+                Text("MASTER", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
+                ProDjRotaryKnob("VOL", mixer.masterVolume / 1.2f, DjGreen, bipolar = false, size = 44.dp, onChange = { controller.setMasterVolume(it * 1.2f) }, onReset = { controller.setMasterVolume(0.95f) })
+                ProDjLedVuMeter(mixer.masterPeakL, mixer.masterPeakR, height = 104.dp)
                 SmallHardwareToggle("LIMIT", mixer.masterLimiterEnabled, DjGreen) { controller.toggleMasterLimiter() }
-                SmallHardwareToggle("ISO", deckA.isolatorEqMode, DjAmber) {
-                    controller.deckA.toggleIsolatorEq()
-                    controller.deckB.toggleIsolatorEq()
+                SmallHardwareToggle("MONO", mixer.monoOutputEnabled, DjAmber) { controller.toggleMonoOutput() }
+                SmallHardwareToggle("SPLIT", mixer.splitCueHeadphones, DjAmber) { controller.toggleSplitCue() }
+                SmallHardwareToggle("ISO", deckA.isolatorEqMode, DeckACyan) {
+                    controller.deckA.toggleIsolatorEq(); controller.deckB.toggleIsolatorEq()
                 }
             }
 
-            // Deck B Channel Strip
-            MixerChannelStripCard(
-                ctrl = controller.deckB,
-                deck = deckB,
-                accent = DeckBMagenta,
-                isEn = isEn,
-                modifier = Modifier.weight(1f)
-            )
+            MixerChannelStripCard(controller.deckB, deckB, DeckBMagenta, isEn, Modifier.weight(1f))
+        }
+
+        // Global Master 3-Band EQ + Headphone Cue/Master Blend
+        Card(
+            colors = CardDefaults.cardColors(containerColor = DjPanel),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, DjBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (isEn) "MASTER OUTPUT EQ & HEADPHONE CUE MIX" else "אקולייזר מאסטר ראשי + מיקס אוזניות Cue/Master", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.Black)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    ProDjRotaryKnob("M-LOW", mixer.masterEqLow, DjGreen, size = 44.dp, onChange = { controller.setMasterEq(low = it) }, onReset = { controller.setMasterEq(low = 0f) })
+                    ProDjRotaryKnob("M-MID", mixer.masterEqMid, DjGreen, size = 44.dp, onChange = { controller.setMasterEq(mid = it) }, onReset = { controller.setMasterEq(mid = 0f) })
+                    ProDjRotaryKnob("M-HI", mixer.masterEqHigh, DjGreen, size = 44.dp, onChange = { controller.setMasterEq(high = it) }, onReset = { controller.setMasterEq(high = 0f) })
+                    ProDjRotaryKnob("🎧 MIX", mixer.headphoneCueMix, DjAmber, bipolar = false, size = 44.dp, onChange = { controller.setHeadphoneCueMix(it) }, onReset = { controller.setHeadphoneCueMix(0.5f) })
+                }
+            }
         }
     }
 }
@@ -1420,62 +1556,34 @@ private fun MixerChannelStripCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("CH ${deck.deckId.name}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Black)
-            SmallHardwareToggle("🎧 CUE", deck.cueMonitorEnabled, DjAmber) { ctrl.toggleCueMonitor() }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("CH ${deck.deckId.name}", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+            SmallHardwareToggle("🎧", deck.cueMonitorEnabled, DjAmber) { ctrl.toggleCueMonitor() }
         }
 
-        // Trim + Filter + Resonance
+        // Color FX Type Selector
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            DjColorFxType.entries.forEach { cfx ->
+                SmallHardwareToggle(cfx.shortLabel, deck.colorFxType == cfx, DjAmber) { ctrl.setColorFxType(cfx) }
+            }
+        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            ProDjRotaryKnob(
-                label = "TRIM",
-                value = (deck.trimGain / 1.8f),
-                accent = Color.White,
-                bipolar = false,
-                size = 44.dp,
-                onChange = { ctrl.setTrimGain(it * 1.8f) },
-                onReset = { ctrl.setTrimGain(1.0f) }
-            )
-            ProDjRotaryKnob(
-                label = "FILTER",
-                value = deck.filterValue,
-                accent = DjAmber,
-                bipolar = true,
-                size = 44.dp,
-                onChange = { ctrl.setFilter(it) },
-                onReset = { ctrl.setFilter(0f) }
-            )
+            ProDjRotaryKnob("TRIM", deck.trimGain / 1.8f, Color.White, bipolar = false, size = 42.dp, onChange = { ctrl.setTrimGain(it * 1.8f) }, onReset = { ctrl.setTrimGain(1.0f) })
+            ProDjRotaryKnob(deck.colorFxType.shortLabel, deck.filterValue, DjAmber, size = 42.dp, onChange = { ctrl.setFilter(it) }, onReset = { ctrl.setFilter(0f) })
         }
 
-        // 3-Band EQ with Hardware Kill Buttons!
         EqKnobWithKillRow("HIGH", deck.eqHigh, deck.killHigh, accent, { ctrl.setEq(high = it) }, { ctrl.setEq(high = 0f) }, { ctrl.toggleKill(2) })
         EqKnobWithKillRow("MID", deck.eqMid, deck.killMid, accent, { ctrl.setEq(mid = it) }, { ctrl.setEq(mid = 0f) }, { ctrl.toggleKill(1) })
         EqKnobWithKillRow("LOW", deck.eqLow, deck.killLow, accent, { ctrl.setEq(low = it) }, { ctrl.setEq(low = 0f) }, { ctrl.toggleKill(0) })
 
-        // Filter Resonance + Channel Volume Fader
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Q", color = DjAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Slider(
-                value = deck.filterResonance,
-                onValueChange = { ctrl.setFilterResonance(it) },
-                valueRange = 0.707f..4.2f,
-                colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber),
-                modifier = Modifier.weight(1f).height(24.dp)
-            )
+            Text("Q", color = DjAmber, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+            Slider(value = deck.filterResonance, onValueChange = { ctrl.setFilterResonance(it) }, valueRange = 0.707f..4.2f, colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber), modifier = Modifier.weight(1f).height(22.dp))
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(if (isEn) "VOL" else "עוצמה", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Slider(
-                value = deck.channelVolume,
-                onValueChange = { ctrl.setChannelVolume(it) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                modifier = Modifier.weight(1f).height(26.dp)
-            )
+            Text(if (isEn) "VOL" else "עוצמה", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+            Slider(value = deck.channelVolume, onValueChange = { ctrl.setChannelVolume(it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent), modifier = Modifier.weight(1f).height(24.dp))
         }
     }
 }
@@ -1490,26 +1598,14 @@ private fun EqKnobWithKillRow(
     onReset: () -> Unit,
     onToggleKill: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        ProDjRotaryKnob(
-            label = label,
-            value = value,
-            accent = if (killed) DjRed else accent,
-            bipolar = true,
-            size = 44.dp,
-            onChange = onChange,
-            onReset = onReset
-        )
-        SmallHardwareToggle("KILL", killed, DjRed, onClick = onToggleKill)
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+        ProDjRotaryKnob(label, value, if (killed) DjRed else accent, size = 42.dp, onChange = onChange, onReset = onReset)
+        SmallHardwareToggle("KILL", killed, DjRed, onToggleKill)
     }
 }
 
 // =========================================================================
-// 8. 8-Pad Performance Matrix לכל דק (Hot Cues / Auto Loops / Loop Roll / Sampler)
+// 8. פאנל 8 מצבי פדים (Hot Cues, Loops, Roll, Slicer, Pitch Play, Tone FX, Saved Loops, Sampler)
 // =========================================================================
 
 @Composable
@@ -1518,22 +1614,37 @@ private fun ProDjDualPadsAndLoopsPanel(
     deckBCtrl: ProDjDeckController,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
+    focusedDeckId: DjDeckId,
+    onSelectFocusedDeck: (DjDeckId) -> Unit,
+    isPortrait: Boolean,
     deleteModeA: Boolean,
     deleteModeB: Boolean,
     onToggleDeleteA: () -> Unit,
     onToggleDeleteB: () -> Unit,
     sampler: ProDjSamplerEngine,
+    mixer: DjMixerUiState,
+    onToggleSamplerBank: () -> Unit,
     isEn: Boolean
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(8.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        DeckPerformancePadsCard(deckACtrl, deckA, DeckACyan, deleteModeA, onToggleDeleteA, sampler, isEn)
-        DeckPerformancePadsCard(deckBCtrl, deckB, DeckBMagenta, deleteModeB, onToggleDeleteB, sampler, isEn)
+        if (isPortrait) {
+            // Spacious single-deck selector in Portrait so pads are HUGE and effortless to tap!
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallHardwareToggle("PADS DECK A", focusedDeckId == DjDeckId.A, DeckACyan) { onSelectFocusedDeck(DjDeckId.A) }
+                SmallHardwareToggle("PADS DECK B", focusedDeckId == DjDeckId.B, DeckBMagenta) { onSelectFocusedDeck(DjDeckId.B) }
+            }
+            if (focusedDeckId == DjDeckId.A) {
+                DeckPerformancePadsCard(deckACtrl, deckA, DeckACyan, deleteModeA, onToggleDeleteA, sampler, mixer, onToggleSamplerBank, isEn)
+            } else {
+                DeckPerformancePadsCard(deckBCtrl, deckB, DeckBMagenta, deleteModeB, onToggleDeleteB, sampler, mixer, onToggleSamplerBank, isEn)
+            }
+        } else {
+            DeckPerformancePadsCard(deckACtrl, deckA, DeckACyan, deleteModeA, onToggleDeleteA, sampler, mixer, onToggleSamplerBank, isEn)
+            DeckPerformancePadsCard(deckBCtrl, deckB, DeckBMagenta, deleteModeB, onToggleDeleteB, sampler, mixer, onToggleSamplerBank, isEn)
+        }
     }
 }
 
@@ -1545,6 +1656,8 @@ private fun DeckPerformancePadsCard(
     deleteMode: Boolean,
     onToggleDelete: () -> Unit,
     sampler: ProDjSamplerEngine,
+    mixer: DjMixerUiState,
+    onToggleSamplerBank: () -> Unit,
     isEn: Boolean
 ) {
     val haptic = LocalHapticFeedback.current
@@ -1557,77 +1670,45 @@ private fun DeckPerformancePadsCard(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "DECK ${deck.deckId.name} • PADS",
-                color = accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Black
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                DjPadMode.entries.forEach { mode ->
-                    SmallHardwareToggle(
-                        label = if (isEn) mode.labelEn else mode.labelHe,
-                        active = deck.padMode == mode,
-                        activeColor = accent,
-                        onClick = { ctrl.setPadMode(mode) }
-                    )
-                }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("DECK ${deck.deckId.name} • ${if (isEn) deck.padMode.labelEn else deck.padMode.labelHe}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Black)
+            SmallHardwareToggle("Q", deck.quantizeEnabled, DjGreen) { ctrl.toggleQuantize() }
+        }
+
+        // Scrollable 8-Mode Pad Bar
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            DjPadMode.entries.forEach { mode ->
+                SmallHardwareToggle(if (isEn) mode.labelEn else mode.labelHe, deck.padMode == mode, accent) { ctrl.setPadMode(mode) }
             }
         }
 
         when (deck.padMode) {
             DjPadMode.HOT_CUE -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (deleteMode) (if (isEn) "Tap a cue pad to DELETE" else "לחץ על פד כדי למחוק נקודת Cue")
-                        else (if (isEn) "Tap to Set / Jump instantly" else "לחיצה לקביעה או קפיצה מיידית"),
-                        color = if (deleteMode) DjRed else Color(0xFF94A3B8),
-                        fontSize = 11.sp
+                        text = if (deleteMode) (if (isEn) "Tap pad to DELETE Cue" else "לחץ על פד למחיקת נקודת Cue")
+                        else (if (isEn) "Tap to Set / Jump (Quantized)" else "לחיצה לקביעה או קפיצה מיידית"),
+                        color = if (deleteMode) DjRed else Color(0xFF94A3B8), fontSize = 11.sp
                     )
-                    SmallHardwareToggle(if (isEn) "DELETE" else "מחק Cue", deleteMode, DjRed, onClick = onToggleDelete)
+                    SmallHardwareToggle(if (isEn) "DEL" else "מחק", deleteMode, DjRed, onToggleDelete)
                 }
                 for (row in 0..1) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (col in 0..3) {
-                            val idx = row * 4 + col
-                            val cueMs = deck.hotCuesMs[idx]
-                            val padCol = HotCuePalette[idx]
+                            val idx = row * 4 + col; val cueMs = deck.hotCuesMs[idx]; val padCol = HotCuePalette[idx]
                             Surface(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (deleteMode) ctrl.clearHotCue(idx) else ctrl.triggerHotCue(idx)
                                 },
-                                modifier = Modifier.weight(1f).height(50.dp),
+                                modifier = Modifier.weight(1f).height(58.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (cueMs != null) padCol.copy(alpha = 0.28f) else Color(0xFF0D121B),
-                                border = androidx.compose.foundation.BorderStroke(1.4.dp, if (cueMs != null) padCol else DjBorder)
+                                border = BorderStroke(1.5.dp, if (cueMs != null) padCol else DjBorder)
                             ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = "CUE ${idx + 1}",
-                                        color = if (cueMs != null) Color.White else Color(0xFF64748B),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = if (cueMs != null) formatDjTime(cueMs) else "--:--",
-                                        color = if (cueMs != null) padCol else Color(0xFF475569),
-                                        fontSize = 9.5.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
+                                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("CUE ${idx + 1}", color = if (cueMs != null) Color.White else Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(if (cueMs != null) formatDjTime(cueMs) else "--:--", color = if (cueMs != null) padCol else Color(0xFF475569), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -1636,7 +1717,7 @@ private fun DeckPerformancePadsCard(
             }
 
             DjPadMode.AUTO_LOOP -> {
-                val loopSizes = listOf(0.125f to "1/8", 0.25f to "1/4", 0.5f to "1/2", 1f to "1", 2f to "2", 4f to "4", 8f to "8", 16f to "16")
+                val loopSizes = listOf(0.0625f to "1/16", 0.125f to "1/8", 0.25f to "1/4", 0.5f to "1/2", 1f to "1", 2f to "2", 4f to "4", 8f to "8")
                 for (r in 0..1) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (c in 0..3) {
@@ -1644,82 +1725,160 @@ private fun DeckPerformancePadsCard(
                             val active = deck.loopActive && deck.loopBeats == beats
                             Surface(
                                 onClick = { ctrl.toggleAutoLoop(beats) },
-                                modifier = Modifier.weight(1f).height(44.dp),
+                                modifier = Modifier.weight(1f).height(48.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (active) DjGreen.copy(alpha = 0.30f) else Color(0xFF0D121B),
-                                border = androidx.compose.foundation.BorderStroke(1.3.dp, if (active) DjGreen else DjBorder)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text("$lbl B", color = if (active) DjGreen else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                                }
-                            }
+                                border = BorderStroke(1.3.dp, if (active) DjGreen else DjBorder)
+                            ) { Box(contentAlignment = Alignment.Center) { Text("$lbl B", color = if (active) DjGreen else Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold) } }
                         }
                     }
                 }
-                // Manual Loop + Beat Jump controls
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     SmallHardwareToggle("IN", false, DjGreen) { ctrl.setLoopIn() }
                     SmallHardwareToggle("OUT", deck.loopActive, DjGreen) { ctrl.setLoopOut() }
+                    SmallHardwareToggle("REL", false, DjGreen) { ctrl.reloopLast() }
                     SmallHardwareToggle("÷2", false, DjAmber) { ctrl.halveLoop() }
                     SmallHardwareToggle("×2", false, DjAmber) { ctrl.doubleLoop() }
                     SmallHardwareToggle("EXIT", false, DjRed) { ctrl.exitLoop() }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    SmallHardwareToggle("« 8B", false, accent) { ctrl.beatJump(-8f) }
                     SmallHardwareToggle("« 4B", false, accent) { ctrl.beatJump(-4f) }
                     SmallHardwareToggle("‹ 1B", false, accent) { ctrl.beatJump(-1f) }
                     SmallHardwareToggle("1B ›", false, accent) { ctrl.beatJump(1f) }
                     SmallHardwareToggle("4B »", false, accent) { ctrl.beatJump(4f) }
-                    SmallHardwareToggle("GRID-", false, Color.White) { ctrl.nudgeBeatGrid(-15L) }
-                    SmallHardwareToggle("GRID+", false, Color.White) { ctrl.nudgeBeatGrid(15L) }
+                    SmallHardwareToggle("8B »", false, accent) { ctrl.beatJump(8f) }
                 }
             }
 
             DjPadMode.LOOP_ROLL -> {
-                Text(
-                    text = if (isEn) "Press & HOLD any pad for momentary Beat Roll (snaps back on release!)"
-                    else "לחץ והחזק ללופ רול רגעי — בשחרור השיר ממשיך מאותה נקודה בזמן אמת!",
-                    color = Color(0xFF94A3B8),
-                    fontSize = 11.sp
-                )
-                val rolls = listOf(0.0625f to "1/16", 0.125f to "1/8", 0.25f to "1/4", 0.5f to "1/2", 1f to "1 BEAT", 2f to "2 BEATS")
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rolls.take(3).forEach { (b, lbl) ->
-                        MomentaryRollPad(lbl, deck.activeRollBeats == b, DjViolet, Modifier.weight(1f), { ctrl.startLoopRoll(b) }, { ctrl.stopLoopRoll() })
+                Text(if (isEn) "HOLD any pad for Slip Loop Roll" else "לחץ והחזק ללופ רול רגעי (חוזר בדיוק לקצב בשחרור!)", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                val rolls = listOf(0.03125f to "1/32", 0.0625f to "1/16", 0.125f to "1/8", 0.25f to "1/4", 0.5f to "1/2", 1f to "1 B", 2f to "2 B", 4f to "4 B")
+                for (r in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (c in 0..3) {
+                            val (b, lbl) = rolls[r * 4 + c]
+                            MomentaryHoldPad(lbl, deck.activeRollBeats == b, DjViolet, Modifier.weight(1f), { ctrl.startLoopRoll(b) }, { ctrl.stopLoopRoll() })
+                        }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rolls.drop(3).forEach { (b, lbl) ->
-                        MomentaryRollPad(lbl, deck.activeRollBeats == b, DjViolet, Modifier.weight(1f), { ctrl.startLoopRoll(b) }, { ctrl.stopLoopRoll() })
+            }
+
+            DjPadMode.SLICER -> {
+                Text(if (isEn) "Live 8-Beat Phrase Slicer — Tap any beat slice to remix!" else "סלייסר 8 ביטים חי — הפד המואר מראה איפה הביט עכשיו, לחץ על כל פד לרימיקס!", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                for (r in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (c in 0..3) {
+                            val idx = r * 4 + c
+                            val isNow = deck.isPlaying && deck.activeSliceIndex == idx
+                            Surface(
+                                onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); ctrl.triggerSlicePad(idx) },
+                                modifier = Modifier.weight(1f).height(56.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isNow) DjRed.copy(alpha = 0.55f) else Color(0xFF1A1018),
+                                border = BorderStroke(1.6.dp, if (isNow) Color.White else DjRed.copy(alpha = 0.65f))
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("SLICE ${idx + 1}", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black)
+                                    Text("BEAT ${idx + 1}", color = if (isNow) Color.White else DjAmber, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DjPadMode.PITCH_PLAY -> {
+                Text(if (isEn) "Plays active Hot Cue across 8 musical pitches!" else "מנגן את נקודת ה-Hot Cue הפעילה ב-8 גבהי צליל מוזיקליים (Serato Pitch Play)!", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                val semis = listOf(-4, -2, -1, 0, +2, +4, +5, +7)
+                for (r in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (c in 0..3) {
+                            val st = semis[r * 4 + c]
+                            val isRoot = st == 0
+                            val active = deck.semitoneShift == st
+                            Surface(
+                                onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); ctrl.triggerPitchPlayPad(st) },
+                                modifier = Modifier.weight(1f).height(56.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = when {
+                                    active -> accent.copy(alpha = 0.40f)
+                                    isRoot -> Color.White.copy(alpha = 0.16f)
+                                    else -> Color(0xFF0D121B)
+                                },
+                                border = BorderStroke(1.5.dp, if (isRoot) Color.White else accent)
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(if (st > 0) "+$st st" else "$st st", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+                                    if (isRoot) Text("ROOT", color = DjAmber, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DjPadMode.TONE_FX -> {
+                Text(if (isEn) "HOLD pads for instant club transition FX!" else "לחץ והחזק לפעלולי FX רגעיים בזמן המיקס!", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                val fxLabels = listOf(
+                    "ECHO FREEZE" to DeckACyan, "AIR BRAKE" to DjRed, "BACKSPIN" to DjAmber, "WASH OUT" to DjViolet,
+                    "CUT MUTE" to DjRed, "STUTTER 1/8" to DjGreen, "JET SWEEP" to DeckBMagenta, "SPIRAL UP" to DeckACyan
+                )
+                for (r in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (c in 0..3) {
+                            val idx = r * 4 + c; val (lbl, col) = fxLabels[idx]
+                            MomentaryHoldPad(lbl, false, col, Modifier.weight(1f), { ctrl.triggerInstantToneFx(idx, true) }, { ctrl.triggerInstantToneFx(idx, false) })
+                        }
+                    }
+                }
+            }
+
+            DjPadMode.SAVED_LOOPS -> {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (deleteMode) (if (isEn) "Tap slot to DELETE" else "לחץ למחיקת לופ שמור") else (if (isEn) "Save & recall 8 favorite loops per song" else "שמור ושחזר עד 8 לופים קבועים לכל שיר"), color = if (deleteMode) DjRed else Color(0xFF94A3B8), fontSize = 11.sp)
+                    SmallHardwareToggle(if (isEn) "DEL" else "מחק", deleteMode, DjRed, onToggleDelete)
+                }
+                for (r in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (c in 0..3) {
+                            val idx = r * 4 + c; val lp = deck.savedLoops[idx]
+                            Surface(
+                                onClick = { if (deleteMode) ctrl.clearSavedLoop(idx) else ctrl.triggerSavedLoop(idx) },
+                                modifier = Modifier.weight(1f).height(54.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (lp != null) DjGreen.copy(alpha = 0.25f) else Color(0xFF0D121B),
+                                border = BorderStroke(1.3.dp, if (lp != null) DjGreen else DjBorder)
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("LOOP ${idx + 1}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(if (lp != null) "${lp.beats}B • ${formatDjTime(lp.startMs)}" else "+ SAVE", color = if (lp != null) DjGreen else Color(0xFF64748B), fontSize = 8.5.sp)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             DjPadMode.SAMPLER -> {
-                val pads = DjSamplerPad.entries
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (mixer.samplerBankB) "BANK B (Perc & Hype)" else "BANK A (Club Classics)", color = DjAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    SmallHardwareToggle(if (mixer.samplerBankB) "BANK B" else "BANK A", mixer.samplerBankB, DjAmber, onToggleSamplerBank)
+                }
+                val bankPads = DjSamplerPad.entries.filter { it.bank == (if (mixer.samplerBankB) 1 else 0) }
                 for (r in 0..1) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (c in 0..3) {
-                            val pad = pads[r * 4 + c]
-                            val col = Color(pad.colorHex)
+                            val pad = bankPads[r * 4 + c]; val col = Color(pad.colorHex)
                             Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    sampler.triggerPad(pad)
-                                },
-                                modifier = Modifier.weight(1f).height(48.dp),
+                                onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); sampler.triggerPad(pad) },
+                                modifier = Modifier.weight(1f).height(54.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 color = col.copy(alpha = 0.22f),
-                                border = androidx.compose.foundation.BorderStroke(1.3.dp, col)
+                                border = BorderStroke(1.3.dp, col)
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
-                                    Text(
-                                        text = if (isEn) pad.titleEn else pad.titleHe,
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2
-                                    )
+                                    Text(if (isEn) pad.titleEn else pad.titleHe, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
                                 }
                             }
                         }
@@ -1731,7 +1890,7 @@ private fun DeckPerformancePadsCard(
 }
 
 @Composable
-private fun MomentaryRollPad(
+private fun MomentaryHoldPad(
     label: String,
     active: Boolean,
     color: Color,
@@ -1739,32 +1898,34 @@ private fun MomentaryRollPad(
     onPressStart: () -> Unit,
     onPressEnd: () -> Unit
 ) {
+    var pressed by remember { mutableStateOf(false) }
+    val lit = active || pressed
     Box(
         modifier = modifier
-            .height(50.dp)
+            .height(54.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) color.copy(alpha = 0.40f) else Color(0xFF0D121B))
-            .border(1.5.dp, if (active) color else DjBorder, RoundedCornerShape(10.dp))
+            .background(if (lit) color.copy(alpha = 0.42f) else Color(0xFF0D121B))
+            .border(1.5.dp, if (lit) Color.White else color.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
             .pointerInput(label) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    onPressStart()
+                    pressed = true; onPressStart()
                     while (true) {
                         val ev = awaitPointerEvent()
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                         if (!ch.pressed) break
                     }
-                    onPressEnd()
+                    pressed = false; onPressEnd()
                 }
             },
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = if (active) Color.White else color, fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+        Text(label, color = if (lit) Color.White else color, fontSize = 10.5.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center, modifier = Modifier.padding(4.dp))
     }
 }
 
 // =========================================================================
-// 9. פאנל אפקטים מקצועי (6 Real-Time Studio FX + 2D Interactive XY Touchpad!)
+// 9. פאנל 12 אפקטי Beat FX + FREEZE + משטח XY דו-ממדי
 // =========================================================================
 
 @Composable
@@ -1781,61 +1942,37 @@ private fun ProDjDualFxAndXyPanel(
     val accent = if (selectedFxDeck == DjDeckId.A) DeckACyan else DeckBMagenta
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Deck Selector + FX Power
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SmallHardwareToggle("FX DECK A", selectedFxDeck == DjDeckId.A, DeckACyan) { selectedFxDeck = DjDeckId.A }
                 SmallHardwareToggle("FX DECK B", selectedFxDeck == DjDeckId.B, DeckBMagenta) { selectedFxDeck = DjDeckId.B }
             }
-            SmallHardwareToggle(
-                label = if (deck.fxEnabled) "FX ON" else "FX OFF",
-                active = deck.fxEnabled,
-                activeColor = DjGreen,
-                onClick = { ctrl.toggleFxEnabled() }
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallHardwareToggle("FREEZE", deck.fxFreeze, DjAmber) { ctrl.setFxFreeze(!deck.fxFreeze) }
+                SmallHardwareToggle(if (deck.fxEnabled) "FX ON" else "FX OFF", deck.fxEnabled, DjGreen) { ctrl.toggleFxEnabled() }
+            }
         }
 
-        // 6 Studio FX Selector Chips
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        // 12 Studio FX Grid Chips
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DjFxType.entries.forEach { fx ->
                 val sel = deck.fxType == fx
                 Surface(
                     onClick = { ctrl.setFxType(fx) },
                     shape = RoundedCornerShape(10.dp),
                     color = if (sel) accent.copy(alpha = 0.28f) else DjPanel,
-                    border = androidx.compose.foundation.BorderStroke(1.2.dp, if (sel) accent else DjBorder)
+                    border = BorderStroke(1.2.dp, if (sel) accent else DjBorder)
                 ) {
-                    Text(
-                        text = if (isEn) fx.labelEn else fx.labelHe,
-                        color = if (sel) Color.White else Color(0xFF94A3B8),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                    )
+                    Text(if (isEn) fx.labelEn else fx.labelHe, color = if (sel) Color.White else Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
                 }
             }
         }
 
-        // Beat Division Selector (for Echo / Gater)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(if (isEn) "Beat Sync:" else "סנכרון ביט:", color = Color(0xFF94A3B8), fontSize = 11.5.sp)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (isEn) "Beat Sync:" else "סנכרון ביט:", color = Color(0xFF94A3B8), fontSize = 11.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 listOf(0.125f to "1/8", 0.25f to "1/4", 0.5f to "1/2", 1f to "1", 2f to "2").forEach { (div, lbl) ->
                     SmallHardwareToggle(lbl, deck.fxBeatDivision == div, accent) { ctrl.setFxBeatDivision(div) }
@@ -1843,23 +1980,15 @@ private fun ProDjDualFxAndXyPanel(
             }
         }
 
-        // Wet / Dry Mix Slider
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("DRY/WET ${(deck.fxWetDry * 100).toInt()}%", color = accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-            Slider(
-                value = deck.fxWetDry,
-                onValueChange = { ctrl.setFxWetDry(it) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                modifier = Modifier.weight(1f)
-            )
+            Text("WET ${(deck.fxWetDry * 100).toInt()}%", color = accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+            Slider(value = deck.fxWetDry, onValueChange = { ctrl.setFxWetDry(it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent), modifier = Modifier.weight(1f))
         }
 
-        // Interactive 2D XY FX Touchpad
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(175.dp)
+                .height(185.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFF0A0F18))
                 .border(1.5.dp, if (deck.fxEnabled) accent else DjBorder, RoundedCornerShape(16.dp))
@@ -1879,69 +2008,68 @@ private fun ProDjDualFxAndXyPanel(
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stepX = size.width / 6f
-                val stepY = size.height / 4f
-                for (i in 1..5) {
-                    drawLine(DjBorder.copy(alpha = 0.45f), Offset(i * stepX, 0f), Offset(i * stepX, size.height), strokeWidth = 1f)
-                }
-                for (j in 1..3) {
-                    drawLine(DjBorder.copy(alpha = 0.45f), Offset(0f, j * stepY), Offset(size.width, j * stepY), strokeWidth = 1f)
-                }
-                val px = deck.fxParamX * size.width
-                val py = (1f - deck.fxParamY) * size.height
-                drawLine(accent.copy(alpha = 0.55f), Offset(px, 0f), Offset(px, size.height), strokeWidth = 1.6f)
-                drawLine(accent.copy(alpha = 0.55f), Offset(0f, py), Offset(size.width, py), strokeWidth = 1.6f)
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(accent.copy(alpha = 0.55f), Color.Transparent), center = Offset(px, py), radius = 42.dp.toPx()),
-                    radius = 42.dp.toPx(),
-                    center = Offset(px, py)
-                )
-                drawCircle(color = accent, radius = 10.dp.toPx(), center = Offset(px, py))
-                drawCircle(color = Color.White, radius = 4.dp.toPx(), center = Offset(px, py))
+                val stepX = size.width / 6f; val stepY = size.height / 4f
+                for (i in 1..5) drawLine(DjBorder.copy(alpha = 0.45f), Offset(i * stepX, 0f), Offset(i * stepX, size.height), 1f)
+                for (j in 1..3) drawLine(DjBorder.copy(alpha = 0.45f), Offset(0f, j * stepY), Offset(size.width, j * stepY), 1f)
+                val px = deck.fxParamX * size.width; val py = (1f - deck.fxParamY) * size.height
+                drawLine(accent.copy(alpha = 0.55f), Offset(px, 0f), Offset(px, size.height), 1.6f)
+                drawLine(accent.copy(alpha = 0.55f), Offset(0f, py), Offset(size.width, py), 1.6f)
+                drawCircle(Brush.radialGradient(listOf(accent.copy(alpha = 0.55f), Color.Transparent), Offset(px, py), 42.dp.toPx()), 42.dp.toPx(), Offset(px, py))
+                drawCircle(accent, 10.dp.toPx(), Offset(px, py))
+                drawCircle(Color.White, 4.dp.toPx(), Offset(px, py))
             }
             Text(
-                text = "XY FX PAD • ${if (isEn) deck.fxType.labelEn else deck.fxType.labelHe} (X:${(deck.fxParamX * 100).toInt()}% Y:${(deck.fxParamY * 100).toInt()}%)",
-                color = Color.White.copy(alpha = 0.75f),
-                fontSize = 10.5.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+                text = "XY PAD • ${if (isEn) deck.fxType.labelEn else deck.fxType.labelHe} (X:${(deck.fxParamX * 100).toInt()}% Y:${(deck.fxParamY * 100).toInt()}%)",
+                color = Color.White.copy(alpha = 0.78f), fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
             )
         }
     }
 }
 
 // =========================================================================
-// 10. פאנל Stems בזמן אמת (בידוד שירה / אינסטרומנטלי / בס / תופים!)
+// 10. פאנל 4-Band Real-Time Stems + 1-Tap Stem Mashup A↔B!
 // =========================================================================
 
 @Composable
 private fun ProDjDualStemsPanel(
-    deckACtrl: ProDjDeckController,
-    deckBCtrl: ProDjDeckController,
+    controller: ProDjConsoleController,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
     isEn: Boolean
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = if (isEn) "Real-Time DSP Stems Separation (Zero Latency)"
-            else "הפרדת ערוצים (Stems) בזמן אמת — בודד שירה, קצב, בס או קריוקי בלחיצה!",
-            color = Color(0xFF94A3B8),
-            fontSize = 11.5.sp
-        )
-        DeckStemCard(deckACtrl, deckA, DeckACyan, isEn)
-        DeckStemCard(deckBCtrl, deckB, DeckBMagenta, isEn)
+        // 1-Tap Live Stem Mashup Buttons!
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { controller.applyStemMashupAOverB() },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = DeckACyan.copy(alpha = 0.25f), contentColor = Color.White),
+                border = BorderStroke(1.dp, DeckACyan),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Text(if (isEn) "Vocals A + Beat B" else "שירה A + קצב B", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            Button(
+                onClick = { controller.applyStemMashupBOverA() },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(containerColor = DeckBMagenta.copy(alpha = 0.25f), contentColor = Color.White),
+                border = BorderStroke(1.dp, DeckBMagenta),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Text(if (isEn) "Vocals B + Beat A" else "שירה B + קצב A", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+
+        DeckFourBandStemCard(controller.deckA, deckA, DeckACyan, isEn)
+        DeckFourBandStemCard(controller.deckB, deckB, DeckBMagenta, isEn)
     }
 }
 
 @Composable
-private fun DeckStemCard(
+private fun DeckFourBandStemCard(
     ctrl: ProDjDeckController,
     deck: DjDeckUiState,
     accent: Color,
@@ -1954,137 +2082,159 @@ private fun DeckStemCard(
             .background(DjPanel)
             .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
             .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("DECK ${deck.deckId.name} • ${deck.track?.title ?: "---"}", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            SmallHardwareToggle("FULL", deck.stemMode == DjStemMode.FULL, DjGreen) { ctrl.setStemMode(DjStemMode.FULL) }
+        }
+
+        // Instant Stem Presets
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(DjStemMode.VOCALS, DjStemMode.INSTRUMENTAL, DjStemMode.BASS, DjStemMode.DRUMS).forEach { m ->
+                SmallHardwareToggle(if (isEn) m.labelEn else m.labelHe, deck.stemMode == m, accent) { ctrl.setStemMode(m) }
+            }
+        }
+
+        // 4 Independent Continuous Stems Faders + Mute Buttons!
+        StemFaderRow(if (isEn) "VOCALS" else "שירה", deck.stemVocals, deck.muteVocals, Color(0xFF00E5FF), { ctrl.setStemLevel(vocals = it) }, { ctrl.toggleStemMute(0) })
+        StemFaderRow(if (isEn) "DRUMS" else "תופים", deck.stemDrums, deck.muteDrums, Color(0xFFFFB020), { ctrl.setStemLevel(drums = it) }, { ctrl.toggleStemMute(1) })
+        StemFaderRow(if (isEn) "BASS" else "בס", deck.stemBass, deck.muteBass, Color(0xFFFF4D4D), { ctrl.setStemLevel(bass = it) }, { ctrl.toggleStemMute(2) })
+        StemFaderRow(if (isEn) "MELODY" else "מנגינה", deck.stemMelody, deck.muteMelody, Color(0xFFA855F7), { ctrl.setStemLevel(melody = it) }, { ctrl.toggleStemMute(3) })
+    }
+}
+
+@Composable
+private fun StemFaderRow(
+    label: String,
+    value: Float,
+    muted: Boolean,
+    color: Color,
+    onChange: (Float) -> Unit,
+    onToggleMute: () -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            onClick = onToggleMute,
+            shape = RoundedCornerShape(7.dp),
+            color = if (muted) DjRed.copy(alpha = 0.28f) else color.copy(alpha = 0.20f),
+            border = BorderStroke(1.dp, if (muted) DjRed else color),
+            modifier = Modifier.width(68.dp)
+        ) {
+            Text(
+                text = if (muted) "MUTE" else label,
+                color = if (muted) DjRed else Color.White,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Black,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(vertical = 5.dp)
+            )
+        }
+        Slider(
+            value = if (muted) 0f else value,
+            onValueChange = onChange,
+            valueRange = 0f..1.4f,
+            colors = SliderDefaults.colors(thumbColor = if (muted) DjRed else color, activeTrackColor = if (muted) DjRed else color, inactiveTrackColor = DjBorder),
+            modifier = Modifier.weight(1f).height(26.dp)
+        )
+        Text("${((if (muted) 0f else value) * 100).toInt()}%", color = Color(0xFF94A3B8), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(34.dp))
+    }
+}
+
+// =========================================================================
+// 11. מכונת תופים 16 צעדים מסונכרנת ל-Master BPM (Live Drum Sequencer!)
+// =========================================================================
+
+@Composable
+private fun ProDjDrumMachinePanel(
+    sequencer: ProDjDrumSequencer,
+    drumState: DjDrumSequencerState,
+    masterBpm: Float,
+    isEn: Boolean
+) {
+    val laneMeta = listOf(
+        ("KICK" to Color(0xFFFF3B30)),
+        ("CLAP" to Color(0xFF3B82F6)),
+        ("HAT" to Color(0xFF14B8A6)),
+        ("PERC" to Color(0xFFFACC15))
+    )
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "DECK ${deck.deckId.name} • ${deck.track?.title ?: "---"}",
-                color = accent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Black,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = if (isEn) deck.stemMode.labelEn else deck.stemMode.labelHe,
-                color = DjAmber,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Button(
+                onClick = { sequencer.togglePlay() },
+                colors = ButtonDefaults.buttonColors(containerColor = if (drumState.isPlaying) DjRed else DjGreen, contentColor = Color.Black),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(if (drumState.isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text(if (drumState.isPlaying) (if (isEn) "STOP DRUMS" else "עצור תופים") else (if (isEn) "START DRUMS" else "הפעל תופים"), fontWeight = FontWeight.Black)
+            }
+            Text(String.format("SYNC %.1f BPM", masterBpm), color = DeckACyan, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold)
         }
 
-        // Live 3-Band Energy Spectrum Bars
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StemEnergyBar("BASS", deck.lowEnergy, Color(0xFFFF4D4D), Modifier.weight(1f))
-            StemEnergyBar("MID/VOC", deck.midEnergy, DjGreen, Modifier.weight(1f))
-            StemEnergyBar("HIGH/DRUM", deck.highEnergy, DeckACyan, Modifier.weight(1f))
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            DjStemMode.entries.forEach { mode ->
-                val sel = deck.stemMode == mode
-                Surface(
-                    onClick = { ctrl.setStemMode(mode) },
-                    modifier = Modifier.weight(1f).height(46.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (sel) accent.copy(alpha = 0.28f) else Color(0xFF0D121B),
-                    border = androidx.compose.foundation.BorderStroke(1.3.dp, if (sel) accent else DjBorder)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(mode.shortLabel, color = if (sel) Color.White else accent, fontSize = 11.sp, fontWeight = FontWeight.Black)
-                        Text(
-                            text = if (isEn) mode.labelEn.take(6) else mode.labelHe.take(8),
-                            color = Color(0xFF94A3B8),
-                            fontSize = 8.5.sp,
-                            maxLines = 1
-                        )
-                    }
+        // Club Groove Presets
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            DjDrumPreset.entries.forEach { preset ->
+                SmallHardwareToggle(if (isEn) preset.labelEn else preset.labelHe, drumState.activePreset == preset, DjAmber) {
+                    sequencer.applyPreset(preset)
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun StemEnergyBar(label: String, level: Float, color: Color, modifier: Modifier) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, color = Color(0xFF94A3B8), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-        Box(modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF0A0E15))) {
-            Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(level.coerceIn(0.03f, 1f)).background(color))
-        }
-    }
-}
-
-// =========================================================================
-// 11. פאנל סאמפלר DJ מלא (8 פדי סאונד מסונתזים + עוצמת סאמפלר)
-// =========================================================================
-
-@Composable
-private fun ProDjFullSamplerPanel(
-    sampler: ProDjSamplerEngine,
-    mixer: DjMixerUiState,
-    onVolumeChanged: (Float) -> Unit,
-    isEn: Boolean
-) {
-    val haptic = LocalHapticFeedback.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
+        // Drum Volume Slider
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = if (isEn) "SAMPLER VOL ${(mixer.samplerVolume * 100).toInt()}%" else "עוצמת סאמפלר ${(mixer.samplerVolume * 100).toInt()}%",
-                color = DjAmber,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Slider(
-                value = mixer.samplerVolume,
-                onValueChange = onVolumeChanged,
-                valueRange = 0.05f..1f,
-                colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber),
-                modifier = Modifier.weight(1f)
-            )
+            Text("DRUM VOL ${(drumState.volume * 100).toInt()}%", color = DjAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Slider(value = drumState.volume, onValueChange = { sequencer.setVolume(it) }, valueRange = 0.05f..1f, colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber), modifier = Modifier.weight(1f))
         }
 
-        val pads = DjSamplerPad.entries
-        for (r in 0..1) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (c in 0..3) {
-                    val pad = pads[r * 4 + c]
-                    val col = Color(pad.colorHex)
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            sampler.triggerPad(pad)
-                        },
-                        modifier = Modifier.weight(1f).height(88.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = col.copy(alpha = 0.20f),
-                        border = androidx.compose.foundation.BorderStroke(1.8.dp, col)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(6.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = col, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (isEn) pad.titleEn else pad.titleHe,
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Black,
-                                textAlign = TextAlign.Center
-                            )
+        // 4-Lane x 16-Step Grid (Displayed in 2 crisp rows of 8 steps per lane for comfortable touch on mobile!)
+        for (lane in 0 until 4) {
+            val (name, col) = laneMeta[lane]
+            val muted = drumState.mutedLanes[lane]
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(DjPanel)
+                    .border(1.dp, col.copy(alpha = if (muted) 0.15f else 0.45f), RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, color = if (muted) Color(0xFF64748B) else col, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    SmallHardwareToggle(if (muted) "MUTED" else "ON", !muted, col) { sequencer.toggleLaneMute(lane) }
+                }
+                for (half in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (s in 0 until 8) {
+                            val stepIdx = half * 8 + s
+                            val active = drumState.grid[lane][stepIdx]
+                            val isCursor = drumState.isPlaying && drumState.currentStep == stepIdx
+                            val isQuarter = stepIdx % 4 == 0
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        when {
+                                            isCursor && active -> Color.White
+                                            active -> col.copy(alpha = if (muted) 0.25f else 0.78f)
+                                            isCursor -> col.copy(alpha = 0.28f)
+                                            isQuarter -> Color(0xFF1A2233)
+                                            else -> Color(0xFF0E131D)
+                                        }
+                                    )
+                                    .border(1.dp, if (isCursor) Color.White else if (active) col else DjBorder, RoundedCornerShape(6.dp))
+                                    .clickable { sequencer.toggleStep(lane, stepIdx) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("${stepIdx + 1}", color = if (isCursor && active) Color.Black else Color.White.copy(alpha = 0.7f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -2094,7 +2244,56 @@ private fun ProDjFullSamplerPanel(
 }
 
 // =========================================================================
-// 12. פס תחתון קבוע: Crossfader מקצועי + Auto-Fade (`<< A` / `B >>`) + VU
+// 12. פאנל סאמפלר DJ מלא (16 פדים ב-2 בנקים!)
+// =========================================================================
+
+@Composable
+private fun ProDjFullSamplerPanel(
+    sampler: ProDjSamplerEngine,
+    mixer: DjMixerUiState,
+    onVolumeChanged: (Float) -> Unit,
+    onToggleBank: () -> Unit,
+    isEn: Boolean
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallHardwareToggle("BANK A", !mixer.samplerBankB, DeckACyan) { if (mixer.samplerBankB) onToggleBank() }
+            SmallHardwareToggle("BANK B", mixer.samplerBankB, DeckBMagenta) { if (!mixer.samplerBankB) onToggleBank() }
+            Spacer(Modifier.width(4.dp))
+            Text("${(mixer.samplerVolume * 100).toInt()}%", color = DjAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Slider(value = mixer.samplerVolume, onValueChange = onVolumeChanged, valueRange = 0.05f..1f, colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber), modifier = Modifier.weight(1f))
+        }
+
+        val pads = DjSamplerPad.entries.filter { it.bank == (if (mixer.samplerBankB) 1 else 0) }
+        for (r in 0..1) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (c in 0..3) {
+                    val pad = pads[r * 4 + c]; val col = Color(pad.colorHex)
+                    Surface(
+                        onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); sampler.triggerPad(pad) },
+                        modifier = Modifier.weight(1f).height(92.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = col.copy(alpha = 0.20f),
+                        border = BorderStroke(1.8.dp, col)
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = col, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.height(4.dp))
+                            Text(if (isEn) pad.titleEn else pad.titleHe, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 13. פס תחתון קבוע: Crossfader + Transition FX + Auto-Fade + Quick Play לדק המשני
 // =========================================================================
 
 @Composable
@@ -2103,6 +2302,8 @@ private fun ProDjBottomCrossfaderDock(
     mixer: DjMixerUiState,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
+    showOtherDeckQuickTransport: Boolean,
+    focusedDeckId: DjDeckId,
     isEn: Boolean
 ) {
     Column(
@@ -2110,82 +2311,71 @@ private fun ProDjBottomCrossfaderDock(
             .fillMaxWidth()
             .background(Color(0xFF0A0F18))
             .border(1.dp, DjBorder)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Auto-Fade to A
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(
                 onClick = { controller.triggerAutoFadeTo(DjDeckId.A) },
                 shape = RoundedCornerShape(8.dp),
                 color = DeckACyan.copy(alpha = 0.20f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, DeckACyan)
+                border = BorderStroke(1.dp, DeckACyan)
             ) {
-                Text(
-                    text = "« A",
-                    color = DeckACyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                Text("« A", color = DeckACyan, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
             }
 
-            // Crossfader Track
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Slider(
-                    value = mixer.crossfader,
-                    onValueChange = { controller.setCrossfader(it) },
-                    valueRange = -1f..1f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = DeckACyan.copy(alpha = 0.65f),
-                        inactiveTrackColor = DeckBMagenta.copy(alpha = 0.65f)
-                    ),
-                    modifier = Modifier.fillMaxWidth().height(30.dp)
-                )
-            }
+            Slider(
+                value = mixer.crossfader,
+                onValueChange = { controller.setCrossfader(it) },
+                valueRange = -1f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = DeckACyan.copy(alpha = 0.65f),
+                    inactiveTrackColor = DeckBMagenta.copy(alpha = 0.65f)
+                ),
+                modifier = Modifier.weight(1f).height(28.dp)
+            )
 
-            // Auto-Fade to B
             Surface(
                 onClick = { controller.triggerAutoFadeTo(DjDeckId.B) },
                 shape = RoundedCornerShape(8.dp),
                 color = DeckBMagenta.copy(alpha = 0.20f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, DeckBMagenta)
+                border = BorderStroke(1.dp, DeckBMagenta)
             ) {
-                Text(
-                    text = "B »",
-                    color = DeckBMagenta,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                Text("B »", color = DeckBMagenta, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
             }
         }
 
-        // Mini Footer Info: Curve + Auto-Fade Time + Deck VU Mini Bars
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("A", color = DeckACyan, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                Box(modifier = Modifier.width(46.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1B2333))) {
+                Box(modifier = Modifier.width(38.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1B2333))) {
                     Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(deckA.vuPeakL.coerceIn(0f, 1f)).background(DeckACyan))
                 }
             }
-            Text(
-                text = "${if (isEn) mixer.crossfaderCurve.labelEn else mixer.crossfaderCurve.labelHe} • ${mixer.autoFadeDurationSec.roundToInt()}s",
-                color = Color(0xFF94A3B8),
-                fontSize = 9.5.sp,
-                modifier = Modifier.clickable { controller.cycleCrossfaderCurve() }
-            )
+
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.width(46.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1B2333))) {
+                SmallHardwareToggle(
+                    label = if (isEn) mixer.transitionFx.labelEn else mixer.transitionFx.labelHe,
+                    active = mixer.transitionFx != DjTransitionFx.NONE,
+                    activeColor = DjAmber,
+                    onClick = { controller.cycleTransitionFx() }
+                )
+                if (showOtherDeckQuickTransport) {
+                    val otherDeck = if (focusedDeckId == DjDeckId.A) deckB else deckA
+                    val otherCtrl = if (focusedDeckId == DjDeckId.A) controller.deckB else controller.deckA
+                    val otherCol = if (focusedDeckId == DjDeckId.A) DeckBMagenta else DeckACyan
+                    SmallHardwareToggle(
+                        label = "${if (otherDeck.isPlaying) "⏸" else "▶"} ${otherDeck.deckId.name}",
+                        active = otherDeck.isPlaying,
+                        activeColor = otherCol,
+                        onClick = { otherCtrl.togglePlayPause() }
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.width(38.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1B2333))) {
                     Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(deckB.vuPeakL.coerceIn(0f, 1f)).background(DeckBMagenta))
                 }
                 Text("B", color = DeckBMagenta, fontSize = 10.sp, fontWeight = FontWeight.Black)
@@ -2195,13 +2385,56 @@ private fun ProDjBottomCrossfaderDock(
 }
 
 // =========================================================================
-// 13. רכיבי חומרה מותאמים (Rotary DJ Knob + 14-Segment LED VU Meter)
+// 14. רכיבי חומרה (Rotary Knob, 14-LED VU Meter, Momentary Hold Toggle)
 // =========================================================================
+
+@Composable
+private fun QuickLoopMiniBtn(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(30.dp),
+        shape = RoundedCornerShape(7.dp),
+        color = if (active) DjGreen.copy(alpha = 0.28f) else Color(0xFF0E131D),
+        border = BorderStroke(1.dp, if (active) DjGreen else DjBorder)
+    ) { Box(contentAlignment = Alignment.Center) { Text(label, color = if (active) DjGreen else Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold) } }
+}
+
+@Composable
+private fun MomentaryHoldToggle(
+    label: String,
+    activeColor: Color,
+    onDown: () -> Unit,
+    onUp: () -> Unit
+) {
+    var held by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (held) activeColor.copy(alpha = 0.35f) else Color(0xFF0E131D))
+            .border(1.dp, if (held) activeColor else DjBorder, RoundedCornerShape(7.dp))
+            .pointerInput(label) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    held = true; onDown()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                    }
+                    held = false; onUp()
+                }
+            }
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (held) Color.White else Color(0xFF94A3B8), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
 
 @Composable
 private fun ProDjRotaryKnob(
     label: String,
-    value: Float, // bipolar: -1..+1, unipolar: 0..1
+    value: Float,
     accent: Color,
     bipolar: Boolean = true,
     size: Dp = 46.dp,
@@ -2213,8 +2446,8 @@ private fun ProDjRotaryKnob(
     val minV = if (bipolar) -1f else 0f
     val maxV = 1f
     val norm = ((value - minV) / (maxV - minV)).coerceIn(0f, 1f)
-    val sweepAngle = 270f
     val startAngle = 135f
+    val sweepAngle = 270f
     val pointerAngleDeg = startAngle + norm * sweepAngle
 
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2222,12 +2455,10 @@ private fun ProDjRotaryKnob(
             modifier = Modifier
                 .size(size)
                 .pointerInput(bipolar) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onReset()
-                        }
-                    )
+                    detectTapGestures(onDoubleTap = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReset()
+                    })
                 }
                 .pointerInput(bipolar) {
                     detectVerticalDragGestures { change, dragAmount ->
@@ -2248,58 +2479,24 @@ private fun ProDjRotaryKnob(
                 val strokeW = 3.2.dp.toPx()
                 val arcSize = Size(this.size.width - strokeW, this.size.height - strokeW)
                 val tl = Offset(strokeW * 0.5f, strokeW * 0.5f)
-
-                // Background Track Arc
-                drawArc(
-                    color = Color(0xFF253045),
-                    startAngle = startAngle,
-                    sweepAngle = sweepAngle,
-                    useCenter = false,
-                    topLeft = tl,
-                    size = arcSize,
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                )
-
-                // Active Glowing Arc
+                drawArc(Color(0xFF253045), startAngle, sweepAngle, false, tl, arcSize, style = Stroke(strokeW, cap = StrokeCap.Round))
                 if (bipolar) {
-                    val midAngle = 270f
-                    val sweep = value.coerceIn(-1f, 1f) * 135f
-                    drawArc(
-                        color = accent,
-                        startAngle = midAngle,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = tl,
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
+                    drawArc(accent, 270f, value.coerceIn(-1f, 1f) * 135f, false, tl, arcSize, style = Stroke(strokeW, cap = StrokeCap.Round))
                 } else {
-                    drawArc(
-                        color = accent,
-                        startAngle = startAngle,
-                        sweepAngle = norm * sweepAngle,
-                        useCenter = false,
-                        topLeft = tl,
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
+                    drawArc(accent, startAngle, norm * sweepAngle, false, tl, arcSize, style = Stroke(strokeW, cap = StrokeCap.Round))
                 }
-
-                // Metallic Knob Cap
                 val capR = this.size.minDimension * 0.34f
                 val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(Color(0xFF334155), Color(0xFF0F172A)), center = center, radius = capR),
-                    radius = capR,
-                    center = center
-                )
-                drawCircle(color = Color.White.copy(alpha = 0.16f), radius = capR, center = center, style = Stroke(width = 1f))
-
-                // Indicator Notch
+                drawCircle(Brush.radialGradient(listOf(Color(0xFF334155), Color(0xFF0F172A)), center, capR), capR, center)
+                drawCircle(Color.White.copy(alpha = 0.16f), capR, center, style = Stroke(1f))
                 val rad = pointerAngleDeg * PI / 180.0
-                val p1 = Offset(center.x + cos(rad).toFloat() * (capR * 0.25f), center.y + sin(rad).toFloat() * (capR * 0.25f))
-                val p2 = Offset(center.x + cos(rad).toFloat() * (capR * 0.90f), center.y + sin(rad).toFloat() * (capR * 0.90f))
-                drawLine(Color.White, p1, p2, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(
+                    Color.White,
+                    Offset(center.x + cos(rad).toFloat() * (capR * 0.25f), center.y + sin(rad).toFloat() * (capR * 0.25f)),
+                    Offset(center.x + cos(rad).toFloat() * (capR * 0.90f), center.y + sin(rad).toFloat() * (capR * 0.90f)),
+                    2.2.dp.toPx(),
+                    StrokeCap.Round
+                )
             }
         }
         Text(label, color = Color(0xFFAAB6C8), fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
@@ -2307,77 +2504,42 @@ private fun ProDjRotaryKnob(
 }
 
 @Composable
-private fun ProDjLedVuMeter(
-    peakL: Float,
-    peakR: Float,
-    height: Dp
-) {
+private fun ProDjLedVuMeter(peakL: Float, peakR: Float, height: Dp) {
     val segments = 14
-    Canvas(
-        modifier = Modifier
-            .width(26.dp)
-            .height(height)
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFF070A0F))
-            .padding(3.dp)
-    ) {
+    Canvas(modifier = Modifier.width(26.dp).height(height).clip(RoundedCornerShape(4.dp)).background(Color(0xFF070A0F)).padding(3.dp)) {
         val segH = (size.height - (segments - 1) * 2f) / segments.toFloat()
         val colW = (size.width - 4f) * 0.5f
         for (i in 0 until segments) {
             val frac = (i + 1).toFloat() / segments.toFloat()
             val y = size.height - (i + 1) * segH - i * 2f
-            val baseColor = when {
-                frac > 0.85f -> DjRed
-                frac > 0.65f -> DjAmber
-                else -> DjGreen
-            }
-            val litL = peakL >= frac * 0.92f
-            val litR = peakR >= frac * 0.92f
-            drawRect(
-                color = if (litL) baseColor else baseColor.copy(alpha = 0.14f),
-                topLeft = Offset(0f, y),
-                size = Size(colW, segH)
-            )
-            drawRect(
-                color = if (litR) baseColor else baseColor.copy(alpha = 0.14f),
-                topLeft = Offset(colW + 4f, y),
-                size = Size(colW, segH)
-            )
+            val baseColor = when { frac > 0.85f -> DjRed; frac > 0.65f -> DjAmber; else -> DjGreen }
+            drawRect(if (peakL >= frac * 0.92f) baseColor else baseColor.copy(alpha = 0.14f), Offset(0f, y), Size(colW, segH))
+            drawRect(if (peakR >= frac * 0.92f) baseColor else baseColor.copy(alpha = 0.14f), Offset(colW + 4f, y), Size(colW, segH))
         }
     }
 }
 
 @Composable
-private fun SmallHardwareToggle(
-    label: String,
-    active: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit
-) {
+private fun SmallHardwareToggle(label: String, active: Boolean, activeColor: Color, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(7.dp),
         color = if (active) activeColor.copy(alpha = 0.26f) else Color(0xFF0E131D),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (active) activeColor else DjBorder)
+        border = BorderStroke(1.dp, if (active) activeColor else DjBorder)
     ) {
-        Text(
-            text = label,
-            color = if (active) Color.White else Color(0xFF94A3B8),
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.ExtraBold,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-        )
+        Text(label, color = if (active) Color.White else Color(0xFF94A3B8), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
     }
 }
 
 // =========================================================================
-// 14. דפדפן שירים לקונסולה (Track Crate Browser — Load A / Load B / File Picker)
+// 15. ספריית שירים (Track Crate Browser) + דיאלוג הגדרות מתקדם והיסטוריית סט
 // =========================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProDjTrackCrateSheet(
     initialDeck: DjDeckId,
+    masterKey: String,
     items: List<DjCrateItem>,
     isLoading: Boolean,
     isEn: Boolean,
@@ -2388,7 +2550,7 @@ private fun ProDjTrackCrateSheet(
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf("ALL") } // ALL, OFFLINE, LOCAL
+    var filterMode by remember { mutableStateOf("ALL") }
 
     val filtered = remember(items, query, filterMode) {
         items.filter { item ->
@@ -2397,46 +2559,25 @@ private fun ProDjTrackCrateSheet(
                 "LOCAL" -> item.sourceLabel == "מכשיר"
                 else -> true
             }
-            val matchQuery = query.isBlank() ||
-                item.title.contains(query, ignoreCase = true) ||
-                item.artist.contains(query, ignoreCase = true)
+            val matchQuery = query.isBlank() || item.title.contains(query, ignoreCase = true) || item.artist.contains(query, ignoreCase = true)
             matchFilter && matchQuery
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF10151F),
-        contentColor = Color.White
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF10151F), contentColor = Color.White) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 24.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp).padding(horizontal = 14.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isEn) "DJ Track Crate (${filtered.size})" else "ספריית שירים ל-DJ (${filtered.size})",
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isEn) "DJ Track Crate (${filtered.size}) • Key $masterKey" else "ספריית שירים (${filtered.size}) • מפתח $masterKey", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { onPickExternal(initialDeck) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                        Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.AudioFile, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(if (isEn) "File" else "בחר קובץ", fontSize = 12.sp)
                     }
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = DeckACyan)
-                    }
+                    IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) { Icon(Icons.Rounded.Refresh, null, tint = DeckACyan) }
                 }
             }
 
@@ -2456,31 +2597,16 @@ private fun ProDjTrackCrateSheet(
             }
 
             if (isLoading) {
-                Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = DeckACyan)
-                }
+                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = DeckACyan) }
             } else if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (isEn) "No tracks found — download songs or pick an audio file."
-                        else "לא נמצאו שירים — הורד שירים לאופליין או בחר קובץ שמע מהמכשיר.",
-                        color = Color(0xFF94A3B8),
-                        textAlign = TextAlign.Center,
-                        fontSize = 13.sp
-                    )
+                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                    Text(if (isEn) "No tracks found — download songs or pick an audio file." else "לא נמצאו שירים — הורד שירים לאופליין או בחר קובץ שמע.", color = Color(0xFF94A3B8), textAlign = TextAlign.Center, fontSize = 13.sp)
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(filtered, key = { it.id }) { item ->
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(DjPanel)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(DjPanel).padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -2493,21 +2619,11 @@ private fun ProDjTrackCrateSheet(
                                 }
                                 Text(sub, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Surface(
-                                onClick = { onLoadA(item) },
-                                shape = RoundedCornerShape(8.dp),
-                                color = DeckACyan.copy(alpha = 0.22f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, DeckACyan)
-                            ) {
-                                Text("DECK A", color = DeckACyan, fontSize = 10.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+                            Surface(onClick = { onLoadA(item) }, shape = RoundedCornerShape(8.dp), color = DeckACyan.copy(alpha = 0.22f), border = BorderStroke(1.dp, DeckACyan)) {
+                                Text("DECK A", color = DeckACyan, fontSize = 10.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
                             }
-                            Surface(
-                                onClick = { onLoadB(item) },
-                                shape = RoundedCornerShape(8.dp),
-                                color = DeckBMagenta.copy(alpha = 0.22f),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, DeckBMagenta)
-                            ) {
-                                Text("DECK B", color = DeckBMagenta, fontSize = 10.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+                            Surface(onClick = { onLoadB(item) }, shape = RoundedCornerShape(8.dp), color = DeckBMagenta.copy(alpha = 0.22f), border = BorderStroke(1.dp, DeckBMagenta)) {
+                                Text("DECK B", color = DeckBMagenta, fontSize = 10.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
                             }
                         }
                     }
@@ -2517,15 +2633,13 @@ private fun ProDjTrackCrateSheet(
     }
 }
 
-// =========================================================================
-// 15. דיאלוג הגדרות מתקדמות לקונסולת ה-DJ
-// =========================================================================
-
 @Composable
 private fun ProDjSettingsDialog(
     controller: ProDjConsoleController,
     mixer: DjMixerUiState,
     deckA: DjDeckUiState,
+    portraitLayout: DjPortraitLayout,
+    onSelectPortraitLayout: (DjPortraitLayout) -> Unit,
     isEn: Boolean,
     onDismiss: () -> Unit
 ) {
@@ -2534,46 +2648,65 @@ private fun ProDjSettingsDialog(
         containerColor = Color(0xFF141B26),
         titleContentColor = Color.White,
         textContentColor = Color(0xFFCBD5E1),
-        title = { Text(if (isEn) "Pro DJ Hardware Settings" else "הגדרות קונסולת DJ מקצועית", fontWeight = FontWeight.Bold) },
+        title = { Text(if (isEn) "Pro DJ Hardware & Layout" else "הגדרות קונסולת DJ ותצוגה", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Crossfader Curve" else "עקומת Crossfader", fontSize = 13.sp)
-                    SmallHardwareToggle(if (isEn) mixer.crossfaderCurve.labelEn else mixer.crossfaderCurve.labelHe, true, DeckACyan) {
-                        controller.cycleCrossfaderCurve()
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (isEn) "Portrait Screen Layout:" else "תצוגה נוחה במסך מאונך:", color = DeckACyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    DjPortraitLayout.entries.forEach { l ->
+                        SmallHardwareToggle(if (isEn) l.labelEn else l.labelHe, portraitLayout == l, DeckACyan) { onSelectPortraitLayout(l) }
                     }
                 }
+
+                HorizontalDivider(color = DjBorder)
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Reverse Crossfader (Hamster)" else "היפוך Crossfader (סקראץ')", fontSize = 13.sp)
+                    Text(if (isEn) "Crossfader Curve" else "עקומת Crossfader", fontSize = 12.5.sp)
+                    SmallHardwareToggle(if (isEn) mixer.crossfaderCurve.labelEn else mixer.crossfaderCurve.labelHe, true, DeckACyan) { controller.cycleCrossfaderCurve() }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Transition FX" else "אפקט מעבר Crossfader", fontSize = 12.5.sp)
+                    SmallHardwareToggle(if (isEn) mixer.transitionFx.labelEn else mixer.transitionFx.labelHe, mixer.transitionFx != DjTransitionFx.NONE, DjAmber) { controller.cycleTransitionFx() }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Auto-Fade Time" else "משך מעבר Auto-Fade", fontSize = 12.5.sp)
+                    SmallHardwareToggle("${mixer.autoFadeDurationSec.roundToInt()}s", true, DjAmber) { controller.cycleAutoFadeDuration() }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Fader Start (Auto Play on Slide)" else "Fader Start (ניגון אוטומטי בהזזת פיידר)", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = mixer.faderStartEnabled, onCheckedChange = { controller.toggleFaderStart() })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Reverse Crossfader (Hamster)" else "היפוך Crossfader (סקראץ')", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                     Switch(checked = mixer.crossfaderReverse, onCheckedChange = { controller.toggleCrossfaderReverse() })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Auto-Fade Duration" else "משך מעבר Auto-Fade", fontSize = 13.sp)
-                    SmallHardwareToggle("${mixer.autoFadeDurationSec.roundToInt()}s", true, DjAmber) {
-                        controller.cycleAutoFadeDuration()
-                    }
+                    Text(if (isEn) "Isolator EQ (-48dB Hard Kill)" else "Isolator EQ (חיתוך תדרים מוחלט)", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = deckA.isolatorEqMode, onCheckedChange = { controller.deckA.toggleIsolatorEq(); controller.deckB.toggleIsolatorEq() })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Isolator EQ Mode (-48dB Hard Kill)" else "מצב Isolator EQ (חיתוך עמוק)", fontSize = 13.sp)
-                    Switch(checked = deckA.isolatorEqMode, onCheckedChange = {
-                        controller.deckA.toggleIsolatorEq()
-                        controller.deckB.toggleIsolatorEq()
-                    })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Master Soft Limiter (Anti-Clip)" else "לימיטר מאסטר (מונע עיוותים)", fontSize = 13.sp)
+                    Text(if (isEn) "Master Soft Limiter" else "לימיטר מאסטר (מונע עיוות)", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                     Switch(checked = mixer.masterLimiterEnabled, onCheckedChange = { controller.toggleMasterLimiter() })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isEn) "Split-Cue Headphones (L=Cue, R=Master)" else "פיצול אוזניות DJ (שמאל=Cue, ימין=Master)", fontSize = 13.sp)
+                    Text(if (isEn) "Mono Club Output" else "פלט מונו (לרמקול/מועדון)", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = mixer.monoOutputEnabled, onCheckedChange = { controller.toggleMonoOutput() })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Split-Cue Headphones" else "פיצול אוזניות DJ (שמאל=Cue)", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                     Switch(checked = mixer.splitCueHeadphones, onCheckedChange = { controller.toggleSplitCue() })
                 }
+
                 mixer.lastRecordedFileName?.let { lastRec ->
-                    Text(
-                        text = (if (isEn) "Last mix saved: " else "המיקס האחרון נשמר ב: ") + lastRec,
-                        color = DjGreen,
-                        fontSize = 11.5.sp
-                    )
+                    Text((if (isEn) "Last mix saved: " else "המיקס האחרון נשמר ב: ") + lastRec, color = DjGreen, fontSize = 11.sp)
+                }
+
+                if (mixer.sessionHistory.isNotEmpty()) {
+                    HorizontalDivider(color = DjBorder)
+                    Text(if (isEn) "Session Setlist History (${mixer.sessionHistory.size}):" else "היסטוריית השירים בסט (${mixer.sessionHistory.size}):", color = DjAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    mixer.sessionHistory.take(8).forEachIndexed { idx, line ->
+                        Text("${idx + 1}. $line", color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         },
@@ -2591,9 +2724,7 @@ private fun ProDjSettingsDialog(
 
 private fun formatDjTime(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val mins = totalSec / 60L
-    val secs = totalSec % 60L
-    return String.format("%02d:%02d", mins, secs)
+    return String.format("%02d:%02d", totalSec / 60L, totalSec % 60L)
 }
 
 private fun queryUriDisplayName(context: Context, uri: Uri): String? {
