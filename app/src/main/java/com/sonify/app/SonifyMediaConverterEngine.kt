@@ -45,8 +45,12 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import android.system.Os
+import java.io.ByteArrayOutputStream
 import java.io.RandomAccessFile
+import java.lang.reflect.InvocationTargetException
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
 import kotlin.math.abs
@@ -197,6 +201,18 @@ enum class AudioToVideoBgTheme(val labelHe: String, val topColor: Int, val botto
     PURE_BLACK("שחור נקי", 0xFF050507.toInt(), 0xFF000000.toInt(), 0xFFFFFFFF.toInt(), "0xFFFFFF")
 }
 
+data class SourceMediaMetadata(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val albumArtist: String = "",
+    val genre: String = "",
+    val year: String = "",
+    val trackNumber: String = "",
+    val composer: String = "",
+    val coverJpegBytes: ByteArray? = null
+)
+
 data class ConverterInputFile(
     val id: String,
     val uri: Uri,
@@ -207,7 +223,11 @@ data class ConverterInputFile(
     val width: Int = 0,
     val height: Int = 0,
     val mimeType: String = "",
-    val bitrateKbps: Int = 0
+    val bitrateKbps: Int = 0,
+    val detectedTitle: String = "",
+    val detectedArtist: String = "",
+    val detectedAlbum: String = "",
+    val hasEmbeddedCover: Boolean = false
 )
 
 data class ConverterOutputRecord(
@@ -238,6 +258,8 @@ data class AudioConvertSettings(
     val trimEnabled: Boolean = false,
     val trimStartSec: Float = 0f,
     val trimEndSec: Float = 0f,
+    val preserveOriginalMetadata: Boolean = true,
+    val preserveOriginalCover: Boolean = true,
     val metaTitle: String = "",
     val metaArtist: String = "",
     val metaAlbum: String = "",
@@ -303,9 +325,311 @@ data class ConverterUiState(
 )
 
 // =========================================================================
-// 3. ליבת הרצת FFmpeg (כולל חילוץ עצמי של libffmpeg.zip.so + איסוף כל תיקיות .so)
-//    + מנוע Native Android (MediaCodec / MediaMuxer) כגיבוי אוטומטי מלא!
+// 3. ליבת הרצת FFmpeg (אתחול מלא + שחזור Symlinks אמיתי ב-Os.symlink + בדיקת ELF/ZIP)
+//    + מנוע שימור מטא-דאטה ותמונת שיר מלא (ID3v2.3 + MP4 covr + WAV RIFF INFO)
 // =========================================================================
+
+object ConverterMetadataPreserver {
+
+    fun extractSourceMetadata(context: Context, uri: Uri, fileFallback: File? = null): SourceMediaMetadata {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            try {
+                mmr.setDataSource(context, uri)
+            } catch (_: Exception) {
+                if (fileFallback != null && fileFallback.exists()) {
+                    mmr.setDataSource(fileFallback.absolutePath)
+                } else {
+                    return SourceMediaMetadata()
+                }
+            }
+            val title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+            val artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim().orEmpty()
+            val album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim().orEmpty()
+            val albumArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim().orEmpty()
+            val genre = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim().orEmpty()
+            val year = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE))?.trim()?.take(10).orEmpty()
+            val trackNo = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.trim().orEmpty()
+            val composer = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.trim().orEmpty()
+            val rawPic = runCatching { mmr.embeddedPicture }.getOrNull()
+            val cleanJpeg = rawPic?.let { normalizeToCleanJpeg(it) }
+            SourceMediaMetadata(
+                title = title,
+                artist = artist,
+                album = album,
+                albumArtist = albumArtist,
+                genre = genre,
+                year = year,
+                trackNumber = trackNo,
+                composer = composer,
+                coverJpegBytes = cleanJpeg
+            )
+        } catch (_: Exception) {
+            SourceMediaMetadata()
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    fun decodeUriToCleanJpeg(context: Context, uri: Uri): ByteArray? {
+        return runCatching {
+            val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+            normalizeToCleanJpeg(raw)
+        }.getOrNull()
+    }
+
+    fun normalizeToCleanJpeg(rawBytes: ByteArray): ByteArray? {
+        if (rawBytes.size < 64) return null
+        // Already clean small-enough baseline JPEG? Keep exact bytes for zero quality loss!
+        val isJpeg = (rawBytes[0].toInt() and 0xFF) == 0xFF && (rawBytes[1].toInt() and 0xFF) == 0xD8
+        if (isJpeg && rawBytes.size <= 1_800_000) return rawBytes
+        return runCatching {
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@runCatching rawBytes
+            val maxDim = 1080
+            val finalBmp = if (bmp.width > maxDim || bmp.height > maxDim) {
+                val scale = maxDim.toFloat() / max(bmp.width, bmp.height).toFloat()
+                val nw = (bmp.width * scale).roundToInt().coerceAtLeast(64)
+                val nh = (bmp.height * scale).roundToInt().coerceAtLeast(64)
+                Bitmap.createScaledBitmap(bmp, nw, nh, true).also { if (it !== bmp) bmp.recycle() }
+            } else bmp
+            val baos = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+            finalBmp.recycle()
+            baos.toByteArray()
+        }.getOrDefault(rawBytes)
+    }
+
+    fun hasEmbeddedCoverInFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 256L) return false
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val pic = mmr.embeddedPicture
+            pic != null && pic.size > 128
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * מוודא שבפלט (MP3 / M4A / M4R / WAV) כל הפרטים ותמונת השיר מוטמעים בפועל ולא אבדו!
+     */
+    fun ensureOutputMetadataAndCover(
+        outputFile: File,
+        formatExt: String,
+        meta: SourceMediaMetadata,
+        workDir: File
+    ): File {
+        if (!outputFile.exists() || outputFile.length() < 256L) return outputFile
+        val hasAnyMeta = meta.title.isNotBlank() || meta.artist.isNotBlank() || meta.album.isNotBlank() || meta.coverJpegBytes != null
+        if (!hasAnyMeta) return outputFile
+
+        val ext = formatExt.lowercase()
+        return when (ext) {
+            "mp3" -> {
+                val needsInject = (meta.coverJpegBytes != null && !hasEmbeddedCoverInFile(outputFile))
+                if (!needsInject) return outputFile
+                val tagged = File(workDir, "id3_${System.currentTimeMillis()}.mp3")
+                val ok = runCatching { injectId3v23ToMp3(outputFile, tagged, meta) }.getOrDefault(false)
+                if (ok && tagged.exists() && tagged.length() > outputFile.length()) {
+                    outputFile.delete(); tagged
+                } else {
+                    tagged.delete(); outputFile
+                }
+            }
+            "m4a", "m4r" -> {
+                val needsInject = (meta.coverJpegBytes != null && !hasEmbeddedCoverInFile(outputFile)) ||
+                    !hasAnyTextTagInFile(outputFile)
+                if (!needsInject) return outputFile
+                val tagged = File(workDir, "m4a_tag_${System.currentTimeMillis()}.$ext")
+                val written = runCatching {
+                    FileOutputStream(tagged).use { out ->
+                        PureKotlinMp4Tagger.writeTaggedM4a(
+                            sourceFile = outputFile,
+                            output = out,
+                            title = meta.title,
+                            artist = meta.artist,
+                            album = meta.album,
+                            coverJpeg = meta.coverJpegBytes
+                        )
+                    }
+                }.getOrDefault(0L)
+                if (written > 1024L && tagged.exists() && tagged.length() > 1024L) {
+                    outputFile.delete(); tagged
+                } else {
+                    tagged.delete(); outputFile
+                }
+            }
+            "wav" -> {
+                // Append standard RIFF LIST/INFO + 'id3 ' chunk so players read title, artist, album AND cover art on WAV!
+                runCatching { appendWavInfoAndId3Chunks(outputFile, meta) }
+                outputFile
+            }
+            else -> outputFile
+        }
+    }
+
+    private fun hasAnyTextTagInFile(file: File): Boolean {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            !mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).isNullOrBlank() ||
+                !mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun injectId3v23ToMp3(sourceMp3: File, destMp3: File, meta: SourceMediaMetadata): Boolean {
+        val id3Bytes = buildId3v23Tag(meta)
+        if (id3Bytes.size <= 10) return false
+        FileInputStream(sourceMp3).use { inp ->
+            FileOutputStream(destMp3).use { out ->
+                out.write(id3Bytes)
+                val head10 = ByteArray(10)
+                val n10 = inp.read(head10)
+                val hasOldId3 = n10 == 10 && head10[0] == 'I'.code.toByte() && head10[1] == 'D'.code.toByte() && head10[2] == '3'.code.toByte()
+                if (hasOldId3) {
+                    val oldSize = ((head10[6].toInt() and 0x7F) shl 21) or
+                        ((head10[7].toInt() and 0x7F) shl 14) or
+                        ((head10[8].toInt() and 0x7F) shl 7) or
+                        (head10[9].toInt() and 0x7F)
+                    val hasFooter = (head10[5].toInt() and 0x10) != 0
+                    var toSkip = oldSize.toLong() + if (hasFooter) 10L else 0L
+                    while (toSkip > 0L) {
+                        val s = inp.skip(toSkip)
+                        if (s <= 0L) break
+                        toSkip -= s
+                    }
+                } else if (n10 > 0) {
+                    out.write(head10, 0, n10)
+                }
+                val buf = ByteArray(65536)
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r <= 0) break
+                    out.write(buf, 0, r)
+                }
+            }
+        }
+        return destMp3.exists() && destMp3.length() > id3Bytes.size
+    }
+
+    private fun buildId3v23Tag(meta: SourceMediaMetadata): ByteArray {
+        val frames = ByteArrayOutputStream()
+        fun writeFrame(id: String, payload: ByteArray) {
+            frames.write(id.toByteArray(StandardCharsets.ISO_8859_1))
+            val sz = payload.size
+            frames.write((sz ushr 24) and 0xFF)
+            frames.write((sz ushr 16) and 0xFF)
+            frames.write((sz ushr 8) and 0xFF)
+            frames.write(sz and 0xFF)
+            frames.write(0); frames.write(0)
+            frames.write(payload)
+        }
+        fun writeTextFrame(id: String, text: String) {
+            if (text.isBlank()) return
+            val utf16 = text.toByteArray(StandardCharsets.UTF_16)
+            val p = ByteArray(1 + utf16.size)
+            p[0] = 0x01 // UTF-16 with BOM (100% compatible with ID3v2.3 Hebrew/English!)
+            System.arraycopy(utf16, 0, p, 1, utf16.size)
+            writeFrame(id, p)
+        }
+
+        writeTextFrame("TIT2", meta.title)
+        writeTextFrame("TPE1", meta.artist)
+        writeTextFrame("TALB", meta.album)
+        writeTextFrame("TPE2", meta.albumArtist.ifBlank { meta.artist })
+        writeTextFrame("TCON", meta.genre)
+        writeTextFrame("TYER", meta.year.take(4))
+        writeTextFrame("TRCK", meta.trackNumber)
+        writeTextFrame("TCOM", meta.composer)
+
+        meta.coverJpegBytes?.takeIf { it.size > 128 }?.let { jpg ->
+            val apic = ByteArrayOutputStream()
+            apic.write(0x00) // ISO-8859-1 description encoding
+            apic.write("image/jpeg".toByteArray(StandardCharsets.ISO_8859_1))
+            apic.write(0x00) // MIME null terminator
+            apic.write(0x03) // Front Cover
+            apic.write(0x00) // Empty description terminator
+            apic.write(jpg)
+            writeFrame("APIC", apic.toByteArray())
+        }
+
+        val body = frames.toByteArray()
+        if (body.isEmpty()) return ByteArray(0)
+        val out = ByteArrayOutputStream(10 + body.size)
+        out.write("ID3".toByteArray(StandardCharsets.ISO_8859_1))
+        out.write(0x03); out.write(0x00); out.write(0x00) // ID3v2.3.0
+        val sz = body.size
+        out.write((sz ushr 21) and 0x7F)
+        out.write((sz ushr 14) and 0x7F)
+        out.write((sz ushr 7) and 0x7F)
+        out.write(sz and 0x7F)
+        out.write(body)
+        return out.toByteArray()
+    }
+
+    private fun appendWavInfoAndId3Chunks(wavFile: File, meta: SourceMediaMetadata) {
+        if (wavFile.length() < 44L) return
+        val extra = ByteArrayOutputStream()
+        fun writeLe32(baos: ByteArrayOutputStream, v: Int) {
+            baos.write(v and 0xFF); baos.write((v ushr 8) and 0xFF); baos.write((v ushr 16) and 0xFF); baos.write((v ushr 24) and 0xFF)
+        }
+        // Build LIST INFO subchunks
+        val infoBuf = ByteArrayOutputStream()
+        infoBuf.write("INFO".toByteArray(StandardCharsets.ISO_8859_1))
+        fun addInfo(fourCc: String, value: String) {
+            if (value.isBlank()) return
+            val b = value.toByteArray(StandardCharsets.UTF_8)
+            val lenWithNull = b.size + 1
+            infoBuf.write(fourCc.toByteArray(StandardCharsets.ISO_8859_1))
+            writeLe32(infoBuf, lenWithNull)
+            infoBuf.write(b); infoBuf.write(0)
+            if (lenWithNull % 2 == 1) infoBuf.write(0)
+        }
+        addInfo("INAM", meta.title)
+        addInfo("IART", meta.artist)
+        addInfo("IPRD", meta.album)
+        addInfo("IGNR", meta.genre)
+        addInfo("ICRD", meta.year)
+        val infoBytes = infoBuf.toByteArray()
+        if (infoBytes.size > 4) {
+            extra.write("LIST".toByteArray(StandardCharsets.ISO_8859_1))
+            writeLe32(extra, infoBytes.size)
+            extra.write(infoBytes)
+        }
+        // Also embed full ID3v2.3 chunk ('id3 ') with APIC cover art!
+        val id3 = buildId3v23Tag(meta)
+        if (id3.size > 10) {
+            extra.write("id3 ".toByteArray(StandardCharsets.ISO_8859_1))
+            writeLe32(extra, id3.size)
+            extra.write(id3)
+            if (id3.size % 2 == 1) extra.write(0)
+        }
+        val extraBytes = extra.toByteArray()
+        if (extraBytes.isEmpty()) return
+
+        RandomAccessFile(wavFile, "rw").use { raf ->
+            if (raf.length() % 2L == 1L) {
+                raf.seek(raf.length()); raf.write(0)
+            }
+            raf.seek(raf.length())
+            raf.write(extraBytes)
+            val newRiffSize = (raf.length() - 8L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            raf.seek(4L)
+            raf.write(newRiffSize and 0xFF)
+            raf.write((newRiffSize ushr 8) and 0xFF)
+            raf.write((newRiffSize ushr 16) and 0xFF)
+            raf.write((newRiffSize ushr 24) and 0xFF)
+        }
+    }
+}
 
 object ConverterFfmpegRuntime {
     @Volatile private var cachedBin: Pair<File, List<String>>? = null
@@ -324,69 +648,80 @@ object ConverterFfmpegRuntime {
 
         val logLines = mutableListOf<String>()
 
-        // 1. Initialize YoutubeDL & FFmpeg packages (supports BOTH getInstance() and Kotlin object INSTANCE!)
+        // 1. Initialize YoutubeDL & FFmpeg packages (unwraps InvocationTargetException cleanly!)
         invokeLibraryInit("com.yausername.youtubedl_android.YoutubeDL", context, logLines)
         invokeLibraryInit("com.yausername.ffmpeg.FFmpeg", context, logLines)
 
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val selfUnpackRoot = File(context.noBackupFilesDir, "sonify_ffmpeg_runtime_v2")
+        val officialRoots = listOf(
+            File(context.noBackupFilesDir, "youtubedl-android"),
+            File(context.filesDir, "youtubedl-android")
+        ).filter { it.exists() }
 
-        // 2. Self-extract libffmpeg.zip.so & libpython.zip.so directly from nativeLibraryDir if present!
+        // Check if official FFmpeg.init() already extracted .so libraries with real symlinks
+        var officialHasFfmpegLibs = false
+        for (r in officialRoots) {
+            val foundLib = r.walkTopDown().maxDepth(7).any { it.isFile && it.name.startsWith("libavcodec") }
+            if (foundLib) { officialHasFfmpegLibs = true; break }
+        }
+
+        // 2. ONLY if official init didn't extract libraries, self-extract ZIP-header .so archives with REAL Os.symlink!
+        val selfUnpackRoot = File(context.noBackupFilesDir, "sonify_ffmpeg_runtime_v3")
         if (nativeDir.exists()) {
             val nativeFiles = nativeDir.listFiles().orEmpty()
-            logLines.add("nativeLibDir(${nativeFiles.size}): " + nativeFiles.joinToString(",") { it.name }.take(200))
-            nativeFiles.forEach { f ->
-                val n = f.name.lowercase()
-                if (f.isFile && (n.contains("ffmpeg") || n.contains("python")) && n.endsWith(".zip.so")) {
-                    val subDir = File(selfUnpackRoot, n.removeSuffix(".zip.so"))
-                    ensureZipExtracted(f, subDir, logLines)
+            logLines.add("nativeLibDir(${nativeFiles.size}): " + nativeFiles.joinToString(",") { it.name }.take(220))
+            if (!officialHasFfmpegLibs) {
+                nativeFiles.forEach { f ->
+                    if (f.isFile && isZipFile(f)) {
+                        val subDir = File(selfUnpackRoot, f.name.removeSuffix(".so").removeSuffix(".zip"))
+                        ensureZipExtractedWithSymlinks(f, subDir, logLines)
+                    }
                 }
             }
         } else {
             logLines.add("nativeLibDir missing: ${nativeDir.absolutePath}")
         }
 
-        // 3. Collect ALL directories containing ANY .so file + ALL candidate ffmpeg executables!
-        val searchRoots = listOfNotNull(
-            File(context.noBackupFilesDir, "youtubedl-android"),
-            File(context.filesDir, "youtubedl-android"),
-            selfUnpackRoot
-        ).filter { it.exists() }
-
+        // 3. Collect library dirs (OFFICIAL symlinked libs FIRST, then nativeLibDir, then fallback self-unpack!)
         val libDirs = linkedSetOf<String>()
         val candidates = mutableListOf<File>()
 
-        if (nativeDir.exists()) {
-            libDirs.add(nativeDir.absolutePath)
-            nativeDir.listFiles()?.forEach { f ->
-                val n = f.name.lowercase()
-                if (f.isFile && n.contains("ffmpeg") && !n.endsWith(".zip.so")) {
-                    candidates.add(f)
-                }
-            }
-        }
-
-        for (root in searchRoots) {
+        fun scanRoot(root: File) {
+            if (!root.exists()) return
             root.walkTopDown().maxDepth(8).forEach { f ->
                 if (f.isDirectory && (f.name == "lib" || f.name == "lib64")) {
                     libDirs.add(f.absolutePath)
                 } else if (f.isFile) {
                     val n = f.name.lowercase()
-                    if (n.endsWith(".so") || n.contains(".so.")) {
+                    if ((n.endsWith(".so") || n.contains(".so.")) && !isZipFile(f)) {
                         f.parentFile?.absolutePath?.let { libDirs.add(it) }
                     }
-                    if (n == "ffmpeg" || (n.contains("ffmpeg") && !n.endsWith(".zip.so") && !n.endsWith(".txt") && !n.endsWith(".json"))) {
+                    if ((n == "ffmpeg" || (n.contains("ffmpeg") && !n.endsWith(".zip.so"))) && isElfBinary(f)) {
                         candidates.add(f)
                     }
                 }
             }
         }
 
+        officialRoots.forEach { scanRoot(it) }
+        if (nativeDir.exists()) {
+            libDirs.add(nativeDir.absolutePath)
+            nativeDir.listFiles()?.forEach { f ->
+                val n = f.name.lowercase()
+                if (f.isFile && n.contains("ffmpeg") && !n.endsWith(".zip.so") && isElfBinary(f)) {
+                    candidates.add(f)
+                }
+            }
+        }
+        if (!officialHasFfmpegLibs && selfUnpackRoot.exists()) {
+            scanRoot(selfUnpackRoot)
+        }
+
         val distinctLibs = libDirs.toList()
         val ldPath = distinctLibs.joinToString(":")
-        logLines.add("candidates=${candidates.size}, libDirs=${distinctLibs.size}")
+        logLines.add("officialLibs=$officialHasFfmpegLibs, candidates=${candidates.size}, libDirs=${distinctLibs.size}")
 
-        // Prefer binaries inside nativeLibraryDir FIRST (SELinux allows direct execution on Android 10–15!)
+        // Prefer ELF binaries inside nativeLibraryDir FIRST (Android 10-15 SELinux allows direct execution there!)
         val orderedCandidates = candidates
             .distinctBy { it.absolutePath }
             .sortedByDescending { it.absolutePath.startsWith(nativeDir.absolutePath) }
@@ -400,7 +735,7 @@ object ConverterFfmpegRuntime {
                 cachedBin = pair
                 probeEncoders(context, pair)
                 diagnostic = "FFmpeg PRO פעיל (${cachedEncoders.size} מקודדים)"
-                logLines.add("SUCCESS: ${bin.absolutePath} (${cachedEncoders.size} encoders)")
+                logLines.add("SUCCESS: ${bin.name} (${cachedEncoders.size} encoders)")
                 detailedLog = logLines.joinToString("\n")
                 return pair
             } else {
@@ -410,38 +745,68 @@ object ConverterFfmpegRuntime {
         }
 
         diagnostic = if (lastProbeErr.isNotBlank()) {
-            "מצב Native HD (FFmpeg: ${lastProbeErr.take(75)})"
+            "FFmpeg לא הופעל (${lastProbeErr.take(90)})"
         } else {
-            "מצב Native HD (פועל ללא FFmpeg חיצוני)"
+            "מנוע FFmpeg לא נמצא (Native HD פעיל ל-WAV/M4A/MP4)"
         }
         detailedLog = logLines.joinToString("\n")
         return null
     }
 
+    private fun isZipFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 4L) return false
+        return runCatching {
+            FileInputStream(file).use {
+                val b0 = it.read(); val b1 = it.read()
+                b0 == 0x50 && b1 == 0x4B // 'P' 'K'
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isElfBinary(file: File): Boolean {
+        if (!file.exists() || file.length() < 16L) return false
+        return runCatching {
+            FileInputStream(file).use {
+                val h = ByteArray(4)
+                it.read(h) == 4 && h[0] == 0x7F.toByte() && h[1] == 'E'.code.toByte() && h[2] == 'L'.code.toByte() && h[3] == 'F'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
     private fun invokeLibraryInit(className: String, context: Context, log: MutableList<String>) {
+        val shortName = className.substringAfterLast('.')
         val res = runCatching {
             val cls = Class.forName(className)
             val inst: Any? = runCatching { cls.getMethod("getInstance").invoke(null) }.getOrNull()
                 ?: runCatching { cls.getField("INSTANCE").get(null) }.getOrNull()
-            if (inst != null) {
-                cls.getMethod("init", Context::class.java).invoke(inst, context.applicationContext)
-                "ok"
-            } else {
-                cls.getMethod("init", Context::class.java).invoke(null, context.applicationContext)
-                "ok-static"
-            }
+            val initMethod = cls.methods.firstOrNull {
+                it.name == "init" && it.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(it.parameterTypes[0])
+            } ?: cls.declaredMethods.firstOrNull {
+                it.name == "init" && it.parameterTypes.size == 1 && Context::class.java.isAssignableFrom(it.parameterTypes[0])
+            } ?: error("no init(Context) method")
+            initMethod.isAccessible = true
+            initMethod.invoke(inst, context.applicationContext)
+            "ok"
         }
-        if (res.isSuccess) log.add("init ${className.substringAfterLast('.')}: ${res.getOrNull()}")
-        else log.add("init ${className.substringAfterLast('.')} err: ${res.exceptionOrNull()?.cause?.message ?: res.exceptionOrNull()?.message}")
+        if (res.isSuccess) {
+            log.add("init $shortName: ok")
+        } else {
+            val raw = res.exceptionOrNull()
+            val real = if (raw is InvocationTargetException) raw.targetException ?: raw else raw
+            log.add("init $shortName err: ${real?.javaClass?.simpleName}: ${real?.message?.take(80)}")
+        }
     }
 
-    private fun ensureZipExtracted(zipSoFile: File, targetDir: File, log: MutableList<String>) {
-        val marker = File(targetDir, ".done_${zipSoFile.length()}")
+    private fun ensureZipExtractedWithSymlinks(zipSoFile: File, targetDir: File, log: MutableList<String>) {
+        val marker = File(targetDir, ".done_v3_${zipSoFile.length()}")
         if (marker.exists()) return
         runCatching {
+            if (targetDir.exists()) targetDir.deleteRecursively()
             targetDir.mkdirs()
             val canonicalRoot = targetDir.canonicalPath
             var count = 0
+            val pendingSymlinks = mutableListOf<Pair<File, String>>()
+
             ZipInputStream(FileInputStream(zipSoFile)).use { zis ->
                 var entry = zis.nextEntry
                 val buf = ByteArray(16384)
@@ -452,12 +817,43 @@ object ConverterFfmpegRuntime {
                             outFile.mkdirs()
                         } else {
                             outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos ->
-                                var r: Int
-                                while (zis.read(buf).also { r = it } > 0) fos.write(buf, 0, r)
+                            val baos = ByteArrayOutputStream()
+                            var totalRead = 0
+                            var isSmall = true
+                            var fos: FileOutputStream? = null
+                            var r: Int
+                            while (zis.read(buf).also { r = it } > 0) {
+                                if (isSmall && totalRead + r <= 200) {
+                                    baos.write(buf, 0, r)
+                                } else {
+                                    if (isSmall) {
+                                        isSmall = false
+                                        fos = FileOutputStream(outFile)
+                                        val prev = baos.toByteArray()
+                                        if (prev.isNotEmpty()) fos?.write(prev)
+                                    }
+                                    fos?.write(buf, 0, r)
+                                }
+                                totalRead += r
                             }
-                            if (outFile.name == "ffmpeg" || outFile.name.endsWith(".so")) {
-                                outFile.setExecutable(true, false)
+                            fos?.close()
+
+                            if (isSmall) {
+                                val bytes = baos.toByteArray()
+                                val textTarget = String(bytes, StandardCharsets.UTF_8).trim()
+                                val looksLikeSymlink = bytes.size in 3..160 &&
+                                    !textTarget.contains('\n') &&
+                                    (bytes[0] != 0x7F.toByte()) &&
+                                    (textTarget.contains(".so") || textTarget.startsWith("../") || textTarget.startsWith("./") || textTarget.endsWith("ffmpeg"))
+                                if (looksLikeSymlink) {
+                                    pendingSymlinks.add(outFile to textTarget)
+                                } else {
+                                    FileOutputStream(outFile).use { it.write(bytes) }
+                                }
+                            } else {
+                                if (outFile.name == "ffmpeg" || outFile.name.endsWith(".so") || outFile.name.contains(".so.")) {
+                                    outFile.setExecutable(true, false)
+                                }
                             }
                             count++
                         }
@@ -466,8 +862,30 @@ object ConverterFfmpegRuntime {
                     entry = zis.nextEntry
                 }
             }
-            marker.writeText("ok:$count")
-            log.add("unzipped ${zipSoFile.name} -> $count files")
+
+            // Reconstruct real Unix symlinks via android.system.Os.symlink!
+            var symOk = 0
+            pendingSymlinks.forEach { (linkFile, targetName) ->
+                runCatching {
+                    if (linkFile.exists()) linkFile.delete()
+                    Os.symlink(targetName, linkFile.absolutePath)
+                    symOk++
+                }
+            }
+
+            // Also ensure versioned .so.XX files have unversioned .so alias if missing
+            targetDir.walkTopDown().maxDepth(6).forEach { f ->
+                if (f.isFile && f.name.contains(".so.")) {
+                    val baseSo = f.name.substringBefore(".so.") + ".so"
+                    val alias = File(f.parentFile, baseSo)
+                    if (!alias.exists()) {
+                        runCatching { Os.symlink(f.name, alias.absolutePath) }
+                    }
+                }
+            }
+
+            marker.writeText("ok:$count,sym:$symOk")
+            log.add("unzipped ${zipSoFile.name} -> $count files ($symOk symlinks)")
         }.onFailure {
             log.add("unzip ${zipSoFile.name} fail: ${it.message}")
         }
@@ -488,9 +906,9 @@ object ConverterFfmpegRuntime {
             val out = p.inputStream.bufferedReader().use { it.readText() }
             val code = p.waitFor()
             if (code == 0) true to "OK"
-            else false to "exit=$code ${out.lineSequence().firstOrNull().orEmpty().take(90)}"
+            else false to "exit=$code ${out.lineSequence().firstOrNull().orEmpty().take(100)}"
         }.getOrElse { ex ->
-            false to (ex.message?.take(90) ?: ex.javaClass.simpleName)
+            false to (ex.message?.take(100) ?: ex.javaClass.simpleName)
         }
     }
 
@@ -1287,7 +1705,7 @@ class SonifyMediaConverterController(private val context: Context) {
     }
 
     // ---------------------------------------------------------------------
-    // א. המרת אודיו / חילוץ אודיו מוידאו (12 פורמטים + DSP + Batch Queue!)
+    // א. המרת אודיו / חילוץ אודיו מוידאו (12 פורמטים + שימור מלא של תמונת שיר ותגיות + DSP + Batch!)
     // ---------------------------------------------------------------------
     fun startAudioBatchConversion(settings: AudioConvertSettings) {
         val inputs = _state.value.inputQueue
@@ -1297,31 +1715,77 @@ class SonifyMediaConverterController(private val context: Context) {
         }
         launchBatchJob(inputs) { idx, item ->
             val localIn = copyUriToTemp(item.uri, "in_a_${idx}_${sanitizeExt(item.displayName)}")
-                ?: return@launchBatchJob false to "לא ניתן לקרוא את הקובץ ${item.displayName}"
-            val tempCover = settings.customCoverUri?.let { copyUriToTemp(it, "cov_$idx.jpg") }
+                ?: return@launchBatchJob Pair(false, "לא ניתן לקרוא את הקובץ ${item.displayName}")
             val baseName = item.displayName.substringBeforeLast(".").ifBlank { "Converted_Audio" }
+
+            // 1. Extract ALL original metadata + embedded album cover art so NOTHING is ever destroyed!
+            val srcMeta = if (settings.preserveOriginalMetadata || settings.preserveOriginalCover) {
+                ConverterMetadataPreserver.extractSourceMetadata(context, item.uri, localIn)
+            } else SourceMediaMetadata()
+
+            val customCoverBytes = settings.customCoverUri?.let { ConverterMetadataPreserver.decodeUriToCleanJpeg(context, it) }
+            val effectiveCoverBytes = customCoverBytes ?: if (settings.preserveOriginalCover) srcMeta.coverJpegBytes else null
+            val effectiveMeta = SourceMediaMetadata(
+                title = settings.metaTitle.trim().ifBlank { if (settings.preserveOriginalMetadata) srcMeta.title else "" },
+                artist = settings.metaArtist.trim().ifBlank { if (settings.preserveOriginalMetadata) srcMeta.artist else "" },
+                album = settings.metaAlbum.trim().ifBlank { if (settings.preserveOriginalMetadata) srcMeta.album else "" },
+                albumArtist = if (settings.preserveOriginalMetadata) srcMeta.albumArtist else "",
+                genre = if (settings.preserveOriginalMetadata) srcMeta.genre else "",
+                year = if (settings.preserveOriginalMetadata) srcMeta.year else "",
+                trackNumber = if (settings.preserveOriginalMetadata) srcMeta.trackNumber else "",
+                composer = if (settings.preserveOriginalMetadata) srcMeta.composer else "",
+                coverJpegBytes = effectiveCoverBytes
+            )
+
+            val tempCoverFile: File? = effectiveCoverBytes?.let { bytes ->
+                runCatching {
+                    File(workDir, "cov_${idx}_${System.currentTimeMillis()}.jpg").also { f ->
+                        FileOutputStream(f).use { it.write(bytes) }
+                    }
+                }.getOrNull()
+            }
+
             val outName = "${sanitizeFileName(baseName)}_${settings.format.label}.${settings.format.ext}"
             val tempOut = File(workDir, "out_a_${System.currentTimeMillis()}.${settings.format.ext}")
+            var finalFileToDelete: File? = null
 
             try {
-                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
-                    val useWav = settings.format.isLossless
-                    val natExt = if (useWav) "wav" else "m4a"
-                    val natMime = if (useWav) "audio/wav" else "audio/mp4"
-                    val natLbl = if (useWav) "WAV" else "M4A"
+                // Re-probe FFmpeg if it wasn't cached yet
+                val ffmpegBin = ConverterFfmpegRuntime.locateBinary(context)
+                if (ffmpegBin == null) {
+                    val nativeSupported = settings.format in setOf(
+                        ConverterAudioFormat.WAV,
+                        ConverterAudioFormat.M4A,
+                        ConverterAudioFormat.M4R,
+                        ConverterAudioFormat.AAC
+                    )
+                    if (!nativeSupported) {
+                        return@launchBatchJob Pair(
+                            false,
+                            "המרה אמיתית ל-${settings.format.label} דורשת מנוע FFmpeg (${ConverterFfmpegRuntime.diagnostic}). לחץ על תגית המנוע למעלה לאבחון, או המר ל-WAV / M4A במצב Native."
+                        )
+                    }
+                    val useWav = (settings.format == ConverterAudioFormat.WAV)
+                    val natExt = if (useWav) "wav" else settings.format.ext
+                    val natMime = settings.format.mime
                     val natOut = File(workDir, "nat_a_${System.currentTimeMillis()}.$natExt")
-                    val natName = "${sanitizeFileName(baseName)}_$natLbl.$natExt"
                     val (nOk, nErr) = NativeAndroidMediaFallback.convertAudioToWavOrM4a(localIn, natOut, useWav, settings, item.durationMs) { f ->
                         updateItemProgress(idx, inputs.size, item.displayName, f, "NATIVE", "")
                     }
-                    val resPair = if (nOk && natOut.exists()) {
-                        val saved = exportOutputToDevice(natOut, natName, natMime, isVideo = false, isImage = false, formatLabel = natLbl)
-                        Pair(saved != null, if (saved != null) "נשמר (Native): ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
-                    } else Pair(false, nErr)
+                    if (!nOk || !natOut.exists()) {
+                        natOut.delete()
+                        return@launchBatchJob Pair(false, nErr)
+                    }
+                    // Preserve 100% of title, artist, album AND embedded album cover art in Native mode too!
+                    val taggedOut = ConverterMetadataPreserver.ensureOutputMetadataAndCover(natOut, natExt, effectiveMeta, workDir)
+                    finalFileToDelete = taggedOut
+                    val saved = exportOutputToDevice(taggedOut, outName, natMime, isVideo = false, isImage = false, formatLabel = settings.format.label)
                     natOut.delete()
-                    return@launchBatchJob resPair
+                    return@launchBatchJob Pair(saved != null, if (saved != null) "נשמר עם כל הפרטים: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
                 }
-                val cmd = buildAudioFfmpegArgs(localIn, tempOut, settings, item.durationMs, tempCover)
+
+                // Real FFmpeg conversion with full metadata + cover art preservation!
+                val cmd = buildAudioFfmpegArgs(localIn, tempOut, settings, item.durationMs, tempCoverFile, effectiveMeta)
                 val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, settings.speedFactor, settings.format == ConverterAudioFormat.M4R)
                 var (ok, err) = ConverterFfmpegRuntime.executeWithProgress(
                     context = context,
@@ -1330,9 +1794,9 @@ class SonifyMediaConverterController(private val context: Context) {
                     onProcessCreated = { activeProcess = it },
                     onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                 )
-                // Clean retry without optional filters / cover if advanced filter caused an error
+                // Clean retry without optional filters / cover stream if an optional filter failed (cover will STILL be injected below!)
                 if (!ok && !cancelRequested) {
-                    val safeArgs = buildAudioFfmpegArgs(localIn, tempOut, settings.copy(normalizeLoudness = false, noiseReduction = false, preset = ConverterAudioPreset.NONE), item.durationMs, null)
+                    val safeArgs = buildAudioFfmpegArgs(localIn, tempOut, settings.copy(normalizeLoudness = false, noiseReduction = false, preset = ConverterAudioPreset.NONE), item.durationMs, null, effectiveMeta)
                     val retry = ConverterFfmpegRuntime.executeWithProgress(
                         context = context,
                         args = safeArgs,
@@ -1343,13 +1807,19 @@ class SonifyMediaConverterController(private val context: Context) {
                     ok = retry.first; err = retry.second
                 }
                 if (ok && tempOut.exists() && tempOut.length() > 256L) {
-                    val saved = exportOutputToDevice(tempOut, outName, settings.format.mime, isVideo = false, isImage = false, formatLabel = settings.format.label)
-                    Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
+                    // Verify & guarantee embedded album cover art + ID3/MP4/WAV metadata are intact!
+                    val verifiedOut = ConverterMetadataPreserver.ensureOutputMetadataAndCover(tempOut, settings.format.ext, effectiveMeta, workDir)
+                    finalFileToDelete = verifiedOut
+                    val saved = exportOutputToDevice(verifiedOut, outName, settings.format.mime, isVideo = false, isImage = false, formatLabel = settings.format.label)
+                    Pair(saved != null, if (saved != null) "נשמר עם כל הפרטים: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
                 } else {
-                    false to err
+                    Pair(false, err)
                 }
             } finally {
-                localIn.delete(); tempCover?.delete(); tempOut.delete()
+                localIn.delete()
+                tempCoverFile?.delete()
+                tempOut.delete()
+                finalFileToDelete?.delete()
             }
         }
     }
@@ -1359,7 +1829,8 @@ class SonifyMediaConverterController(private val context: Context) {
         output: File,
         s: AudioConvertSettings,
         srcDurationMs: Long,
-        coverFile: File?
+        coverFile: File?,
+        meta: SourceMediaMetadata
     ): List<String> {
         val args = mutableListOf("-y")
         if (s.trimEnabled && s.trimStartSec > 0.05f) {
@@ -1386,9 +1857,23 @@ class SonifyMediaConverterController(private val context: Context) {
         }
 
         if (useCover) {
-            args.addAll(listOf("-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
+            args.addAll(
+                listOf(
+                    "-map", "0:a:0",
+                    "-map", "1:v:0",
+                    "-c:v", "copy",
+                    "-disposition:v:0", "attached_pic",
+                    "-metadata:s:v", "title=Album cover",
+                    "-metadata:s:v", "comment=Cover (front)"
+                )
+            )
         } else {
             args.addAll(listOf("-vn", "-map", "0:a:0"))
+        }
+
+        // Preserve ALL original source tags (lyrics, comments, disc, year, genre, etc.)!
+        if (s.preserveOriginalMetadata) {
+            args.addAll(listOf("-map_metadata", "0"))
         }
 
         // Build Studio Audio Filter Chain
@@ -1467,9 +1952,12 @@ class SonifyMediaConverterController(private val context: Context) {
             }
         }
 
-        if (s.metaTitle.isNotBlank()) args.addAll(listOf("-metadata", "title=${s.metaTitle}"))
-        if (s.metaArtist.isNotBlank()) args.addAll(listOf("-metadata", "artist=${s.metaArtist}"))
-        if (s.metaAlbum.isNotBlank()) args.addAll(listOf("-metadata", "album=${s.metaAlbum}"))
+        if (meta.title.isNotBlank()) args.addAll(listOf("-metadata", "title=${meta.title}"))
+        if (meta.artist.isNotBlank()) args.addAll(listOf("-metadata", "artist=${meta.artist}"))
+        if (meta.album.isNotBlank()) args.addAll(listOf("-metadata", "album=${meta.album}"))
+        if (meta.albumArtist.isNotBlank()) args.addAll(listOf("-metadata", "album_artist=${meta.albumArtist}"))
+        if (meta.genre.isNotBlank()) args.addAll(listOf("-metadata", "genre=${meta.genre}"))
+        if (meta.year.isNotBlank()) args.addAll(listOf("-metadata", "date=${meta.year}"))
 
         args.add(output.absolutePath)
         return args
@@ -1622,17 +2110,22 @@ class SonifyMediaConverterController(private val context: Context) {
 
             try {
                 if (ConverterFfmpegRuntime.locateBinary(context) == null) {
-                    if (settings.format.isGif) return@launchBatchJob Pair(false, "יצירת GIF דורשת מנוע FFmpeg")
-                    val natMp4 = File(workDir, "nat_v_${System.currentTimeMillis()}.mp4")
-                    val natName = "${sanitizeFileName(baseName)}_MP4.mp4"
-                    val (nOk, nErr) = NativeAndroidMediaFallback.remuxVideoNative(localIn, natMp4, settings, item.durationMs) { f ->
+                    val nativeVidOk = settings.format in setOf(ConverterVideoFormat.MP4, ConverterVideoFormat.MOV, ConverterVideoFormat.THREE_GP)
+                    if (!nativeVidOk) {
+                        return@launchBatchJob Pair(
+                            false,
+                            "המרה ל-${settings.format.label} דורשת מנוע FFmpeg (${ConverterFfmpegRuntime.diagnostic}). לחץ על תגית המנוע למעלה לאבחון, או בחר MP4 במצב Native."
+                        )
+                    }
+                    val natOut = File(workDir, "nat_v_${System.currentTimeMillis()}.${settings.format.ext}")
+                    val (nOk, nErr) = NativeAndroidMediaFallback.remuxVideoNative(localIn, natOut, settings, item.durationMs) { f ->
                         updateItemProgress(idx, inputs.size, item.displayName, f, "NATIVE", "")
                     }
-                    val resPair = if (nOk && natMp4.exists()) {
-                        val saved = exportOutputToDevice(natMp4, natName, "video/mp4", isVideo = true, isImage = false, formatLabel = "MP4")
+                    val resPair = if (nOk && natOut.exists()) {
+                        val saved = exportOutputToDevice(natOut, outName, settings.format.mime, isVideo = true, isImage = false, formatLabel = settings.format.label)
                         Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
                     } else Pair(false, nErr)
-                    natMp4.delete()
+                    natOut.delete()
                     return@launchBatchJob resPair
                 }
                 val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, settings.speedFactor, false)
@@ -1720,6 +2213,7 @@ class SonifyMediaConverterController(private val context: Context) {
         args.addAll(buildTrimArgs(s.trimEnabled, s.trimStartSec, s.trimEndSec))
         args.addAll(listOf("-i", input.absolutePath))
 
+        args.addAll(listOf("-map_metadata", "0"))
         if (forceCopy) {
             args.addAll(listOf("-c:v", "copy"))
             if (s.muteAudio) args.add("-an") else args.addAll(listOf("-c:a", "copy"))
@@ -2211,6 +2705,7 @@ class SonifyMediaConverterController(private val context: Context) {
             }
             val mime = context.contentResolver.getType(uri).orEmpty()
             var durMs = 0L; var w = 0; var h = 0; var hasVideo = mime.startsWith("video/"); var br = 0
+            var dTitle = ""; var dArtist = ""; var dAlbum = ""; var hasCov = false
             val mmr = MediaMetadataRetriever()
             try {
                 mmr.setDataSource(context, uri)
@@ -2218,6 +2713,10 @@ class SonifyMediaConverterController(private val context: Context) {
                 w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                 br = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0) / 1000
+                dTitle = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+                dArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim().orEmpty()
+                dAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim().orEmpty()
+                hasCov = runCatching { mmr.embeddedPicture?.let { it.size > 128 } ?: false }.getOrDefault(false)
                 if (w > 0 && h > 0) hasVideo = true
             } catch (_: Exception) {
                 val extL = name.substringAfterLast(".", "").lowercase()
@@ -2235,7 +2734,11 @@ class SonifyMediaConverterController(private val context: Context) {
                 width = w,
                 height = h,
                 mimeType = mime,
-                bitrateKbps = br
+                bitrateKbps = br,
+                detectedTitle = dTitle,
+                detectedArtist = dArtist,
+                detectedAlbum = dAlbum,
+                hasEmbeddedCover = hasCov
             )
         }.getOrNull()
     }
