@@ -406,8 +406,13 @@ fun SonifyRootApp(
         vm.clearStatus()
     }
 
+    val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
+    val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
+
     BackHandler(
-        enabled = state.samplesFeed != null ||
+        enabled = showDrivingMode ||
+            showEssentialsHub ||
+            state.samplesFeed != null ||
             state.showDjStudioSheet ||
             state.showNowPlaying ||
             state.showSettings ||
@@ -419,6 +424,8 @@ fun SonifyRootApp(
             state.selectedTab != MainTab.HOME
     ) {
         when {
+            showDrivingMode -> SonifyEssentialsBridge.closeDrivingMode()
+            showEssentialsHub -> SonifyEssentialsBridge.closeHub()
             state.samplesFeed != null -> vm.closeSamplesFeed()
             state.showDjStudioSheet -> vm.setShowDjStudioSheet(false)
             state.showNowPlaying -> vm.setShowNowPlaying(false)
@@ -1322,6 +1329,51 @@ fun SonifyRootApp(
                     modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp)
                 )
                 LowBatteryEcoGuardEffect(state = state, vm = vm)
+                SonifyEssentialGuardsEffect(state = state, vm = vm, appInForeground = appInForeground)
+
+                SonifySleepTimerFloatingPill(
+                    isEn = isEn,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 86.dp)
+                )
+
+                val canShowMp3ToolsPill = !showNowPlayingOverlay &&
+                    state.samplesFeed == null &&
+                    !state.showDjStudioSheet &&
+                    !showDrivingMode &&
+                    (state.showSettings || (showBottomChrome && state.selectedTab == MainTab.LIBRARY))
+                if (canShowMp3ToolsPill) {
+                    val bottomPad = when {
+                        state.showSettings -> 22.dp
+                        hasTrack -> 152.dp
+                        else -> 92.dp
+                    }
+                    SonifyQuickMp3ToolsButton(
+                        isEn = isEn,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 14.dp, bottom = bottomPad)
+                    )
+                }
+
+                if (showEssentialsHub) {
+                    SonifyEssentialsAndExportSheet(
+                        state = state,
+                        vm = vm,
+                        onDismiss = { SonifyEssentialsBridge.closeHub() }
+                    )
+                }
+
+                if (showDrivingMode) {
+                    SonifyDrivingModeOverlay(
+                        state = state,
+                        vm = vm,
+                        onDismiss = { SonifyEssentialsBridge.closeDrivingMode() }
+                    )
+                }
 
                 SnackbarHost(
                     hostState = snackbarHostState,
