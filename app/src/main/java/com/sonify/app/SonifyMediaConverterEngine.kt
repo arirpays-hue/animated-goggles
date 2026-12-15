@@ -74,7 +74,7 @@ object SonifyMediaConverterBridge {
     val initialTabIndex: StateFlow<Int> = _initialTabIndex.asStateFlow()
 
     fun open(initialTab: Int = 0) {
-        _initialTabIndex.value = initialTab.coerceIn(0, 4)
+        _initialTabIndex.value = initialTab.coerceIn(0, 5)
         _showConverter.value = true
     }
 
@@ -325,7 +325,40 @@ data class ConverterUiState(
     val statusMessage: String = "",
     val lastError: String? = null,
     val bannerMessage: String? = null,
-    val history: List<ConverterOutputRecord> = emptyList()
+    val history: List<ConverterOutputRecord> = emptyList(),
+    val timelinePreview: MediaTimelinePreview? = null
+)
+
+enum class ProCutterMode(val labelHe: String, val labelEn: String) {
+    TRIM_KEEP("שמור קטע", "Trim / Keep"),
+    CUT_MIDDLE("מחק אמצע", "Cut Middle"),
+    SPLIT_CLIPS("פיצול וקטעים", "Split / Multi-Cut")
+}
+
+data class MediaTimelinePreview(
+    val uriString: String,
+    val durationMs: Long,
+    val isVideo: Boolean,
+    val waveformPeaks: List<Float> = emptyList(),
+    val videoThumbnails: List<Bitmap> = emptyList(),
+    val coverBitmap: Bitmap? = null,
+    val isLoading: Boolean = false
+)
+
+data class ProCutterExportRequest(
+    val mode: ProCutterMode = ProCutterMode.TRIM_KEEP,
+    val startSec: Float = 0f,
+    val endSec: Float = 0f,
+    val splitPointsSec: List<Float> = emptyList(),
+    val keptClipIndices: Set<Int> = emptySet(),
+    val exportSeparateClips: Boolean = false,
+    val losslessFastCut: Boolean = false,
+    val audioFormat: ConverterAudioFormat = ConverterAudioFormat.MP3,
+    val videoFormat: ConverterVideoFormat = ConverterVideoFormat.MP4,
+    val audioBitrateKbps: Int = 256,
+    val fadeInSec: Float = 0f,
+    val fadeOutSec: Float = 0f,
+    val preserveMetadataAndCover: Boolean = true
 )
 
 // =========================================================================
@@ -1721,6 +1754,242 @@ object NativeAndroidMediaFallback {
 }
 
 // =========================================================================
+// 3C. מחלץ ציר זמן מקצועי (גלי קול אמיתיים מ-PCM + סטריפ פריימים מוידאו + עטיפת אלבום)
+// =========================================================================
+
+object MediaTimelineExtractor {
+
+    fun extractWaveformPeaks(context: Context, uri: Uri, durationMs: Long, barCount: Int = 110): List<Float> {
+        val count = barCount.coerceIn(48, 160)
+        // 1. Try fast sparse PCM RMS decoding via MediaExtractor + MediaCodec (real audio amplitudes!)
+        val decoded = runCatching { extractSparsePcmPeaks(context, uri, durationMs, count) }.getOrNull()
+        if (decoded != null && decoded.size == count && decoded.any { it > 0.08f }) {
+            return smoothAndNormalizePeaks(decoded)
+        }
+        // 2. Ultra-fast fallback: sample compressed audio frame sizes via MediaExtractor (very accurate VBR energy!)
+        val pktPeaks = runCatching { extractPacketSizePeaks(context, uri, durationMs, count) }.getOrNull()
+        if (pktPeaks != null && pktPeaks.size == count && pktPeaks.any { it > 0.08f }) {
+            return smoothAndNormalizePeaks(pktPeaks)
+        }
+        // 3. Deterministic visual waveform fallback if container is unreadable by MediaExtractor
+        val seed = uri.toString().hashCode().toLong()
+        return List(count) { i ->
+            val phase = (i.toDouble() / count) * Math.PI * 14.0 + (seed % 97)
+            val env = 0.45 + 0.35 * kotlin.math.sin(phase) * kotlin.math.cos(phase * 0.37)
+            val jitter = (((i * 31 + seed.toInt()) and 0x1F) / 31.0) * 0.25
+            (env + jitter).toFloat().coerceIn(0.15f, 0.96f)
+        }
+    }
+
+    private fun extractSparsePcmPeaks(context: Context, uri: Uri, durationMs: Long, count: Int): List<Float>? {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(context, uri, null)
+            var audioIdx = -1
+            var fmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    audioIdx = i; fmt = f; break
+                }
+            }
+            if (audioIdx < 0 || fmt == null) return null
+            val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+            val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION)
+            else (durationMs * 1000L)
+            if (durUs <= 200_000L) return null
+
+            extractor.selectTrack(audioIdx)
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(fmt, null, null, 0)
+            decoder.start()
+
+            val info = MediaCodec.BufferInfo()
+            val peaks = FloatArray(count)
+            val deadlineMs = System.currentTimeMillis() + 2600L
+
+            for (i in 0 until count) {
+                if (System.currentTimeMillis() > deadlineMs) {
+                    // Fill remaining slots with packet-size energy so we never stall the UI!
+                    val targetUs = ((i.toDouble() + 0.5) / count.toDouble() * durUs).toLong()
+                    extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    val sz = extractor.sampleSize
+                    peaks[i] = if (sz > 0) (sz.toFloat() / 2048f).coerceIn(0.1f, 1f) else 0.35f
+                    continue
+                }
+                val targetUs = ((i.toDouble() + 0.5) / count.toDouble() * durUs).toLong()
+                extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                decoder.flush()
+
+                var maxAmp = 0f
+                var decodedFrames = 0
+                var attempts = 0
+                while (decodedFrames < 2 && attempts < 8) {
+                    attempts++
+                    val inIdx = decoder.dequeueInputBuffer(4_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        val sz = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                        if (sz > 0) {
+                            decoder.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime.coerceAtLeast(0L), 0)
+                            extractor.advance()
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                            break
+                        }
+                    }
+                    val outIdx = decoder.dequeueOutputBuffer(info, 4_000L)
+                    if (outIdx >= 0) {
+                        val outBuf = decoder.getOutputBuffer(outIdx)
+                        if (outBuf != null && info.size >= 2) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                            val n = shortBuf.remaining()
+                            val step = (n / 256).coerceAtLeast(1)
+                            var sumSq = 0.0
+                            var samples = 0
+                            var k = 0
+                            while (k < n) {
+                                val s = shortBuf.get(k).toFloat() / 32768f
+                                sumSq += (s * s).toDouble()
+                                samples++
+                                k += step
+                            }
+                            if (samples > 0) {
+                                val rms = kotlin.math.sqrt(sumSq / samples).toFloat()
+                                if (rms > maxAmp) maxAmp = rms
+                            }
+                            decodedFrames++
+                        }
+                        decoder.releaseOutputBuffer(outIdx, false)
+                    }
+                }
+                peaks[i] = maxAmp
+            }
+            return peaks.toList()
+        } finally {
+            runCatching { decoder?.stop(); decoder?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun extractPacketSizePeaks(context: Context, uri: Uri, durationMs: Long, count: Int): List<Float>? {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, uri, null)
+            var audioIdx = -1
+            var fmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    audioIdx = i; fmt = f; break
+                }
+            }
+            if (audioIdx < 0 || fmt == null) return null
+            val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else (durationMs * 1000L)
+            if (durUs <= 200_000L) return null
+            extractor.selectTrack(audioIdx)
+
+            val peaks = FloatArray(count)
+            for (i in 0 until count) {
+                val tUs = ((i.toDouble() + 0.5) / count.toDouble() * durUs).toLong()
+                extractor.seekTo(tUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                var sum = 0L
+                var n = 0
+                repeat(4) {
+                    val sz = extractor.sampleSize
+                    if (sz > 0) { sum += sz; n++ }
+                    extractor.advance()
+                }
+                peaks[i] = if (n > 0) (sum.toFloat() / n.toFloat()) else 0f
+            }
+            peaks.toList()
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun smoothAndNormalizePeaks(raw: List<Float>): List<Float> {
+        val maxV = raw.maxOrNull()?.coerceAtLeast(0.001f) ?: 1f
+        val norm = raw.map { (it / maxV).coerceIn(0f, 1f) }
+        return norm.indices.map { i ->
+            val prev = norm.getOrElse(i - 1) { norm[i] }
+            val next = norm.getOrElse(i + 1) { norm[i] }
+            val avg = (prev * 0.18f + norm[i] * 0.64f + next * 0.18f)
+            // Lift quiet passages slightly for studio visual clarity (like CapCut / Audacity)
+            (0.11f + kotlin.math.pow(avg.toDouble(), 0.72).toFloat() * 0.89f).coerceIn(0.11f, 1.0f)
+        }
+    }
+
+    fun extractVideoFilmstrip(context: Context, uri: Uri, durationMs: Long, frameCount: Int = 12): List<Bitmap> {
+        if (durationMs <= 100L) return emptyList()
+        val mmr = MediaMetadataRetriever()
+        val frames = mutableListOf<Bitmap>()
+        try {
+            mmr.setDataSource(context, uri)
+            val durUs = durationMs * 1000L
+            for (i in 0 until frameCount) {
+                val tUs = ((i.toDouble() + 0.5) / frameCount.toDouble() * durUs).toLong().coerceAtLeast(0L)
+                val bmp: Bitmap? = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        mmr.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 180, 112)
+                    } else {
+                        mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                            val scaled = Bitmap.createScaledBitmap(raw, 160, 96, true)
+                            if (scaled !== raw) raw.recycle()
+                            scaled
+                        }
+                    }
+                }.getOrNull()
+                if (bmp != null) frames.add(bmp)
+            }
+        } catch (_: Exception) {
+            // ignore
+        } finally {
+            runCatching { mmr.release() }
+        }
+        return frames
+    }
+
+    fun extractCoverBitmap(context: Context, uri: Uri): Bitmap? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, uri)
+            val bytes = mmr.embeddedPicture ?: return null
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            if (raw.width > 360 || raw.height > 360) {
+                val scale = 360f / max(raw.width, raw.height).toFloat()
+                val nw = (raw.width * scale).roundToInt().coerceAtLeast(64)
+                val nh = (raw.height * scale).roundToInt().coerceAtLeast(64)
+                Bitmap.createScaledBitmap(raw, nw, nh, true).also { if (it !== raw) raw.recycle() }
+            } else raw
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    fun fileHasAudioTrack(file: File): Boolean {
+        val ext = MediaExtractor()
+        return try {
+            ext.setDataSource(file.absolutePath)
+            for (i in 0 until ext.trackCount) {
+                val m = ext.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (m.startsWith("audio/")) return true
+            }
+            false
+        } catch (_: Exception) {
+            true
+        } finally {
+            runCatching { ext.release() }
+        }
+    }
+}
+
+// =========================================================================
 // 4. בקר כלי ההמרה המתקדם (אודיו / וידאו / אודיו-לוידאו / מיזוג / החלפת פסקול / תור אצווה)
 // =========================================================================
 
@@ -2600,6 +2869,478 @@ class SonifyMediaConverterController(private val context: Context) {
     }
 
     // ---------------------------------------------------------------------
+    // ה. חותך וידאו ואודיו מקצועי (גלי קול + פריימים + שמור קטע / מחק אמצע / פיצול וקטעים!)
+    // ---------------------------------------------------------------------
+    private var timelineLoadJob: Job? = null
+
+    fun loadTimelinePreview(item: ConverterInputFile?) {
+        timelineLoadJob?.cancel()
+        if (item == null) {
+            _state.update { it.copy(timelinePreview = null) }
+            return
+        }
+        val key = item.uri.toString()
+        val existing = _state.value.timelinePreview
+        if (existing != null && existing.uriString == key && !existing.isLoading && existing.waveformPeaks.isNotEmpty()) {
+            return
+        }
+        _state.update {
+            it.copy(
+                timelinePreview = MediaTimelinePreview(
+                    uriString = key,
+                    durationMs = item.durationMs,
+                    isVideo = item.isVideo,
+                    isLoading = true
+                )
+            )
+        }
+        timelineLoadJob = scope.launch(Dispatchers.IO) {
+            val peaks = MediaTimelineExtractor.extractWaveformPeaks(context, item.uri, item.durationMs, 112)
+            _state.update { cur ->
+                if (cur.timelinePreview?.uriString != key) cur
+                else cur.copy(timelinePreview = cur.timelinePreview.copy(waveformPeaks = peaks))
+            }
+            val thumbs = if (item.isVideo) {
+                MediaTimelineExtractor.extractVideoFilmstrip(context, item.uri, item.durationMs, 12)
+            } else emptyList()
+            val cover = if (!item.isVideo) {
+                MediaTimelineExtractor.extractCoverBitmap(context, item.uri)
+            } else null
+            _state.update { cur ->
+                if (cur.timelinePreview?.uriString != key) cur
+                else cur.copy(
+                    timelinePreview = cur.timelinePreview.copy(
+                        waveformPeaks = peaks,
+                        videoThumbnails = thumbs,
+                        coverBitmap = cover,
+                        isLoading = false
+                    )
+                )
+            }
+        }
+    }
+
+    fun startProCutExport(item: ConverterInputFile, req: ProCutterExportRequest) {
+        val totalSec = (item.durationMs / 1000f).coerceAtLeast(0.5f)
+        val safeStart = req.startSec.coerceIn(0f, (totalSec - 0.1f).coerceAtLeast(0f))
+        val safeEnd = (if (req.endSec <= safeStart + 0.05f) totalSec else req.endSec).coerceIn(safeStart + 0.1f, totalSec)
+
+        // Build target keep segments depending on Cutter Mode!
+        val keepSegments: List<Pair<Float, Float>> = when (req.mode) {
+            ProCutterMode.TRIM_KEEP -> listOf(safeStart to safeEnd)
+            ProCutterMode.CUT_MIDDLE -> buildList {
+                if (safeStart > 0.15f) add(0f to safeStart)
+                if (safeEnd < totalSec - 0.15f) add(safeEnd to totalSec)
+            }
+            ProCutterMode.SPLIT_CLIPS -> {
+                val pts = req.splitPointsSec
+                    .filter { it > 0.2f && it < totalSec - 0.2f }
+                    .distinctBy { (it * 10f).roundToInt() }
+                    .sorted()
+                val bounds = listOf(0f) + pts + listOf(totalSec)
+                val allSegs = (0 until bounds.size - 1).map { i -> bounds[i] to bounds[i + 1] }
+                val keepSet = if (req.keptClipIndices.isEmpty()) allSegs.indices.toSet() else req.keptClipIndices
+                allSegs.filterIndexed { idx, _ -> idx in keepSet }
+            }
+        }
+
+        if (keepSegments.isEmpty()) {
+            _state.update { it.copy(bannerMessage = "לא נשארו קטעים לייצוא — ודא שלפחות קטע אחד מסומן לשמירה") }
+            return
+        }
+
+        cancelRequested = false
+        activeJob?.cancel()
+        activeJob = scope.launch(Dispatchers.IO) {
+            val baseName = item.displayName.substringBeforeLast(".").ifBlank { "Sonify_Cut" }
+            val isVid = item.isVideo
+            val outExt = if (isVid) req.videoFormat.ext else req.audioFormat.ext
+            val outMime = if (isVid) req.videoFormat.mime else req.audioFormat.mime
+            val outFmtLabel = if (isVid) req.videoFormat.label else req.audioFormat.label
+            val modeTag = when (req.mode) {
+                ProCutterMode.TRIM_KEEP -> "CUT"
+                ProCutterMode.CUT_MIDDLE -> "TRIMMED"
+                ProCutterMode.SPLIT_CLIPS -> if (req.exportSeparateClips) "PART" else "EDITED"
+            }
+
+            _state.update {
+                it.copy(
+                    isRunning = true,
+                    currentFileIndex = 1,
+                    totalFiles = if (req.mode == ProCutterMode.SPLIT_CLIPS && req.exportSeparateClips) keepSegments.size else 1,
+                    currentFileName = item.displayName,
+                    progressFraction = 0.03f,
+                    speedLabel = "",
+                    etaLabel = "",
+                    statusMessage = "מכין חיתוך מדויק...",
+                    lastError = null
+                )
+            }
+
+            val localIn = copyUriToTemp(item.uri, "cut_in_${System.currentTimeMillis()}_${sanitizeExt(item.displayName)}")
+            if (localIn == null) {
+                _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הקובץ לחיתוך") }
+                return@launch
+            }
+
+            val srcMeta = if (!isVid && req.preserveMetadataAndCover) {
+                ConverterMetadataPreserver.extractSourceMetadata(context, item.uri, localIn)
+            } else SourceMediaMetadata()
+            val tempCoverFile: File? = if (!isVid && req.preserveMetadataAndCover && srcMeta.coverJpegBytes != null && req.audioFormat.supportsCoverArt) {
+                runCatching {
+                    File(workDir, "cut_cov_${System.currentTimeMillis()}.jpg").also { f ->
+                        FileOutputStream(f).use { it.write(srcMeta.coverJpegBytes) }
+                    }
+                }.getOrNull()
+            } else null
+
+            val ffmpegReady = ConverterFfmpegRuntime.isAvailable(context)
+
+            try {
+                // CASE 1: Export each kept split segment as a separate file (Part 1, Part 2, ...)
+                if (req.mode == ProCutterMode.SPLIT_CLIPS && req.exportSeparateClips) {
+                    var okCount = 0
+                    var lastErr: String? = null
+                    for ((partIdx, seg) in keepSegments.withIndex()) {
+                        if (!isActive || cancelRequested) break
+                        val segName = "${sanitizeFileName(baseName)}_Part${partIdx + 1}.$outExt"
+                        _state.update { it.copy(currentFileIndex = partIdx + 1, totalFiles = keepSegments.size, currentFileName = segName) }
+                        val (ok, msg) = executeSingleSegmentCut(
+                            localIn = localIn,
+                            isVideo = isVid,
+                            startSec = seg.first,
+                            endSec = seg.second,
+                            outDisplayName = segName,
+                            outExt = outExt,
+                            outMime = outMime,
+                            outFmtLabel = outFmtLabel,
+                            req = req,
+                            meta = srcMeta,
+                            coverFile = tempCoverFile,
+                            ffmpegReady = ffmpegReady
+                        ) { f, spd, eta ->
+                            updateItemProgress(partIdx, keepSegments.size, segName, f, spd, eta)
+                        }
+                        if (ok) okCount++ else lastErr = msg
+                    }
+                    val summary = when {
+                        cancelRequested -> "הפיצול בוטל ($okCount נשמרו)"
+                        okCount == keepSegments.size -> "נשמרו בהצלחה $okCount קטעים נפרדים!"
+                        okCount > 0 -> "נשמרו $okCount/${keepSegments.size} קטעים"
+                        else -> "הפיצול נכשל"
+                    }
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            progressFraction = if (okCount > 0) 1f else 0f,
+                            statusMessage = summary,
+                            lastError = if (okCount == 0 && !cancelRequested) lastErr else null,
+                            bannerMessage = summary
+                        )
+                    }
+                    return@launch
+                }
+
+                // CASE 2: Single kept segment (TRIM_KEEP or reduced CUT_MIDDLE / SPLIT_CLIPS)
+                if (keepSegments.size == 1) {
+                    val seg = keepSegments.first()
+                    val outName = "${sanitizeFileName(baseName)}_${modeTag}.$outExt"
+                    val (ok, msg) = executeSingleSegmentCut(
+                        localIn = localIn,
+                        isVideo = isVid,
+                        startSec = seg.first,
+                        endSec = seg.second,
+                        outDisplayName = outName,
+                        outExt = outExt,
+                        outMime = outMime,
+                        outFmtLabel = outFmtLabel,
+                        req = req,
+                        meta = srcMeta,
+                        coverFile = tempCoverFile,
+                        ffmpegReady = ffmpegReady
+                    ) { f, spd, eta ->
+                        updateItemProgress(0, 1, outName, f, spd, eta)
+                    }
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            progressFraction = if (ok) 1f else 0f,
+                            statusMessage = if (ok) "החיתוך הושלם!" else "החיתוך נכשל",
+                            lastError = if (!ok && !cancelRequested) msg else null,
+                            bannerMessage = if (ok) msg else "החיתוך נכשל"
+                        )
+                    }
+                    return@launch
+                }
+
+                // CASE 3: Multi-Segment Seamless Stitch (CUT_MIDDLE or Multi-Cut Delete & Merge!)
+                if (!ffmpegReady) {
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            lastError = "מחיקת אמצע / מיזוג מספר קטעים דורשים מנוע FFmpeg (${ConverterFfmpegRuntime.diagnostic})."
+                        )
+                    }
+                    return@launch
+                }
+
+                val outName = "${sanitizeFileName(baseName)}_${modeTag}.$outExt"
+                val tempOut = File(workDir, "cut_stitch_${System.currentTimeMillis()}.$outExt")
+                var verifiedOut: File? = null
+                try {
+                    val totalKeepMs = (keepSegments.sumOf { (it.second - it.first).toDouble() } * 1000.0).toLong().coerceAtLeast(500L)
+                    val totalKeepSec = totalKeepMs / 1000f
+                    val args = mutableListOf("-y", "-i", localIn.absolutePath)
+
+                    if (isVid) {
+                        val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(localIn)
+                        val fc = buildString {
+                            keepSegments.forEachIndexed { i, (st, en) ->
+                                val stS = String.format(java.util.Locale.US, "%.3f", st)
+                                val enS = String.format(java.util.Locale.US, "%.3f", en)
+                                append("[0:v]trim=start=$stS:end=$enS,setpts=PTS-STARTPTS[v$i];")
+                                if (hasAudio) {
+                                    append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS[a$i];")
+                                }
+                            }
+                            if (hasAudio) {
+                                keepSegments.indices.forEach { i -> append("[v$i][a$i]") }
+                                append("concat=n=${keepSegments.size}:v=1:a=1[outv][catA]")
+                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec)
+                                if (fadeChain.isNotEmpty()) {
+                                    append(";[catA]$fadeChain[outa]")
+                                }
+                            } else {
+                                keepSegments.indices.forEach { i -> append("[v$i]") }
+                                append("concat=n=${keepSegments.size}:v=1:a=0[outv]")
+                            }
+                        }
+                        val outAudioPad = if (hasAudio && buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec).isNotEmpty()) "[outa]" else "[catA]"
+                        args.addAll(listOf("-filter_complex", fc, "-map", "[outv]"))
+                        if (hasAudio) args.addAll(listOf("-map", outAudioPad))
+                        args.addAll(listOf("-map_metadata", "0"))
+                        val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
+                        appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
+                        args.addAll(listOf("-pix_fmt", "yuv420p"))
+                        if (hasAudio) {
+                            val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
+                            args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
+                        } else {
+                            args.add("-an")
+                        }
+                        if (req.videoFormat == ConverterVideoFormat.MP4 || req.videoFormat == ConverterVideoFormat.MOV) {
+                            args.addAll(listOf("-movflags", "+faststart"))
+                        }
+                        args.add(tempOut.absolutePath)
+                    } else {
+                        val useCov = tempCoverFile != null && tempCoverFile.exists()
+                        if (useCov && tempCoverFile != null) args.addAll(listOf("-i", tempCoverFile.absolutePath))
+                        val fc = buildString {
+                            keepSegments.forEachIndexed { i, (st, en) ->
+                                val stS = String.format(java.util.Locale.US, "%.3f", st)
+                                val enS = String.format(java.util.Locale.US, "%.3f", en)
+                                append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS[a$i];")
+                            }
+                            keepSegments.indices.forEach { i -> append("[a$i]") }
+                            append("concat=n=${keepSegments.size}:v=0:a=1[catA]")
+                            val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec)
+                            if (fadeChain.isNotEmpty()) append(";[catA]$fadeChain[outa]")
+                        }
+                        val outAudioPad = if (buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec).isNotEmpty()) "[outa]" else "[catA]"
+                        args.addAll(listOf("-filter_complex", fc, "-map", outAudioPad))
+                        if (useCov) {
+                            args.addAll(listOf("-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
+                        }
+                        if (req.preserveMetadataAndCover) args.addAll(listOf("-map_metadata", "0"))
+                        val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.audioFormat.preferredEncoders, "aac")
+                        args.addAll(listOf("-c:a", aEnc))
+                        if (!req.audioFormat.isLossless) args.addAll(listOf("-b:a", "${req.audioBitrateKbps.coerceIn(96, 320)}k"))
+                        if (req.audioFormat == ConverterAudioFormat.MP3) args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+                        if (req.audioFormat == ConverterAudioFormat.M4R) args.addAll(listOf("-f", "ipod"))
+                        args.add(tempOut.absolutePath)
+                    }
+
+                    val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(
+                        context = context,
+                        args = args,
+                        expectedDurationMs = totalKeepMs,
+                        onProcessCreated = { activeProcess = it },
+                        onSessionCreated = { activeFfmpegSessionId = it },
+                        onProgress = { f, spd, eta -> updateItemProgress(0, 1, outName, f, spd, eta) }
+                    )
+                    if (ok && tempOut.exists() && tempOut.length() > 256L) {
+                        val readyFile = if (!isVid && req.preserveMetadataAndCover) {
+                            ConverterMetadataPreserver.ensureOutputMetadataAndCover(tempOut, outExt, srcMeta, workDir).also { verifiedOut = it }
+                        } else tempOut
+                        val saved = exportOutputToDevice(readyFile, outName, outMime, isVideo = isVid, isImage = false, formatLabel = "$modeTag $outFmtLabel")
+                        val msg = if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ"
+                        _state.update { it.copy(isRunning = false, progressFraction = if (saved != null) 1f else 0f, statusMessage = msg, bannerMessage = msg) }
+                    } else {
+                        _state.update { it.copy(isRunning = false, lastError = err) }
+                    }
+                } finally {
+                    tempOut.delete()
+                    verifiedOut?.delete()
+                }
+            } finally {
+                localIn.delete()
+                tempCoverFile?.delete()
+                activeProcess = null
+                activeFfmpegSessionId = null
+            }
+        }
+    }
+
+    private fun buildAudioFadeChain(fadeInSec: Float, fadeOutSec: Float, totalDurSec: Float): String {
+        val parts = mutableListOf<String>()
+        if (fadeInSec > 0.08f && totalDurSec > fadeInSec + 0.15f) {
+            parts.add("afade=t=in:st=0:d=${String.format(java.util.Locale.US, "%.2f", fadeInSec)}")
+        }
+        if (fadeOutSec > 0.08f && totalDurSec > fadeOutSec + 0.15f) {
+            val st = (totalDurSec - fadeOutSec).coerceAtLeast(0.05f)
+            parts.add("afade=t=out:st=${String.format(java.util.Locale.US, "%.2f", st)}:d=${String.format(java.util.Locale.US, "%.2f", fadeOutSec)}")
+        }
+        return parts.joinToString(",")
+    }
+
+    private fun executeSingleSegmentCut(
+        localIn: File,
+        isVideo: Boolean,
+        startSec: Float,
+        endSec: Float,
+        outDisplayName: String,
+        outExt: String,
+        outMime: String,
+        outFmtLabel: String,
+        req: ProCutterExportRequest,
+        meta: SourceMediaMetadata,
+        coverFile: File?,
+        ffmpegReady: Boolean,
+        onProgress: (Float, String, String) -> Unit
+    ): Pair<Boolean, String> {
+        val segDurSec = (endSec - startSec).coerceAtLeast(0.15f)
+        val segDurMs = (segDurSec * 1000f).toLong().coerceAtLeast(200L)
+        val tempOut = File(workDir, "seg_out_${System.currentTimeMillis()}.$outExt")
+        var verifiedFile: File? = null
+
+        return try {
+            if (!ffmpegReady) {
+                val res = if (isVideo) {
+                    NativeAndroidMediaFallback.remuxVideoNative(
+                        localIn, tempOut,
+                        VideoConvertSettings(format = req.videoFormat, trimEnabled = true, trimStartSec = startSec, trimEndSec = endSec),
+                        segDurMs
+                    ) { f -> onProgress(f, "NATIVE", "") }
+                } else {
+                    val useWav = (req.audioFormat == ConverterAudioFormat.WAV)
+                    NativeAndroidMediaFallback.convertAudioToWavOrM4a(
+                        localIn, tempOut, useWav,
+                        AudioConvertSettings(format = req.audioFormat, bitrateKbps = req.audioBitrateKbps, trimEnabled = true, trimStartSec = startSec, trimEndSec = endSec),
+                        segDurMs
+                    ) { f -> onProgress(f, "NATIVE", "") }
+                }
+                if (res.first && tempOut.exists() && tempOut.length() > 256L) {
+                    val ready = if (!isVideo && req.preserveMetadataAndCover) {
+                        ConverterMetadataPreserver.ensureOutputMetadataAndCover(tempOut, outExt, meta, workDir).also { verifiedFile = it }
+                    } else tempOut
+                    val saved = exportOutputToDevice(ready, outDisplayName, outMime, isVideo = isVideo, isImage = false, formatLabel = "CUT $outFmtLabel")
+                    Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                } else {
+                    Pair(false, res.second)
+                }
+            } else {
+                val hasFade = req.fadeInSec > 0.08f || req.fadeOutSec > 0.08f
+                val srcExt = localIn.extension.lowercase()
+                val sameContainer = (srcExt == outExt.lowercase()) || (srcExt == "mp4" && outExt.equals("mov", true))
+                val tryFastCopy = req.losslessFastCut && !hasFade && !req.videoFormat.isGif && (isVideo || sameContainer)
+
+                fun runCut(useCopy: Boolean): Pair<Boolean, String> {
+                    val args = mutableListOf("-y")
+                    if (startSec > 0.02f) args.addAll(listOf("-ss", String.format(java.util.Locale.US, "%.3f", startSec)))
+                    args.addAll(listOf("-i", localIn.absolutePath))
+                    val useCov = !isVideo && !useCopy && coverFile != null && coverFile.exists()
+                    if (useCov && coverFile != null) args.addAll(listOf("-i", coverFile.absolutePath))
+                    args.addAll(listOf("-t", String.format(java.util.Locale.US, "%.3f", segDurSec)))
+                    if (req.preserveMetadataAndCover) args.addAll(listOf("-map_metadata", "0"))
+
+                    if (useCopy) {
+                        if (isVideo) {
+                            args.addAll(listOf("-c", "copy", "-avoid_negative_ts", "make_zero"))
+                            if (req.videoFormat == ConverterVideoFormat.MP4 || req.videoFormat == ConverterVideoFormat.MOV) {
+                                args.addAll(listOf("-movflags", "+faststart"))
+                            }
+                        } else {
+                            args.addAll(listOf("-c:a", "copy", "-avoid_negative_ts", "make_zero"))
+                        }
+                    } else if (isVideo) {
+                        if (req.videoFormat.isGif) {
+                            args.addAll(listOf("-vf", "fps=12,scale=480:-1:flags=lanczos"))
+                        } else {
+                            args.addAll(listOf("-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"))
+                            val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
+                            appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
+                            args.addAll(listOf("-pix_fmt", "yuv420p"))
+                            val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(localIn)
+                            if (hasAudio) {
+                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec)
+                                if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
+                                val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
+                                args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
+                            } else {
+                                args.add("-an")
+                            }
+                            if (req.videoFormat == ConverterVideoFormat.MP4 || req.videoFormat == ConverterVideoFormat.MOV) {
+                                args.addAll(listOf("-movflags", "+faststart"))
+                            }
+                        }
+                    } else {
+                        if (useCov) {
+                            args.addAll(listOf("-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
+                        } else {
+                            args.addAll(listOf("-vn", "-map", "0:a:0"))
+                        }
+                        val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec)
+                        if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
+                        val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.audioFormat.preferredEncoders, "aac")
+                        args.addAll(listOf("-c:a", aEnc))
+                        if (!req.audioFormat.isLossless) args.addAll(listOf("-b:a", "${req.audioBitrateKbps.coerceIn(96, 320)}k"))
+                        if (req.audioFormat == ConverterAudioFormat.MP3) args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+                        if (req.audioFormat == ConverterAudioFormat.M4R) args.addAll(listOf("-f", "ipod"))
+                    }
+                    args.add(tempOut.absolutePath)
+                    return ConverterFfmpegRuntime.executeWithProgress(
+                        context = context,
+                        args = args,
+                        expectedDurationMs = segDurMs,
+                        onProcessCreated = { activeProcess = it },
+                        onSessionCreated = { activeFfmpegSessionId = it },
+                        onProgress = onProgress
+                    )
+                }
+
+                var (ok, err) = runCut(tryFastCopy)
+                if (!ok && tryFastCopy && !cancelRequested) {
+                    val retry = runCut(false)
+                    ok = retry.first; err = retry.second
+                }
+
+                if (ok && tempOut.exists() && tempOut.length() > 256L) {
+                    val ready = if (!isVideo && req.preserveMetadataAndCover) {
+                        ConverterMetadataPreserver.ensureOutputMetadataAndCover(tempOut, outExt, meta, workDir).also { verifiedFile = it }
+                    } else tempOut
+                    val saved = exportOutputToDevice(ready, outDisplayName, outMime, isVideo = isVideo, isImage = req.videoFormat.isGif, formatLabel = "CUT $outFmtLabel")
+                    Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                } else {
+                    Pair(false, err)
+                }
+            }
+        } finally {
+            tempOut.delete()
+            verifiedFile?.delete()
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // עזר: מנוע אצווה, רינדור רקע Android Canvas ל-Audio->Video, וייצוא ל-MediaStore / SAF
     // ---------------------------------------------------------------------
     private fun launchBatchJob(
@@ -3105,6 +3846,7 @@ class SonifyMediaConverterController(private val context: Context) {
         cancelRequested = true
         ConverterFfmpegRuntime.cancelSession(activeFfmpegSessionId)
         runCatching { activeProcess?.destroyForcibly() }
+        timelineLoadJob?.cancel()
         activeJob?.cancel()
         scope.cancel()
     }
