@@ -47,8 +47,12 @@ import java.io.FileOutputStream
 import java.io.InputStreamReader
 import android.system.Os
 import java.io.ByteArrayOutputStream
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
 import java.io.RandomAccessFile
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.nio.ByteOrder
@@ -632,12 +636,65 @@ object ConverterMetadataPreserver {
 }
 
 object ConverterFfmpegRuntime {
+    @Volatile private var jniVerified: Boolean = false
+    @Volatile private var jniProbeAttempted: Boolean = false
     @Volatile private var cachedBin: Pair<File, List<String>>? = null
     @Volatile private var cachedEncoders: Set<String> = emptySet()
-    @Volatile var diagnostic: String = "בודק מנוע..."
+    @Volatile var diagnostic: String = "בודק מנוע FFmpeg 8.1..."
         private set
     @Volatile var detailedLog: String = ""
         private set
+
+    /**
+     * בודק האם מנוע FFmpeg זמין:
+     * 1) עדיפות ראשונה (Android 8–17 + 16KB Page Size): FFmpegKit 8.1 JNI רץ בתוך האפליקציה (ללא ProcessBuilder/SELinux!)
+     * 2) גיבוי משני: בינארי חיצוני של youtubedl-android אם מותקן ופועל
+     */
+    fun isAvailable(context: Context, forceRetry: Boolean = false): Boolean {
+        if (probeFfmpegKitInProcess(forceRetry)) return true
+        return locateBinary(context, forceRetry) != null
+    }
+
+    fun isUsingInProcessJni(): Boolean = jniVerified
+
+    fun cancelSession(sessionId: Long?) {
+        runCatching {
+            if (sessionId != null && sessionId > 0L) FFmpegKit.cancel(sessionId)
+            else FFmpegKit.cancel()
+        }
+    }
+
+    private fun probeFfmpegKitInProcess(forceRetry: Boolean = false): Boolean {
+        if (jniVerified && !forceRetry) return true
+        if (jniProbeAttempted && !forceRetry) return false
+        jniProbeAttempted = true
+        return runCatching {
+            val sess = FFmpegKit.executeWithArguments(arrayOf("-hide_banner", "-encoders"))
+            val ok = ReturnCode.isSuccess(sess.returnCode)
+            val logs = sess.allLogsAsString.orEmpty()
+            val found = mutableSetOf<String>()
+            val regex = Regex("""^\s*[VASF\.XBD]{6}\s+([A-Za-z0-9_\-]+)\s+""")
+            logs.lineSequence().forEach { ln ->
+                regex.find(ln)?.groupValues?.getOrNull(1)?.let { found.add(it.lowercase()) }
+            }
+            if (ok || found.size >= 10) {
+                cachedEncoders = found
+                jniVerified = true
+                diagnostic = "FFmpeg 8.1 JNI פעיל (${found.size} מקודדים • 16KB / Android ${Build.VERSION.RELEASE})"
+                detailedLog = "Engine: FFmpegKit 8.1 In-Process JNI (16KB Page Aligned)\n" +
+                    "Device: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
+                    "Encoders loaded: ${found.size}\n" +
+                    "Codecs check: mp3=${"libmp3lame" in found}, x264=${"libx264" in found}, flac=${"flac" in found}, opus=${"libopus" in found}, vorbis=${"libvorbis" in found}, gif=${"gif" in found}"
+                true
+            } else {
+                detailedLog = "FFmpegKit JNI probe returned rc=${sess.returnCode}: ${logs.take(180)}"
+                false
+            }
+        }.getOrElse { ex ->
+            detailedLog = "FFmpegKit JNI unavailable (${ex.javaClass.simpleName}: ${ex.message?.take(120)})"
+            false
+        }
+    }
 
     fun locateBinary(context: Context, forceRetry: Boolean = false): Pair<File, List<String>>? {
         if (!forceRetry) {
@@ -647,8 +704,8 @@ object ConverterFfmpegRuntime {
         }
 
         val logLines = mutableListOf<String>()
+        if (detailedLog.isNotBlank()) logLines.add(detailedLog)
 
-        // 1. Initialize YoutubeDL & FFmpeg packages (unwraps InvocationTargetException cleanly!)
         invokeLibraryInit("com.yausername.youtubedl_android.YoutubeDL", context, logLines)
         invokeLibraryInit("com.yausername.ffmpeg.FFmpeg", context, logLines)
 
@@ -658,14 +715,12 @@ object ConverterFfmpegRuntime {
             File(context.filesDir, "youtubedl-android")
         ).filter { it.exists() }
 
-        // Check if official FFmpeg.init() already extracted .so libraries with real symlinks
         var officialHasFfmpegLibs = false
         for (r in officialRoots) {
             val foundLib = r.walkTopDown().maxDepth(7).any { it.isFile && it.name.startsWith("libavcodec") }
             if (foundLib) { officialHasFfmpegLibs = true; break }
         }
 
-        // 2. ONLY if official init didn't extract libraries, self-extract ZIP-header .so archives with REAL Os.symlink!
         val selfUnpackRoot = File(context.noBackupFilesDir, "sonify_ffmpeg_runtime_v3")
         if (nativeDir.exists()) {
             val nativeFiles = nativeDir.listFiles().orEmpty()
@@ -678,11 +733,8 @@ object ConverterFfmpegRuntime {
                     }
                 }
             }
-        } else {
-            logLines.add("nativeLibDir missing: ${nativeDir.absolutePath}")
         }
 
-        // 3. Collect library dirs (OFFICIAL symlinked libs FIRST, then nativeLibDir, then fallback self-unpack!)
         val libDirs = linkedSetOf<String>()
         val candidates = mutableListOf<File>()
 
@@ -719,9 +771,6 @@ object ConverterFfmpegRuntime {
 
         val distinctLibs = libDirs.toList()
         val ldPath = distinctLibs.joinToString(":")
-        logLines.add("officialLibs=$officialHasFfmpegLibs, candidates=${candidates.size}, libDirs=${distinctLibs.size}")
-
-        // Prefer ELF binaries inside nativeLibraryDir FIRST (Android 10-15 SELinux allows direct execution there!)
         val orderedCandidates = candidates
             .distinctBy { it.absolutePath }
             .sortedByDescending { it.absolutePath.startsWith(nativeDir.absolutePath) }
@@ -735,7 +784,7 @@ object ConverterFfmpegRuntime {
                 cachedBin = pair
                 probeEncoders(context, pair)
                 diagnostic = "FFmpeg PRO פעיל (${cachedEncoders.size} מקודדים)"
-                logLines.add("SUCCESS: ${bin.name} (${cachedEncoders.size} encoders)")
+                logLines.add("SUCCESS binary: ${bin.name} (${cachedEncoders.size} encoders)")
                 detailedLog = logLines.joinToString("\n")
                 return pair
             } else {
@@ -747,7 +796,7 @@ object ConverterFfmpegRuntime {
         diagnostic = if (lastProbeErr.isNotBlank()) {
             "FFmpeg לא הופעל (${lastProbeErr.take(90)})"
         } else {
-            "מנוע FFmpeg לא נמצא (Native HD פעיל ל-WAV/M4A/MP4)"
+            "מנוע Native HD פעיל (Android ${Build.VERSION.RELEASE})"
         }
         detailedLog = logLines.joinToString("\n")
         return null
@@ -758,7 +807,7 @@ object ConverterFfmpegRuntime {
         return runCatching {
             FileInputStream(file).use {
                 val b0 = it.read(); val b1 = it.read()
-                b0 == 0x50 && b1 == 0x4B // 'P' 'K'
+                b0 == 0x50 && b1 == 0x4B
             }
         }.getOrDefault(false)
     }
@@ -788,9 +837,8 @@ object ConverterFfmpegRuntime {
             initMethod.invoke(inst, context.applicationContext)
             "ok"
         }
-        if (res.isSuccess) {
-            log.add("init $shortName: ok")
-        } else {
+        if (res.isSuccess) log.add("init $shortName: ok")
+        else {
             val raw = res.exceptionOrNull()
             val real = if (raw is InvocationTargetException) raw.targetException ?: raw else raw
             log.add("init $shortName err: ${real?.javaClass?.simpleName}: ${real?.message?.take(80)}")
@@ -813,9 +861,8 @@ object ConverterFfmpegRuntime {
                 while (entry != null) {
                     val outFile = File(targetDir, entry.name)
                     if (outFile.canonicalPath.startsWith(canonicalRoot)) {
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else {
+                        if (entry.isDirectory) outFile.mkdirs()
+                        else {
                             outFile.parentFile?.mkdirs()
                             val baos = ByteArrayOutputStream()
                             var totalRead = 0
@@ -823,9 +870,8 @@ object ConverterFfmpegRuntime {
                             var fos: FileOutputStream? = null
                             var r: Int
                             while (zis.read(buf).also { r = it } > 0) {
-                                if (isSmall && totalRead + r <= 200) {
-                                    baos.write(buf, 0, r)
-                                } else {
+                                if (isSmall && totalRead + r <= 200) baos.write(buf, 0, r)
+                                else {
                                     if (isSmall) {
                                         isSmall = false
                                         fos = FileOutputStream(outFile)
@@ -841,19 +887,13 @@ object ConverterFfmpegRuntime {
                             if (isSmall) {
                                 val bytes = baos.toByteArray()
                                 val textTarget = String(bytes, StandardCharsets.UTF_8).trim()
-                                val looksLikeSymlink = bytes.size in 3..160 &&
-                                    !textTarget.contains('\n') &&
+                                val looksLikeSymlink = bytes.size in 3..160 && !textTarget.contains('\n') &&
                                     (bytes[0] != 0x7F.toByte()) &&
                                     (textTarget.contains(".so") || textTarget.startsWith("../") || textTarget.startsWith("./") || textTarget.endsWith("ffmpeg"))
-                                if (looksLikeSymlink) {
-                                    pendingSymlinks.add(outFile to textTarget)
-                                } else {
-                                    FileOutputStream(outFile).use { it.write(bytes) }
-                                }
-                            } else {
-                                if (outFile.name == "ffmpeg" || outFile.name.endsWith(".so") || outFile.name.contains(".so.")) {
-                                    outFile.setExecutable(true, false)
-                                }
+                                if (looksLikeSymlink) pendingSymlinks.add(outFile to textTarget)
+                                else FileOutputStream(outFile).use { it.write(bytes) }
+                            } else if (outFile.name == "ffmpeg" || outFile.name.endsWith(".so") || outFile.name.contains(".so.")) {
+                                outFile.setExecutable(true, false)
                             }
                             count++
                         }
@@ -863,7 +903,6 @@ object ConverterFfmpegRuntime {
                 }
             }
 
-            // Reconstruct real Unix symlinks via android.system.Os.symlink!
             var symOk = 0
             pendingSymlinks.forEach { (linkFile, targetName) ->
                 runCatching {
@@ -872,18 +911,12 @@ object ConverterFfmpegRuntime {
                     symOk++
                 }
             }
-
-            // Also ensure versioned .so.XX files have unversioned .so alias if missing
             targetDir.walkTopDown().maxDepth(6).forEach { f ->
                 if (f.isFile && f.name.contains(".so.")) {
-                    val baseSo = f.name.substringBefore(".so.") + ".so"
-                    val alias = File(f.parentFile, baseSo)
-                    if (!alias.exists()) {
-                        runCatching { Os.symlink(f.name, alias.absolutePath) }
-                    }
+                    val alias = File(f.parentFile, f.name.substringBefore(".so.") + ".so")
+                    if (!alias.exists()) runCatching { Os.symlink(f.name, alias.absolutePath) }
                 }
             }
-
             marker.writeText("ok:$count,sym:$symOk")
             log.add("unzipped ${zipSoFile.name} -> $count files ($symOk symlinks)")
         }.onFailure {
@@ -943,9 +976,16 @@ object ConverterFfmpegRuntime {
         context: Context,
         args: List<String>,
         expectedDurationMs: Long,
-        onProcessCreated: (Process) -> Unit,
+        onProcessCreated: (Process) -> Unit = {},
+        onSessionCreated: (Long) -> Unit = {},
         onProgress: (fraction: Float, speed: String, eta: String) -> Unit
     ): Pair<Boolean, String> {
+        // TIER 1: Native In-Process FFmpegKit 8.1 JNI (Android 8–17 + 16KB Page Size!)
+        if (probeFfmpegKitInProcess(forceRetry = false)) {
+            return executeViaFfmpegKitJni(args, expectedDurationMs, onSessionCreated, onProgress)
+        }
+
+        // TIER 2: Fallback binary ProcessBuilder
         val pair = locateBinary(context) ?: return false to "מנוע FFmpeg לא זמין"
         val (bin, extraLibs) = pair
         val cmd = listOf(bin.absolutePath) + args
@@ -1020,6 +1060,107 @@ object ConverterFfmpegRuntime {
         } catch (e: Exception) {
             runCatching { proc.destroyForcibly() }
             return false to (e.message ?: "ההמרה בוטלה")
+        }
+    }
+
+    private fun executeViaFfmpegKitJni(
+        args: List<String>,
+        expectedDurationMs: Long,
+        onSessionCreated: (Long) -> Unit,
+        onProgress: (fraction: Float, speed: String, eta: String) -> Unit
+    ): Pair<Boolean, String> {
+        val timeRegex = Regex("""time=(\d+):(\d+):(\d+(?:\.\d+)?)""")
+        val speedRegex = Regex("""speed=\s*([0-9\.]+x)""")
+        val durRegex = Regex("""Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)""")
+        val totalDurSecRef = AtomicReference((expectedDurationMs / 1000.0).coerceAtLeast(0.0))
+        val tailLog = ArrayDeque<String>(24)
+        val latch = CountDownLatch(1)
+        val completedRef = AtomicReference<com.arthenica.ffmpegkit.FFmpegSession?>(null)
+
+        return try {
+            val session = FFmpegKit.executeWithArgumentsAsync(
+                args.toTypedArray(),
+                { finished ->
+                    completedRef.set(finished)
+                    latch.countDown()
+                },
+                { log ->
+                    val ln = log?.message
+                    if (ln != null) {
+                        synchronized(tailLog) {
+                            if (tailLog.size >= 22) tailLog.removeFirst()
+                            tailLog.addLast(ln)
+                        }
+                        if (totalDurSecRef.get() <= 0.5) {
+                            durRegex.find(ln)?.let { m ->
+                                val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                                val mi = m.groupValues[2].toDoubleOrNull() ?: 0.0
+                                val s = m.groupValues[3].toDoubleOrNull() ?: 0.0
+                                val d = h * 3600.0 + mi * 60.0 + s
+                                if (d > 0.2) totalDurSecRef.set(d)
+                            }
+                        }
+                        val durNow = totalDurSecRef.get()
+                        val tm = timeRegex.find(ln)
+                        if (tm != null && durNow > 0.2) {
+                            val h = tm.groupValues[1].toDoubleOrNull() ?: 0.0
+                            val mi = tm.groupValues[2].toDoubleOrNull() ?: 0.0
+                            val s = tm.groupValues[3].toDoubleOrNull() ?: 0.0
+                            val curSec = h * 3600.0 + mi * 60.0 + s
+                            val frac = (curSec / durNow).toFloat().coerceIn(0.01f, 0.99f)
+                            val spdStr = speedRegex.find(ln)?.groupValues?.getOrNull(1).orEmpty()
+                            val spdNum = spdStr.removeSuffix("x").toDoubleOrNull() ?: 0.0
+                            val etaStr = if (spdNum > 0.05 && durNow > curSec) {
+                                val remSec = ((durNow - curSec) / spdNum).toInt().coerceAtLeast(1)
+                                String.format("%02d:%02d", remSec / 60, remSec % 60)
+                            } else ""
+                            onProgress(frac, spdStr, etaStr)
+                        }
+                    }
+                },
+                { stats ->
+                    val durNow = totalDurSecRef.get()
+                    if (stats != null && durNow > 0.2) {
+                        val curMs = stats.time.toDouble()
+                        if (curMs > 20.0) {
+                            val curSec = curMs / 1000.0
+                            val frac = (curSec / durNow).toFloat().coerceIn(0.01f, 0.99f)
+                            val spdNum = stats.speed.toDouble()
+                            val spdStr = if (spdNum > 0.05) String.format(java.util.Locale.US, "%.1fx", spdNum) else ""
+                            val etaStr = if (spdNum > 0.05 && durNow > curSec) {
+                                val remSec = ((durNow - curSec) / spdNum).toInt().coerceAtLeast(1)
+                                String.format("%02d:%02d", remSec / 60, remSec % 60)
+                            } else ""
+                            onProgress(frac, spdStr, etaStr)
+                        }
+                    }
+                }
+            )
+            onSessionCreated(session.sessionId)
+            latch.await()
+
+            val done = completedRef.get() ?: session
+            val rc = done.returnCode
+            when {
+                ReturnCode.isSuccess(rc) -> {
+                    onProgress(1f, "", "00:00")
+                    true to "OK"
+                }
+                ReturnCode.isCancel(rc) -> false to "ההמרה בוטלה"
+                else -> {
+                    val errSummary = synchronized(tailLog) {
+                        tailLog.lastOrNull {
+                            it.contains("Error", true) || it.contains("Invalid", true) || it.contains("Unknown", true) || it.contains("failed", true)
+                        } ?: tailLog.lastOrNull().orEmpty()
+                    }
+                    false to "שגיאת המרה ($rc): ${errSummary.take(150)}"
+                }
+            }
+        } catch (e: InterruptedException) {
+            FFmpegKit.cancel()
+            false to "ההמרה בוטלה"
+        } catch (e: Exception) {
+            false to "שגיאת FFmpegKit: ${e.message?.take(120)}"
         }
     }
 }
@@ -1594,16 +1735,17 @@ class SonifyMediaConverterController(private val context: Context) {
 
     private var activeJob: Job? = null
     @Volatile private var activeProcess: Process? = null
+    @Volatile private var activeFfmpegSessionId: Long? = null
     @Volatile private var cancelRequested = false
 
     init {
         loadHistory()
         restoreCustomFolder()
         scope.launch(Dispatchers.IO) {
-            val bin = ConverterFfmpegRuntime.locateBinary(context)
+            val ok = ConverterFfmpegRuntime.isAvailable(context)
             _state.update {
                 it.copy(
-                    ffmpegAvailable = bin != null,
+                    ffmpegAvailable = ok,
                     ffmpegStatusText = ConverterFfmpegRuntime.diagnostic,
                     availableEncoderCount = ConverterFfmpegRuntime.availableEncoders().size
                 )
@@ -1615,15 +1757,15 @@ class SonifyMediaConverterController(private val context: Context) {
     fun clearError() { _state.update { it.copy(lastError = null) } }
 
     fun retryEngineProbe() {
-        _state.update { it.copy(ffmpegStatusText = "מאתחל ומחפש מנוע FFmpeg...") }
+        _state.update { it.copy(ffmpegStatusText = "מאתחל מנוע FFmpeg 8.1 JNI...") }
         scope.launch(Dispatchers.IO) {
-            val bin = ConverterFfmpegRuntime.locateBinary(context, forceRetry = true)
+            val ok = ConverterFfmpegRuntime.isAvailable(context, forceRetry = true)
             _state.update {
                 it.copy(
-                    ffmpegAvailable = bin != null,
+                    ffmpegAvailable = ok,
                     ffmpegStatusText = ConverterFfmpegRuntime.diagnostic,
                     availableEncoderCount = ConverterFfmpegRuntime.availableEncoders().size,
-                    bannerMessage = if (bin != null) "מנוע FFmpeg PRO זוהה והופעל!" else "מנוע Native HD פעיל (אודיו WAV/M4A + וידאו MP4 + פריימים)"
+                    bannerMessage = if (ok) "מנוע FFmpeg 8.1 PRO פעיל (Android 17 Ready)!" else "מנוע Native HD פעיל (WAV/M4A/MP4)"
                 )
             }
         }
@@ -1697,6 +1839,8 @@ class SonifyMediaConverterController(private val context: Context) {
 
     fun cancelActiveConversion() {
         cancelRequested = true
+        ConverterFfmpegRuntime.cancelSession(activeFfmpegSessionId)
+        activeFfmpegSessionId = null
         runCatching { activeProcess?.destroyForcibly() }
         activeProcess = null
         activeJob?.cancel()
@@ -1751,8 +1895,7 @@ class SonifyMediaConverterController(private val context: Context) {
 
             try {
                 // Re-probe FFmpeg if it wasn't cached yet
-                val ffmpegBin = ConverterFfmpegRuntime.locateBinary(context)
-                if (ffmpegBin == null) {
+                if (!ConverterFfmpegRuntime.isAvailable(context)) {
                     val nativeSupported = settings.format in setOf(
                         ConverterAudioFormat.WAV,
                         ConverterAudioFormat.M4A,
@@ -1792,6 +1935,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     args = cmd,
                     expectedDurationMs = expDur,
                     onProcessCreated = { activeProcess = it },
+                    onSessionCreated = { activeFfmpegSessionId = it },
                     onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                 )
                 // Clean retry without optional filters / cover stream if an optional filter failed (cover will STILL be injected below!)
@@ -1802,6 +1946,7 @@ class SonifyMediaConverterController(private val context: Context) {
                         args = safeArgs,
                         expectedDurationMs = expDur,
                         onProcessCreated = { activeProcess = it },
+                    onSessionCreated = { activeFfmpegSessionId = it },
                         onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                     )
                     ok = retry.first; err = retry.second
@@ -1999,7 +2144,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     leaveSpaceForVisualizer = settings.visualMode != AudioToVideoVisualMode.STATIC_CARD
                 )
 
-                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                if (!ConverterFfmpegRuntime.isAvailable(context)) {
                     val natMp4 = File(workDir, "nat_a2v_${System.currentTimeMillis()}.mp4")
                     val natName = "${sanitizeFileName(baseName)}_VIDEO.mp4"
                     val (nOk, nErr) = NativeAndroidMediaFallback.createMp4FromAudioAndPoster(localAudio, posterPng, natMp4, outW, outH, settings, item.durationMs) { f ->
@@ -2065,6 +2210,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     args = buildCmd(settings.visualMode),
                     expectedDurationMs = expDur,
                     onProcessCreated = { activeProcess = it },
+                    onSessionCreated = { activeFfmpegSessionId = it },
                     onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                 )
                 // If showwaves/showfreqs filter isn't compiled into a custom FFmpeg build, gracefully fall back to Static Card!
@@ -2074,6 +2220,7 @@ class SonifyMediaConverterController(private val context: Context) {
                         args = buildCmd(AudioToVideoVisualMode.STATIC_CARD),
                         expectedDurationMs = expDur,
                         onProcessCreated = { activeProcess = it },
+                    onSessionCreated = { activeFfmpegSessionId = it },
                         onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                     )
                     ok = retry.first; err = retry.second
@@ -2109,7 +2256,7 @@ class SonifyMediaConverterController(private val context: Context) {
             val paletteFile = File(workDir, "pal_${System.currentTimeMillis()}.png")
 
             try {
-                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                if (!ConverterFfmpegRuntime.isAvailable(context)) {
                     val nativeVidOk = settings.format in setOf(ConverterVideoFormat.MP4, ConverterVideoFormat.MOV, ConverterVideoFormat.THREE_GP)
                     if (!nativeVidOk) {
                         return@launchBatchJob Pair(
@@ -2138,18 +2285,18 @@ class SonifyMediaConverterController(private val context: Context) {
                     }
                     val trimArgs = buildTrimArgs(settings.trimEnabled, settings.trimStartSec, settings.trimEndSec)
                     val pass1 = listOf("-y") + trimArgs + listOf("-i", localIn.absolutePath, "-vf", "$gifVfBase,palettegen", paletteFile.absolutePath)
-                    val (p1Ok, p1Err) = ConverterFfmpegRuntime.executeWithProgress(context, pass1, expDur, { activeProcess = it }) { f, s, e ->
+                    val (p1Ok, p1Err) = ConverterFfmpegRuntime.executeWithProgress(context, pass1, expDur, { activeProcess = it }, { activeFfmpegSessionId = it }) { f, s, e ->
                         updateItemProgress(idx, inputs.size, item.displayName, f * 0.45f, s, e)
                     }
                     val (ok, err) = if (p1Ok && paletteFile.exists()) {
                         val pass2 = listOf("-y") + trimArgs + listOf("-i", localIn.absolutePath, "-i", paletteFile.absolutePath, "-lavfi", "$gifVfBase [x]; [x][1:v] paletteuse", tempOut.absolutePath)
-                        ConverterFfmpegRuntime.executeWithProgress(context, pass2, expDur, { activeProcess = it }) { f, s, e ->
+                        ConverterFfmpegRuntime.executeWithProgress(context, pass2, expDur, { activeProcess = it }, { activeFfmpegSessionId = it }) { f, s, e ->
                             updateItemProgress(idx, inputs.size, item.displayName, 0.45f + f * 0.55f, s, e)
                         }
                     } else {
                         // Single-pass fallback
                         val single = listOf("-y") + trimArgs + listOf("-i", localIn.absolutePath, "-vf", gifVfBase, tempOut.absolutePath)
-                        ConverterFfmpegRuntime.executeWithProgress(context, single, expDur, { activeProcess = it }) { f, s, e ->
+                        ConverterFfmpegRuntime.executeWithProgress(context, single, expDur, { activeProcess = it }, { activeFfmpegSessionId = it }) { f, s, e ->
                             updateItemProgress(idx, inputs.size, item.displayName, f, s, e)
                         }
                     }
@@ -2174,6 +2321,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     args = cmd,
                     expectedDurationMs = expDur,
                     onProcessCreated = { activeProcess = it },
+                    onSessionCreated = { activeFfmpegSessionId = it },
                     onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                 )
 
@@ -2185,6 +2333,7 @@ class SonifyMediaConverterController(private val context: Context) {
                         args = transCmd,
                         expectedDurationMs = expDur,
                         onProcessCreated = { activeProcess = it },
+                    onSessionCreated = { activeFfmpegSessionId = it },
                         onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
                     )
                     ok = retry.first; err = retry.second
@@ -2343,7 +2492,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     args.add(tempOut.absolutePath)
                 }
 
-                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, totalDurMs, { activeProcess = it }) { f, spd, eta ->
+                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, totalDurMs, { activeProcess = it }, { activeFfmpegSessionId = it }) { f, spd, eta ->
                     _state.update { it.copy(progressFraction = f, speedLabel = spd, etaLabel = eta) }
                 }
                 if (ok && tempOut.exists() && tempOut.length() > 512L) {
@@ -2377,7 +2526,7 @@ class SonifyMediaConverterController(private val context: Context) {
                 if (vIn == null || aIn == null) {
                     _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הקבצים") }; return@launch
                 }
-                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                if (!ConverterFfmpegRuntime.isAvailable(context)) {
                     val (nOk, nErr) = NativeAndroidMediaFallback.muxAudioIntoVideoNative(vIn, aIn, tempOut, videoItem.durationMs) { f ->
                         _state.update { it.copy(progressFraction = f, speedLabel = "NATIVE") }
                     }
@@ -2399,7 +2548,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     args.addAll(listOf("-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", aEnc, "-b:a", "192k", "-shortest", "-movflags", "+faststart", tempOut.absolutePath))
                 }
 
-                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, videoItem.durationMs, { activeProcess = it }) { f, spd, eta ->
+                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, videoItem.durationMs, { activeProcess = it }, { activeFfmpegSessionId = it }) { f, spd, eta ->
                     _state.update { it.copy(progressFraction = f, speedLabel = spd, etaLabel = eta) }
                 }
                 if (ok && tempOut.exists() && tempOut.length() > 1024L) {
@@ -2429,9 +2578,9 @@ class SonifyMediaConverterController(private val context: Context) {
             val vIn = copyUriToTemp(videoItem.uri, "snap_${sanitizeExt(videoItem.displayName)}")
             try {
                 if (vIn == null) { _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הווידאו") }; return@launch }
-                val (ok, err) = if (ConverterFfmpegRuntime.locateBinary(context) != null) {
+                val (ok, err) = if (ConverterFfmpegRuntime.isAvailable(context)) {
                     val args = listOf("-y", "-ss", String.format(java.util.Locale.US, "%.2f", timestampSec.coerceAtLeast(0f)), "-i", vIn.absolutePath, "-frames:v", "1", "-q:v", "2", tempOut.absolutePath)
-                    ConverterFfmpegRuntime.executeWithProgress(context, args, 1000L, { activeProcess = it }) { f, s, e ->
+                    ConverterFfmpegRuntime.executeWithProgress(context, args, 1000L, { activeProcess = it }, { activeFfmpegSessionId = it }) { f, s, e ->
                         _state.update { it.copy(progressFraction = f, speedLabel = s, etaLabel = e) }
                     }
                 } else {
@@ -2954,6 +3103,7 @@ class SonifyMediaConverterController(private val context: Context) {
 
     fun release() {
         cancelRequested = true
+        ConverterFfmpegRuntime.cancelSession(activeFfmpegSessionId)
         runCatching { activeProcess?.destroyForcibly() }
         activeJob?.cancel()
         scope.cancel()
