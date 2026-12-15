@@ -405,6 +405,30 @@ fun SonifyMediaConverterOverlay(
                 }
             }
 
+            if (!ui.ffmpegAvailable) {
+                Surface(
+                    onClick = { showEngineDiagDialog = true },
+                    color = ConvAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ConvAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(9.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Info, null, tint = ConvAmber, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = if (isEn) "Native HD active (WAV/M4A/MP4). Tap here to inspect/retry FFmpeg for MP3/FLAC/MKV."
+                            else "מצב Native HD פעיל (WAV/M4A/MP4). לחץ כאן לאבחון ואתחול FFmpeg עבור MP3/FLAC/MKV.",
+                            color = Color.White, fontSize = 10.5.sp, modifier = Modifier.weight(1f), maxLines = 2
+                        )
+                        Icon(Icons.Rounded.Refresh, null, tint = ConvAmber, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
             // --- תוכן הלשונית ---
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeTab) {
@@ -673,6 +697,14 @@ private fun ConverterInputQueueCard(
                             if (item.sizeBytes > 0L) append(" • ${formatConvSize(item.sizeBytes)}")
                         }
                         if (info.isNotBlank()) Text("⁦$info⁩", color = Color(0xFF8FA2BC), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                        if (item.hasEmbeddedCover || item.detectedArtist.isNotBlank()) {
+                            val badge = buildString {
+                                if (item.hasEmbeddedCover) append(if (isEn) "Cover Art ✓" else "תמונת שיר ✓")
+                                if (item.hasEmbeddedCover && item.detectedArtist.isNotBlank()) append(" • ")
+                                if (item.detectedArtist.isNotBlank()) append(item.detectedArtist.take(24))
+                            }
+                            Text(badge, color = ConvEmerald, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     if (queue.size > 1 && idx > 0) {
                         IconButton(onClick = { onMoveUp(idx) }, modifier = Modifier.size(24.dp)) {
@@ -740,8 +772,12 @@ private fun AudioConversionTabContent(
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                val nativeAudioOk = fmt in setOf(ConverterAudioFormat.WAV, ConverterAudioFormat.M4A, ConverterAudioFormat.M4R, ConverterAudioFormat.AAC)
                                 Text(fmt.label, color = if (sel) Color.White else Color(0xFFCBD5E1), fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                                if (fmt.isLossless) Text("LOSSLESS", color = ConvAmber, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                when {
+                                    !ui.ffmpegAvailable && !nativeAudioOk -> Text("FFmpeg", color = ConvAmber.copy(alpha = 0.85f), fontSize = 7.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    fmt.isLossless -> Text("LOSSLESS", color = ConvAmber, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -751,6 +787,21 @@ private fun AudioConversionTabContent(
                 text = if (isEn) settings.format.descEn else settings.format.descHe,
                 color = ConvEmerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold
             )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ConvMiniChip(
+                    label = if (isEn) "Keep Cover Art ✓" else "שמור תמונת שיר ✓",
+                    active = settings.preserveOriginalCover,
+                    color = ConvEmerald
+                ) { onSettingsChange(settings.copy(preserveOriginalCover = !settings.preserveOriginalCover)) }
+                ConvMiniChip(
+                    label = if (isEn) "Keep Song Tags ✓" else "שמור פרטי שיר ותגיות ✓",
+                    active = settings.preserveOriginalMetadata,
+                    color = ConvCyan
+                ) { onSettingsChange(settings.copy(preserveOriginalMetadata = !settings.preserveOriginalMetadata)) }
+            }
         }
 
         // Quality: Bitrate + Sample Rate + Channels
