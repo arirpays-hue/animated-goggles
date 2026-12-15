@@ -408,9 +408,11 @@ fun SonifyRootApp(
 
     val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
     val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
+    val singleTrackForExport by SonifyEssentialsBridge.singleTrackExport.collectAsState()
 
     BackHandler(
         enabled = showDrivingMode ||
+            singleTrackForExport != null ||
             showEssentialsHub ||
             state.samplesFeed != null ||
             state.showDjStudioSheet ||
@@ -425,6 +427,7 @@ fun SonifyRootApp(
     ) {
         when {
             showDrivingMode -> SonifyEssentialsBridge.closeDrivingMode()
+            singleTrackForExport != null -> SonifyEssentialsBridge.closeSingleTrackExport()
             showEssentialsHub -> SonifyEssentialsBridge.closeHub()
             state.samplesFeed != null -> vm.closeSamplesFeed()
             state.showDjStudioSheet -> vm.setShowDjStudioSheet(false)
@@ -1339,23 +1342,23 @@ fun SonifyRootApp(
                         .padding(top = 86.dp)
                 )
 
-                val canShowMp3ToolsPill = !showNowPlayingOverlay &&
+                val canShowMp3ToolsTab = !showNowPlayingOverlay &&
                     state.samplesFeed == null &&
                     !state.showDjStudioSheet &&
                     !showDrivingMode &&
                     (state.showSettings || (showBottomChrome && state.selectedTab == MainTab.LIBRARY))
-                if (canShowMp3ToolsPill) {
-                    val bottomPad = when {
-                        state.showSettings -> 22.dp
-                        hasTrack -> 152.dp
-                        else -> 92.dp
-                    }
-                    SonifyQuickMp3ToolsButton(
+                if (canShowMp3ToolsTab) {
+                    SonifyEdgeDockedMp3Tab(
+                        isSettingsScreen = state.showSettings,
                         isEn = isEn,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .navigationBarsPadding()
-                            .padding(end = 14.dp, bottom = bottomPad)
+                        modifier = if (state.showSettings) {
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .statusBarsPadding()
+                                .padding(top = 10.dp, end = 14.dp)
+                        } else {
+                            Modifier.align(Alignment.TopEnd)
+                        }
                     )
                 }
 
@@ -1364,6 +1367,15 @@ fun SonifyRootApp(
                         state = state,
                         vm = vm,
                         onDismiss = { SonifyEssentialsBridge.closeHub() }
+                    )
+                }
+
+                singleTrackForExport?.let { expTarget ->
+                    SonifySingleTrackExportSheet(
+                        target = expTarget,
+                        state = state,
+                        vm = vm,
+                        onDismiss = { SonifyEssentialsBridge.closeSingleTrackExport() }
                     )
                 }
 
