@@ -629,7 +629,7 @@ class SonifyMediaConverterController(private val context: Context) {
                 }
                 if (ok && tempOut.exists() && tempOut.length() > 256L) {
                     val saved = exportOutputToDevice(tempOut, outName, settings.format.mime, isVideo = false, isImage = false, formatLabel = settings.format.label)
-                    saved != null to (if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
+                    Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
                 } else {
                     false to err
                 }
@@ -865,7 +865,7 @@ class SonifyMediaConverterController(private val context: Context) {
 
                 if (ok && tempOut.exists() && tempOut.length() > 1024L) {
                     val saved = exportOutputToDevice(tempOut, outName, targetFmt.mime, isVideo = true, isImage = false, formatLabel = targetFmt.label)
-                    saved != null to (if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הווידאו")
+                    Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הווידאו")
                 } else {
                     false to err
                 }
@@ -920,7 +920,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     }
                     if (ok && tempOut.exists() && tempOut.length() > 512L) {
                         val saved = exportOutputToDevice(tempOut, outName, "image/gif", isVideo = false, isImage = true, formatLabel = "GIF")
-                        return@launchBatchJob (saved != null) to (saved?.savedLocation ?: p1Err)
+                        return@launchBatchJob Pair(saved != null, saved?.savedLocation ?: p1Err)
                     } else {
                         return@launchBatchJob false to err
                     }
@@ -957,7 +957,7 @@ class SonifyMediaConverterController(private val context: Context) {
 
                 if (ok && tempOut.exists() && tempOut.length() > 1024L) {
                     val saved = exportOutputToDevice(tempOut, outName, settings.format.mime, isVideo = true, isImage = false, formatLabel = settings.format.label)
-                    saved != null to (if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
+                    Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
                 } else {
                     false to err
                 }
