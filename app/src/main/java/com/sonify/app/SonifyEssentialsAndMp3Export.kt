@@ -1429,13 +1429,31 @@ object SonifyMp3FolderExporter {
         exportSeparateCoverJpg: Boolean = false
     ): Mp3ExportBatchResult = withContext(Dispatchers.IO) {
         if (items.isEmpty()) {
-            return@withContext Mp3ExportBatchResult(0, 0, 0, 0, 0, 0, emptyList())
+            return@withContext Mp3ExportBatchResult(
+                succeeded = 0,
+                skipped = 0,
+                failed = 0,
+                transcodedCount = 0,
+                movedCount = 0,
+                coversSavedCount = 0,
+                embeddedCoversCount = 0,
+                m4aTaggedCount = 0,
+                errors = emptyList()
+            )
         }
 
         val resolver = context.contentResolver
         val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(targetTreeUri) }.getOrNull()
             ?: return@withContext Mp3ExportBatchResult(
-                0, 0, items.size, 0, 0, 0, listOf("לא ניתן לפתוח את תיקיית היעד. בחר תיקייה מחדש.")
+                succeeded = 0,
+                skipped = 0,
+                failed = items.size,
+                transcodedCount = 0,
+                movedCount = 0,
+                coversSavedCount = 0,
+                embeddedCoversCount = 0,
+                m4aTaggedCount = 0,
+                errors = listOf("לא ניתן לפתוח את תיקיית היעד. בחר תיקייה מחדש.")
             )
         val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(targetTreeUri, treeDocId)
         val existingFiles = queryExistingFilesInFolder(context, targetTreeUri, treeDocId).toMutableMap()
