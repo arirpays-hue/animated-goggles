@@ -1919,7 +1919,7 @@ object MediaTimelineExtractor {
             val next = norm.getOrElse(i + 1) { norm[i] }
             val avg = (prev * 0.18f + norm[i] * 0.64f + next * 0.18f)
             // Lift quiet passages slightly for studio visual clarity (like CapCut / Audacity)
-            (0.11f + kotlin.math.pow(avg.toDouble(), 0.72).toFloat() * 0.89f).coerceIn(0.11f, 1.0f)
+            (0.11f + Math.pow(avg.toDouble(), 0.72).toFloat() * 0.89f).coerceIn(0.11f, 1.0f)
         }
     }
 
