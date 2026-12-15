@@ -117,7 +117,11 @@ enum class DjFxType(val labelHe: String, val labelEn: String) {
     TREMOLO("טרמולו", "TREMOLO"),
     ROLL_FILTER("אוטו-וואה", "AUTO-WAH"),
     RING_MOD("רינג מוד", "RING MOD"),
-    VINYL_WARM("ויניל חם", "VINYL")
+    VINYL_WARM("ויניל חם", "VINYL"),
+    CHORUS("קורוס סטריאו", "CHORUS"),
+    OVERDRIVE("אוברדרייב", "DRIVE"),
+    NOISE_GATE("גייט טראנס", "TRANCE"),
+    LOW_CUT_SWEEP("סוויפ בנייה", "HPF RISE")
 }
 
 enum class DjColorFxType(val shortLabel: String, val labelHe: String, val labelEn: String) {
@@ -295,7 +299,7 @@ data class DjDeckUiState(
     val muteDrums: Boolean = false,
     val muteBass: Boolean = false,
     val muteMelody: Boolean = false,
-    // 16 Studio Beat FX
+    // 20 Studio Beat FX + Dual FX2 Chain + 3-Band FX Frequency Isolator
     val fxType: DjFxType = DjFxType.NONE,
     val fxEnabled: Boolean = false,
     val fxFreeze: Boolean = false,
@@ -303,9 +307,18 @@ data class DjDeckUiState(
     val fxParamX: Float = 0.50f,
     val fxParamY: Float = 0.50f,
     val fxBeatDivision: Float = 0.5f,
+    val fxBandLow: Boolean = true,
+    val fxBandMid: Boolean = true,
+    val fxBandHigh: Boolean = true,
+    val fx2Type: DjFxType = DjFxType.NONE,
+    val fx2Enabled: Boolean = false,
+    val fx2WetDry: Float = 0.35f,
+    val reversePlayActive: Boolean = false,
+    val remainingBars: Int = 0,
     // Transport, Cue, Hot Cues, Loops, Slicer, Pitch Play
     val mainCueMs: Long = 0L,
     val hotCuesMs: List<Long?> = List(8) { null },
+    val hotCueLabels: List<String> = List(8) { "" },
     val activePitchCueSlot: Int = 0,
     val savedLoops: List<DjSavedLoop?> = List(8) { null },
     val loopActive: Boolean = false,
@@ -341,9 +354,13 @@ data class DjMixerUiState(
     val masterEqMid: Float = 0f,
     val masterEqLow: Float = 0f,
     val clubSubBoost: Float = 0f,       // 0.0..1.0 (+0..+8dB sub punch)
+    val masterClarity: Float = 0f,      // 0.0..1.0 harmonic top-end exciter
+    val clubCompressorEnabled: Boolean = false,
+    val talkoverDuckActive: Boolean = false, // -12dB smooth MC/announcement ducking
     val stereoWidth: Float = 1.0f,      // 0.0 (Mono) .. 1.0 (Normal) .. 1.6 (Wide)
     val monoOutputEnabled: Boolean = false,
     val masterLimiterEnabled: Boolean = true,
+    val spectrumBars: List<Float> = List(16) { 0f },
     val autoGainEnabled: Boolean = true,
     val autoCueSkipSilence: Boolean = true,
     val vinylBrakeSpeed: DjVinylBrakeSpeed = DjVinylBrakeSpeed.CLUB,
@@ -434,10 +451,11 @@ object CamelotHarmony {
 // =========================================================================
 
 enum class SfxSourceSite(val labelHe: String, val labelEn: String) {
-    ALL("כל האתרים", "All Sites"),
+    ALL("כל האתרים (4)", "All Sites (4)"),
     MIXKIT("Mixkit Studio", "Mixkit Studio"),
     FREESOUND("Freesound.org", "Freesound.org"),
-    ARCHIVE("Archive.org SFX", "Archive.org SFX"),
+    ARCHIVE("Archive.org", "Archive.org"),
+    WIKIMEDIA("Wikimedia Studio", "Wikimedia Audio"),
     DOWNLOADED("ההורדות שלי", "My Downloaded")
 }
 
@@ -522,7 +540,19 @@ class ProDjOnlineSfxManager(
         "מסיבה" to "party horn",
         "טראפ" to "trap 808",
         "האוס" to "house stab",
-        "טכנו" to "techno synth"
+        "טכנו" to "techno synth",
+        "קיק טכנו" to "techno kick",
+        "סנר טראפ" to "trap snare",
+        "הייהאט פתוח" to "open hihat",
+        "הייהאט סגור" to "closed hihat",
+        "בונגו" to "bongo drum",
+        "קונגה" to "conga drum",
+        "שייקר" to "shaker percussion",
+        "רימשוט" to "rimshot snare",
+        "מקצב" to "drum beat",
+        "אקורד" to "synth chord stab",
+        "סינתי" to "synth lead",
+        "טום" to "tom drum"
     )
 
     init {
@@ -576,10 +606,15 @@ class ProDjOnlineSfxManager(
                     if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.ARCHIVE) {
                         async { runCatching { searchArchiveOrgSfx(engQuery) }.getOrDefault(emptyList()) }
                     } else null
+                val wikiJob: Deferred<List<OnlineSfxResult>>? =
+                    if (filter == SfxSourceSite.ALL || filter == SfxSourceSite.WIKIMEDIA) {
+                        async { runCatching { searchWikimediaProAudio(engQuery) }.getOrDefault(emptyList()) }
+                    } else null
 
                 mixkitJob?.await()?.let { allResults.addAll(it) }
                 freesoundJob?.await()?.let { allResults.addAll(it) }
                 archiveJob?.await()?.let { allResults.addAll(it) }
+                wikiJob?.await()?.let { allResults.addAll(it) }
             }
 
             // Deduplicate by URL and mark already-downloaded items
@@ -817,6 +852,127 @@ class ProDjOnlineSfxManager(
             }
         }
         return results
+    }
+
+    /**
+     * 4. Wikimedia Commons Official Public JSON Audio API (Zero API Key — Real Studio Percussion & Drum Hits!)
+     */
+    private fun searchWikimediaProAudio(engQuery: String): List<OnlineSfxResult> {
+        val q = URLEncoder.encode("$engQuery filetype:audio", "UTF-8")
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=$q&gsrlimit=12&prop=imageinfo&iiprop=url|size|mime|duration&format=json"
+        val req = Request.Builder().url(url).header("User-Agent", "SonifyProDJ/5.0 (Android Audio App)").build()
+        val body = runCatching {
+            http.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+        }.getOrDefault("")
+        if (!body.startsWith("{")) return emptyList()
+
+        val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+        val results = mutableListOf<OnlineSfxResult>()
+        val keys = pages.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val page = pages.optJSONObject(k) ?: continue
+            val rawTitle = page.optString("title", "").removePrefix("File:").substringBeforeLast(".")
+            val infoArr = page.optJSONArray("imageinfo") ?: continue
+            if (infoArr.length() == 0) continue
+            val info = infoArr.getJSONObject(0)
+            val fileUrl = info.optString("url", "")
+            val mime = info.optString("mime", "").lowercase()
+            val size = info.optLong("size", 0L)
+            val dur = info.optDouble("duration", 0.0).toFloat()
+            val lowerUrl = fileUrl.lowercase()
+            val supportedExt = lowerUrl.endsWith(".ogg") || lowerUrl.endsWith(".wav") || lowerUrl.endsWith(".mp3") || lowerUrl.endsWith(".oga") || mime.contains("audio")
+            if (fileUrl.startsWith("http") && supportedExt && size in 2_000L..4_500_000L && (dur == 0f || dur <= 18f)) {
+                results.add(
+                    OnlineSfxResult(
+                        id = "wiki_${page.optLong("pageid", fileUrl.hashCode().toLong())}",
+                        title = rawTitle.replace("_", " ").take(44).ifBlank { "Studio Sample" },
+                        previewUrl = fileUrl,
+                        sourceSite = SfxSourceSite.WIKIMEDIA,
+                        category = engQuery.uppercase(),
+                        durationSec = dur,
+                        author = "Wikimedia Audio"
+                    )
+                )
+            }
+        }
+        return results
+    }
+
+    /**
+     * הורדה ישירה מאתר אפקטים/מקצבים ושיוך אוטומטי לשכבה שנבחרה ביוצר המקצבים (Drum Machine Lane)!
+     */
+    fun downloadAndAssignToDrumLane(
+        item: OnlineSfxResult,
+        laneIndex: Int,
+        drumSequencer: ProDjDrumSequencer
+    ) {
+        if (!item.localFilePath.isNullOrBlank() && File(item.localFilePath).exists()) {
+            drumSequencer.assignCustomSoundToLane(laneIndex, File(item.localFilePath), item.title)
+            onBanner("צליל "${item.title}" נטען לשכבה #${laneIndex + 1} ביוצר המקצבים!")
+            return
+        }
+        if (item.id in _state.value.downloadingIds) return
+        _state.update { it.copy(downloadingIds = it.downloadingIds + item.id) }
+        scope.launch(Dispatchers.IO) {
+            val savedPath = runCatching {
+                val lower = item.previewUrl.lowercase()
+                val ext = when {
+                    lower.contains(".wav") -> "wav"
+                    lower.contains(".ogg") || lower.contains(".oga") -> "ogg"
+                    else -> "mp3"
+                }
+                val safeId = item.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                val dest = File(sfxDir, "$safeId.$ext")
+                val req = Request.Builder()
+                    .url(item.previewUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val b = resp.body ?: error("Empty")
+                    FileOutputStream(dest).use { out -> b.byteStream().copyTo(out) }
+                }
+                if (dest.length() < 1024L) { dest.delete(); error("קובץ ריק") }
+                dest.absolutePath
+            }.getOrNull()
+
+            if (savedPath != null) {
+                val updated = item.copy(localFilePath = savedPath)
+                _state.update { cur ->
+                    val nextDl = (listOf(updated) + cur.downloadedSfx.filterNot { it.id == item.id })
+                    val nextRes = cur.results.map { if (it.id == item.id) updated else it }
+                    cur.copy(downloadedSfx = nextDl, results = nextRes, downloadingIds = cur.downloadingIds - item.id)
+                }
+                persistDownloadedLibrary()
+                drumSequencer.assignCustomSoundToLane(laneIndex, File(savedPath), item.title)
+                onBanner("הורד ושויך לשכבה #${laneIndex + 1}: ${item.title}")
+            } else {
+                _state.update { it.copy(downloadingIds = it.downloadingIds - item.id) }
+                onBanner("שגיאה בהורדת הצליל — נסה תוצאה אחרת")
+            }
+        }
+    }
+
+    fun importLocalDrumLaneUri(uri: Uri, displayName: String, laneIndex: Int, drumSequencer: ProDjDrumSequencer) {
+        scope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                val cleanTitle = displayName.substringBeforeLast(".").ifBlank { "Drum Sample" }
+                val ext = displayName.substringAfterLast(".", "mp3").lowercase().take(4)
+                val id = "local_drum_${System.currentTimeMillis()}"
+                val dest = File(sfxDir, "$id.$ext")
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    FileOutputStream(dest).use { out -> inp.copyTo(out) }
+                } ?: return@runCatching null
+                OnlineSfxResult(id, cleanTitle, dest.absolutePath, SfxSourceSite.DOWNLOADED, "DRUM", 0f, "המכשיר שלי", dest.absolutePath)
+            }.getOrNull()
+            if (saved != null && saved.localFilePath != null) {
+                _state.update { it.copy(downloadedSfx = listOf(saved) + it.downloadedSfx) }
+                persistDownloadedLibrary()
+                drumSequencer.assignCustomSoundToLane(laneIndex, File(saved.localFilePath), saved.title)
+                onBanner("צליל מקומי נטען לשכבה #${laneIndex + 1}: ${saved.title}")
+            }
+        }
     }
 
     fun togglePreview(item: OnlineSfxResult) {
@@ -1450,6 +1606,9 @@ class ProDjDeckDspProcessor(
     @Volatile var monoMasterMode: Boolean = false
     @Volatile var stereoWidth: Float = 1.0f
     @Volatile var clubSubBoost: Float = 0f
+    @Volatile var masterClarity: Float = 0f
+    @Volatile var clubCompressorEnabled: Boolean = false
+    @Volatile var talkoverDuck: Boolean = false
     @Volatile var limiterEnabled: Boolean = true
 
     @Volatile var eqHigh: Float = 0f
@@ -1484,8 +1643,15 @@ class ProDjDeckDspProcessor(
     @Volatile var fxParamX: Float = 0.50f
     @Volatile var fxParamY: Float = 0.50f
     @Volatile var fxBeatDivision: Float = 0.5f
+    @Volatile var fxBandLow: Boolean = true
+    @Volatile var fxBandMid: Boolean = true
+    @Volatile var fxBandHigh: Boolean = true
+    @Volatile var fx2Type: DjFxType = DjFxType.NONE
+    @Volatile var fx2Enabled: Boolean = false
+    @Volatile var fx2WetDry: Float = 0.35f
     @Volatile var deckBpm: Float = 124.0f
     @Volatile var momentaryTransformCut: Boolean = false
+    @Volatile var looperFeedSink: ((ShortArray, Int, Int) -> Unit)? = null
 
     @Volatile var peakL: Float = 0f
     @Volatile var peakR: Float = 0f
@@ -1507,6 +1673,17 @@ class ProDjDeckDspProcessor(
     private var stHighLpL = 0f; private var stHighLpR = 0f
     private var stVocLp = 0f; private var stVocHp = 0f
     private var subLpL = 0f; private var subLpR = 0f
+    private var fxIsoLpL = 0f; private var fxIsoLpR = 0f
+    private var fxIsoHpL = 0f; private var fxIsoHpR = 0f
+    private var clarityLpL = 0f; private var clarityLpR = 0f
+    private var compEnv = 0.1f
+    private var duckGainSmooth = 1.0f
+    private var chorusPhase = 0.0
+    private var sweepPhase = 0.0
+    private var fx2DelayIdx = 0
+    private val fx2DelaySize = 32768
+    private val fx2DelayL = FloatArray(fx2DelaySize)
+    private val fx2DelayR = FloatArray(fx2DelaySize)
     private var meterLp = 0f; private var meterHp = 0f
 
     private val delaySize = 96000
@@ -1573,7 +1750,7 @@ class ProDjDeckDspProcessor(
             apL[i] = 0f; apR[i] = 0f
         }
         stBassL = 0f; stBassR = 0f; stHighLpL = 0f; stHighLpR = 0f
-        stVocLp = 0f; stVocHp = 0f; subLpL = 0f; subLpR = 0f
+        stVocLp = 0f; stVocHp = 0f; subLpL = 0f; subLpR = 0f; fxIsoLpL = 0f; fxIsoLpR = 0f; fxIsoHpL = 0f; fxIsoHpR = 0f; clarityLpL = 0f; clarityLpR = 0f; fx2DelayL.fill(0f); fx2DelayR.fill(0f); fx2DelayIdx = 0
         meterLp = 0f; meterHp = 0f
         lastEqLow = Float.NaN; lastFilterVal = Float.NaN; lastEchoMode = DjFxType.NONE
     }
@@ -1931,7 +2108,126 @@ class ProDjDeckDspProcessor(
                     sL = tanh((sL * drive).toDouble()).toFloat() + crackle
                     sR = tanh((sR * drive).toDouble()).toFloat() + crackle
                 }
+                DjFxType.CHORUS -> {
+                    chorusPhase += (2.0 * PI * (0.4 + px * 2.6)) / sr
+                    if (chorusPhase > 2.0 * PI) chorusPhase -= 2.0 * PI
+                    val modL = (180.0 + (0.5 + 0.5 * sin(chorusPhase)) * (120.0 + py * 240.0)).toInt()
+                    val modR = (180.0 + (0.5 + 0.5 * cos(chorusPhase)) * (120.0 + py * 240.0)).toInt()
+                    var rL = delayWriteIdx - modL; if (rL < 0) rL += delaySize
+                    var rR = delayWriteIdx - modR; if (rR < 0) rR += delaySize
+                    val cL = delayBufL[rL]; val cR = delayBufR[rR]
+                    delayBufL[delayWriteIdx] = sL; delayBufR[delayWriteIdx] = sR
+                    delayWriteIdx = (delayWriteIdx + 1) % delaySize
+                    sL = sL * (1f - wet * 0.42f) + cL * wet * 0.78f
+                    sR = sR * (1f - wet * 0.42f) + cR * wet * 0.78f
+                }
+                DjFxType.OVERDRIVE -> {
+                    val drive = 1.0f + wet * (2.6f + py * 5.2f)
+                    val asym = 0.08f * px
+                    sL = sL * (1f - wet * 0.5f) + (tanh(((sL + asym) * drive).toDouble()).toFloat() - asym * 0.5f) * (wet * 0.75f + 0.25f)
+                    sR = sR * (1f - wet * 0.5f) + (tanh(((sR + asym) * drive).toDouble()).toFloat() - asym * 0.5f) * (wet * 0.75f + 0.25f)
+                }
+                DjFxType.NOISE_GATE -> {
+                    gaterPhase += ((bpmNow / 60.0) * (4.0 + floor(px * 4.0) * 2.0)) / sr
+                    if (gaterPhase >= 1.0) gaterPhase -= 1.0
+                    val stepOpen = if (gaterPhase < (0.28 + py * 0.35)) 1f else (1f - wet * 0.98f)
+                    sL *= stepOpen; sR *= stepOpen
+                }
+                DjFxType.LOW_CUT_SWEEP -> {
+                    sweepPhase += ((bpmNow / 60.0) / (4.0 + px * 12.0)) / sr
+                    if (sweepPhase >= 1.0) sweepPhase -= 1.0
+                    val alphaSw = (0.04f + sweepPhase.toFloat() * sweepPhase.toFloat() * 0.58f).coerceIn(0.02f, 0.75f)
+                    fxIsoLpL += alphaSw * (sL - fxIsoLpL)
+                    fxIsoLpR += alphaSw * (sR - fxIsoLpR)
+                    sL = sL * (1f - wet) + (sL - fxIsoLpL) * wet * (1f + py * 0.35f)
+                    sR = sR * (1f - wet) + (sR - fxIsoLpR) * wet * (1f + py * 0.35f)
+                }
             }
+
+            // 3-Band FX Frequency Isolator Blend (keep bypassed bands crisp & dry!)
+            if (activeFx != DjFxType.NONE && (!fxBandLow || !fxBandMid || !fxBandHigh)) {
+                val origL = vinylCaptureScratch[(capPos - 1).coerceAtLeast(0)]
+                fxIsoLpL += lpAlphaBass * (sL - fxIsoLpL)
+                fxIsoLpR += lpAlphaBass * (sR - fxIsoLpR)
+                fxIsoHpL += hpAlphaHigh * (sL - fxIsoHpL)
+                fxIsoHpR += hpAlphaHigh * (sR - fxIsoHpR)
+                val fxL = (if (fxBandLow) fxIsoLpL else origL * 0.45f) +
+                    (if (fxBandMid) (fxIsoHpL - fxIsoLpL) else origL * 0.35f) +
+                    (if (fxBandHigh) (sL - fxIsoHpL) else origL * 0.20f)
+                val fxR = (if (fxBandLow) fxIsoLpR else origL * 0.45f) +
+                    (if (fxBandMid) (fxIsoHpR - fxIsoLpR) else origL * 0.35f) +
+                    (if (fxBandHigh) (sR - fxIsoHpR) else origL * 0.20f)
+                sL = fxL; sR = fxR
+            }
+
+            // Secondary Chained Beat FX Slot (FX2 — run 2 FX simultaneously!)
+            if (fx2Enabled && fx2Type != DjFxType.NONE) {
+                val w2 = fx2WetDry.coerceIn(0f, 1f)
+                when (fx2Type) {
+                    DjFxType.ECHO, DjFxType.HPF_ECHO, DjFxType.LPF_ECHO, DjFxType.TAPE_DELAY, DjFxType.SPIRAL, DjFxType.PITCH_ECHO -> {
+                        val d2 = ((beatSec * 0.5) * sr).toInt().coerceIn(800, fx2DelaySize - 2)
+                        var r2 = fx2DelayIdx - d2; if (r2 < 0) r2 += fx2DelaySize
+                        val eL = fx2DelayL[r2]; val eR = fx2DelayR[r2]
+                        fx2DelayL[fx2DelayIdx] = (sL + eR * 0.55f).coerceIn(-1.4f, 1.4f)
+                        fx2DelayR[fx2DelayIdx] = (sR + eL * 0.55f).coerceIn(-1.4f, 1.4f)
+                        fx2DelayIdx = (fx2DelayIdx + 1) % fx2DelaySize
+                        sL = sL * (1f - w2 * 0.45f) + eL * w2
+                        sR = sR * (1f - w2 * 0.45f) + eR * w2
+                    }
+                    DjFxType.REVERB -> {
+                        var r1 = fx2DelayIdx - 1789; if (r1 < 0) r1 += fx2DelaySize
+                        var r2 = fx2DelayIdx - 3499; if (r2 < 0) r2 += fx2DelaySize
+                        val rvL = (fx2DelayL[r1] + fx2DelayR[r2]) * 0.5f
+                        val rvR = (fx2DelayR[r1] + fx2DelayL[r2]) * 0.5f
+                        fx2DelayL[fx2DelayIdx] = (sL + rvL * 0.64f).coerceIn(-1.4f, 1.4f)
+                        fx2DelayR[fx2DelayIdx] = (sR + rvR * 0.64f).coerceIn(-1.4f, 1.4f)
+                        fx2DelayIdx = (fx2DelayIdx + 1) % fx2DelaySize
+                        sL = sL * (1f - w2 * 0.35f) + rvL * w2 * 0.8f
+                        sR = sR * (1f - w2 * 0.35f) + rvR * w2 * 0.8f
+                    }
+                    DjFxType.OVERDRIVE, DjFxType.VINYL_WARM -> {
+                        val d = 1f + w2 * 3.0f
+                        sL = tanh((sL * d).toDouble()).toFloat(); sR = tanh((sR * d).toDouble()).toFloat()
+                    }
+                    DjFxType.GATER, DjFxType.NOISE_GATE -> {
+                        gaterPhase += ((bpmNow / 60.0) * 4.0) / sr; if (gaterPhase >= 1.0) gaterPhase -= 1.0
+                        val g2 = if (gaterPhase < 0.45) 1f else (1f - w2 * 0.92f)
+                        sL *= g2; sR *= g2
+                    }
+                    else -> {
+                        // Subtle stereo shimmer/chorus fallback for any other FX2 choice
+                        var r2 = fx2DelayIdx - 420; if (r2 < 0) r2 += fx2DelaySize
+                        val cL = fx2DelayL[r2]; val cR = fx2DelayR[r2]
+                        fx2DelayL[fx2DelayIdx] = sL; fx2DelayR[fx2DelayIdx] = sR
+                        fx2DelayIdx = (fx2DelayIdx + 1) % fx2DelaySize
+                        sL = sL * (1f - w2 * 0.3f) + cR * w2 * 0.65f
+                        sR = sR * (1f - w2 * 0.3f) + cL * w2 * 0.65f
+                    }
+                }
+            }
+
+            // Master Clarity Exciter (Harmonic High-End Air Sparkle)
+            val clr = masterClarity.coerceIn(0f, 1f)
+            if (clr > 0.02f) {
+                clarityLpL += hpAlphaHigh * (sL - clarityLpL)
+                clarityLpR += hpAlphaHigh * (sR - clarityLpR)
+                val hiL = sL - clarityLpL; val hiR = sR - clarityLpR
+                sL += tanh((hiL * 2.2).toDouble()).toFloat() * clr * 0.38f
+                sR += tanh((hiR * 2.2).toDouble()).toFloat() * clr * 0.38f
+            }
+
+            // Punchy Club Bus Compressor
+            if (clubCompressorEnabled) {
+                val lvl = max(abs(sL), abs(sR))
+                compEnv += (if (lvl > compEnv) 0.015f else 0.0008f) * (lvl - compEnv)
+                val compGain = if (compEnv > 0.45f) (0.45f + (compEnv - 0.45f) * 0.35f) / compEnv else 1.08f
+                sL *= compGain; sR *= compGain
+            }
+
+            // Smooth MC Talkover Ducking (-12dB)
+            val duckTarget = if (talkoverDuck) 0.25f else 1.0f
+            duckGainSmooth += (duckTarget - duckGainSmooth) * 0.0025f
+            if (duckGainSmooth < 0.998f) { sL *= duckGainSmooth; sR *= duckGainSmooth }
 
             if (cutNow) { sL = 0f; sR = 0f }
 
@@ -1955,7 +2251,9 @@ class ProDjDeckDspProcessor(
             val aL = abs(masterL); val aR = abs(masterR)
             if (aL > maxL) maxL = aL; if (aR > maxR) maxR = aR
 
-            if (recordingNow) {
+            val needMixShorts = recordingNow || looperFeedSink != null
+            if (needMixShorts) {
+                if (recScratch.size < frameCount * 2) recScratch = ShortArray(frameCount * 2)
                 recScratch[recPos++] = (masterL.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                 recScratch[recPos++] = (masterR.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
             }
@@ -1983,7 +2281,10 @@ class ProDjDeckDspProcessor(
         bandHighEnergy = ((sumHigh * invN) * 4.5f).coerceIn(0f, 1f)
 
         if (scratchSink != null && capPos > 0) scratchSink.pushLiveMonoSamples(vinylCaptureScratch, capPos, sampleRate)
-        if (recordingNow && recPos > 0) recorderSink.pushDeckFrames(deckId, recScratch, recPos, sampleRate)
+        if (recPos > 0) {
+            if (recordingNow) recorderSink.pushDeckFrames(deckId, recScratch, recPos, sampleRate)
+            looperFeedSink?.invoke(recScratch, recPos, sampleRate)
+        }
         outBuf.flip()
     }
 
@@ -2243,7 +2544,7 @@ class ProDjSamplerEngine(private val context: Context, private val scope: Corout
         }
     }
 
-    fun triggerPad(pad: DjSamplerPad, gainScale: Float = 1.0f) {
+    fun triggerPad(pad: DjSamplerPad, gainScale: Float = 1.0f, semitoneShift: Int = 0) {
         scope.launch(Dispatchers.IO) {
             val customPair = synchronized(customFiles) { customFiles[pad] }
             if (customPair != null && customPair.first.exists()) {
@@ -2252,18 +2553,24 @@ class ProDjSamplerEngine(private val context: Context, private val scope: Corout
                         synchronized(customFiles) { customPcmCache[pad] = dec }
                     }
                 if (cached != null && cached.first.isNotEmpty()) {
-                    playPcmOneShot(cached.first, cached.second, (volume * gainScale).coerceIn(0.05f, 1.0f))
+                    playPcmOneShot(cached.first, cached.second, (volume * gainScale).coerceIn(0.05f, 1.0f), semitoneShift)
                     return@launch
                 }
             }
             val pcm = synchronized(synthCache) {
                 synthCache.getOrPut(pad) { synthesizePad(pad) }
             }
-            playPcmOneShot(pcm, sr, (volume * gainScale).coerceIn(0.05f, 1.0f))
+            playPcmOneShot(pcm, sr, (volume * gainScale).coerceIn(0.05f, 1.0f), semitoneShift)
         }
     }
 
-    private fun decodeAudioFileToMonoPcm(file: File): Pair<ShortArray, Int>? {
+    fun playRawPcmHit(pcm: ShortArray, sampleRateHz: Int, gain: Float, semitoneShift: Int = 0) {
+        scope.launch(Dispatchers.IO) {
+            playPcmOneShot(pcm, sampleRateHz, (volume * gain).coerceIn(0.05f, 1.0f), semitoneShift)
+        }
+    }
+
+    fun decodeAudioFileToMonoPcm(file: File): Pair<ShortArray, Int>? {
         return runCatching {
             val extractor = MediaExtractor()
             try {
@@ -2332,10 +2639,12 @@ class ProDjSamplerEngine(private val context: Context, private val scope: Corout
         }.getOrNull()
     }
 
-    private fun playPcmOneShot(pcm: ShortArray, sampleRateHz: Int, gain: Float) {
+    private fun playPcmOneShot(pcm: ShortArray, sampleRateHz: Int, gain: Float, semitoneShift: Int = 0) {
         runCatching {
+            val pitchRatio = if (semitoneShift == 0) 1.0 else 2.0.pow(semitoneShift.coerceIn(-12, 12) / 12.0)
+            val effectiveSr = (sampleRateHz * pitchRatio).toInt().coerceIn(8000, 96000)
             val byteLen = pcm.size * 2
-            val minBuf = AudioTrack.getMinBufferSize(sampleRateHz, AndroidAudioFormat.CHANNEL_OUT_MONO, AndroidAudioFormat.ENCODING_PCM_16BIT)
+            val minBuf = AudioTrack.getMinBufferSize(effectiveSr, AndroidAudioFormat.CHANNEL_OUT_MONO, AndroidAudioFormat.ENCODING_PCM_16BIT)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AndroidAudioAttributes.Builder()
@@ -2346,7 +2655,7 @@ class ProDjSamplerEngine(private val context: Context, private val scope: Corout
                 .setAudioFormat(
                     AndroidAudioFormat.Builder()
                         .setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRateHz)
+                        .setSampleRate(effectiveSr)
                         .setChannelMask(AndroidAudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
@@ -2356,7 +2665,7 @@ class ProDjSamplerEngine(private val context: Context, private val scope: Corout
             track.write(pcm, 0, pcm.size)
             track.setVolume(gain)
             track.play()
-            Thread.sleep((pcm.size * 1000L / sampleRateHz) + 90L)
+            Thread.sleep((pcm.size * 1000L / effectiveSr) + 90L)
             runCatching { track.stop(); track.release() }
         }
     }
@@ -2507,7 +2816,7 @@ class ProDjSamplerEngine(private val context: Context, private val scope: Corout
 }
 
 // =========================================================================
-// 5B. מכונת תופים 16 צעדים מסונכרנת ל-Master BPM
+// 5B. יוצר מקצבים מקצועי 6 שכבות x 16 צעדים (עם צלילים אונליין לכל שכבה + Pitch + Swing + 4 בנקים!)
 // =========================================================================
 
 enum class DjDrumPreset(val labelHe: String, val labelEn: String) {
@@ -2516,34 +2825,177 @@ enum class DjDrumPreset(val labelHe: String, val labelEn: String) {
     TECH("טכנו/טק", "Tech Groove"),
     REGGAETON("רגאטון", "Reggaeton"),
     DNB("דראם אנד בייס", "DnB"),
+    TRAP("טראפ 808", "Trap 808"),
+    AFROBEAT("אפרוביט", "Afrobeat"),
+    DRILL("דריל", "UK Drill"),
+    PSYTRANCE("פסיטראנס", "Psytrance"),
     CLEAR("נקה", "Clear")
 }
+
+data class DjDrumLaneInfo(
+    val index: Int,
+    val defaultNameHe: String,
+    val defaultNameEn: String,
+    val colorHex: Long,
+    val defaultPad: DjSamplerPad,
+    val suggestedQueries: List<Pair<String, String>> // (Hebrew label, Pro English Search)
+)
+
+val DJ_DRUM_LANES: List<DjDrumLaneInfo> = listOf(
+    DjDrumLaneInfo(
+        0, "קיק 808", "KICK", 0xFFFF3B30, DjSamplerPad.KICK_808,
+        listOf("קיק 808" to "808 kick", "קיק טכנו" to "techno kick", "קיק האוס" to "house kick", "בום באפ" to "punchy kick drum", "סאב קיק" to "sub bass kick")
+    ),
+    DjDrumLaneInfo(
+        1, "סנר / קלאפ", "SNARE", 0xFF3B82F6, DjSamplerPad.CLAP,
+        listOf("קלאפ מועדון" to "club clap", "סנר טראפ" to "trap snare", "סנר חד" to "crispy snare", "רימשוט" to "rimshot", "סנר אקוסטי" to "acoustic snare")
+    ),
+    DjDrumLaneInfo(
+        2, "הייהאט סגור", "HI-HAT", 0xFF14B8A6, DjSamplerPad.HIHAT_CLOSED,
+        listOf("הייהאט טראפ" to "trap hihat", "הייהאט סגור" to "closed hihat", "שייקר" to "shaker", "הייהאט טכנו" to "techno hihat")
+    ),
+    DjDrumLaneInfo(
+        3, "מצילה / פתוח", "OPEN HAT", 0xFF22C55E, DjSamplerPad.CRASH,
+        listOf("הייהאט פתוח" to "open hihat", "מצילה קראש" to "cymbal crash", "רייד" to "ride cymbal", "ספלאש" to "splash cymbal")
+    ),
+    DjDrumLaneInfo(
+        4, "כלי הקשה", "PERC", 0xFFFACC15, DjSamplerPad.COWBELL_PHONK,
+        listOf("קאובל פונק" to "phonk cowbell", "בונגו" to "bongo drum", "קונגה" to "conga", "טום 808" to "808 tom", "וודבלוק" to "woodblock percussion")
+    ),
+    DjDrumLaneInfo(
+        5, "בס / אקורד", "BASS/STAB", 0xFFA855F7, DjSamplerPad.CHORD_STAB,
+        listOf("אקורד האוס" to "house chord stab", "בס 808" to "808 bass hit", "ריס בס" to "reese bass", "אסיד 303" to "acid synth", "ווקאל צ'ופ" to "vocal chop")
+    )
+)
 
 data class DjDrumSequencerState(
     val isPlaying: Boolean = false,
     val currentStep: Int = -1,
-    val volume: Float = 0.80f,
-    val grid: List<List<Boolean>> = defaultHouseGrid(),
-    val mutedLanes: List<Boolean> = listOf(false, false, false, false),
+    val volume: Float = 0.85f,
+    val swingPercent: Float = 0f,           // 0f..0.40f authentic MPC groove swing!
+    val speedMult: Float = 1.0f,            // 0.5x, 1.0x, 2.0x
+    val liveRecordArmed: Boolean = false,
+    val activePatternSlot: Int = 0,         // 0=A, 1=B, 2=C, 3=D
+    // 6 lanes x 16 steps: 0=Off, 1=Normal(80%), 2=Accent(120%)
+    val grid: List<List<Int>> = defaultHouseGrid6(),
+    val mutedLanes: List<Boolean> = List(6) { false },
+    val soloLanes: List<Boolean> = List(6) { false },
+    val laneVolumes: List<Float> = List(6) { 0.90f },
+    val lanePitches: List<Int> = List(6) { 0 }, // -12..+12 semitones!
+    val customLaneSoundNames: Map<Int, String> = emptyMap(),
     val activePreset: DjDrumPreset = DjDrumPreset.HOUSE
 )
 
-private fun defaultHouseGrid(): List<List<Boolean>> = listOf(
-    List(16) { it % 4 == 0 },
-    List(16) { it == 4 || it == 12 },
-    List(16) { it % 2 == 1 },
-    List(16) { it == 7 || it == 14 }
+private fun defaultHouseGrid6(): List<List<Int>> = listOf(
+    List(16) { if (it % 4 == 0) 2 else 0 },                                  // Kick 4-on-floor
+    List(16) { if (it == 4 || it == 12) 2 else 0 },                          // Clap on 2 & 4
+    List(16) { if (it % 2 == 1) 1 else 0 },                                  // Offbeat Closed Hat
+    List(16) { if (it == 2 || it == 10) 1 else 0 },                          // Open Hat accent
+    List(16) { if (it == 7 || it == 14) 1 else 0 },                          // Perc groove
+    List(16) { if (it == 0 || it == 6 || it == 11) 1 else 0 }                // House Stab
 )
 
 class ProDjDrumSequencer(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val sampler: ProDjSamplerEngine,
     private val bpmProvider: () -> Float
 ) {
+    private val prefs = context.applicationContext.getSharedPreferences("sonify_dj_drum_lanes_v1", Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(DjDrumSequencerState())
     val state: StateFlow<DjDrumSequencerState> = _state.asStateFlow()
+
+    private val patternBanks: Array<List<List<Int>>> = Array(4) { idx ->
+        if (idx == 0) defaultHouseGrid6() else List(6) { List(16) { 0 } }
+    }
+    private val customLaneFiles = mutableMapOf<Int, Pair<File, String>>()
+    private val customLanePcmCache = mutableMapOf<Int, Pair<ShortArray, Int>>()
     private var seqJob: Job? = null
-    private val lanePads = listOf(DjSamplerPad.KICK_808, DjSamplerPad.CLAP, DjSamplerPad.HIHAT_CLOSED, DjSamplerPad.COWBELL_PHONK)
+
+    init {
+        restoreSavedLaneSounds()
+    }
+
+    fun assignCustomSoundToLane(laneIndex: Int, file: File, displayName: String) {
+        if (laneIndex !in 0..5 || !file.exists()) return
+        synchronized(customLaneFiles) {
+            customLaneFiles[laneIndex] = file to displayName
+            customLanePcmCache.remove(laneIndex)
+        }
+        prefs.edit()
+            .putString("lane_path_$laneIndex", file.absolutePath)
+            .putString("lane_name_$laneIndex", displayName)
+            .apply()
+        _state.update { cur -> cur.copy(customLaneSoundNames = cur.customLaneSoundNames + (laneIndex to displayName)) }
+        scope.launch(Dispatchers.IO) {
+            sampler.decodeAudioFileToMonoPcm(file)?.let { dec ->
+                synchronized(customLaneFiles) { customLanePcmCache[laneIndex] = dec }
+                // Audition the freshly downloaded drum sound immediately!
+                sampler.playRawPcmHit(dec.first, dec.second, _state.value.laneVolumes[laneIndex], _state.value.lanePitches[laneIndex])
+            }
+        }
+    }
+
+    fun resetLaneToDefaultSound(laneIndex: Int) {
+        if (laneIndex !in 0..5) return
+        synchronized(customLaneFiles) {
+            customLaneFiles.remove(laneIndex)
+            customLanePcmCache.remove(laneIndex)
+        }
+        prefs.edit().remove("lane_path_$laneIndex").remove("lane_name_$laneIndex").apply()
+        _state.update { cur -> cur.copy(customLaneSoundNames = cur.customLaneSoundNames - laneIndex) }
+    }
+
+    private fun restoreSavedLaneSounds() {
+        val loadedNames = mutableMapOf<Int, String>()
+        for (lane in 0 until 6) {
+            val path = prefs.getString("lane_path_$lane", null) ?: continue
+            val name = prefs.getString("lane_name_$lane", null) ?: continue
+            val f = File(path)
+            if (f.exists()) {
+                synchronized(customLaneFiles) { customLaneFiles[lane] = f to name }
+                loadedNames[lane] = name
+                scope.launch(Dispatchers.IO) {
+                    sampler.decodeAudioFileToMonoPcm(f)?.let { dec ->
+                        synchronized(customLaneFiles) { customLanePcmCache[lane] = dec }
+                    }
+                }
+            }
+        }
+        if (loadedNames.isNotEmpty()) {
+            _state.update { it.copy(customLaneSoundNames = loadedNames) }
+        }
+    }
+
+    fun triggerLaneHit(lane: Int, velocityLevel: Int = 2, recordIfArmed: Boolean = false) {
+        if (lane !in 0..5) return
+        val cur = _state.value
+        val velMult = if (velocityLevel >= 2) 1.15f else 0.78f
+        val gain = (cur.volume * cur.laneVolumes[lane] * velMult).coerceIn(0.05f, 1.0f)
+        val pitch = cur.lanePitches[lane]
+
+        if (recordIfArmed && cur.liveRecordArmed && cur.isPlaying && cur.currentStep in 0..15) {
+            setStepValue(lane, cur.currentStep, 2)
+        }
+
+        val customPair = synchronized(customLaneFiles) { customLaneFiles[lane] }
+        if (customPair != null && customPair.first.exists()) {
+            val cached = synchronized(customLaneFiles) { customLanePcmCache[lane] }
+            if (cached != null) {
+                sampler.playRawPcmHit(cached.first, cached.second, gain, pitch)
+                return
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    sampler.decodeAudioFileToMonoPcm(customPair.first)?.let { dec ->
+                        synchronized(customLaneFiles) { customLanePcmCache[lane] = dec }
+                        sampler.playRawPcmHit(dec.first, dec.second, gain, pitch)
+                    }
+                }
+                return
+            }
+        }
+        sampler.triggerPad(DJ_DRUM_LANES[lane].defaultPad, gainScale = gain, semitoneShift = pitch)
+    }
 
     fun togglePlay() { if (_state.value.isPlaying) stop() else start() }
 
@@ -2555,13 +3007,18 @@ class ProDjDrumSequencer(
             while (isActive && _state.value.isPlaying) {
                 val cur = _state.value
                 _state.update { it.copy(currentStep = step) }
-                for (lane in 0 until 4) {
-                    if (!cur.mutedLanes[lane] && cur.grid[lane][step]) {
-                        sampler.triggerPad(lanePads[lane], gainScale = cur.volume)
+                val anySolo = cur.soloLanes.any { it }
+                for (lane in 0 until 6) {
+                    val laneAudible = if (anySolo) cur.soloLanes[lane] else !cur.mutedLanes[lane]
+                    val stepVal = cur.grid[lane][step]
+                    if (laneAudible && stepVal > 0) {
+                        triggerLaneHit(lane, stepVal, recordIfArmed = false)
                     }
                 }
-                val bpm = bpmProvider().coerceIn(60f, 200f)
-                delay((60_000.0 / bpm / 4.0).toLong().coerceIn(55L, 280L))
+                val bpm = (bpmProvider() * cur.speedMult).coerceIn(45f, 260f)
+                val baseStepMs = (60_000.0 / bpm / 4.0)
+                val swingShift = if (step % 2 == 0) (1.0 + cur.swingPercent) else (1.0 - cur.swingPercent)
+                delay((baseStepMs * swingShift).toLong().coerceIn(40L, 420L))
                 step = (step + 1) % 16
             }
         }
@@ -2570,29 +3027,318 @@ class ProDjDrumSequencer(
     fun stop() { seqJob?.cancel(); seqJob = null; _state.update { it.copy(isPlaying = false, currentStep = -1) } }
 
     fun toggleStep(lane: Int, step: Int) {
-        if (lane !in 0..3 || step !in 0..15) return
+        if (lane !in 0..5 || step !in 0..15) return
+        val curVal = _state.value.grid[lane][step]
+        val nextVal = when (curVal) { 0 -> 1; 1 -> 2; else -> 0 } // Off -> Normal -> Accent -> Off!
+        setStepValue(lane, step, nextVal)
+    }
+
+    private fun setStepValue(lane: Int, step: Int, value: Int) {
         _state.update { cur ->
-            cur.copy(grid = cur.grid.mapIndexed { l, row -> if (l != lane) row else row.mapIndexed { s, v -> if (s == step) !v else v } })
+            val nextGrid = cur.grid.mapIndexed { l, row -> if (l != lane) row else row.mapIndexed { s, v -> if (s == step) value else v } }
+            patternBanks[cur.activePatternSlot] = nextGrid
+            cur.copy(grid = nextGrid)
         }
     }
 
     fun toggleLaneMute(lane: Int) {
-        if (lane !in 0..3) return
+        if (lane !in 0..5) return
         _state.update { cur -> cur.copy(mutedLanes = cur.mutedLanes.mapIndexed { idx, m -> if (idx == lane) !m else m }) }
     }
 
+    fun toggleLaneSolo(lane: Int) {
+        if (lane !in 0..5) return
+        _state.update { cur -> cur.copy(soloLanes = cur.soloLanes.mapIndexed { idx, s -> if (idx == lane) !s else s }) }
+    }
+
+    fun setLaneVolume(lane: Int, v: Float) {
+        if (lane !in 0..5) return
+        val c = v.coerceIn(0f, 1f)
+        _state.update { cur -> cur.copy(laneVolumes = cur.laneVolumes.mapIndexed { idx, old -> if (idx == lane) c else old }) }
+    }
+
+    fun setLanePitch(lane: Int, semitones: Int) {
+        if (lane !in 0..5) return
+        val c = semitones.coerceIn(-12, 12)
+        _state.update { cur -> cur.copy(lanePitches = cur.lanePitches.mapIndexed { idx, old -> if (idx == lane) c else old }) }
+    }
+
+    fun shiftLanePattern(lane: Int, delta: Int) {
+        if (lane !in 0..5) return
+        _state.update { cur ->
+            val nextGrid = cur.grid.mapIndexed { l, row ->
+                if (l != lane) row else List(16) { i -> row[((i - delta) % 16 + 16) % 16] }
+            }
+            patternBanks[cur.activePatternSlot] = nextGrid
+            cur.copy(grid = nextGrid)
+        }
+    }
+
+    fun selectPatternBank(slot: Int) {
+        if (slot !in 0..3) return
+        _state.update { cur ->
+            patternBanks[cur.activePatternSlot] = cur.grid
+            cur.copy(activePatternSlot = slot, grid = patternBanks[slot])
+        }
+    }
+
+    fun copyPatternToNextBank() {
+        val cur = _state.value
+        val nextSlot = (cur.activePatternSlot + 1) % 4
+        patternBanks[nextSlot] = cur.grid.map { it.toList() }
+        selectPatternBank(nextSlot)
+    }
+
     fun setVolume(v: Float) { _state.update { it.copy(volume = v.coerceIn(0.05f, 1.0f)) } }
+    fun setSwing(v: Float) { _state.update { it.copy(swingPercent = v.coerceIn(0f, 0.38f)) } }
+    fun cycleSpeedMult() {
+        _state.update { cur ->
+            val next = when { cur.speedMult < 0.75f -> 1.0f; cur.speedMult < 1.5f -> 2.0f; else -> 0.5f }
+            cur.copy(speedMult = next)
+        }
+    }
+    fun toggleLiveRecord() { _state.update { it.copy(liveRecordArmed = !it.liveRecordArmed) } }
+
+    fun randomizeGroove() {
+        val rng = java.util.Random(System.nanoTime())
+        val g = listOf(
+            List(16) { i -> when { i == 0 -> 2; i % 4 == 0 && rng.nextFloat() < 0.75f -> 2; rng.nextFloat() < 0.16f -> 1; else -> 0 } },
+            List(16) { i -> when { i == 4 || i == 12 -> 2; rng.nextFloat() < 0.12f -> 1; else -> 0 } },
+            List(16) { i -> when { i % 2 == 0 && rng.nextFloat() < 0.8f -> 1; rng.nextFloat() < 0.35f -> 1; else -> 0 } },
+            List(16) { i -> if ((i % 4 == 2) && rng.nextFloat() < 0.55f) 1 else 0 },
+            List(16) { if (rng.nextFloat() < 0.24f) (if (rng.nextBoolean()) 2 else 1) else 0 },
+            List(16) { i -> if (i == 0 || rng.nextFloat() < 0.20f) 1 else 0 }
+        )
+        patternBanks[_state.value.activePatternSlot] = g
+        _state.update { it.copy(grid = g) }
+    }
 
     fun applyPreset(preset: DjDrumPreset) {
         val g = when (preset) {
-            DjDrumPreset.HOUSE -> defaultHouseGrid()
-            DjDrumPreset.HIPHOP -> listOf(List(16) { it in setOf(0, 7, 10) }, List(16) { it in setOf(4, 12) }, List(16) { it % 2 == 0 }, List(16) { it == 14 })
-            DjDrumPreset.TECH -> listOf(List(16) { it % 4 == 0 }, List(16) { it in setOf(4, 12) }, List(16) { it in setOf(2, 6, 10, 14, 15) }, List(16) { it in setOf(3, 9, 11) })
-            DjDrumPreset.REGGAETON -> listOf(List(16) { it % 4 == 0 }, List(16) { it in setOf(3, 6, 11, 14) }, List(16) { it % 2 == 0 }, List(16) { it in setOf(6, 14) })
-            DjDrumPreset.DNB -> listOf(List(16) { it in setOf(0, 10) }, List(16) { it in setOf(4, 12) }, List(16) { it % 2 == 0 || it == 15 }, List(16) { it in setOf(7, 9) })
-            DjDrumPreset.CLEAR -> List(4) { List(16) { false } }
+            DjDrumPreset.HOUSE -> defaultHouseGrid6()
+            DjDrumPreset.HIPHOP -> listOf(
+                List(16) { if (it in setOf(0, 7, 10)) 2 else 0 },
+                List(16) { if (it in setOf(4, 12)) 2 else 0 },
+                List(16) { if (it % 2 == 0) 1 else 0 },
+                List(16) { if (it == 14) 1 else 0 },
+                List(16) { if (it in setOf(3, 15)) 1 else 0 },
+                List(16) { if (it in setOf(0, 10)) 2 else 0 }
+            )
+            DjDrumPreset.TECH -> listOf(
+                List(16) { if (it % 4 == 0) 2 else 0 },
+                List(16) { if (it in setOf(4, 12)) 2 else 0 },
+                List(16) { if (it in setOf(2, 6, 10, 14, 15)) 1 else 0 },
+                List(16) { if (it in setOf(2, 10)) 2 else 0 },
+                List(16) { if (it in setOf(3, 9, 11, 13)) 1 else 0 },
+                List(16) { if (it in setOf(3, 6, 14)) 1 else 0 }
+            )
+            DjDrumPreset.REGGAETON -> listOf(
+                List(16) { if (it % 4 == 0) 2 else 0 },
+                List(16) { if (it in setOf(3, 6, 11, 14)) 2 else 0 },
+                List(16) { if (it % 2 == 0) 1 else 0 },
+                List(16) { if (it == 0) 1 else 0 },
+                List(16) { if (it in setOf(6, 14)) 2 else 0 },
+                List(16) { if (it in setOf(0, 8)) 1 else 0 }
+            )
+            DjDrumPreset.DNB -> listOf(
+                List(16) { if (it in setOf(0, 10)) 2 else 0 },
+                List(16) { if (it in setOf(4, 12)) 2 else 0 },
+                List(16) { if (it % 2 == 0 || it == 15) 1 else 0 },
+                List(16) { if (it == 6) 1 else 0 },
+                List(16) { if (it in setOf(7, 9, 14)) 1 else 0 },
+                List(16) { if (it in setOf(0, 10)) 2 else 0 }
+            )
+            DjDrumPreset.TRAP -> listOf(
+                List(16) { if (it in setOf(0, 6, 10)) 2 else 0 },
+                List(16) { if (it == 8) 2 else 0 },
+                List(16) { if (it in setOf(0, 2, 4, 6, 7, 8, 10, 12, 13, 14, 15)) 1 else 0 },
+                List(16) { if (it == 4) 1 else 0 },
+                List(16) { if (it in setOf(3, 11)) 1 else 0 },
+                List(16) { if (it in setOf(0, 6, 10)) 2 else 0 }
+            )
+            DjDrumPreset.AFROBEAT -> listOf(
+                List(16) { if (it in setOf(0, 6, 8, 14)) 2 else 0 },
+                List(16) { if (it in setOf(3, 11)) 2 else 0 },
+                List(16) { if (it % 2 == 0) 1 else 0 },
+                List(16) { if (it == 12) 1 else 0 },
+                List(16) { if (it in setOf(2, 5, 10, 13)) 2 else 0 },
+                List(16) { if (it in setOf(0, 8)) 1 else 0 }
+            )
+            DjDrumPreset.DRILL -> listOf(
+                List(16) { if (it in setOf(0, 10, 13)) 2 else 0 },
+                List(16) { if (it in setOf(6, 12)) 2 else 0 },
+                List(16) { if (it in setOf(0, 3, 6, 8, 11, 14)) 1 else 0 },
+                List(16) { if (it == 4) 1 else 0 },
+                List(16) { if (it == 15) 2 else 0 },
+                List(16) { if (it in setOf(0, 10, 14)) 2 else 0 }
+            )
+            DjDrumPreset.PSYTRANCE -> listOf(
+                List(16) { if (it % 4 == 0) 2 else 0 },
+                List(16) { if (it in setOf(4, 12)) 1 else 0 },
+                List(16) { if (it % 4 == 2) 2 else 0 },
+                List(16) { if (it == 0) 1 else 0 },
+                List(16) { if (it in setOf(7, 15)) 1 else 0 },
+                List(16) { if (it % 4 != 0) 2 else 0 } // Classic rolling K-B-B-B psy bassline!
+            )
+            DjDrumPreset.CLEAR -> List(6) { List(16) { 0 } }
         }
+        patternBanks[_state.value.activePatternSlot] = g
         _state.update { it.copy(grid = g, activePreset = preset) }
+    }
+}
+
+// =========================================================================
+// 5C. מקליט לופים חי 4-Slot מסונכרן BPM (ProDjLiveLooperEngine — Live Master Looper!)
+// =========================================================================
+
+data class DjLiveLoopSlotState(
+    val slotIndex: Int,
+    val hasAudio: Boolean = false,
+    val isRecording: Boolean = false,
+    val isPlaying: Boolean = false,
+    val isReverse: Boolean = false,
+    val bars: Int = 2,
+    val volume: Float = 0.85f
+)
+
+class ProDjLiveLooperEngine(
+    private val scope: CoroutineScope,
+    private val bpmProvider: () -> Float
+) {
+    private val _slots = MutableStateFlow(List(4) { DjLiveLoopSlotState(slotIndex = it) })
+    val slots: StateFlow<List<DjLiveLoopSlotState>> = _slots.asStateFlow()
+
+    private val slotBuffers = arrayOfNulls<ShortArray>(4)
+    private val slotJobs = arrayOfNulls<Job>(4)
+
+    @Volatile private var recordingSlotIdx: Int = -1
+    private var recAccum = ShortArray(44100 * 12 * 2)
+    private var recWritePos = 0
+    private var recTargetShorts = 0
+    private val recLock = Any()
+
+    fun feedMasterStereo(shorts: ShortArray, count: Int, srcSr: Int) {
+        val activeSlot = recordingSlotIdx
+        if (activeSlot !in 0..3 || count <= 0) return
+        synchronized(recLock) {
+            if (recordingSlotIdx != activeSlot) return
+            val step = srcSr.toDouble() / 44100.0
+            val framesIn = count / 2
+            val framesOut = (framesIn / step).toInt().coerceAtLeast(1)
+            for (o in 0 until framesOut) {
+                if (recWritePos + 2 > recTargetShorts) {
+                    finishRecordingSlotLocked(activeSlot)
+                    return
+                }
+                val sIdx = (o * step).toInt().coerceIn(0, framesIn - 1) * 2
+                recAccum[recWritePos++] = shorts[sIdx]
+                recAccum[recWritePos++] = shorts[sIdx + 1]
+            }
+        }
+    }
+
+    fun toggleRecordSlot(slotIdx: Int, bars: Int = 2) {
+        if (slotIdx !in 0..3) return
+        synchronized(recLock) {
+            if (recordingSlotIdx == slotIdx) {
+                finishRecordingSlotLocked(slotIdx)
+                return
+            }
+        }
+        stopSlotPlayback(slotIdx)
+        val bpm = bpmProvider().coerceIn(60f, 200f)
+        val durSec = ((60.0 / bpm) * 4.0 * bars.coerceIn(1, 4)).coerceIn(1.0, 11.5)
+        val neededShorts = ((durSec * 44100.0).toInt() * 2).coerceAtMost(recAccum.size)
+        synchronized(recLock) {
+            recWritePos = 0
+            recTargetShorts = neededShorts
+            recordingSlotIdx = slotIdx
+        }
+        _slots.update { list -> list.map { if (it.slotIndex == slotIdx) it.copy(isRecording = true, isPlaying = false, bars = bars) else it } }
+    }
+
+    private fun finishRecordingSlotLocked(slotIdx: Int) {
+        recordingSlotIdx = -1
+        val captured = if (recWritePos > 2048) recAccum.copyOf(recWritePos) else null
+        slotBuffers[slotIdx] = captured
+        _slots.update { list ->
+            list.map { if (it.slotIndex == slotIdx) it.copy(isRecording = false, hasAudio = captured != null, isPlaying = captured != null) else it }
+        }
+        if (captured != null) startSlotPlayback(slotIdx)
+    }
+
+    fun togglePlaySlot(slotIdx: Int) {
+        if (slotIdx !in 0..3) return
+        val cur = _slots.value[slotIdx]
+        if (!cur.hasAudio) { toggleRecordSlot(slotIdx, cur.bars); return }
+        if (cur.isPlaying) stopSlotPlayback(slotIdx) else startSlotPlayback(slotIdx)
+    }
+
+    fun toggleReverseSlot(slotIdx: Int) {
+        if (slotIdx !in 0..3) return
+        _slots.update { list -> list.map { if (it.slotIndex == slotIdx) it.copy(isReverse = !it.isReverse) else it } }
+    }
+
+    fun setSlotVolume(slotIdx: Int, v: Float) {
+        if (slotIdx !in 0..3) return
+        _slots.update { list -> list.map { if (it.slotIndex == slotIdx) it.copy(volume = v.coerceIn(0f, 1f)) else it } }
+    }
+
+    fun clearSlot(slotIdx: Int) {
+        if (slotIdx !in 0..3) return
+        if (recordingSlotIdx == slotIdx) recordingSlotIdx = -1
+        stopSlotPlayback(slotIdx)
+        slotBuffers[slotIdx] = null
+        _slots.update { list -> list.map { if (it.slotIndex == slotIdx) it.copy(hasAudio = false, isRecording = false, isPlaying = false) else it } }
+    }
+
+    private fun startSlotPlayback(slotIdx: Int) {
+        val buf = slotBuffers[slotIdx] ?: return
+        slotJobs[slotIdx]?.cancel()
+        _slots.update { list -> list.map { if (it.slotIndex == slotIdx) it.copy(isPlaying = true) else it } }
+        slotJobs[slotIdx] = scope.launch(Dispatchers.IO) {
+            val sr = 44100
+            val minBuf = AudioTrack.getMinBufferSize(sr, AndroidAudioFormat.CHANNEL_OUT_STEREO, AndroidAudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(4096)
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(AndroidAudioAttributes.Builder().setUsage(AndroidAudioAttributes.USAGE_MEDIA).setContentType(AndroidAudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(AndroidAudioFormat.Builder().setEncoding(AndroidAudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(AndroidAudioFormat.CHANNEL_OUT_STEREO).build())
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull() ?: return@launch
+
+            val chunk = ShortArray(2048)
+            var cursor = 0
+            val totalFrames = buf.size / 2
+            try {
+                track.play()
+                while (isActive && _slots.value[slotIdx].isPlaying) {
+                    val st = _slots.value[slotIdx]
+                    val gain = st.volume
+                    val rev = st.isReverse
+                    for (f in 0 until 1024) {
+                        val idx = (if (rev) (totalFrames - 1 - cursor) else cursor).coerceIn(0, totalFrames - 1) * 2
+                        chunk[f * 2] = (buf[idx] * gain).toInt().coerceIn(-32768, 32767).toShort()
+                        chunk[f * 2 + 1] = (buf[idx + 1] * gain).toInt().coerceIn(-32768, 32767).toShort()
+                        cursor = (cursor + 1) % totalFrames
+                    }
+                    track.write(chunk, 0, chunk.size)
+                }
+            } finally {
+                runCatching { track.stop(); track.release() }
+            }
+        }
+    }
+
+    private fun stopSlotPlayback(slotIdx: Int) {
+        slotJobs[slotIdx]?.cancel(); slotJobs[slotIdx] = null
+        _slots.update { list -> list.map { if (it.slotIndex == slotIdx) it.copy(isPlaying = false) else it } }
+    }
+
+    fun release() {
+        recordingSlotIdx = -1
+        for (i in 0..3) stopSlotPlayback(i)
     }
 }
 
@@ -3854,6 +4600,57 @@ class ProDjDeckController(
     fun setFxWetDry(v: Float) { val c = v.coerceIn(0f, 1f); dsp.fxWetDry = c; _state.update { it.copy(fxWetDry = c) } }
     fun setFxXY(x: Float, y: Float) { val cx = x.coerceIn(0f, 1f); val cy = y.coerceIn(0f, 1f); dsp.fxParamX = cx; dsp.fxParamY = cy; _state.update { it.copy(fxParamX = cx, fxParamY = cy) } }
     fun setFxBeatDivision(div: Float) { dsp.fxBeatDivision = div; _state.update { it.copy(fxBeatDivision = div) } }
+
+    fun toggleFxBand(band: Int) {
+        _state.update { cur ->
+            when (band) {
+                0 -> { val n = !cur.fxBandLow; dsp.fxBandLow = n; cur.copy(fxBandLow = n) }
+                1 -> { val n = !cur.fxBandMid; dsp.fxBandMid = n; cur.copy(fxBandMid = n) }
+                else -> { val n = !cur.fxBandHigh; dsp.fxBandHigh = n; cur.copy(fxBandHigh = n) }
+            }
+        }
+    }
+
+    fun setFx2Type(type: DjFxType) {
+        dsp.fx2Type = type; val en = type != DjFxType.NONE; dsp.fx2Enabled = en
+        _state.update { it.copy(fx2Type = type, fx2Enabled = en) }
+    }
+
+    fun toggleFx2Enabled() {
+        val cur = _state.value; val next = !cur.fx2Enabled
+        val fx = if (next && cur.fx2Type == DjFxType.NONE) DjFxType.REVERB else cur.fx2Type
+        dsp.fx2Type = fx; dsp.fx2Enabled = next
+        _state.update { it.copy(fx2Type = fx, fx2Enabled = next) }
+    }
+
+    fun setFx2WetDry(v: Float) { val c = v.coerceIn(0f, 1f); dsp.fx2WetDry = c; _state.update { it.copy(fx2WetDry = c) } }
+
+    fun cycleHotCueLabel(slot: Int) {
+        if (slot !in 0..7) return
+        val presets = listOf("", "INTRO", "DROP", "VOCAL", "BREAK", "BUILD", "OUTRO")
+        val curLbl = _state.value.hotCueLabels[slot]
+        val nextLbl = presets[(presets.indexOf(curLbl) + 1) % presets.size]
+        val updated = _state.value.hotCueLabels.toMutableList().apply { this[slot] = nextLbl }
+        _state.update { it.copy(hotCueLabels = updated) }
+    }
+
+    fun toggleReversePlay() {
+        val cur = _state.value; if (!cur.isLoaded) return
+        if (cur.reversePlayActive) {
+            scratchEngine.stopScratch()
+            val pos = cur.positionMs
+            player.seekTo(pos)
+            _state.update { it.copy(reversePlayActive = false, isScratchAudioActive = false, scratchVelocity = 0f) }
+            applyPlaybackSpeed(); player.play()
+        } else {
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            val mx = mixerProvider()
+            player.pause()
+            scratchEngine.startScratch(pos, DjVinylScratchMode.FULL, dsp.finalMixGain.coerceAtLeast(0.65f), mx.vinylNeedleTexture * 0.4f)
+            scratchEngine.setDirectVelocity(-1.0f, cutMuted = false)
+            _state.update { it.copy(reversePlayActive = true, isScratchAudioActive = true, scratchVelocity = -1.0f) }
+        }
+    }
     fun setChannelVolume(v: Float) { _state.update { it.copy(channelVolume = v.coerceIn(0f, 1f)) }; onStateChanged() }
     fun toggleCueMonitor() { _state.update { it.copy(cueMonitorEnabled = !it.cueMonitorEnabled) }; onStateChanged() }
     fun toggleVinylMode() { _state.update { it.copy(vinylMode = !it.vinylMode) } }
@@ -3895,12 +4692,14 @@ class ProDjDeckController(
         val beatMs = beatDurationMs().coerceAtLeast(180L)
         val totalBeats = ((pos - cur.beatGridOffsetMs).coerceAtLeast(0L) / beatMs).toInt()
         val bar = (totalBeats / 4) + 1; val beatInBar = (totalBeats % 4) + 1; val sliceIdx = totalBeats % 8
+        val remBars = (((dur - pos).coerceAtLeast(0L)) / (beatMs * 4L)).toInt()
+        val revAngle = if (cur.reversePlayActive) (cur.jogAngleDeg - (dtMs * 0.20f * speed)) % 360f else nextAngle
 
         _state.update {
             it.copy(
-                positionMs = pos, durationMs = dur, isPlaying = playing, jogAngleDeg = nextAngle,
+                positionMs = pos, durationMs = dur, isPlaying = playing || cur.reversePlayActive, jogAngleDeg = revAngle,
                 slipGhostPositionMs = nextSlipGhost, currentBar = bar, currentBeatInBar = beatInBar,
-                activeSliceIndex = sliceIdx, vuPeakL = dsp.peakL, vuPeakR = dsp.peakR,
+                remainingBars = remBars, activeSliceIndex = sliceIdx, vuPeakL = dsp.peakL, vuPeakR = dsp.peakR,
                 lowEnergy = dsp.bandLowEnergy, midEnergy = dsp.bandMidEnergy, highEnergy = dsp.bandHighEnergy,
                 scratchVelocity = if (scratchEngine.isScratching) scratchEngine.currentVelocity else 0f
             )
@@ -3935,7 +4734,12 @@ class ProDjConsoleController(private val context: Context) {
     val deckA = ProDjDeckController(context, DjDeckId.A, scope, recorder, sampler, { _mixer.value }, { logHistory(it) }) { syncMixerGains() }
     val deckB = ProDjDeckController(context, DjDeckId.B, scope, recorder, sampler, { _mixer.value }, { logHistory(it) }) { syncMixerGains() }
 
-    val drumSequencer = ProDjDrumSequencer(scope, sampler) {
+    val drumSequencer = ProDjDrumSequencer(context, scope, sampler) {
+        val a = deckA.state.value; val b = deckB.state.value
+        if (a.isMasterDeck) a.effectiveBpm else b.effectiveBpm
+    }
+
+    val liveLooper = ProDjLiveLooperEngine(scope) {
         val a = deckA.state.value; val b = deckB.state.value
         if (a.isMasterDeck) a.effectiveBpm else b.effectiveBpm
     }
@@ -3953,15 +4757,31 @@ class ProDjConsoleController(private val context: Context) {
 
     init {
         _mixer.update { it.copy(customPadNames = sfxStore.currentCustomPadNames()) }
+        deckA.dsp.looperFeedSink = { s, c, sr -> liveLooper.feedMasterStereo(s, c, sr) }
+        deckB.dsp.looperFeedSink = { s, c, sr -> liveLooper.feedMasterStereo(s, c, sr) }
         syncMixerGains()
         tickJob = scope.launch {
+            var specTick = 0
             while (isActive) {
+                specTick++
                 deckA.tickUiAndLoop(); deckB.tickUiAndLoop()
                 val a = deckA.state.value; val b = deckB.state.value
+                val lowE = max(a.lowEnergy, b.lowEnergy)
+                val midE = max(a.midEnergy, b.midEnergy)
+                val hiE = max(a.highEnergy, b.highEnergy)
+                val spec = List(16) { idx ->
+                    val bandBase = when {
+                        idx < 5 -> lowE * (0.85f + 0.15f * sin(specTick * 0.4 + idx).toFloat())
+                        idx < 11 -> midE * (0.82f + 0.18f * cos(specTick * 0.5 + idx * 0.7).toFloat())
+                        else -> hiE * (0.78f + 0.22f * sin(specTick * 0.7 + idx * 1.1).toFloat())
+                    }
+                    bandBase.coerceIn(0.03f, 1f)
+                }
                 _mixer.update {
                     it.copy(
                         masterPeakL = max(a.vuPeakL, b.vuPeakL).coerceIn(0f, 1.15f),
                         masterPeakR = max(a.vuPeakR, b.vuPeakR).coerceIn(0f, 1.15f),
+                        spectrumBars = spec,
                         recordingElapsedSec = recorder.elapsedSeconds()
                     )
                 }
@@ -4149,6 +4969,48 @@ class ProDjConsoleController(private val context: Context) {
     fun setClubSubBoost(v: Float) {
         val c = v.coerceIn(0f, 1f); deckA.dsp.clubSubBoost = c; deckB.dsp.clubSubBoost = c
         _mixer.update { it.copy(clubSubBoost = c) }
+    }
+
+    fun setMasterClarity(v: Float) {
+        val c = v.coerceIn(0f, 1f); deckA.dsp.masterClarity = c; deckB.dsp.masterClarity = c
+        _mixer.update { it.copy(masterClarity = c) }
+    }
+
+    fun toggleClubCompressor() {
+        val next = !_mixer.value.clubCompressorEnabled
+        deckA.dsp.clubCompressorEnabled = next; deckB.dsp.clubCompressorEnabled = next
+        _mixer.update { it.copy(clubCompressorEnabled = next) }
+    }
+
+    fun toggleTalkoverDuck() {
+        val next = !_mixer.value.talkoverDuckActive
+        deckA.dsp.talkoverDuck = next; deckB.dsp.talkoverDuck = next
+        _mixer.update { it.copy(talkoverDuckActive = next, statusBanner = if (next) "Talkover פעיל (-12dB למיקרופון/דיבור)" else "Talkover כובה") }
+    }
+
+    fun syncAllBpmPhaseAndKey(deckId: DjDeckId) {
+        syncDeck(deckId)
+        keySyncDeck(deckId)
+    }
+
+    fun panicResetMixer() {
+        deckA.resetEqAndFilter(); deckB.resetEqAndFilter()
+        deckA.setFxFreeze(false); deckB.setFxFreeze(false)
+        deckA.setFxType(DjFxType.NONE); deckB.setFxType(DjFxType.NONE)
+        deckA.setFx2Type(DjFxType.NONE); deckB.setFx2Type(DjFxType.NONE)
+        deckA.setStemMode(DjStemMode.FULL); deckB.setStemMode(DjStemMode.FULL)
+        deckA.exitLoop(); deckB.exitLoop()
+        deckA.dsp.talkoverDuck = false; deckB.dsp.talkoverDuck = false
+        _mixer.update { it.copy(talkoverDuckActive = false, statusBanner = "אופסו כל ה-EQ, פילטרים, Stems ו-FX!") }
+    }
+
+    fun buildSetlistExportText(): String {
+        val hist = _mixer.value.sessionHistory
+        if (hist.isEmpty()) return "Sonify Pro DJ Setlist (empty)"
+        return buildString {
+            appendLine("🎧 Sonify Pro DJ Setlist:")
+            hist.forEachIndexed { idx, line -> appendLine("${idx + 1}. $line") }
+        }
     }
 
     fun setStereoWidth(v: Float) {
@@ -4349,6 +5211,7 @@ class ProDjConsoleController(private val context: Context) {
 
     fun release() {
         drumSequencer.stop()
+        liveLooper.release()
         sfxStore.release()
         metronomeJob?.cancel()
         tickJob?.cancel()
