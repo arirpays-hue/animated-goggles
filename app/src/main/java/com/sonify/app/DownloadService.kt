@@ -171,7 +171,7 @@ object OfflineDownloadCoordinator {
                             runCatching { repo.fetchSyncedLyrics(track, settings = settings) }
                         }
                         SonifyTrackMetadataVault.rememberTrack(context, track)
-                        if (SonifyMp3FolderExporter.isAutoExportEnabled(context)) {
+                        if (SonifyMp3FolderExporter.shouldRunPostDownloadExport(context, track.id)) {
                             scope.launch {
                                 val exportedMsg = runCatching {
                                     SonifyMp3FolderExporter.autoExportTrackIfConfigured(
@@ -288,7 +288,7 @@ object OfflineDownloadCoordinator {
                                             runCatching { repo.fetchSyncedLyrics(trk, settings = settings) }
                                         }
                                         SonifyTrackMetadataVault.rememberTrack(context, trk)
-                                        if (SonifyMp3FolderExporter.isAutoExportEnabled(context)) {
+                                        if (SonifyMp3FolderExporter.shouldRunPostDownloadExport(context, trk.id)) {
                                             scope.launch {
                                                 runCatching {
                                                     SonifyMp3FolderExporter.autoExportTrackIfConfigured(
