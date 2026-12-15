@@ -170,6 +170,21 @@ object OfflineDownloadCoordinator {
                         scope.launch {
                             runCatching { repo.fetchSyncedLyrics(track, settings = settings) }
                         }
+                        if (SonifyMp3FolderExporter.isAutoExportEnabled(context)) {
+                            scope.launch {
+                                val exportedMsg = runCatching {
+                                    SonifyMp3FolderExporter.autoExportTrackIfConfigured(
+                                        context = context,
+                                        engine = getEngine(context),
+                                        track = track,
+                                        isEn = settings.language == AppLanguage.ENGLISH
+                                    )
+                                }.getOrNull()
+                                if (exportedMsg != null) {
+                                    _state.update { cur -> cur.copy(lastMessage = exportedMsg) }
+                                }
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -270,6 +285,18 @@ object OfflineDownloadCoordinator {
                                         // Detached background lyrics caching — never blocks the next track in the playlist!
                                         scope.launch {
                                             runCatching { repo.fetchSyncedLyrics(trk, settings = settings) }
+                                        }
+                                        if (SonifyMp3FolderExporter.isAutoExportEnabled(context)) {
+                                            scope.launch {
+                                                runCatching {
+                                                    SonifyMp3FolderExporter.autoExportTrackIfConfigured(
+                                                        context = context,
+                                                        engine = getEngine(context),
+                                                        track = trk,
+                                                        isEn = isEn
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } catch (e: CancellationException) {
