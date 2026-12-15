@@ -90,7 +90,7 @@ private val HotCuePalette = listOf(
 private enum class DjConsoleTab(val shortEn: String, val labelHe: String, val labelEn: String) {
     DECKS("DECKS", "פלטות", "DECKS"),
     MIXER_EQ("MIX", "מיקסר & EQ", "MIXER"),
-    PADS("PADS", "פדים (8)", "PADS"),
+    PADS("PADS", "פדים (9)", "PADS"),
     FX_XY("FX", "אפקטים (16)", "FX XY"),
     STEMS("STEMS", "Stems", "STEMS"),
     DRUMS("DRUMS", "תופים", "DRUMS"),
@@ -149,12 +149,12 @@ fun SonifyCreateHubProDjButton(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Surface(color = DeckACyan.copy(alpha = 0.22f), shape = RoundedCornerShape(6.dp)) {
-                            Text("PRO v3", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            Text("PRO v4", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                         }
                     }
                     Text(
-                        text = if (isEn) "Full Landscape & Portrait • 16 Beat FX • 4-Band Stems • Online SFX Store • Drum Machine • WAV REC"
-                        else "מסך שוכב ומאונך מלא • 16 אפקטים • Stems • חנות אפקטים אונליין • מכונת תופים • הקלטת WAV",
+                        text = if (isEn) "Real Vinyl Scratch Audio • Landscape & Portrait • 16 FX • Stems • SFX Store • Drums • WAV REC"
+                        else "שריטת ויניל אמיתית • מסך שוכב ומאונך • 16 אפקטים • Stems • חנות אפקטים • תופים • WAV REC",
                         color = Color(0xFFB4C0D4),
                         fontSize = 11.5.sp,
                         maxLines = 2,
@@ -412,6 +412,7 @@ fun SonifyProDjControllerOverlay(
                                             controller = controller,
                                             deckA = deckAState,
                                             deckB = deckBState,
+                                            mixer = mixerState,
                                             focusedDeckId = focusedDeckId,
                                             onSelectFocusedDeck = { focusedDeckId = it },
                                             isEn = isEn,
@@ -967,6 +968,7 @@ private fun LandscapeProClubConsole(
             controller = controller,
             ctrl = controller.deckA,
             deck = deckA,
+            mixer = mixer,
             accent = DeckACyan,
             mirrorRight = false,
             onLoadClick = { onLoadDeck(DjDeckId.A) },
@@ -1072,6 +1074,7 @@ private fun LandscapeProClubConsole(
             controller = controller,
             ctrl = controller.deckB,
             deck = deckB,
+            mixer = mixer,
             accent = DeckBMagenta,
             mirrorRight = true,
             onLoadClick = { onLoadDeck(DjDeckId.B) },
@@ -1085,6 +1088,7 @@ private fun LandscapeHardwareDeckPanel(
     controller: ProDjConsoleController,
     ctrl: ProDjDeckController,
     deck: DjDeckUiState,
+    mixer: DjMixerUiState,
     accent: Color,
     mirrorRight: Boolean,
     onLoadClick: () -> Unit,
@@ -1111,6 +1115,7 @@ private fun LandscapeHardwareDeckPanel(
             SmallHardwareToggle("Q", deck.quantizeEnabled, DjGreen) { ctrl.toggleQuantize() }
             SmallHardwareToggle("SLIP", deck.slipMode, DjViolet) { ctrl.toggleSlipMode() }
             SmallHardwareToggle(if (deck.vinylMode) "VNL" else "CDJ", deck.vinylMode, accent) { ctrl.toggleVinylMode() }
+            SmallHardwareToggle(mixer.vinylScratchMode.shortLabel, mixer.vinylScratchMode != DjVinylScratchMode.OFF, DjAmber) { controller.cycleVinylScratchMode() }
             SmallHardwareToggle("BRK", false, DjRed) { ctrl.triggerVinylBrake() }
             SmallHardwareToggle("ECHO", false, DeckACyan) { ctrl.triggerEchoOutStop() }
         }
@@ -1269,6 +1274,7 @@ private fun PortraitFocusDeckConsole(
     controller: ProDjConsoleController,
     deckA: DjDeckUiState,
     deckB: DjDeckUiState,
+    mixer: DjMixerUiState,
     focusedDeckId: DjDeckId,
     onSelectFocusedDeck: (DjDeckId) -> Unit,
     isEn: Boolean,
@@ -1307,6 +1313,15 @@ private fun PortraitFocusDeckConsole(
                 SmallHardwareToggle("SYNC", deck.isSyncActive, accent) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); controller.syncDeck(deck.deckId) }
                 SmallHardwareToggle("KEY SYNC", false, DjAmber) { controller.keySyncDeck(deck.deckId) }
                 SmallHardwareToggle("Q", deck.quantizeEnabled, DjGreen) { ctrl.toggleQuantize() }
+                SmallHardwareToggle(
+                    label = if (isEn) mixer.vinylScratchMode.shortLabel else when (mixer.vinylScratchMode) {
+                        DjVinylScratchMode.FULL -> "שריטה"
+                        DjVinylScratchMode.BACKWARD_ONLY -> "שריטה◄"
+                        DjVinylScratchMode.OFF -> "שקט"
+                    },
+                    active = mixer.vinylScratchMode != DjVinylScratchMode.OFF,
+                    activeColor = DjAmber
+                ) { controller.cycleVinylScratchMode() }
                 SmallHardwareToggle("SLIP", deck.slipMode, DjViolet) { ctrl.toggleSlipMode() }
                 SmallHardwareToggle("KEY", deck.keyLockEnabled, DjAmber) { ctrl.toggleKeyLock() }
                 SmallHardwareToggle(if (deck.deckId == DjDeckId.A) "A→B" else "B→A", false, Color.White) { controller.instantDouble(deck.deckId) }
@@ -1716,6 +1731,11 @@ private fun ProDjJogWheel(
     onRotateDelta: (Float) -> Unit,
     onTouchEnd: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val scratchVel = deck.scratchVelocity
+    val isScratchMoving = deck.isScratchAudioActive && abs(scratchVel) > 0.14f
+    val isScratchBack = isScratchMoving && scratchVel < 0f
+
     Box(
         modifier = Modifier
             .size(diameter)
@@ -1725,6 +1745,7 @@ private fun ProDjJogWheel(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val cx = size.width * 0.5f; val cy = size.height * 0.5f
                     var lastAngle = atan2(down.position.y - cy, down.position.x - cx)
+                    var lastDirSign = 0
                     onTouchStart()
                     while (true) {
                         val event = awaitPointerEvent()
@@ -1736,7 +1757,15 @@ private fun ProDjJogWheel(
                         if (deltaRad < -PI) deltaRad += (2.0 * PI).toFloat()
                         lastAngle = curAngle
                         val deltaDeg = deltaRad * 180f / PI.toFloat()
-                        if (abs(deltaDeg) > 0.15f) { change.consume(); onRotateDelta(deltaDeg) }
+                        if (abs(deltaDeg) > 0.15f) {
+                            val curSign = if (deltaDeg < 0f) -1 else 1
+                            if (lastDirSign != 0 && curSign != lastDirSign && abs(deltaDeg) > 1.2f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            lastDirSign = curSign
+                            change.consume()
+                            onRotateDelta(deltaDeg)
+                        }
                     }
                 }
             },
@@ -1746,32 +1775,70 @@ private fun ProDjJogWheel(
             val r = size.minDimension * 0.5f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
             drawCircle(Brush.radialGradient(listOf(Color(0xFF283244), Color(0xFF141A24), Color(0xFF0A0D13)), center, r), r)
-            val ringAlpha = when { deck.isTouchingJog -> 0.98f; deck.isPlaying -> 0.82f; else -> 0.30f }
-            drawCircle(if (deck.isTouchingJog) DjAmber else accent.copy(alpha = ringAlpha), r - 2.6.dp.toPx(), style = Stroke(2.6.dp.toPx()))
+            val ringAlpha = when { deck.isTouchingJog || isScratchMoving -> 0.98f; deck.isPlaying -> 0.82f; else -> 0.30f }
+            val ringCol = when {
+                isScratchBack -> DjRed
+                isScratchMoving -> DjAmber
+                deck.isTouchingJog -> DjAmber
+                else -> accent.copy(alpha = ringAlpha)
+            }
+            drawCircle(ringCol, r - 2.6.dp.toPx(), style = Stroke(2.6.dp.toPx()))
+
+            // Dynamic Vinyl Scratch Velocity Arc around the outer rim!
+            if (isScratchMoving) {
+                val sweep = (scratchVel.coerceIn(-4.5f, 4.5f) / 4.5f) * 165f
+                val arcInset = 6.dp.toPx()
+                drawArc(
+                    color = if (isScratchBack) DjRed else DjAmber,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = Offset(arcInset, arcInset),
+                    size = Size(size.width - arcInset * 2f, size.height - arcInset * 2f),
+                    style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+
             rotate(degrees = deck.jogAngleDeg, pivot = center) {
                 drawCircle(Color(0xFF0A0D12), r * 0.86f)
                 for (g in 4..9) drawCircle(Color.White.copy(alpha = if (g % 2 == 0) 0.07f else 0.03f), r * (0.38f + g * 0.048f), style = Stroke(1f))
                 val dotR = r * 0.90f
                 for (d in 0 until 24) {
                     val rad = (d * 15.0) * PI / 180.0
-                    drawCircle(if (d % 6 == 0) accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.25f), if (d % 6 == 0) 2.0f else 1.1f, Offset(center.x + cos(rad).toFloat() * dotR, center.y + sin(rad).toFloat() * dotR))
+                    drawCircle(if (d % 6 == 0) ringCol else Color.White.copy(alpha = 0.25f), if (d % 6 == 0) 2.0f else 1.1f, Offset(center.x + cos(rad).toFloat() * dotR, center.y + sin(rad).toFloat() * dotR))
                 }
-                drawLine(accent.copy(alpha = 0.30f), center, Offset(center.x, center.y - r * 0.84f), 3.5.dp.toPx(), StrokeCap.Round)
-                drawLine(Color.White, Offset(center.x, center.y - r * 0.37f), Offset(center.x, center.y - r * 0.85f), 2.4.dp.toPx(), StrokeCap.Round)
+                drawLine(ringCol.copy(alpha = 0.38f), center, Offset(center.x, center.y - r * 0.84f), 3.8.dp.toPx(), StrokeCap.Round)
+                drawLine(Color.White, Offset(center.x, center.y - r * 0.37f), Offset(center.x, center.y - r * 0.85f), 2.5.dp.toPx(), StrokeCap.Round)
             }
             drawCircle(DjChassis, r * 0.38f)
-            drawCircle(accent.copy(alpha = 0.65f), r * 0.38f, style = Stroke(1.4.dp.toPx()))
+            drawCircle(ringCol.copy(alpha = 0.75f), r * 0.38f, style = Stroke(1.5.dp.toPx()))
         }
 
         Box(modifier = Modifier.size(diameter * 0.36f).clip(CircleShape).background(Color(0xFF0A0F18)), contentAlignment = Alignment.Center) {
             val artUrl = deck.track?.artworkUrl.orEmpty()
             if (artUrl.isNotBlank()) {
                 ArtworkImage(artUrl, deck.track?.title ?: "", Modifier.fillMaxSize(), trackId = deck.track?.id ?: "", targetSizePx = 160)
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.44f)))
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (isScratchMoving) 0.62f else 0.44f)))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(String.format("%.1f", deck.effectiveBpm), color = Color.White, fontSize = if (diameter < 120.dp) 9.5.sp else 11.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
-                Text(deck.camelotKey, color = accent, fontSize = if (diameter < 120.dp) 7.5.sp else 8.5.sp, fontWeight = FontWeight.Bold)
+                if (isScratchMoving) {
+                    Text(
+                        text = if (isScratchBack) "◀◀ SCR" else "SCR ▶▶",
+                        color = if (isScratchBack) DjRed else DjAmber,
+                        fontSize = if (diameter < 120.dp) 8.5.sp else 10.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = String.format("%+.1fx", scratchVel),
+                        color = Color.White,
+                        fontSize = if (diameter < 120.dp) 7.5.sp else 8.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                } else {
+                    Text(String.format("%.1f", deck.effectiveBpm), color = Color.White, fontSize = if (diameter < 120.dp) 9.5.sp else 11.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+                    Text(deck.camelotKey, color = accent, fontSize = if (diameter < 120.dp) 7.5.sp else 8.5.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -2006,6 +2073,44 @@ private fun DeckPerformancePadsCard(
                         for (c in 0..3) {
                             val (b, lbl) = rolls[r * 4 + c]
                             MomentaryHoldPad(lbl, deck.activeRollBeats == b, DjViolet, Modifier.weight(1f), { ctrl.startLoopRoll(b) }, { ctrl.stopLoopRoll() })
+                        }
+                    }
+                }
+            }
+
+            DjPadMode.SCRATCH -> {
+                Text(
+                    text = if (isEn) "8 Real Vinyl Scratch Routines performed live on the track!" else "8 תבניות סקראץ' אמיתיות המבוצעות לייב על אודיו השיר!",
+                    color = Color(0xFF94A3B8), fontSize = 10.5.sp
+                )
+                val patterns = DjAutoScratchPattern.entries
+                for (r in 0..1) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        for (c in 0..3) {
+                            val pat = patterns[r * 4 + c]
+                            val col = Color(pat.colorHex)
+                            val running = deck.activeScratchPattern == pat
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    ctrl.triggerAutoScratchPattern(pat)
+                                },
+                                modifier = Modifier.weight(1f).height(52.dp),
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (running) col.copy(alpha = 0.45f) else col.copy(alpha = 0.18f),
+                                border = BorderStroke(if (running) 1.8.dp else 1.2.dp, if (running) Color.White else col)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
+                                    Text(
+                                        text = if (isEn) pat.labelEn else pat.labelHe,
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2906,6 +3011,22 @@ private fun ProDjSettingsDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(if (isEn) "Auto-Fade Time" else "משך מעבר Auto-Fade", fontSize = 12.sp)
                     SmallHardwareToggle("${mixer.autoFadeDurationSec.roundToInt()}s", true, DjAmber) { controller.cycleAutoFadeDuration() }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Vinyl Scratch Audio" else "צליל שריטת ויניל בפלטה", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    SmallHardwareToggle(
+                        label = if (isEn) mixer.vinylScratchMode.labelEn.take(18) else mixer.vinylScratchMode.labelHe.take(18),
+                        active = mixer.vinylScratchMode != DjVinylScratchMode.OFF,
+                        activeColor = DjAmber
+                    ) { controller.cycleVinylScratchMode() }
+                }
+                Column {
+                    Text(if (isEn) "Vinyl Needle Texture / Bite: ${(mixer.vinylNeedleTexture * 100).toInt()}%" else "עוצמת חיכוך מחט ויניל (שריטה): ${(mixer.vinylNeedleTexture * 100).toInt()}%", fontSize = 12.sp)
+                    Slider(value = mixer.vinylNeedleTexture, onValueChange = { controller.setVinylNeedleTexture(it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "Technics Motor Spin-Up Torque" else "האצת מנוע פטיפון בשחרור (Motor Torque)", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = mixer.motorStartTorque, onCheckedChange = { controller.toggleMotorStartTorque() })
                 }
                 Column {
                     Text(if (isEn) "Jog Wheel Sensitivity: ${String.format("%.1fx", mixer.jogSensitivity)}" else "רגישות פלטת Jog: ${String.format("%.1fx", mixer.jogSensitivity)}", fontSize = 12.sp)
