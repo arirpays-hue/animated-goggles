@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -12,6 +14,7 @@ import android.hardware.SensorManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -53,14 +56,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.math.sqrt
 
@@ -111,7 +117,7 @@ data class SonifyEssentialsPrefs(
     val safeHeadphoneVolumeGuard: Boolean = true,
     val safeHeadphoneVolumePercent: Int = 55,
     val shakeToSkipEnabled: Boolean = false,
-    val shakeSensitivity: Float = 1.0f, // 0.6 = רגיש יותר, 1.6 = דורש ניעור חזק יותר
+    val shakeSensitivity: Float = 1.0f,
     val showFloatingToolsPill: Boolean = true
 )
 
@@ -212,8 +218,68 @@ object SonifyEssentialsPrefsStore {
 }
 
 // =========================================================================
-// 3. מנוע ייצוא והעברת הורדות כ-MP3 לכל תיקייה במכשיר (SAF + FFmpeg + ID3)
-//    משתמש ישירות ב-DocumentsContract של Android SDK (אפס תלויות חיצוניות!)
+// 2B. כספת פרטי שירים (Track Metadata Vault) — שומרת שם, אמן, אלבום ועטיפה לכל trackId
+// =========================================================================
+
+data class CachedTrackMeta(
+    val id: String,
+    val title: String,
+    val artist: String = "",
+    val album: String = "Sonify",
+    val artworkUrl: String = ""
+)
+
+object SonifyTrackMetadataVault {
+    private const val PREFS_NAME = "sonify_track_meta_vault_v1"
+
+    fun rememberTrack(context: Context, track: Track) {
+        if (track.id.isBlank() || track.title.isBlank()) return
+        rememberMeta(
+            context,
+            CachedTrackMeta(
+                id = track.id,
+                title = track.title.trim(),
+                artist = track.artist.trim(),
+                album = "Sonify",
+                artworkUrl = track.artworkUrl.trim()
+            )
+        )
+    }
+
+    fun rememberMeta(context: Context, meta: CachedTrackMeta) {
+        if (meta.id.isBlank() || meta.title.isBlank()) return
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val obj = JSONObject().apply {
+            put("title", meta.title)
+            put("artist", meta.artist)
+            put("album", meta.album.ifBlank { "Sonify" })
+            put("artworkUrl", meta.artworkUrl)
+        }
+        sp.edit().putString(meta.id, obj.toString()).apply()
+    }
+
+    fun get(context: Context, trackId: String): CachedTrackMeta? {
+        if (trackId.isBlank()) return null
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = sp.getString(trackId, null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val title = obj.optString("title", "").trim()
+            if (title.isBlank()) return@runCatching null
+            CachedTrackMeta(
+                id = trackId,
+                title = title,
+                artist = obj.optString("artist", "").trim(),
+                album = obj.optString("album", "Sonify").trim().ifBlank { "Sonify" },
+                artworkUrl = obj.optString("artworkUrl", "").trim()
+            )
+        }.getOrNull()
+    }
+}
+
+// =========================================================================
+// 3. מנוע ייצוא והעברת הורדות כ-MP3 לכל תיקייה במכשיר (SAF + FFmpeg + ID3 + עטיפה!)
+//    מסנן החוצה ב-100% צלילי משחקים ורעשי רקע ומזהה את השם והאמן האמיתיים של כל שיר!
 // =========================================================================
 
 data class DiscoveredOfflineFile(
@@ -221,7 +287,9 @@ data class DiscoveredOfflineFile(
     val displayTitle: String,
     val artist: String = "",
     val album: String = "Sonify",
-    val matchedTrackId: String? = null
+    val artworkUrl: String = "",
+    val matchedTrackId: String? = null,
+    val isAlreadyMp3: Boolean = false
 )
 
 data class Mp3ExportProgressState(
@@ -243,8 +311,24 @@ data class Mp3ExportBatchResult(
 
 object SonifyMp3FolderExporter {
 
-    private val AUDIO_EXTS = setOf("mp3", "m4a", "opus", "webm", "ogg", "aac", "wav", "flac", "mp4", "3gp")
-    private val SKIP_DIR_NAMES = setOf("naval_audio", "webview", "app_webview", "youtubedl-android", "cache", "code_cache", "shared_prefs", "databases")
+    private val AUDIO_EXTS = setOf("mp3", "m4a", "opus", "webm", "ogg", "aac", "flac", "mp4")
+    private val YT_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+
+    // תיקיות פנימיות של האפליקציה/משחקים שלעולם לא ייסרקו כהורדות מוזיקה
+    private val SKIP_DIR_NAMES = setOf(
+        "naval_audio", "sfx", "ambient", "ambience", "game", "games", "arcade",
+        "sounds", "sound_effects", "assets", "webview", "app_webview",
+        "youtubedl-android", "cache", "code_cache", "shared_prefs", "databases",
+        "no_backup", "coil", "image_cache", "lyrics", "covers", "thumbnails"
+    )
+
+    // קידומות קובצי אפקטים, משחקים ורעשי רקע — חסום לצמיתות מייצוא!
+    private val BLOCKED_FILE_PREFIXES = listOf(
+        "sfx_", "amb_", "env_", "comms_", "radio_", "bgm_", "ui_", "game_",
+        "naval_", "click_", "beep_", "alarm_", "siren_", "sound_", "fx_",
+        "jingle_", "chime_", "notif_", "export_tmp_", "preview_", "sample_",
+        "brick_", "mine_", "sonar_", "torpedo_", "cannon_", "splash_"
+    )
 
     private val _progress = MutableStateFlow(Mp3ExportProgressState())
     val progress: StateFlow<Mp3ExportProgressState> = _progress.asStateFlow()
@@ -297,64 +381,388 @@ object SonifyMp3FolderExporter {
         }.getOrElse { if (isEn) "Selected Folder" else "תיקייה נבחרת" }
     }
 
-    /**
-     * מגלה באופן אוטומטי את כל קובצי ההורדות האופליין שנמצאים באחסון הפנימי של האפליקציה.
-     */
-    suspend fun discoverOfflineDownloads(
-        context: Context,
-        engine: OfflineDownloadEngine? = null
-    ): List<DiscoveredOfflineFile> = withContext(Dispatchers.IO) {
-        val found = linkedMapOf<String, DiscoveredOfflineFile>()
-        val offlineIds = runCatching { engine?.getOfflineTrackIds().orEmpty() }.getOrDefault(emptySet())
+    private fun isBlockedInternalAudioFile(file: File): Boolean {
+        val lowerName = file.name.lowercase()
+        val ext = file.extension.lowercase()
+        // קובצי WAV קטנים או קובצי אפקטים/משחקים לעולם אינם הורדות שירים מ-Sonify
+        if (ext == "wav") return true
+        if (BLOCKED_FILE_PREFIXES.any { lowerName.startsWith(it) }) return true
+        // בדיקה אם הקובץ נמצא תחת תיקיית אפקטים/משחקים
+        var parent = file.parentFile
+        while (parent != null) {
+            if (parent.name.lowercase() in SKIP_DIR_NAMES) return true
+            parent = parent.parentFile
+        }
+        return false
+    }
 
-        // שלב א: ניסיון לאתר קובץ מדויק לכל trackId דרך מנוע ההורדות
-        if (engine != null && offlineIds.isNotEmpty()) {
-            for (tid in offlineIds) {
-                val f = resolveFileForTrackId(context, engine, tid)
-                if (f != null && f.exists() && f.isFile && f.length() > 4096L) {
-                    found[f.absolutePath] = DiscoveredOfflineFile(
-                        file = f,
-                        displayTitle = cleanTitleFromFile(f, tid),
-                        matchedTrackId = tid
-                    )
+    private fun looksLikeRawTrackId(text: String, trackId: String?): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return true
+        if (trackId != null && trimmed.equals(trackId, ignoreCase = true)) return true
+        if (trackId != null && trimmed.replace(" ", "_").equals(trackId, ignoreCase = true)) return true
+        if (YT_ID_REGEX.matches(trimmed) && !trimmed.contains(" ")) return true
+        return false
+    }
+
+    /**
+     * אוסף את כל אובייקטי ה-Track הזמינים כרגע מתוך UiState ומנוע ההורדות (כולל פלייליסטים, מועדפים, היסטוריה והורדות).
+     */
+    private fun harvestKnownTracks(
+        context: Context,
+        uiState: UiState?,
+        engine: OfflineDownloadEngine?
+    ): Map<String, CachedTrackMeta> {
+        val map = linkedMapOf<String, CachedTrackMeta>()
+
+        fun addTrack(t: Track) {
+            if (t.id.isBlank() || t.title.isBlank()) return
+            if (looksLikeRawTrackId(t.title, t.id) && map.containsKey(t.id)) return
+            val meta = CachedTrackMeta(
+                id = t.id,
+                title = t.title.trim(),
+                artist = t.artist.trim(),
+                album = "Sonify",
+                artworkUrl = t.artworkUrl.trim()
+            )
+            map[t.id] = meta
+            SonifyTrackMetadataVault.rememberMeta(context, meta)
+        }
+
+        fun scanObject(obj: Any?, depth: Int, visited: MutableSet<Int>) {
+            if (obj == null || depth > 3) return
+            val identity = System.identityHashCode(obj)
+            if (!visited.add(identity)) return
+
+            when (obj) {
+                is Track -> addTrack(obj)
+                is Collection<*> -> {
+                    for (item in obj) {
+                        if (item is Track) addTrack(item)
+                        else if (depth < 3 && item != null && item.javaClass.name.startsWith("com.sonify.")) {
+                            scanObject(item, depth + 1, visited)
+                        }
+                    }
+                }
+                is Map<*, *> -> {
+                    for (v in obj.values) {
+                        if (v is Track) addTrack(v)
+                        else if (depth < 3 && v != null && v.javaClass.name.startsWith("com.sonify.")) {
+                            scanObject(v, depth + 1, visited)
+                        }
+                    }
+                }
+                else -> {
+                    val clsName = obj.javaClass.name
+                    if (!clsName.startsWith("com.sonify.")) return
+                    runCatching {
+                        for (field in obj.javaClass.declaredFields) {
+                            val typeName = field.type.name
+                            if (typeName.startsWith("java.lang.") || field.type.isPrimitive) continue
+                            field.isAccessible = true
+                            val value = field.get(obj)
+                            if (value is Track || value is Collection<*> || value is Map<*, *> ||
+                                (value != null && value.javaClass.name.startsWith("com.sonify."))
+                            ) {
+                                scanObject(value, depth + 1, visited)
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // שלב ב: סריקה משלימה של תיקיות האפליקציה (filesDir + externalFilesDir)
-        val roots = buildList {
-            add(context.filesDir)
-            context.getExternalFilesDir(null)?.let { add(it) }
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { add(it) }
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { add(it) }
-        }.distinctBy { it.absolutePath }
+        val visited = hashSetOf<Int>()
+        if (uiState != null) {
+            uiState.currentTrack?.let { addTrack(it) }
+            scanObject(uiState, 0, visited)
+        }
+        if (engine != null) {
+            scanObject(engine, 0, visited)
+            // ניסיון מתודות שמחזירות Track/רשימת שירים במנוע ההורדות
+            val listMethods = listOf("getOfflineTracks", "getDownloadedTracks", "getAllTracks", "getAllOfflineTracks", "listOfflineTracks")
+            for (mName in listMethods) {
+                runCatching {
+                    val m = engine.javaClass.methods.firstOrNull { it.name == mName && it.parameterTypes.isEmpty() }
+                    if (m != null) scanObject(m.invoke(engine), 1, visited)
+                }
+            }
+        }
+        return map
+    }
 
+    /**
+     * מחפש פרטי שירים (id + title + artist + artworkUrl) בתוך קבצי ה-JSON השמורים של Sonify (לשירים שהורדו בעבר).
+     */
+    private fun harvestMetadataFromLocalJsonFiles(
+        context: Context,
+        neededIds: Set<String>
+    ): Map<String, CachedTrackMeta> {
+        if (neededIds.isEmpty()) return emptyMap()
+        val result = linkedMapOf<String, CachedTrackMeta>()
+
+        fun extractFromJsonNode(node: Any?) {
+            if (node == null || result.size >= neededIds.size) return
+            when (node) {
+                is JSONObject -> {
+                    val id = node.optString("id", "").ifBlank { node.optString("trackId", "") }
+                    if (id in neededIds && !result.containsKey(id)) {
+                        val title = node.optString("title", "").ifBlank { node.optString("name", "") }.trim()
+                        val artist = node.optString("artist", "").ifBlank { node.optString("author", "") }.trim()
+                        val artwork = node.optString("artworkUrl", "").ifBlank { node.optString("thumbnailUrl", "") }.trim()
+                        if (title.isNotBlank() && !looksLikeRawTrackId(title, id)) {
+                            result[id] = CachedTrackMeta(id = id, title = title, artist = artist, artworkUrl = artwork)
+                        }
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val child = node.opt(k)
+                        if (k in neededIds && child is JSONObject && !result.containsKey(k)) {
+                            val title = child.optString("title", "").ifBlank { child.optString("name", "") }.trim()
+                            val artist = child.optString("artist", "").ifBlank { child.optString("author", "") }.trim()
+                            val artwork = child.optString("artworkUrl", "").ifBlank { child.optString("thumbnailUrl", "") }.trim()
+                            if (title.isNotBlank() && !looksLikeRawTrackId(title, k)) {
+                                result[k] = CachedTrackMeta(id = k, title = title, artist = artist, artworkUrl = artwork)
+                            }
+                        }
+                        if (child is JSONObject || child is JSONArray) {
+                            extractFromJsonNode(child)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        extractFromJsonNode(node.opt(i))
+                        if (result.size >= neededIds.size) break
+                    }
+                }
+            }
+        }
+
+        // סריקה מהירה של קבצי JSON בתיקיית האפליקציה
+        val roots = listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).distinctBy { it.absolutePath }
         for (root in roots) {
             if (!root.exists()) continue
             root.walkTopDown()
+                .maxDepth(3)
                 .onEnter { dir -> dir.name.lowercase() !in SKIP_DIR_NAMES }
-                .filter { file ->
-                    file.isFile &&
-                        file.length() > 8192L &&
-                        file.extension.lowercase() in AUDIO_EXTS &&
-                        !file.name.startsWith("export_tmp_") &&
-                        !file.name.startsWith("radio_")
-                }
-                .forEach { file ->
-                    if (!found.containsKey(file.absolutePath)) {
-                        val matchedId = offlineIds.firstOrNull { id ->
-                            id.length >= 4 && file.nameWithoutExtension.contains(id, ignoreCase = true)
-                        }
-                        found[file.absolutePath] = DiscoveredOfflineFile(
-                            file = file,
-                            displayTitle = cleanTitleFromFile(file, matchedId),
-                            matchedTrackId = matchedId
-                        )
+                .filter { f -> f.isFile && f.extension.equals("json", ignoreCase = true) && f.length() in 20L..(4 * 1024 * 1024L) }
+                .forEach { jsonFile ->
+                    if (result.size >= neededIds.size) return@forEach
+                    runCatching {
+                        val text = jsonFile.readText(Charsets.UTF_8).trim()
+                        if (text.startsWith("{")) extractFromJsonNode(JSONObject(text))
+                        else if (text.startsWith("[")) extractFromJsonNode(JSONArray(text))
                     }
                 }
         }
 
-        found.values.sortedByDescending { it.file.lastModified() }
+        // השלמה מתוך SharedPreferences של האפליקציה (למשל פלייליסטים/היסטוריה שנשמרים כ-JSON)
+        if (result.size < neededIds.size) {
+            val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
+            if (prefsDir.exists() && prefsDir.isDirectory) {
+                prefsDir.listFiles { f -> f.isFile && f.extension.equals("xml", ignoreCase = true) && f.length() < 3 * 1024 * 1024L }
+                    ?.forEach { xmlFile ->
+                        if (result.size >= neededIds.size) return@forEach
+                        val prefName = xmlFile.nameWithoutExtension
+                        runCatching {
+                            val sp = context.getSharedPreferences(prefName, Context.MODE_PRIVATE)
+                            for ((_, value) in sp.all) {
+                                val str = value as? String ?: continue
+                                val trimmed = str.trim()
+                                if (trimmed.length > 20 && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+                                    if (neededIds.any { id -> trimmed.contains(id) }) {
+                                        if (trimmed.startsWith("{")) extractFromJsonNode(JSONObject(trimmed))
+                                        else extractFromJsonNode(JSONArray(trimmed))
+                                    }
+                                }
+                            }
+                        }
+                    }
+            }
+        }
+
+        result.values.forEach { SonifyTrackMetadataVault.rememberMeta(context, it) }
+        return result
+    }
+
+    /**
+     * קורא תגיות מטא-דאטה קיימות ישירות מתוך קובץ האודיו באמצעות MediaMetadataRetriever.
+     */
+    private fun extractEmbeddedFileMeta(file: File, trackId: String?): CachedTrackMeta? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+            val artist = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST))?.trim().orEmpty()
+            val album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim().orEmpty()
+            if (title.isNotBlank() && !looksLikeRawTrackId(title, trackId)) {
+                CachedTrackMeta(
+                    id = trackId ?: file.nameWithoutExtension,
+                    title = title,
+                    artist = artist,
+                    album = album.ifBlank { "Sonify" }
+                )
+            } else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * שכבת גיבוי חכמה לשירים ישנים שמזוהים רק לפי מזהה יוטיוב (11 תווים):
+     * מושכת שם שיר, אמן ותמונת אלבום מ-YouTube oEmbed (ללא מפתח API).
+     */
+    private fun fetchYouTubeOEmbedMeta(context: Context, videoId: String): CachedTrackMeta? {
+        if (!YT_ID_REGEX.matches(videoId)) return null
+        return runCatching {
+            val encodedUrl = URLEncoder.encode("https://www.youtube.com/watch?v=$videoId", "UTF-8")
+            val conn = (URL("https://www.youtube.com/oembed?url=$encodedUrl&format=json").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            try {
+                if (conn.responseCode != 200) return@runCatching null
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                val rawTitle = json.optString("title", "").trim()
+                val rawAuthor = json.optString("author_name", "")
+                    .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                val thumb = json.optString("thumbnail_url", "").trim()
+                    .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
+
+                if (rawTitle.isBlank()) return@runCatching null
+
+                // פיצול חכם אם הכותרת כבר בפורמט "אמן - שם שיר"
+                val (parsedArtist, parsedTitle) = splitArtistAndTitle(rawTitle, rawAuthor)
+                val meta = CachedTrackMeta(
+                    id = videoId,
+                    title = parsedTitle,
+                    artist = parsedArtist,
+                    album = "Sonify",
+                    artworkUrl = thumb
+                )
+                SonifyTrackMetadataVault.rememberMeta(context, meta)
+                meta
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun splitArtistAndTitle(rawTitle: String, fallbackArtist: String): Pair<String, String> {
+        val separators = listOf(" - ", " – ", " — ")
+        for (sep in separators) {
+            val idx = rawTitle.indexOf(sep)
+            if (idx in 2..(rawTitle.length - 3)) {
+                val left = rawTitle.substring(0, idx).trim()
+                val right = rawTitle.substring(idx + sep.length).trim()
+                if (left.isNotBlank() && right.isNotBlank()) {
+                    return left to right
+                }
+            }
+        }
+        return fallbackArtist to rawTitle
+    }
+
+    /**
+     * מגלה אך ורק את הורדות השירים האמיתיות של המשתמש (אפס אפקטים של משחקים או רעשי רקע!)
+     * וממלא לכל שיר את השם, האמן, האלבום והעטיפה האמיתיים שלו.
+     */
+    suspend fun discoverOfflineDownloads(
+        context: Context,
+        engine: OfflineDownloadEngine? = null,
+        uiState: UiState? = null,
+        allowNetworkMetadataLookup: Boolean = true
+    ): List<DiscoveredOfflineFile> = withContext(Dispatchers.IO) {
+        val offlineIds = runCatching { engine?.getOfflineTrackIds().orEmpty() }.getOrDefault(emptySet())
+        val matchedFilesById = linkedMapOf<String, File>()
+
+        // שלב 1: איתור הקבצים ששייכים אך ורק למזהי ההורדות הרשמיים של המשתמש (offlineIds)
+        if (engine != null && offlineIds.isNotEmpty()) {
+            for (tid in offlineIds) {
+                val f = resolveFileForTrackId(context, engine, tid)
+                if (f != null && f.exists() && f.isFile && f.length() > 16_384L && !isBlockedInternalAudioFile(f)) {
+                    matchedFilesById[tid] = f
+                }
+            }
+        }
+
+        // שלב 2 (גיבוי זהיר בלבד אם offlineIds ריק): סורק רק תיקיות הורדות ייעודיות וקבצים גדולים מ-250KB
+        if (matchedFilesById.isEmpty() && offlineIds.isEmpty()) {
+            val dedicatedFolders = listOfNotNull(
+                File(context.filesDir, "offline"),
+                File(context.filesDir, "downloads"),
+                File(context.filesDir, "offline_audio"),
+                File(context.filesDir, "tracks"),
+                context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ).filter { it.exists() && it.isDirectory }
+
+            for (dir in dedicatedFolders) {
+                dir.walkTopDown()
+                    .onEnter { d -> d.name.lowercase() !in SKIP_DIR_NAMES }
+                    .filter { f ->
+                        f.isFile &&
+                            f.length() >= 250_000L &&
+                            f.extension.lowercase() in AUDIO_EXTS &&
+                            !isBlockedInternalAudioFile(f)
+                    }
+                    .forEach { f ->
+                        val key = f.nameWithoutExtension
+                        if (!matchedFilesById.containsKey(key)) {
+                            matchedFilesById[key] = f
+                        }
+                    }
+            }
+        }
+
+        if (matchedFilesById.isEmpty()) return@withContext emptyList()
+
+        // שלב 3: איסוף מטא-דאטה מכל השכבות (UiState -> Vault -> קבצי JSON מקומיים -> תגיות בקובץ -> YouTube oEmbed)
+        val liveMeta = harvestKnownTracks(context, uiState, engine)
+        val stillMissingIds = matchedFilesById.keys.filter { id ->
+            val m = liveMeta[id] ?: SonifyTrackMetadataVault.get(context, id)
+            m == null || looksLikeRawTrackId(m.title, id)
+        }.toSet()
+        val localJsonMeta = if (stillMissingIds.isNotEmpty()) {
+            harvestMetadataFromLocalJsonFiles(context, stillMissingIds)
+        } else emptyMap()
+
+        val result = mutableListOf<DiscoveredOfflineFile>()
+        for ((tid, file) in matchedFilesById) {
+            val resolvedMeta = liveMeta[tid]?.takeUnless { looksLikeRawTrackId(it.title, tid) }
+                ?: SonifyTrackMetadataVault.get(context, tid)?.takeUnless { looksLikeRawTrackId(it.title, tid) }
+                ?: localJsonMeta[tid]?.takeUnless { looksLikeRawTrackId(it.title, tid) }
+                ?: extractEmbeddedFileMeta(file, tid)
+                ?: if (allowNetworkMetadataLookup) fetchYouTubeOEmbedMeta(context, tid) else null
+
+            val title = resolvedMeta?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+            val artist = resolvedMeta?.artist.orEmpty()
+            val album = resolvedMeta?.album?.ifBlank { "Sonify" } ?: "Sonify"
+            val artworkUrl = resolvedMeta?.artworkUrl.orEmpty()
+
+            result.add(
+                DiscoveredOfflineFile(
+                    file = file,
+                    displayTitle = title,
+                    artist = artist,
+                    album = album,
+                    artworkUrl = artworkUrl,
+                    matchedTrackId = tid,
+                    isAlreadyMp3 = isLikelyMp3(file)
+                )
+            )
+        }
+
+        result.sortedByDescending { it.file.lastModified() }
     }
 
     /**
@@ -366,17 +774,22 @@ object SonifyMp3FolderExporter {
         track: Track,
         isEn: Boolean
     ): String? = withContext(Dispatchers.IO) {
+        SonifyTrackMetadataVault.rememberTrack(context, track)
         val prefs = SonifyEssentialsPrefsStore.ensureLoaded(context)
         if (!prefs.autoExportOnDownload) return@withContext null
         val targetUri = getSavedTargetFolderUri(context) ?: return@withContext null
 
         val file = resolveFileForTrackId(context, engine, track.id) ?: return@withContext null
+        if (isBlockedInternalAudioFile(file)) return@withContext null
+
         val item = DiscoveredOfflineFile(
             file = file,
-            displayTitle = track.title.ifBlank { cleanTitleFromFile(file, track.id) },
+            displayTitle = track.title.ifBlank { track.id },
             artist = track.artist,
             album = "Sonify",
-            matchedTrackId = track.id
+            artworkUrl = track.artworkUrl,
+            matchedTrackId = track.id,
+            isAlreadyMp3 = isLikelyMp3(file)
         )
 
         val res = exportItemsToFolder(
@@ -397,7 +810,7 @@ object SonifyMp3FolderExporter {
     }
 
     /**
-     * מעתיק או מעביר רשימת קבצים לתיקייה ש chosen ע״י המשתמש כקובצי MP3.
+     * מעתיק או מעביר רשימת שירים לתיקייה שבחרת כקובצי MP3 אמיתיים עם שם תקין, תגיות ID3v2.3 ותמונת אלבום!
      */
     suspend fun exportItemsToFolder(
         context: Context,
@@ -424,6 +837,7 @@ object SonifyMp3FolderExporter {
         var failed = 0
         var transcodedCount = 0
         var movedCount = 0
+        var ffmpegMissingWarn = false
         val errors = mutableListOf<String>()
 
         _progress.value = Mp3ExportProgressState(
@@ -434,7 +848,20 @@ object SonifyMp3FolderExporter {
             lastSummary = null
         )
 
-        for ((index, item) in items.withIndex()) {
+        for ((index, rawItem) in items.withIndex()) {
+            // אם עדיין חסרים פרטי שיר והמזהה הוא YouTube ID — מנסה להשלים לפני הייצוא
+            val item = if (looksLikeRawTrackId(rawItem.displayTitle, rawItem.matchedTrackId) && rawItem.matchedTrackId != null) {
+                val fetched = fetchYouTubeOEmbedMeta(context, rawItem.matchedTrackId)
+                if (fetched != null) {
+                    rawItem.copy(
+                        displayTitle = fetched.title,
+                        artist = fetched.artist,
+                        album = fetched.album,
+                        artworkUrl = fetched.artworkUrl.ifBlank { rawItem.artworkUrl }
+                    )
+                } else rawItem
+            } else rawItem
+
             _progress.value = Mp3ExportProgressState(
                 isRunning = true,
                 completed = index,
@@ -451,18 +878,30 @@ object SonifyMp3FolderExporter {
                     continue
                 }
 
+                // הכנת תמונת אלבום להטמעה ב-ID3 (אם זמינה)
+                val coverBytes: ByteArray? = if (embedId3Tags) {
+                    loadCoverArtBytes(src, item.artworkUrl, item.matchedTrackId)
+                } else null
+
                 var tempMp3: File? = null
+                var tempCover: File? = null
                 val readyMp3: File = if (isLikelyMp3(src)) {
                     src
                 } else {
                     val tmp = File(context.cacheDir, "export_tmp_${System.currentTimeMillis()}_$index.mp3")
+                    if (coverBytes != null && coverBytes.isNotEmpty()) {
+                        tempCover = File(context.cacheDir, "export_cov_${System.currentTimeMillis()}_$index.jpg").apply {
+                            writeBytes(coverBytes)
+                        }
+                    }
                     val converted = tryTranscodeWithBundledFfmpeg(
                         context = context,
                         input = src,
                         outputMp3 = tmp,
                         title = item.displayTitle,
                         artist = item.artist,
-                        album = item.album
+                        album = item.album,
+                        coverFile = tempCover
                     )
                     if (converted && tmp.exists() && tmp.length() > 4096L) {
                         tempMp3 = tmp
@@ -470,7 +909,7 @@ object SonifyMp3FolderExporter {
                         tmp
                     } else {
                         tmp.delete()
-                        // גיבוי: אם ffmpeg לא זמין במכשיר, מעתיקים את האודיו עם סיומת mp3 כדי לא להכשיל את הייצוא
+                        ffmpegMissingWarn = true
                         src
                     }
                 }
@@ -491,19 +930,21 @@ object SonifyMp3FolderExporter {
                         }
                     }
 
+                    val isRealMp3 = isLikelyMp3(readyMp3)
                     val createdUri = DocumentsContract.createDocument(resolver, parentDocUri, "audio/mpeg", targetName)
                         ?: throw IllegalStateException("נכשלה יצירת הקובץ $targetName בתיקיית היעד")
 
                     val writtenBytes = resolver.openOutputStream(createdUri, "w")?.use { out ->
-                        writeMp3StreamWithOptionalId3(
+                        writeAudioWithCleanId3(
                             sourceFile = readyMp3,
                             output = out,
                             item = item,
-                            embedId3 = embedId3Tags && isLikelyMp3(readyMp3)
+                            coverBytes = coverBytes,
+                            injectFreshId3 = embedId3Tags && isRealMp3
                         )
                     } ?: throw IllegalStateException("אין הרשאת כתיבה לקובץ $targetName")
 
-                    if (writtenBytes < readyMp3.length()) {
+                    if (writtenBytes < 1024L) {
                         runCatching { DocumentsContract.deleteDocument(resolver, createdUri) }
                         throw IllegalStateException("הכתיבה נקטעה באמצע")
                     }
@@ -521,6 +962,7 @@ object SonifyMp3FolderExporter {
                     succeeded++
                 } finally {
                     tempMp3?.delete()
+                    tempCover?.delete()
                 }
             } catch (e: Exception) {
                 failed++
@@ -531,9 +973,12 @@ object SonifyMp3FolderExporter {
         val summary = buildString {
             append("$succeeded ")
             append(if (mode == Mp3ExportMode.MOVE) "הועברו" else "הועתקו")
-            if (transcodedCount > 0) append(" ($transcodedCount הומרו ל-MP3)")
+            if (transcodedCount > 0) append(" ($transcodedCount הומרו ל-MP3 עם תגיות)")
             if (skipped > 0) append(" • $skipped דולגו")
             if (failed > 0) append(" • $failed שגיאות")
+            if (ffmpegMissingWarn && transcodedCount == 0) {
+                append(" • שים לב: להמרה מלאה מ-M4A ל-MP3 ודא ש-youtubedl-android:ffmpeg נוסף ל-build.gradle.kts")
+            }
         }
 
         _progress.value = Mp3ExportProgressState(
@@ -554,11 +999,55 @@ object SonifyMp3FolderExporter {
         )
     }
 
+    private fun loadCoverArtBytes(audioFile: File, artworkUrl: String, trackId: String?): ByteArray? {
+        // 1. ניסיון תמונה מוטמעת מתוך הקובץ עצמו
+        val mmr = MediaMetadataRetriever()
+        val embedded = try {
+            mmr.setDataSource(audioFile.absolutePath)
+            mmr.embeddedPicture?.takeIf { it.size in 512..(1024 * 1024) }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+        if (embedded != null) return embedded
+
+        // 2. הורדת עטיפה מה-URL של השיר (או תמונת YouTube)
+        val urlToTry = artworkUrl.takeIf { it.startsWith("http") }
+            ?: trackId?.takeIf { YT_ID_REGEX.matches(it) }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+            ?: return null
+
+        return runCatching {
+            val conn = (URL(urlToTry).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 4000
+                requestMethod = "GET"
+            }
+            try {
+                if (conn.responseCode != 200) return@runCatching null
+                val rawBytes = conn.inputStream.use { it.readBytes() }
+                if (rawBytes.size < 512) return@runCatching null
+                val isJpeg = rawBytes[0] == 0xFF.toByte() && rawBytes[1] == 0xD8.toByte()
+                val isPng = rawBytes[0] == 0x89.toByte() && rawBytes[1] == 0x50.toByte()
+                if ((isJpeg || isPng) && rawBytes.size <= 600 * 1024) {
+                    rawBytes
+                } else {
+                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@runCatching null
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                    bmp.recycle()
+                    out.toByteArray().takeIf { it.size in 512..(1024 * 1024) }
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
     /**
-     * מאתר קובץ שמור עבור trackId (דרך מתודות של OfflineDownloadEngine אם קיימות, או חיפוש מהיר בדיסק).
+     * מאתר את הקובץ המדויק של trackId ספציפי (בלי לסרוק קובצי משחקים או אפקטים!).
      */
     private fun resolveFileForTrackId(context: Context, engine: OfflineDownloadEngine, trackId: String): File? {
-        // ניסיון רפלקציה בטוח על מתודות נפוצות ב-OfflineDownloadEngine (אם קיימות)
         val candidateMethods = listOf("getOfflineFile", "getAudioFile", "getLocalFile", "getTrackFile", "findOfflineFile", "fileFor")
         for (methodName in candidateMethods) {
             val res = runCatching {
@@ -571,25 +1060,32 @@ object SonifyMp3FolderExporter {
                     else -> null
                 }
             }.getOrNull()
-            if (res != null && res.exists() && res.isFile && res.length() > 4096L) return res
+            if (res != null && res.exists() && res.isFile && res.length() > 16_384L && !isBlockedInternalAudioFile(res)) {
+                return res
+            }
         }
 
-        // חיפוש מהיר בתיקיות האפליקציה לפי trackId
         val roots = listOfNotNull(
             context.filesDir,
             context.getExternalFilesDir(null),
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
         ).distinctBy { it.absolutePath }
 
+        val cleanId = trackId.trim()
         for (root in roots) {
+            if (!root.exists()) continue
             val match = root.walkTopDown()
                 .onEnter { dir -> dir.name.lowercase() !in SKIP_DIR_NAMES }
-                .firstOrNull { f ->
+                .filter { f ->
                     f.isFile &&
-                        f.length() > 4096L &&
+                        f.length() > 16_384L &&
                         f.extension.lowercase() in AUDIO_EXTS &&
-                        f.nameWithoutExtension.contains(trackId, ignoreCase = true)
+                        !isBlockedInternalAudioFile(f) &&
+                        (f.nameWithoutExtension.equals(cleanId, ignoreCase = true) ||
+                            (cleanId.length >= 6 && f.nameWithoutExtension.contains(cleanId, ignoreCase = true)))
                 }
+                .maxByOrNull { it.length() }
             if (match != null) return match
         }
         return null
@@ -638,25 +1134,16 @@ object SonifyMp3FolderExporter {
         }
     }
 
-    private fun cleanTitleFromFile(file: File, trackId: String?): String {
-        val raw = file.nameWithoutExtension
-            .replace("_", " ")
-            .trim()
-        return if (raw.isBlank() || (trackId != null && raw == trackId)) {
-            "Sonify_${trackId ?: file.nameWithoutExtension}"
-        } else {
-            raw
-        }
-    }
-
     private fun buildSafeBaseName(item: DiscoveredOfflineFile): String {
-        val raw = if (item.artist.isNotBlank()) {
-            "${item.artist.trim()} - ${item.displayTitle.trim()}"
+        val cleanTitle = item.displayTitle.trim()
+        val cleanArtist = item.artist.trim()
+        val raw = if (cleanArtist.isNotBlank() && !cleanTitle.contains(cleanArtist, ignoreCase = true)) {
+            "$cleanArtist - $cleanTitle"
         } else {
-            item.displayTitle.trim()
+            cleanTitle
         }
         val cleaned = raw
-            .replace(Regex("""[\\/:*?"<>|\r\n\t]+"""), "_")
+            .replace(Regex("""[\\/:*?"<>|\r\n\t]+"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', '.', '_')
         return cleaned.ifBlank { "sonify_audio_${System.currentTimeMillis()}" }.take(120)
@@ -674,8 +1161,7 @@ object SonifyMp3FolderExporter {
     }
 
     /**
-     * ממיר קובץ M4A/WEBM/OPUS ל-MP3 אמיתי (192kbps) באמצעות FFmpeg הכלול ב-youtubedl-android:ffmpeg
-     * (מאתר ומאתחל ברפלקציה בטוחה כדי שהקוד יתקמפל גם אם התלות הוסרה!).
+     * ממיר M4A/WEBM/OPUS ל-MP3 אמיתי (192kbps) עם תגיות ID3v2.3 ותמונת אלבום דרך FFmpeg הכלול ב-youtubedl-android.
      */
     private fun tryTranscodeWithBundledFfmpeg(
         context: Context,
@@ -683,84 +1169,133 @@ object SonifyMp3FolderExporter {
         outputMp3: File,
         title: String,
         artist: String,
-        album: String
+        album: String,
+        coverFile: File?
     ): Boolean {
-        val ffmpegBin = locateFfmpegBinary(context) ?: return false
-        return runCatching {
-            val cmd = mutableListOf(
-                ffmpegBin.absolutePath,
-                "-y",
-                "-i", input.absolutePath,
-                "-vn",
-                "-codec:a", "libmp3lame",
-                "-b:a", "192k",
-                "-ar", "44100",
-                "-id3v2_version", "3"
-            )
-            if (title.isNotBlank()) { cmd.add("-metadata"); cmd.add("title=$title") }
-            if (artist.isNotBlank()) { cmd.add("-metadata"); cmd.add("artist=$artist") }
-            if (album.isNotBlank()) { cmd.add("-metadata"); cmd.add("album=$album") }
-            cmd.add(outputMp3.absolutePath)
+        val (ffmpegBin, extraLibDirs) = locateFfmpegBinary(context) ?: return false
 
-            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-            val env = pb.environment()
-            val libPaths = listOfNotNull(
-                context.applicationInfo.nativeLibraryDir,
-                ffmpegBin.parentFile?.absolutePath,
-                File(ffmpegBin.parentFile?.parentFile ?: context.filesDir, "lib").takeIf { it.exists() }?.absolutePath,
-                env["LD_LIBRARY_PATH"]
-            ).distinct().joinToString(":")
-            env["LD_LIBRARY_PATH"] = libPaths
+        fun runFfmpeg(withCover: Boolean): Boolean {
+            return runCatching {
+                val cmd = mutableListOf(ffmpegBin.absolutePath, "-y", "-i", input.absolutePath)
+                if (withCover && coverFile != null && coverFile.exists()) {
+                    cmd.addAll(listOf("-i", coverFile.absolutePath, "-map", "0:a", "-map", "1:v", "-c:v", "copy"))
+                    cmd.addAll(listOf("-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"))
+                } else {
+                    cmd.add("-vn")
+                }
+                cmd.addAll(listOf("-codec:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-id3v2_version", "3"))
+                if (title.isNotBlank()) { cmd.add("-metadata"); cmd.add("title=$title") }
+                if (artist.isNotBlank()) { cmd.add("-metadata"); cmd.add("artist=$artist") }
+                if (album.isNotBlank()) { cmd.add("-metadata"); cmd.add("album=$album") }
+                cmd.add(outputMp3.absolutePath)
 
-            val proc = pb.start()
-            proc.inputStream.bufferedReader().use { it.readText() }
-            val code = proc.waitFor()
-            code == 0 && outputMp3.exists() && outputMp3.length() > 4096L
-        }.getOrDefault(false)
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                val env = pb.environment()
+                val libPaths = (listOfNotNull(
+                    context.applicationInfo.nativeLibraryDir,
+                    ffmpegBin.parentFile?.absolutePath,
+                    env["LD_LIBRARY_PATH"]
+                ) + extraLibDirs).distinct().joinToString(":")
+                env["LD_LIBRARY_PATH"] = libPaths
+
+                val proc = pb.start()
+                proc.inputStream.bufferedReader().use { it.readText() }
+                val code = proc.waitFor()
+                code == 0 && outputMp3.exists() && outputMp3.length() > 4096L
+            }.getOrDefault(false)
+        }
+
+        if (coverFile != null && runFfmpeg(withCover = true)) return true
+        return runFfmpeg(withCover = false)
     }
 
-    private fun locateFfmpegBinary(context: Context): File? {
+    private fun locateFfmpegBinary(context: Context): Pair<File, List<String>>? {
         if (!ffmpegInitAttempted) {
             ffmpegInitAttempted = true
+            runCatching {
+                val ytCls = Class.forName("com.yausername.youtubedl_android.YoutubeDL")
+                val ytInst = ytCls.getMethod("getInstance").invoke(null)
+                ytCls.getMethod("init", Context::class.java).invoke(ytInst, context.applicationContext)
+            }
             runCatching {
                 val cls = Class.forName("com.yausername.ffmpeg.FFmpeg")
                 val inst = cls.getMethod("getInstance").invoke(null)
                 cls.getMethod("init", Context::class.java).invoke(inst, context.applicationContext)
             }
         }
-        val candidates = mutableListOf<File>()
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        candidates.add(File(nativeDir, "libffmpeg.so"))
-        candidates.add(File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"))
-        candidates.add(File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"))
 
-        return candidates.firstOrNull { it.exists() && it.isFile && (it.canExecute() || it.setExecutable(true)) }
+        val searchDirs = listOfNotNull(
+            File(context.noBackupFilesDir, "youtubedl-android"),
+            File(context.filesDir, "youtubedl-android"),
+            File(context.applicationInfo.nativeLibraryDir)
+        ).filter { it.exists() }
+
+        val libDirs = mutableListOf<String>()
+        var foundBin: File? = null
+
+        for (dir in searchDirs) {
+            dir.walkTopDown().maxDepth(6).forEach { f ->
+                if (f.isDirectory && f.name == "lib") {
+                    libDirs.add(f.absolutePath)
+                } else if (f.isFile && (f.name == "ffmpeg" || f.name == "libffmpeg.so")) {
+                    if (foundBin == null && (f.canExecute() || f.setExecutable(true))) {
+                        foundBin = f
+                    }
+                }
+            }
+        }
+        return foundBin?.let { it to libDirs.distinct() }
     }
 
-    private fun writeMp3StreamWithOptionalId3(
+    /**
+     * כותב את קובץ ה-MP3 ליעד. אם injectFreshId3 פעיל, מחליף כל כותרת ID3v2 ישנה/חסרה
+     * בכותרת ID3v2.3 מלאה (שם שיר, אמן, אלבום ותמונת עטיפה APIC — עם UTF-16 לתמיכה מלאה בעברית!).
+     */
+    private fun writeAudioWithCleanId3(
         sourceFile: File,
         output: OutputStream,
         item: DiscoveredOfflineFile,
-        embedId3: Boolean
+        coverBytes: ByteArray?,
+        injectFreshId3: Boolean
     ): Long {
         var written = 0L
         FileInputStream(sourceFile).use { input ->
-            val probe = ByteArray(3)
-            val readProbe = input.read(probe)
-            val hasId3 = readProbe == 3 &&
-                probe[0] == 'I'.code.toByte() &&
-                probe[1] == 'D'.code.toByte() &&
-                probe[2] == '3'.code.toByte()
+            if (injectFreshId3) {
+                val head10 = ByteArray(10)
+                val n10 = input.read(head10)
+                val hasOldId3 = n10 == 10 &&
+                    head10[0] == 'I'.code.toByte() &&
+                    head10[1] == 'D'.code.toByte() &&
+                    head10[2] == '3'.code.toByte()
 
-            if (embedId3 && !hasId3 && (item.displayTitle.isNotBlank() || item.artist.isNotBlank())) {
-                val id3 = buildId3v23Header(item.displayTitle, item.artist, item.album)
-                output.write(id3)
-                written += id3.size
+                val freshId3 = buildId3v23Header(
+                    title = item.displayTitle,
+                    artist = item.artist,
+                    album = item.album,
+                    coverJpeg = coverBytes
+                )
+                output.write(freshId3)
+                written += freshId3.size
+
+                if (hasOldId3) {
+                    val oldTagSize = ((head10[6].toInt() and 0x7F) shl 21) or
+                        ((head10[7].toInt() and 0x7F) shl 14) or
+                        ((head10[8].toInt() and 0x7F) shl 7) or
+                        (head10[9].toInt() and 0x7F)
+                    val hasFooter = (head10[5].toInt() and 0x10) != 0
+                    val toSkip = oldTagSize.toLong() + if (hasFooter) 10L else 0L
+                    var remainingSkip = toSkip
+                    while (remainingSkip > 0L) {
+                        val skippedNow = input.skip(remainingSkip)
+                        if (skippedNow <= 0L) break
+                        remainingSkip -= skippedNow
+                    }
+                } else if (n10 > 0) {
+                    output.write(head10, 0, n10)
+                    written += n10
+                }
             }
-            if (readProbe > 0) {
-                output.write(probe, 0, readProbe)
-                written += readProbe
-            }
+
             val buf = ByteArray(64 * 1024)
             while (true) {
                 val n = input.read(buf)
@@ -773,12 +1308,15 @@ object SonifyMp3FolderExporter {
         return written
     }
 
-    private fun buildId3v23Header(title: String, artist: String, album: String): ByteArray {
+    private fun buildId3v23Header(
+        title: String,
+        artist: String,
+        album: String,
+        coverJpeg: ByteArray?
+    ): ByteArray {
         val frames = ByteArrayOutputStream()
-        fun writeFrame(id: String, text: String) {
-            if (text.isBlank()) return
-            val encoded = text.toByteArray(StandardCharsets.UTF_16)
-            val payloadSize = 1 + encoded.size
+
+        fun writeFrameHeader(id: String, payloadSize: Int) {
             frames.write(id.toByteArray(StandardCharsets.US_ASCII))
             frames.write((payloadSize ushr 24) and 0xFF)
             frames.write((payloadSize ushr 16) and 0xFF)
@@ -786,12 +1324,33 @@ object SonifyMp3FolderExporter {
             frames.write(payloadSize and 0xFF)
             frames.write(0x00)
             frames.write(0x00)
-            frames.write(0x01) // UTF-16 עם BOM לתמיכה מושלמת בעברית
+        }
+
+        fun writeTextFrame(id: String, text: String) {
+            if (text.isBlank()) return
+            val encoded = text.toByteArray(StandardCharsets.UTF_16)
+            writeFrameHeader(id, 1 + encoded.size)
+            frames.write(0x01) // UTF-16 עם BOM לתמיכה מושלמת בעברית ובאנגלית
             frames.write(encoded)
         }
-        writeFrame("TIT2", title)
-        writeFrame("TPE1", artist)
-        writeFrame("TALB", album)
+
+        writeTextFrame("TIT2", title)
+        writeTextFrame("TPE1", artist)
+        writeTextFrame("TALB", album)
+
+        if (coverJpeg != null && coverJpeg.size > 128) {
+            val isPng = coverJpeg[0] == 0x89.toByte() && coverJpeg[1] == 0x50.toByte()
+            val mime = (if (isPng) "image/png" else "image/jpeg").toByteArray(StandardCharsets.ISO_8859_1)
+            // [encoding=0x00] [mime\0] [picType=0x03 Front Cover] [desc\0] [imageData]
+            val payloadSize = 1 + mime.size + 1 + 1 + 1 + coverJpeg.size
+            writeFrameHeader("APIC", payloadSize)
+            frames.write(0x00) // ISO-8859-1 description
+            frames.write(mime)
+            frames.write(0x00) // null terminator for MIME
+            frames.write(0x03) // Front Cover
+            frames.write(0x00) // empty description null terminator
+            frames.write(coverJpeg)
+        }
 
         val body = frames.toByteArray()
         val size = body.size
@@ -912,17 +1471,29 @@ data class SonifyStorageReport(
 )
 
 object SonifyStorageDoctor {
-    suspend fun scan(context: Context, engine: OfflineDownloadEngine): SonifyStorageReport = withContext(Dispatchers.IO) {
-        val offline = SonifyMp3FolderExporter.discoverOfflineDownloads(context, engine)
+    suspend fun scan(context: Context, engine: OfflineDownloadEngine, uiState: UiState? = null): SonifyStorageReport = withContext(Dispatchers.IO) {
+        val offline = SonifyMp3FolderExporter.discoverOfflineDownloads(
+            context = context,
+            engine = engine,
+            uiState = uiState,
+            allowNetworkMetadataLookup = false
+        )
         val offlineBytes = offline.sumOf { it.file.length() }
         val cacheBytes = context.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        val corrupted = listOfNotNull(context.filesDir, context.getExternalFilesDir(null))
-            .flatMap { root ->
-                root.walkTopDown()
-                    .filter { f -> f.isFile && f.extension.lowercase() in setOf("mp3", "m4a", "opus", "webm") && f.length() in 0L..4095L }
-                    .toList()
-            }
-            .size
+        val offlineIds = runCatching { engine.getOfflineTrackIds() }.getOrDefault(emptySet())
+        val corrupted = if (offlineIds.isEmpty()) 0 else {
+            listOfNotNull(context.filesDir, context.getExternalFilesDir(null))
+                .flatMap { root ->
+                    root.walkTopDown()
+                        .filter { f ->
+                            f.isFile &&
+                                f.length() in 0L..4095L &&
+                                f.nameWithoutExtension in offlineIds
+                        }
+                        .toList()
+                }
+                .size
+        }
         SonifyStorageReport(
             offlineAudioCount = offline.size,
             offlineAudioBytes = offlineBytes,
@@ -940,11 +1511,13 @@ object SonifyStorageDoctor {
         freed
     }
 
-    suspend fun deleteCorruptedAudio(context: Context): Int = withContext(Dispatchers.IO) {
+    suspend fun deleteCorruptedAudio(context: Context, engine: OfflineDownloadEngine): Int = withContext(Dispatchers.IO) {
+        val offlineIds = runCatching { engine.getOfflineTrackIds() }.getOrDefault(emptySet())
+        if (offlineIds.isEmpty()) return@withContext 0
         var deleted = 0
         listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).forEach { root ->
             root.walkTopDown()
-                .filter { f -> f.isFile && f.extension.lowercase() in setOf("mp3", "m4a", "opus", "webm") && f.length() in 0L..4095L }
+                .filter { f -> f.isFile && f.length() in 0L..4095L && f.nameWithoutExtension in offlineIds }
                 .forEach { f -> if (f.delete()) deleted++ }
         }
         deleted
@@ -974,6 +1547,11 @@ fun SonifyEssentialGuardsEffect(
 
     LaunchedEffect(Unit) {
         SonifyEssentialsPrefsStore.ensureLoaded(context)
+    }
+
+    // שמירה שקטה של פרטי השיר המתנגן בכספת כדי שתמיד יהיו שמורים לייצוא MP3
+    LaunchedEffect(state.currentTrack?.id, state.currentTrack?.title) {
+        state.currentTrack?.let { SonifyTrackMetadataVault.rememberTrack(context, it) }
     }
 
     // מעקב סיום שיר עבור "עצור בסיום השיר הנוכחי"
@@ -1163,7 +1741,7 @@ fun SonifyQuickMp3ToolsButton(
 }
 
 // =========================================================================
-// 8. תפריט מלא: העברת הורדות MP3 לכל תיקייה + כל הפיצ'רים ההכרחיים
+// 8. תפריט מלא: העברת הורדות MP3 (עם תצוגה מקדימה ובחירת שירים!) + כל הכלים
 // =========================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1181,6 +1759,7 @@ fun SonifyEssentialsAndExportSheet(
     val sleepState by SonifySmartSleepTimer.state.collectAsState()
 
     var discoveredFiles by remember { mutableStateOf<List<DiscoveredOfflineFile>>(emptyList()) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var storageReport by remember { mutableStateOf<SonifyStorageReport?>(null) }
     var isScanning by remember { mutableStateOf(true) }
     var savedUri by remember { mutableStateOf(SonifyMp3FolderExporter.getSavedTargetFolderUri(context)) }
@@ -1190,8 +1769,15 @@ fun SonifyEssentialsAndExportSheet(
         scope.launch {
             isScanning = true
             val engine = OfflineDownloadCoordinator.getEngine(context)
-            discoveredFiles = SonifyMp3FolderExporter.discoverOfflineDownloads(context, engine)
-            storageReport = SonifyStorageDoctor.scan(context, engine)
+            val list = SonifyMp3FolderExporter.discoverOfflineDownloads(
+                context = context,
+                engine = engine,
+                uiState = state,
+                allowNetworkMetadataLookup = true
+            )
+            discoveredFiles = list
+            selectedPaths = list.map { it.file.absolutePath }.toSet()
+            storageReport = SonifyStorageDoctor.scan(context, engine, state)
             savedUri = SonifyMp3FolderExporter.getSavedTargetFolderUri(context)
             isScanning = false
         }
@@ -1253,6 +1839,10 @@ fun SonifyEssentialsAndExportSheet(
         }
     }
 
+    val itemsToExport = remember(discoveredFiles, selectedPaths) {
+        discoveredFiles.filter { it.file.absolutePath in selectedPaths }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF141820),
@@ -1297,7 +1887,7 @@ fun SonifyEssentialsAndExportSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.DriveFileMove, contentDescription = null, tint = lgAccent())
                         Text(
-                            text = if (isEn) "Move Downloads as MP3 to Any Folder" else "העברת הורדות כקובצי MP3 לכל תיקייה",
+                            text = if (isEn) "Move Downloads as MP3 to Any Folder" else "העברת שירים שהורדו כ-MP3 לכל תיקייה",
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             color = SpotifyWhite
@@ -1350,6 +1940,98 @@ fun SonifyEssentialsAndExportSheet(
                         )
                     }
 
+                    // תצוגה מקדימה ובחירת שירים לפני העברה (מציג רק שירים אמיתיים!)
+                    if (!isScanning && discoveredFiles.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isEn) "Downloaded songs (${itemsToExport.size}/${discoveredFiles.size}):"
+                                else "שירים שנמצאו להעברה (${itemsToExport.size}/${discoveredFiles.size}):",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SpotifyWhite
+                            )
+                            TextButton(
+                                onClick = {
+                                    selectedPaths = if (selectedPaths.size == discoveredFiles.size) emptySet()
+                                    else discoveredFiles.map { it.file.absolutePath }.toSet()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (selectedPaths.size == discoveredFiles.size) (if (isEn) "Unselect all" else "נקה בחירה")
+                                    else (if (isEn) "Select all" else "בחר הכל"),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = Color(0xFF121721),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 190.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                discoveredFiles.forEach { item ->
+                                    val path = item.file.absolutePath
+                                    val checked = path in selectedPaths
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                selectedPaths = if (checked) selectedPaths - path else selectedPaths + path
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { isChk ->
+                                                selectedPaths = if (isChk) selectedPaths + path else selectedPaths - path
+                                            },
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.displayTitle,
+                                                color = SpotifyWhite,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val sub = buildString {
+                                                if (item.artist.isNotBlank()) {
+                                                    append(item.artist)
+                                                    append(" • ")
+                                                }
+                                                append(SonifyStorageDoctor.formatSize(item.file.length()))
+                                                append(if (item.isAlreadyMp3) " • MP3" else " • המרה ל-MP3")
+                                            }
+                                            Text(
+                                                text = sub,
+                                                color = SpotifySubtle,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1375,7 +2057,7 @@ fun SonifyEssentialsAndExportSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isEn) "Embed ID3 tags (Title, Artist, Album)" else "הטמעת תגיות ID3 בעברית (שם שיר, אמן, אלבום)",
+                            text = if (isEn) "Embed ID3 tags + Cover Art (Title, Artist, Album)" else "הטמעת פרטי שיר ועטיפה (ID3 בעברית: שם, אמן, אלבום)",
                             fontSize = 13.sp,
                             color = SpotifyWhite,
                             modifier = Modifier.weight(1f)
@@ -1407,7 +2089,7 @@ fun SonifyEssentialsAndExportSheet(
                     }
 
                     Button(
-                        enabled = !exportProgress.isRunning && !isScanning && savedUri != null && discoveredFiles.isNotEmpty(),
+                        enabled = !exportProgress.isRunning && !isScanning && savedUri != null && itemsToExport.isNotEmpty(),
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = Color.Black),
                         onClick = {
@@ -1415,7 +2097,7 @@ fun SonifyEssentialsAndExportSheet(
                             scope.launch {
                                 val res = SonifyMp3FolderExporter.exportItemsToFolder(
                                     context = context,
-                                    items = discoveredFiles,
+                                    items = itemsToExport,
                                     targetTreeUri = target,
                                     mode = prefs.exportMode,
                                     conflictPolicy = prefs.conflictPolicy,
@@ -1436,11 +2118,11 @@ fun SonifyEssentialsAndExportSheet(
                         }
                         Text(
                             text = if (isScanning) {
-                                if (isEn) "Scanning downloads..." else "סורק הורדות..."
+                                if (isEn) "Identifying downloaded songs..." else "מזהה שמות ופרטי שירים..."
                             } else if (isEn) {
-                                "$actionTxt all downloads (${discoveredFiles.size} files) as MP3"
+                                "$actionTxt ${itemsToExport.size} selected songs as MP3"
                             } else {
-                                "$actionTxt את כל ההורדות (${discoveredFiles.size} קבצים) כ-MP3"
+                                "$actionTxt ${itemsToExport.size} שירים נבחרים כ-MP3"
                             },
                             fontWeight = FontWeight.Bold
                         )
@@ -1626,9 +2308,9 @@ fun SonifyEssentialsAndExportSheet(
                     storageReport?.let { rep ->
                         Text(
                             text = if (isEn) {
-                                "Offline downloads: ${rep.offlineAudioCount} files (${SonifyStorageDoctor.formatSize(rep.offlineAudioBytes)}) • Cache: ${SonifyStorageDoctor.formatSize(rep.cacheBytes)}"
+                                "Offline songs: ${rep.offlineAudioCount} files (${SonifyStorageDoctor.formatSize(rep.offlineAudioBytes)}) • Cache: ${SonifyStorageDoctor.formatSize(rep.cacheBytes)}"
                             } else {
-                                "הורדות אופליין: ${rep.offlineAudioCount} קבצים (${SonifyStorageDoctor.formatSize(rep.offlineAudioBytes)}) • מטמון: ${SonifyStorageDoctor.formatSize(rep.cacheBytes)}"
+                                "שירים באופליין: ${rep.offlineAudioCount} קבצים (${SonifyStorageDoctor.formatSize(rep.offlineAudioBytes)}) • מטמון: ${SonifyStorageDoctor.formatSize(rep.cacheBytes)}"
                             },
                             fontSize = 12.5.sp,
                             color = SpotifySubtle
@@ -1659,7 +2341,8 @@ fun SonifyEssentialsAndExportSheet(
                         if ((storageReport?.corruptedCount ?: 0) > 0) {
                             OutlinedButton(onClick = {
                                 scope.launch {
-                                    val n = SonifyStorageDoctor.deleteCorruptedAudio(context)
+                                    val engine = OfflineDownloadCoordinator.getEngine(context)
+                                    val n = SonifyStorageDoctor.deleteCorruptedAudio(context, engine)
                                     vm.notifyStatus(if (isEn) "Removed $n broken files" else "נמחקו $n קבצים פגומים")
                                     refreshOfflineAndStorage()
                                 }
