@@ -15,6 +15,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -30,6 +31,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -162,10 +164,11 @@ enum class Mp3ExportQuality(
     val labelHe: String,
     val labelEn: String
 ) {
+    SMART_AUTO(192, "192k", 44100, "אוטומטי", "תואם למקור (מומלץ)", "Match Source (Recommended)"),
     ECONOMY_128(128, "128k", 44100, "128k", "חסכוני (128k)", "Economy (128k)"),
-    STANDARD_192(192, "192k", 44100, "192k", "מומלץ (192k)", "Standard (192k)"),
+    STANDARD_192(192, "192k", 44100, "192k", "מאוזן (192k)", "Balanced (192k)"),
     HIGH_256(256, "256k", 44100, "256k", "גבוה (256k)", "High (256k)"),
-    STUDIO_320(320, "320k", 48000, "320k", "מקסימלי (320k)", "Max (320k)")
+    STUDIO_320(320, "320k", 48000, "320k", "320k (למקורות גבוהים)", "320k (High-res sources)")
 }
 
 enum class QuickToolsButtonMode {
@@ -178,7 +181,7 @@ data class SonifyEssentialsPrefs(
     val autoExportOnDownload: Boolean = false,
     val exportMode: Mp3ExportMode = Mp3ExportMode.COPY,
     val conflictPolicy: Mp3ConflictPolicy = Mp3ConflictPolicy.RENAME,
-    val exportQuality: Mp3ExportQuality = Mp3ExportQuality.STANDARD_192,
+    val exportQuality: Mp3ExportQuality = Mp3ExportQuality.SMART_AUTO,
     val embedId3Tags: Boolean = true,
     val embedCoverArt: Boolean = true,
     val exportSeparateCoverJpg: Boolean = false,
@@ -212,8 +215,8 @@ object SonifyEssentialsPrefsStore {
                 Mp3ConflictPolicy.valueOf(sp.getString("conflict_policy", Mp3ConflictPolicy.RENAME.name) ?: Mp3ConflictPolicy.RENAME.name)
             }.getOrDefault(Mp3ConflictPolicy.RENAME),
             exportQuality = runCatching {
-                Mp3ExportQuality.valueOf(sp.getString("export_quality", Mp3ExportQuality.STANDARD_192.name) ?: Mp3ExportQuality.STANDARD_192.name)
-            }.getOrDefault(Mp3ExportQuality.STANDARD_192),
+                Mp3ExportQuality.valueOf(sp.getString("export_quality", Mp3ExportQuality.SMART_AUTO.name) ?: Mp3ExportQuality.SMART_AUTO.name)
+            }.getOrDefault(Mp3ExportQuality.SMART_AUTO),
             embedId3Tags = sp.getBoolean("embed_id3", true),
             embedCoverArt = sp.getBoolean("embed_cover_art", true),
             exportSeparateCoverJpg = sp.getBoolean("export_sep_cover", false),
@@ -534,10 +537,11 @@ object SonifyMp3FolderExporter {
         if (!file.exists() || !file.isFile || file.length() <= 16_384L || isBlockedInternalAudioFile(file)) {
             return@withContext null
         }
+        val (cleanT, cleanA) = cleanPairTitleAndArtist(track.title.ifBlank { track.id }, track.artist)
         DiscoveredOfflineFile(
             file = file,
-            displayTitle = track.title.ifBlank { track.id },
-            artist = track.artist,
+            displayTitle = cleanT,
+            artist = cleanA,
             album = "Sonify",
             artworkUrl = track.artworkUrl,
             matchedTrackId = track.id,
@@ -780,19 +784,98 @@ object SonifyMp3FolderExporter {
         }.getOrNull()
     }
 
+    private fun stripJunkTitleTags(raw: String): String {
+        return raw
+            .replace(Regex("""\s*[\(\[]\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|lyrics?|hd|4k|audio|קליפ\s*רשמי|אודיו\s*רשמי|הקליפ\s*הרשמי|מילים)\s*[\)\]]""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', '–', '—', '|')
+    }
+
+    private fun normalizeCompareKey(s: String): String {
+        return s.lowercase()
+            .replace(Regex("""\s*-\s*topic$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b(?:official|vevo|music|records|channel)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""[^\p{L}\p{N}]+"""), "")
+            .trim()
+    }
+
+    private fun artistLooksSame(candidate: String, knownArtist: String): Boolean {
+        val a = normalizeCompareKey(candidate)
+        val b = normalizeCompareKey(knownArtist)
+        if (a.length < 2 || b.length < 2) return false
+        return a == b || (a.length >= 3 && b.contains(a)) || (b.length >= 3 && a.contains(b))
+    }
+
+    /**
+     * מפריד בצורה חכמה בין שם השיר לשם האמן — תומך גם בפורמט אנגלי ("Artist - Song")
+     * וגם בפורמט עברי נפוץ ביוטיוב ("שם השיר - שם האמן"), כך ששם האמן לעולם לא ייכתב בשורת שם השיר!
+     */
     private fun splitArtistAndTitle(rawTitle: String, fallbackArtist: String): Pair<String, String> {
-        val separators = listOf(" - ", " – ", " — ")
+        val cleanAuthor = fallbackArtist
+            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*Official$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val cleanedRaw = stripJunkTitleTags(rawTitle)
+        val separators = listOf(" - ", " – ", " — ", " | ")
+
         for (sep in separators) {
-            val idx = rawTitle.indexOf(sep)
-            if (idx in 2..(rawTitle.length - 3)) {
-                val left = rawTitle.substring(0, idx).trim()
-                val right = rawTitle.substring(idx + sep.length).trim()
-                if (left.isNotBlank() && right.isNotBlank()) {
-                    return left to right
+            val idx = cleanedRaw.indexOf(sep)
+            if (idx in 2..(cleanedRaw.length - 3)) {
+                val left = cleanedRaw.substring(0, idx).trim()
+                val right = cleanedRaw.substring(idx + sep.length).trim()
+                if (left.isBlank() || right.isBlank()) continue
+
+                if (cleanAuthor.isNotBlank()) {
+                    val leftIsAuthor = artistLooksSame(left, cleanAuthor)
+                    val rightIsAuthor = artistLooksSame(right, cleanAuthor)
+                    if (rightIsAuthor && !leftIsAuthor) {
+                        return right to left
+                    }
+                    if (leftIsAuthor && !rightIsAuthor) {
+                        return left to right
+                    }
+                }
+
+                val rightHasFeat = right.contains("feat.", ignoreCase = true) || right.contains("ft.", ignoreCase = true)
+                val leftHasFeat = left.contains("feat.", ignoreCase = true) || left.contains("ft.", ignoreCase = true)
+                if (leftHasFeat && !rightHasFeat) {
+                    return right to left
+                }
+                return left to right
+            }
+        }
+        return cleanAuthor to cleanedRaw
+    }
+
+    /**
+     * מנקה זוג (title, artist) קיים מ-Track/Vault כדי לוודא ששם האמן לא מופיע בטעות בתוך שורת שם השיר.
+     */
+    private fun cleanPairTitleAndArtist(rawTitle: String, rawArtist: String): Pair<String, String> {
+        val cleanArtist = rawArtist
+            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val cleanedTitle = stripJunkTitleTags(rawTitle)
+        if (cleanedTitle.isBlank()) return rawTitle.trim() to cleanArtist
+
+        val separators = listOf(" - ", " – ", " — ", " | ")
+        for (sep in separators) {
+            val idx = cleanedTitle.indexOf(sep)
+            if (idx in 2..(cleanedTitle.length - 3)) {
+                val left = cleanedTitle.substring(0, idx).trim()
+                val right = cleanedTitle.substring(idx + sep.length).trim()
+                if (cleanArtist.isNotBlank()) {
+                    if (artistLooksSame(left, cleanArtist) && !artistLooksSame(right, cleanArtist)) {
+                        return right to cleanArtist
+                    }
+                    if (artistLooksSame(right, cleanArtist) && !artistLooksSame(left, cleanArtist)) {
+                        return left to cleanArtist
+                    }
+                } else {
+                    return right to left
                 }
             }
         }
-        return fallbackArtist to rawTitle
+        return cleanedTitle to cleanArtist
     }
 
     suspend fun discoverOfflineDownloads(
@@ -860,8 +943,9 @@ object SonifyMp3FolderExporter {
                 ?: extractEmbeddedFileMeta(file, tid)
                 ?: if (allowNetworkMetadataLookup) fetchYouTubeOEmbedMeta(context, tid) else null
 
-            val title = resolvedMeta?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
-            val artist = resolvedMeta?.artist.orEmpty()
+            val rawT = resolvedMeta?.title?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
+            val rawA = resolvedMeta?.artist.orEmpty()
+            val (title, artist) = cleanPairTitleAndArtist(rawT, rawA)
             val album = resolvedMeta?.album?.ifBlank { "Sonify" } ?: "Sonify"
             val artworkUrl = resolvedMeta?.artworkUrl.orEmpty()
 
@@ -925,10 +1009,11 @@ object SonifyMp3FolderExporter {
         val file = resolveFileForTrackId(context, engine, track.id) ?: return@withContext null
         if (isBlockedInternalAudioFile(file)) return@withContext null
 
+        val (cleanT, cleanA) = cleanPairTitleAndArtist(track.title.ifBlank { track.id }, track.artist)
         val item = DiscoveredOfflineFile(
             file = file,
-            displayTitle = track.title.ifBlank { track.id },
-            artist = track.artist,
+            displayTitle = cleanT,
+            artist = cleanA,
             album = "Sonify",
             artworkUrl = track.artworkUrl,
             matchedTrackId = track.id,
@@ -965,7 +1050,7 @@ object SonifyMp3FolderExporter {
         targetTreeUri: Uri,
         mode: Mp3ExportMode,
         conflictPolicy: Mp3ConflictPolicy,
-        quality: Mp3ExportQuality = Mp3ExportQuality.STANDARD_192,
+        quality: Mp3ExportQuality = Mp3ExportQuality.SMART_AUTO,
         embedId3Tags: Boolean = true,
         embedCoverArt: Boolean = true,
         exportSeparateCoverJpg: Boolean = false
@@ -1028,19 +1113,41 @@ object SonifyMp3FolderExporter {
                     continue
                 }
 
+                // ניקוי זוג שם שיר / אמן כדי להבטיח ששם האמן לעולם לא ייכתב בשדה שם השיר
+                val (finalTitle, finalArtist) = cleanPairTitleAndArtist(item.displayTitle, item.artist)
+                val cleanItem = item.copy(displayTitle = finalTitle, artist = finalArtist)
+
                 // טעינת תמונת השיר (עבור הטמעה ב-MP3 ו/או שמירה כקובץ JPG נפרד)
                 val coverBytes: ByteArray? = if (embedCoverArt || exportSeparateCoverJpg) {
-                    loadCoverArtBytes(src, item.artworkUrl, item.matchedTrackId)
+                    loadCoverArtBytes(src, cleanItem.artworkUrl, cleanItem.matchedTrackId)
                 } else null
 
                 val srcIsMp3 = isLikelyMp3(src)
-                val srcBitrateKbps = if (srcIsMp3) readAudioBitrateKbps(src) else 0
-                // ממירים ל-MP3 בכל מקרה שהמקור אינו MP3, או כשהמשתמש ביקש איכות נמוכה יותר מהמקור לחיסכון במקום
-                val needsTranscode = !srcIsMp3 || (srcBitrateKbps > quality.kbps + 24)
+                val srcBitrateKbps = readAudioBitrateKbps(src)
+                // קביעת איכות הקידוד האמיתית:
+                // - לא עושים Upscaling מזויף ל-MP3 קיים (160k -> 320k לא מוסיף איכות, רק מנפח!).
+                // - במצב SMART_AUTO: מקור 128-160k Opus/AAC מומר ל-192k MP3 לשימור מקסימלי של המקור בלי בזבוז נפח.
+                val effectiveBitrateKbps = when (quality) {
+                    Mp3ExportQuality.SMART_AUTO -> when {
+                        srcBitrateKbps <= 0 -> 192
+                        srcBitrateKbps <= 112 -> 128
+                        srcBitrateKbps <= 185 -> 192
+                        srcBitrateKbps <= 250 -> 256
+                        else -> 320
+                    }
+                    else -> quality.kbps
+                }
+                val effectiveSampleRate = if (effectiveBitrateKbps >= 320 && srcBitrateKbps >= 256) 48000 else 44100
+
+                // ממירים אודיו רק אם המקור אינו MP3, או אם הוא MP3 באיכות גבוהה יותר והמשתמש בחר לדחוס מטה
+                val needsAudioReencode = !srcIsMp3 || (quality != Mp3ExportQuality.SMART_AUTO && srcBitrateKbps > effectiveBitrateKbps + 24)
+                val useFfmpegCopyForTags = !needsAudioReencode && srcIsMp3 && (embedId3Tags || (embedCoverArt && coverBytes != null))
 
                 var tempMp3: File? = null
                 var tempCover: File? = null
-                val readyMp3: File = if (!needsTranscode) {
+                var ffmpegWroteTagsAndCover = false
+
+                val readyMp3: File = if (!needsAudioReencode && !useFfmpegCopyForTags) {
                     src
                 } else {
                     val tmp = File(context.cacheDir, "export_tmp_${System.currentTimeMillis()}_$index.mp3")
@@ -1053,15 +1160,18 @@ object SonifyMp3FolderExporter {
                         context = context,
                         input = src,
                         outputMp3 = tmp,
-                        quality = quality,
-                        title = if (embedId3Tags) item.displayTitle else "",
-                        artist = if (embedId3Tags) item.artist else "",
-                        album = if (embedId3Tags) item.album else "",
+                        copyAudioStream = !needsAudioReencode,
+                        bitrateKbps = effectiveBitrateKbps,
+                        sampleRate = effectiveSampleRate,
+                        title = if (embedId3Tags) cleanItem.displayTitle else "",
+                        artist = if (embedId3Tags) cleanItem.artist else "",
+                        album = if (embedId3Tags) cleanItem.album else "",
                         coverFile = tempCover
                     )
                     if (converted && tmp.exists() && tmp.length() > 4096L) {
                         tempMp3 = tmp
-                        transcodedCount++
+                        if (needsAudioReencode) transcodedCount++
+                        ffmpegWroteTagsAndCover = verifyEmbeddedCoverPresent(tmp, expectCover = (embedCoverArt && tempCover != null))
                         tmp
                     } else {
                         tmp.delete()
@@ -1071,8 +1181,12 @@ object SonifyMp3FolderExporter {
                 }
 
                 try {
-                    val baseName = buildSafeBaseName(item)
-                    val targetName = resolveFileName(existingFiles.keys, baseName, "mp3", conflictPolicy)
+                    val baseName = buildSafeBaseName(cleanItem)
+                    val isRealMp3 = isLikelyMp3(readyMp3)
+                    val outputExt = if (isRealMp3) "mp3" else src.extension.lowercase().ifBlank { "m4a" }
+                    val outputMime = if (isRealMp3) "audio/mpeg" else "audio/mp4"
+
+                    val targetName = resolveFileName(existingFiles.keys, baseName, outputExt, conflictPolicy)
                     if (targetName == null) {
                         skipped++
                         continue
@@ -1086,22 +1200,25 @@ object SonifyMp3FolderExporter {
                         }
                     }
 
-                    val isRealMp3 = isLikelyMp3(readyMp3)
-                    val createdUri = DocumentsContract.createDocument(resolver, parentDocUri, "audio/mpeg", targetName)
+                    val createdUri = DocumentsContract.createDocument(resolver, parentDocUri, outputMime, targetName)
                         ?: throw IllegalStateException("נכשלה יצירת הקובץ $targetName בתיקיית היעד")
 
-                    val shouldWriteHeader = isRealMp3 && (embedId3Tags || embedCoverArt)
+                    // אם FFmpeg כבר הטמיע תקין ID3v2.3 + עטיפה, כותבים את הקובץ כפי שהוא; אחרת מזריקים כותרת ID3v2.3 (UTF-16LE + APIC)
+                    val shouldInjectCustomId3 = isRealMp3 && !ffmpegWroteTagsAndCover && (embedId3Tags || (embedCoverArt && coverBytes != null))
                     val writtenBytes = resolver.openOutputStream(createdUri, "w")?.use { out ->
                         writeAudioWithCleanId3(
                             sourceFile = readyMp3,
                             output = out,
-                            title = if (embedId3Tags) item.displayTitle else "",
-                            artist = if (embedId3Tags) item.artist else "",
-                            album = if (embedId3Tags) item.album else "",
+                            title = if (embedId3Tags) cleanItem.displayTitle else "",
+                            artist = if (embedId3Tags) cleanItem.artist else "",
+                            album = if (embedId3Tags) cleanItem.album else "",
                             coverBytes = if (embedCoverArt) coverBytes else null,
-                            injectFreshId3 = shouldWriteHeader
+                            injectFreshId3 = shouldInjectCustomId3
                         )
                     } ?: throw IllegalStateException("אין הרשאת כתיבה לקובץ $targetName")
+
+                    // סריקת מדיה מיידית כדי שמנהל הקבצים והנגן יציגו מיד את התמונה ואת שם השיר/האמן!
+                    triggerMediaScanForTreeFile(context, treeDocId, targetName)
 
                     if (writtenBytes < 1024L) {
                         runCatching { DocumentsContract.deleteDocument(resolver, createdUri) }
@@ -1163,7 +1280,7 @@ object SonifyMp3FolderExporter {
             if (skipped > 0) append(" • $skipped דולגו")
             if (failed > 0) append(" • $failed שגיאות")
             if (ffmpegMissingWarn && transcodedCount == 0) {
-                append(" • שים לב: להמרה מלאה מ-M4A ל-MP3 ודא ש-youtubedl-android:ffmpeg נוסף ל-build.gradle.kts")
+                append(" • FFmpeg לא זמין: נשמר בפורמט המקורי בלי המרה ל-MP3 (ודא youtubedl-android:ffmpeg ב-build.gradle.kts)")
             }
         }
 
@@ -1238,11 +1355,23 @@ object SonifyMp3FolderExporter {
         }
 
         // 2. הורדת תמונת שיר מה-URL (ועדיפות חלופית ליוטיוב)
+        if (artworkUrl.startsWith("/") || artworkUrl.startsWith("file://")) {
+            val localImg = File(artworkUrl.removePrefix("file://"))
+            if (localImg.exists() && localImg.isFile) {
+                runCatching { normalizeToJpeg(localImg.readBytes()) }.getOrNull()?.let { return it }
+            }
+        }
+        val cleanYtId = trackId?.let { id ->
+            val stripped = id.removePrefix("yt_").removePrefix("youtube_").removePrefix("online_")
+            if (YT_ID_REGEX.matches(stripped)) stripped else null
+        }
         val urlsToTry = buildList {
             if (artworkUrl.startsWith("http")) add(artworkUrl)
-            if (trackId != null && YT_ID_REGEX.matches(trackId)) {
-                add("https://i.ytimg.com/vi/$trackId/hqdefault.jpg")
-                add("https://i.ytimg.com/vi/$trackId/mqdefault.jpg")
+            if (cleanYtId != null) {
+                add("https://i.ytimg.com/vi/$cleanYtId/maxresdefault.jpg")
+                add("https://i.ytimg.com/vi/$cleanYtId/sddefault.jpg")
+                add("https://i.ytimg.com/vi/$cleanYtId/hqdefault.jpg")
+                add("https://i.ytimg.com/vi/$cleanYtId/mqdefault.jpg")
             }
         }.distinct()
 
@@ -1380,11 +1509,39 @@ object SonifyMp3FolderExporter {
         return isId3 || isSync
     }
 
+    private fun verifyEmbeddedCoverPresent(mp3File: File, expectCover: Boolean): Boolean {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(mp3File.absolutePath)
+            val hasPic = mmr.embeddedPicture?.let { it.size > 128 } == true
+            val hasTitle = !mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).isNullOrBlank()
+            if (expectCover) hasPic && hasTitle else hasTitle
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun triggerMediaScanForTreeFile(context: Context, treeDocId: String, fileName: String) {
+        runCatching {
+            val parts = treeDocId.split(":", limit = 2)
+            if (parts.size == 2 && parts[0].equals("primary", ignoreCase = true)) {
+                val relDir = parts[1].trim('/')
+                val baseDir = Environment.getExternalStorageDirectory()
+                val fullFile = if (relDir.isBlank()) File(baseDir, fileName) else File(File(baseDir, relDir), fileName)
+                MediaScannerConnection.scanFile(context.applicationContext, arrayOf(fullFile.absolutePath), null, null)
+            }
+        }
+    }
+
     private fun tryTranscodeWithBundledFfmpeg(
         context: Context,
         input: File,
         outputMp3: File,
-        quality: Mp3ExportQuality,
+        copyAudioStream: Boolean,
+        bitrateKbps: Int,
+        sampleRate: Int,
         title: String,
         artist: String,
         album: String,
@@ -1396,31 +1553,46 @@ object SonifyMp3FolderExporter {
             return runCatching {
                 val cmd = mutableListOf(ffmpegBin.absolutePath, "-y", "-i", input.absolutePath)
                 if (withCover && coverFile != null && coverFile.exists()) {
-                    cmd.addAll(listOf("-i", coverFile.absolutePath, "-map", "0:a", "-map", "1:v", "-c:v", "copy"))
-                    cmd.addAll(listOf("-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"))
-                } else {
-                    cmd.add("-vn")
-                }
-                cmd.addAll(
-                    listOf(
-                        "-codec:a", "libmp3lame",
-                        "-b:a", quality.ffmpegBitrate,
-                        "-ar", quality.sampleRate.toString(),
-                        "-id3v2_version", "3"
+                    cmd.addAll(
+                        listOf(
+                            "-i", coverFile.absolutePath,
+                            "-map", "0:a:0",
+                            "-map", "1:v:0",
+                            "-c:v", "copy",
+                            "-disposition:v:0", "attached_pic",
+                            "-metadata:s:v", "title=Album cover",
+                            "-metadata:s:v", "comment=Cover (front)"
+                        )
                     )
-                )
+                } else {
+                    cmd.addAll(listOf("-map", "0:a:0", "-vn"))
+                }
+                if (copyAudioStream) {
+                    cmd.addAll(listOf("-c:a", "copy", "-id3v2_version", "3", "-write_id3v1", "1"))
+                } else {
+                    cmd.addAll(
+                        listOf(
+                            "-c:a", "libmp3lame",
+                            "-b:a", "${bitrateKbps}k",
+                            "-ar", sampleRate.toString(),
+                            "-id3v2_version", "3",
+                            "-write_id3v1", "1"
+                        )
+                    )
+                }
+                cmd.addAll(listOf("-map_metadata", "-1"))
                 if (title.isNotBlank()) { cmd.add("-metadata"); cmd.add("title=$title") }
-                if (artist.isNotBlank()) { cmd.add("-metadata"); cmd.add("artist=$artist") }
+                if (artist.isNotBlank()) { cmd.add("-metadata"); cmd.add("artist=$artist"); cmd.add("-metadata"); cmd.add("album_artist=$artist") }
                 if (album.isNotBlank()) { cmd.add("-metadata"); cmd.add("album=$album") }
                 cmd.add(outputMp3.absolutePath)
 
                 val pb = ProcessBuilder(cmd).redirectErrorStream(true)
                 val env = pb.environment()
-                val libPaths = (listOfNotNull(
+                val libPaths = (extraLibDirs + listOfNotNull(
                     context.applicationInfo.nativeLibraryDir,
                     ffmpegBin.parentFile?.absolutePath,
                     env["LD_LIBRARY_PATH"]
-                ) + extraLibDirs).distinct().joinToString(":")
+                )).distinct().joinToString(":")
                 env["LD_LIBRARY_PATH"] = libPaths
 
                 val proc = pb.start()
@@ -1434,6 +1606,11 @@ object SonifyMp3FolderExporter {
         return runFfmpeg(withCover = false)
     }
 
+    /**
+     * מאתר את קובץ ההרצה של FFmpeg בצורה תואמת Android 10–15 (targetSdk=35):
+     * מעדיף קודם את nativeLibraryDir/libffmpeg.so (מותר להרצה תחת SELinux!)
+     * ומאמת בפועל עם -version לפני שימוש.
+     */
     private fun locateFfmpegBinary(context: Context): Pair<File, List<String>>? {
         if (!ffmpegInitAttempted) {
             ffmpegInitAttempted = true
@@ -1449,27 +1626,47 @@ object SonifyMp3FolderExporter {
             }
         }
 
-        val searchDirs = listOfNotNull(
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val unpackDirs = listOfNotNull(
             File(context.noBackupFilesDir, "youtubedl-android"),
-            File(context.filesDir, "youtubedl-android"),
-            File(context.applicationInfo.nativeLibraryDir)
+            File(context.filesDir, "youtubedl-android")
         ).filter { it.exists() }
 
         val libDirs = mutableListOf<String>()
-        var foundBin: File? = null
+        val candidates = mutableListOf<File>()
 
-        for (dir in searchDirs) {
+        if (nativeDir.exists()) {
+            libDirs.add(nativeDir.absolutePath)
+            File(nativeDir, "libffmpeg.so").takeIf { it.exists() && it.isFile }?.let { candidates.add(it) }
+            File(nativeDir, "ffmpeg").takeIf { it.exists() && it.isFile }?.let { candidates.add(it) }
+        }
+
+        for (dir in unpackDirs) {
             dir.walkTopDown().maxDepth(6).forEach { f ->
                 if (f.isDirectory && f.name == "lib") {
                     libDirs.add(f.absolutePath)
                 } else if (f.isFile && (f.name == "ffmpeg" || f.name == "libffmpeg.so")) {
-                    if (foundBin == null && (f.canExecute() || f.setExecutable(true))) {
-                        foundBin = f
-                    }
+                    candidates.add(f)
                 }
             }
         }
-        return foundBin?.let { it to libDirs.distinct() }
+
+        val distinctLibs = libDirs.distinct()
+        val ldPath = distinctLibs.joinToString(":")
+
+        for (bin in candidates.distinctBy { it.absolutePath }) {
+            runCatching { if (!bin.canExecute()) bin.setExecutable(true) }
+            val works = runCatching {
+                val pb = ProcessBuilder(bin.absolutePath, "-version").redirectErrorStream(true)
+                val env = pb.environment()
+                env["LD_LIBRARY_PATH"] = listOfNotNull(ldPath.takeIf { it.isNotBlank() }, env["LD_LIBRARY_PATH"]).joinToString(":")
+                val p = pb.start()
+                p.inputStream.bufferedReader().use { it.readText() }
+                p.waitFor() == 0
+            }.getOrDefault(false)
+            if (works) return bin to distinctLibs
+        }
+        return null
     }
 
     private fun writeAudioWithCleanId3(
@@ -1552,14 +1749,20 @@ object SonifyMp3FolderExporter {
 
         fun writeTextFrame(id: String, text: String) {
             if (text.isBlank()) return
-            val encoded = text.toByteArray(StandardCharsets.UTF_16)
-            writeFrameHeader(id, 1 + encoded.size)
+            val encoded = text.toByteArray(StandardCharsets.UTF_16LE)
+            val payloadSize = 1 + 2 + encoded.size + 2
+            writeFrameHeader(id, payloadSize)
             frames.write(0x01)
+            frames.write(0xFF)
+            frames.write(0xFE)
             frames.write(encoded)
+            frames.write(0x00)
+            frames.write(0x00)
         }
 
         writeTextFrame("TIT2", title)
         writeTextFrame("TPE1", artist)
+        writeTextFrame("TPE2", artist)
         writeTextFrame("TALB", album)
 
         if (coverJpeg != null && coverJpeg.size > 128) {
@@ -2235,12 +2438,21 @@ fun SonifySingleTrackExportSheet(
             // שליטה באיכות הייצוא
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = if (isEn) "MP3 Export Quality:" else "איכות ייצוא MP3:",
+                    text = if (isEn) "MP3 Export Quality (${selectedQuality.labelEn}):" else "איכות ייצוא MP3 (${selectedQuality.labelHe}):",
                     color = SpotifyWhite,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (isEn) "Note: Raising bitrate above the source (e.g. 160k -> 320k) adds no audio detail; 'Auto' matches source cleanly."
+                    else "לתשומת לבך: העלאת איכות מעל המקור (למשל 160k -> 320k) לא משפרת סאונד; 'אוטומטי' משמר את המקור בלי לנפח סתם.",
+                    color = SpotifySubtle,
+                    fontSize = 11.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Mp3ExportQuality.entries.forEach { q ->
                         FilterChip(
                             selected = selectedQuality == q,
@@ -2592,7 +2804,16 @@ fun SonifyEssentialsAndExportSheet(
                         fontWeight = FontWeight.SemiBold,
                         color = SpotifyWhite
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (isEn) "Tip: Upscaling a 160k source to 320k won't add detail; 'Auto' preserves source quality without bloat."
+                        else "שים לב: מקור 160k לא משתפר ב-320k; מצב 'אוטומטי' משמר את איכות המקור בלי לנפח את הקובץ.",
+                        fontSize = 11.sp,
+                        color = SpotifySubtle
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Mp3ExportQuality.entries.forEach { q ->
                             FilterChip(
                                 selected = prefs.exportQuality == q,
@@ -3268,4 +3489,3 @@ fun SonifyDrivingModeOverlay(
         }
     }
 }
-
