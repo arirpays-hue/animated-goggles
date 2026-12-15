@@ -909,7 +909,7 @@ class ProDjOnlineSfxManager(
     ) {
         if (!item.localFilePath.isNullOrBlank() && File(item.localFilePath).exists()) {
             drumSequencer.assignCustomSoundToLane(laneIndex, File(item.localFilePath), item.title)
-            onBanner("צליל "${item.title}" נטען לשכבה #${laneIndex + 1} ביוצר המקצבים!")
+            onBanner("צליל \"${item.title}\" נטען לשכבה #${laneIndex + 1} ביוצר המקצבים!")
             return
         }
         if (item.id in _state.value.downloadingIds) return
