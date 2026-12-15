@@ -19,6 +19,11 @@
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
   },
+  "radio_alert_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
   "radio_hit_01": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
@@ -110,6 +115,91 @@
     "v": "v29"
   },
   "radio_miss_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_06": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_07": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_08": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_09": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_10": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_11": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_hit_12": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_05": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
