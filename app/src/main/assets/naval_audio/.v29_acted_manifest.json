@@ -1,4 +1,24 @@
 {
+  "radio_alert_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_alert_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_alert_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_alert_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
   "radio_hit_01": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
@@ -74,7 +94,57 @@
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
   },
+  "radio_miss_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_miss_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_miss_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_miss_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_recon_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_recon_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_recon_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_recon_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
   "radio_salvo_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_salvo_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_salvo_03": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
