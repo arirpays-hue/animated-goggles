@@ -6,6 +6,7 @@ import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,8 +25,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +69,73 @@ private enum class ConverterTab(val labelHe: String, val labelEn: String) {
 // =========================================================================
 
 @Composable
+private fun ConverterStudioEmblemIcon(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.085f).coerceAtLeast(2f)
+        val pad = strokeW * 1.4f
+        val arcSize = Size(w - pad * 2f, h - pad * 2f)
+        val arcTl = Offset(pad, pad)
+
+        // Top-right neon emerald conversion arc
+        drawArc(
+            color = ConvEmerald,
+            startAngle = -142f,
+            sweepAngle = 128f,
+            useCenter = false,
+            topLeft = arcTl,
+            size = arcSize,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+        )
+        // Bottom-left electric cyan conversion arc
+        drawArc(
+            color = ConvCyan,
+            startAngle = 38f,
+            sweepAngle = 128f,
+            useCenter = false,
+            topLeft = arcTl,
+            size = arcSize,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+        )
+
+        // Arrowhead 1 (top-right end of emerald arc)
+        val a1x = w * 0.86f
+        val a1y = h * 0.42f
+        val arrow1 = Path().apply {
+            moveTo(a1x, a1y)
+            lineTo(a1x - w * 0.14f, a1y - h * 0.13f)
+            lineTo(a1x + w * 0.05f, a1y - h * 0.15f)
+            close()
+        }
+        drawPath(arrow1, color = ConvEmerald)
+
+        // Arrowhead 2 (bottom-left end of cyan arc)
+        val a2x = w * 0.14f
+        val a2y = h * 0.58f
+        val arrow2 = Path().apply {
+            moveTo(a2x, a2y)
+            lineTo(a2x + w * 0.14f, a2y + h * 0.13f)
+            lineTo(a2x - w * 0.05f, a2y + h * 0.15f)
+            close()
+        }
+        drawPath(arrow2, color = ConvCyan)
+
+        // Center Media Core: 3 crisp equalizer/audio bars (left) + video play triangle (right)
+        val barW = (w * 0.072f).coerceAtLeast(1.8f)
+        drawLine(Color.White, Offset(w * 0.34f, h * 0.42f), Offset(w * 0.34f, h * 0.58f), barW, StrokeCap.Round)
+        drawLine(ConvCyan, Offset(w * 0.44f, h * 0.34f), Offset(w * 0.44f, h * 0.66f), barW, StrokeCap.Round)
+        val playTri = Path().apply {
+            moveTo(w * 0.56f, h * 0.36f)
+            lineTo(w * 0.72f, h * 0.50f)
+            lineTo(w * 0.56f, h * 0.64f)
+            close()
+        }
+        drawPath(playTri, color = Color.White)
+    }
+}
+
+@Composable
 fun SonifyCreateHubConverterButton(
     isEn: Boolean,
     onClick: () -> Unit,
@@ -97,31 +170,50 @@ fun SonifyCreateHubConverterButton(
                     contentAlignment = Alignment.Center
                 ) {
                     Box(modifier = Modifier.size(40.dp).clip(CircleShape).background(ConvSurface), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Transform, contentDescription = null, tint = ConvEmerald, modifier = Modifier.size(24.dp))
+                        ConverterStudioEmblemIcon(modifier = Modifier.size(26.dp))
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = if (isEn) "Pro Media Converter" else "ממיר וידאו ואודיו מקצועי",
                             color = Color.White,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Surface(color = ConvEmerald.copy(alpha = 0.22f), shape = RoundedCornerShape(6.dp)) {
-                            Text("ALL FORMATS", color = ConvEmerald, fontSize = 9.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            Text(
+                                text = "PRO",
+                                color = ConvEmerald,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            )
                         }
                     }
                     Text(
-                        text = if (isEn) "Video ↔ Audio • 22 Formats (MP3, FLAC, MP4, MKV, GIF...) • Waveform Video • Compressor • Merge"
-                        else "וידאו ⇄ אודיו • 22 פורמטים (MP3, WAV, FLAC, MP4, MKV, GIF...) • אודיו לוידאו עם גל קול • דחיסה • מיזוג",
+                        text = if (isEn) "Video ↔ Audio • 22 Formats • Waveform Video • Compressor • Merge"
+                        else "וידאו ⇄ אודיו • 22 פורמטים • גל קול לוידאו • דחיסה • מיזוג",
                         color = Color(0xFFB4C4D8),
                         fontSize = 11.5.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.75f))
+                Icon(
+                    imageVector = if (isEn) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.75f)
+                )
             }
         }
     }
@@ -147,6 +239,7 @@ fun SonifyMediaConverterOverlay(
     var activeTab by remember(initTabIdx) {
         mutableStateOf(ConverterTab.entries.getOrElse(initTabIdx) { ConverterTab.AUDIO })
     }
+    var showEngineDiagDialog by remember { mutableStateOf(false) }
 
     // Per-tab persistent settings state
     var audioSettings by remember { mutableStateOf(AudioConvertSettings()) }
@@ -222,21 +315,28 @@ fun SonifyMediaConverterOverlay(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (isEn) "Media Converter Studio" else "סטודיו המרת מדיה PRO",
+                            text = if (isEn) "Media Converter" else "סטודיו המרת מדיה",
                             color = Color.White,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Black
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Surface(
-                            color = if (ui.ffmpegAvailable) ConvEmerald.copy(alpha = 0.20f) else ConvRed.copy(alpha = 0.20f),
+                            onClick = { showEngineDiagDialog = true },
+                            color = if (ui.ffmpegAvailable) ConvEmerald.copy(alpha = 0.22f) else ConvCyan.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, if (ui.ffmpegAvailable) ConvEmerald.copy(alpha = 0.6f) else ConvCyan.copy(alpha = 0.6f)),
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = if (ui.ffmpegAvailable) "FFmpeg • ${ui.availableEncoderCount}" else "NO ENGINE",
-                                color = if (ui.ffmpegAvailable) ConvEmerald else ConvRed,
+                                text = if (ui.ffmpegAvailable) "FFmpeg • ${ui.availableEncoderCount}" else "NATIVE HD",
+                                color = if (ui.ffmpegAvailable) ConvEmerald else ConvCyan,
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Black,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -430,6 +530,56 @@ fun SonifyMediaConverterOverlay(
                 }
             }
         }
+
+        if (showEngineDiagDialog) {
+            AlertDialog(
+                onDismissRequest = { showEngineDiagDialog = false },
+                containerColor = ConvSurface,
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFCBD5E1),
+                title = {
+                    Text(
+                        text = if (isEn) "Media Engine Status" else "סטטוס מנוע ההמרה",
+                        fontWeight = FontWeight.Bold, fontSize = 16.sp
+                    )
+                },
+                text = {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = ui.ffmpegStatusText,
+                            color = if (ui.ffmpegAvailable) ConvEmerald else ConvCyan,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                        Text(
+                            text = if (ui.ffmpegAvailable) {
+                                if (isEn) "Full FFmpeg studio engine active — all 22 audio/video formats, animated waveforms, GIF & DSP presets enabled."
+                                else "מנוע FFmpeg המלא פעיל — כל 22 הפורמטים, גל קול חי, GIF, דחיסה ומיזוג זמינים."
+                            } else {
+                                if (isEn) "Hardware Native Android Engine active (Video↔Audio WAV/M4A, Audio→Video MP4, Trim/Rotate/Mute, Mux & HD Snapshots). Tap Retry below to re-scan FFmpeg."
+                                else "מנוע החומרה המובנה של אנדרואיד פעיל (וידאו⇄אודיו WAV/M4A, אודיו←וידאו MP4, חיתוך/סיבוב/השתקה, החלפת פסקול ותמונות HD). ניתן לנסות לאתחל את FFmpeg מחדש למטה."
+                            },
+                            fontSize = 11.5.sp
+                        )
+                        val logTxt = ConverterFfmpegRuntime.detailedLog
+                        if (logTxt.isNotBlank()) {
+                            HorizontalDivider(color = ConvBorder)
+                            Text(logTxt, color = Color(0xFF8FA2BC), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { controller.retryEngineProbe() }) {
+                        Text(if (isEn) "Retry FFmpeg" else "אתחל FFmpeg מחדש", color = ConvEmerald, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showEngineDiagDialog = false }) {
+                        Text(if (isEn) "Close" else "סגור", color = Color(0xFF94A3B8))
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -516,13 +666,13 @@ private fun ConverterInputQueueCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(item.displayName, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("⁦${item.displayName}⁩", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val info = buildString {
                             if (item.durationMs > 0L) append(formatConvDuration(item.durationMs))
                             if (item.isVideo && item.width > 0) append(" • ${item.width}x${item.height}")
                             if (item.sizeBytes > 0L) append(" • ${formatConvSize(item.sizeBytes)}")
                         }
-                        if (info.isNotBlank()) Text(info, color = Color(0xFF8FA2BC), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                        if (info.isNotBlank()) Text("⁦$info⁩", color = Color(0xFF8FA2BC), fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
                     }
                     if (queue.size > 1 && idx > 0) {
                         IconButton(onClick = { onMoveUp(idx) }, modifier = Modifier.size(24.dp)) {
@@ -580,14 +730,18 @@ private fun AudioConversionTabContent(
                         val sel = settings.format == fmt
                         Surface(
                             onClick = { onSettingsChange(settings.copy(format = fmt)) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).height(46.dp),
                             shape = RoundedCornerShape(9.dp),
                             color = if (sel) ConvEmerald.copy(alpha = 0.28f) else Color(0xFF0E1522),
                             border = BorderStroke(1.2.dp, if (sel) ConvEmerald else ConvBorder)
                         ) {
-                            Column(modifier = Modifier.padding(vertical = 7.dp, horizontal = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(fmt.label, color = if (sel) Color.White else Color(0xFFCBD5E1), fontSize = 11.5.sp, fontWeight = FontWeight.Black)
-                                if (fmt.isLossless) Text("LOSSLESS", color = ConvAmber, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(fmt.label, color = if (sel) Color.White else Color(0xFFCBD5E1), fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                                if (fmt.isLossless) Text("LOSSLESS", color = ConvAmber, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                     }
@@ -704,7 +858,7 @@ private fun AudioConversionTabContent(
         // Convert Button
         Button(
             onClick = onStartConvert,
-            enabled = !ui.isRunning && ui.inputQueue.isNotEmpty() && ui.ffmpegAvailable,
+            enabled = !ui.isRunning && ui.inputQueue.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ConvEmerald, contentColor = Color.Black)
@@ -882,7 +1036,7 @@ private fun AudioToVideoTabContent(
 
         Button(
             onClick = onStartCreate,
-            enabled = !ui.isRunning && ui.inputQueue.isNotEmpty() && ui.ffmpegAvailable,
+            enabled = !ui.isRunning && ui.inputQueue.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ConvViolet, contentColor = Color.White)
@@ -1055,7 +1209,7 @@ private fun VideoConversionTabContent(
 
         Button(
             onClick = onStartConvert,
-            enabled = !ui.isRunning && ui.inputQueue.isNotEmpty() && ui.ffmpegAvailable,
+            enabled = !ui.isRunning && ui.inputQueue.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ConvCyan, contentColor = Color.Black)
