@@ -406,12 +406,14 @@ fun SonifyRootApp(
         vm.clearStatus()
     }
 
+    val showProDj by SonifyProDjBridge.showController.collectAsState()
     val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
     val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
     val singleTrackForExport by SonifyEssentialsBridge.singleTrackExport.collectAsState()
 
     BackHandler(
-        enabled = showDrivingMode ||
+        enabled = showProDj ||
+            showDrivingMode ||
             singleTrackForExport != null ||
             showEssentialsHub ||
             state.samplesFeed != null ||
@@ -426,6 +428,7 @@ fun SonifyRootApp(
             state.selectedTab != MainTab.HOME
     ) {
         when {
+            showProDj -> SonifyProDjBridge.close()
             showDrivingMode -> SonifyEssentialsBridge.closeDrivingMode()
             singleTrackForExport != null -> SonifyEssentialsBridge.closeSingleTrackExport()
             showEssentialsHub -> SonifyEssentialsBridge.closeHub()
@@ -1346,6 +1349,7 @@ fun SonifyRootApp(
                     state.samplesFeed == null &&
                     !state.showDjStudioSheet &&
                     !showDrivingMode &&
+                    !showProDj &&
                     (state.showSettings || (showBottomChrome && state.selectedTab == MainTab.LIBRARY))
                 if (canShowMp3ToolsTab) {
                     SonifyEdgeDockedMp3Tab(
@@ -1384,6 +1388,14 @@ fun SonifyRootApp(
                         state = state,
                         vm = vm,
                         onDismiss = { SonifyEssentialsBridge.closeDrivingMode() }
+                    )
+                }
+
+                if (showProDj) {
+                    SonifyProDjControllerOverlay(
+                        state = state,
+                        vm = vm,
+                        onDismiss = { SonifyProDjBridge.close() }
                     )
                 }
 
