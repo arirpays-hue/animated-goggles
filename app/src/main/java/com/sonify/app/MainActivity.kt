@@ -407,12 +407,14 @@ fun SonifyRootApp(
     }
 
     val showProDj by SonifyProDjBridge.showController.collectAsState()
+    val showMediaConverter by SonifyMediaConverterBridge.showConverter.collectAsState()
     val showDrivingMode by SonifyEssentialsBridge.showDrivingMode.collectAsState()
     val showEssentialsHub by SonifyEssentialsBridge.showHub.collectAsState()
     val singleTrackForExport by SonifyEssentialsBridge.singleTrackExport.collectAsState()
 
     BackHandler(
-        enabled = showProDj ||
+        enabled = showMediaConverter ||
+            showProDj ||
             showDrivingMode ||
             singleTrackForExport != null ||
             showEssentialsHub ||
@@ -428,6 +430,7 @@ fun SonifyRootApp(
             state.selectedTab != MainTab.HOME
     ) {
         when {
+            showMediaConverter -> SonifyMediaConverterBridge.close()
             showProDj -> SonifyProDjBridge.close()
             showDrivingMode -> SonifyEssentialsBridge.closeDrivingMode()
             singleTrackForExport != null -> SonifyEssentialsBridge.closeSingleTrackExport()
@@ -1396,6 +1399,14 @@ fun SonifyRootApp(
                         state = state,
                         vm = vm,
                         onDismiss = { SonifyProDjBridge.close() }
+                    )
+                }
+
+                if (showMediaConverter) {
+                    SonifyMediaConverterOverlay(
+                        state = state,
+                        vm = vm,
+                        onDismiss = { SonifyMediaConverterBridge.close() }
                     )
                 }
 
