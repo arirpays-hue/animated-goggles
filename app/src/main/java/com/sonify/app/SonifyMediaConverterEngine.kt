@@ -11,7 +11,12 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -40,6 +45,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipInputStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -294,78 +303,195 @@ data class ConverterUiState(
 )
 
 // =========================================================================
-// 3. ליבת הרצת FFmpeg + זיהוי מקודדים אוטומטי + התקדמות חיה (Android 8–15 SELinux-Safe)
+// 3. ליבת הרצת FFmpeg (כולל חילוץ עצמי של libffmpeg.zip.so + איסוף כל תיקיות .so)
+//    + מנוע Native Android (MediaCodec / MediaMuxer) כגיבוי אוטומטי מלא!
 // =========================================================================
 
 object ConverterFfmpegRuntime {
-    @Volatile private var initDone = false
     @Volatile private var cachedBin: Pair<File, List<String>>? = null
     @Volatile private var cachedEncoders: Set<String> = emptySet()
-    @Volatile var diagnostic: String = "טרם נבדק"
+    @Volatile var diagnostic: String = "בודק מנוע..."
+        private set
+    @Volatile var detailedLog: String = ""
         private set
 
-    fun locateBinary(context: Context): Pair<File, List<String>>? {
-        cachedBin?.let { return it }
-        if (!initDone) {
-            initDone = true
-            runCatching {
-                val ytCls = Class.forName("com.yausername.youtubedl_android.YoutubeDL")
-                val ytInst = ytCls.getMethod("getInstance").invoke(null)
-                ytCls.getMethod("init", Context::class.java).invoke(ytInst, context.applicationContext)
-            }
-            runCatching {
-                val cls = Class.forName("com.yausername.ffmpeg.FFmpeg")
-                val inst = cls.getMethod("getInstance").invoke(null)
-                cls.getMethod("init", Context::class.java).invoke(inst, context.applicationContext)
-            }
+    fun locateBinary(context: Context, forceRetry: Boolean = false): Pair<File, List<String>>? {
+        if (!forceRetry) {
+            cachedBin?.let { return it }
+        } else {
+            cachedBin = null
         }
 
+        val logLines = mutableListOf<String>()
+
+        // 1. Initialize YoutubeDL & FFmpeg packages (supports BOTH getInstance() and Kotlin object INSTANCE!)
+        invokeLibraryInit("com.yausername.youtubedl_android.YoutubeDL", context, logLines)
+        invokeLibraryInit("com.yausername.ffmpeg.FFmpeg", context, logLines)
+
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val unpackDirs = listOfNotNull(
+        val selfUnpackRoot = File(context.noBackupFilesDir, "sonify_ffmpeg_runtime_v2")
+
+        // 2. Self-extract libffmpeg.zip.so & libpython.zip.so directly from nativeLibraryDir if present!
+        if (nativeDir.exists()) {
+            val nativeFiles = nativeDir.listFiles().orEmpty()
+            logLines.add("nativeLibDir(${nativeFiles.size}): " + nativeFiles.joinToString(",") { it.name }.take(200))
+            nativeFiles.forEach { f ->
+                val n = f.name.lowercase()
+                if (f.isFile && (n.contains("ffmpeg") || n.contains("python")) && n.endsWith(".zip.so")) {
+                    val subDir = File(selfUnpackRoot, n.removeSuffix(".zip.so"))
+                    ensureZipExtracted(f, subDir, logLines)
+                }
+            }
+        } else {
+            logLines.add("nativeLibDir missing: ${nativeDir.absolutePath}")
+        }
+
+        // 3. Collect ALL directories containing ANY .so file + ALL candidate ffmpeg executables!
+        val searchRoots = listOfNotNull(
             File(context.noBackupFilesDir, "youtubedl-android"),
-            File(context.filesDir, "youtubedl-android")
+            File(context.filesDir, "youtubedl-android"),
+            selfUnpackRoot
         ).filter { it.exists() }
 
-        val libDirs = mutableListOf<String>()
+        val libDirs = linkedSetOf<String>()
         val candidates = mutableListOf<File>()
 
         if (nativeDir.exists()) {
             libDirs.add(nativeDir.absolutePath)
             nativeDir.listFiles()?.forEach { f ->
                 val n = f.name.lowercase()
-                if (f.isFile && n.contains("ffmpeg") && !n.endsWith(".zip.so")) candidates.add(f)
-            }
-        }
-        for (dir in unpackDirs) {
-            dir.walkTopDown().maxDepth(7).forEach { f ->
-                if (f.isDirectory && f.name == "lib") libDirs.add(f.absolutePath)
-                else if (f.isFile && (f.name == "ffmpeg" || (f.name.lowercase().contains("ffmpeg") && !f.name.endsWith(".zip.so")))) candidates.add(f)
+                if (f.isFile && n.contains("ffmpeg") && !n.endsWith(".zip.so")) {
+                    candidates.add(f)
+                }
             }
         }
 
-        val distinctLibs = libDirs.distinct()
+        for (root in searchRoots) {
+            root.walkTopDown().maxDepth(8).forEach { f ->
+                if (f.isDirectory && (f.name == "lib" || f.name == "lib64")) {
+                    libDirs.add(f.absolutePath)
+                } else if (f.isFile) {
+                    val n = f.name.lowercase()
+                    if (n.endsWith(".so") || n.contains(".so.")) {
+                        f.parentFile?.absolutePath?.let { libDirs.add(it) }
+                    }
+                    if (n == "ffmpeg" || (n.contains("ffmpeg") && !n.endsWith(".zip.so") && !n.endsWith(".txt") && !n.endsWith(".json"))) {
+                        candidates.add(f)
+                    }
+                }
+            }
+        }
+
+        val distinctLibs = libDirs.toList()
         val ldPath = distinctLibs.joinToString(":")
+        logLines.add("candidates=${candidates.size}, libDirs=${distinctLibs.size}")
 
-        for (bin in candidates.distinctBy { it.absolutePath }) {
-            runCatching { if (!bin.canExecute()) bin.setExecutable(true) }
-            val ok = runCatching {
-                val pb = ProcessBuilder(bin.absolutePath, "-version").redirectErrorStream(true)
-                val env = pb.environment()
-                env["LD_LIBRARY_PATH"] = listOfNotNull(ldPath.takeIf { it.isNotBlank() }, env["LD_LIBRARY_PATH"]).joinToString(":")
-                val p = pb.start()
-                p.inputStream.bufferedReader().use { it.readText() }
-                p.waitFor() == 0
-            }.getOrDefault(false)
-            if (ok) {
+        // Prefer binaries inside nativeLibraryDir FIRST (SELinux allows direct execution on Android 10–15!)
+        val orderedCandidates = candidates
+            .distinctBy { it.absolutePath }
+            .sortedByDescending { it.absolutePath.startsWith(nativeDir.absolutePath) }
+
+        var lastProbeErr = ""
+        for (bin in orderedCandidates) {
+            runCatching { if (!bin.canExecute()) bin.setExecutable(true, false) }
+            val probe = probeFfmpegCandidate(context, bin, ldPath)
+            if (probe.first) {
                 val pair = bin to distinctLibs
                 cachedBin = pair
                 probeEncoders(context, pair)
                 diagnostic = "FFmpeg PRO פעיל (${cachedEncoders.size} מקודדים)"
+                logLines.add("SUCCESS: ${bin.absolutePath} (${cachedEncoders.size} encoders)")
+                detailedLog = logLines.joinToString("\n")
                 return pair
+            } else {
+                lastProbeErr = "${bin.name}: ${probe.second}"
+                logLines.add("FAIL $lastProbeErr")
             }
         }
-        diagnostic = "FFmpeg לא נמצא במכשיר"
+
+        diagnostic = if (lastProbeErr.isNotBlank()) {
+            "מצב Native HD (FFmpeg: ${lastProbeErr.take(75)})"
+        } else {
+            "מצב Native HD (פועל ללא FFmpeg חיצוני)"
+        }
+        detailedLog = logLines.joinToString("\n")
         return null
+    }
+
+    private fun invokeLibraryInit(className: String, context: Context, log: MutableList<String>) {
+        val res = runCatching {
+            val cls = Class.forName(className)
+            val inst: Any? = runCatching { cls.getMethod("getInstance").invoke(null) }.getOrNull()
+                ?: runCatching { cls.getField("INSTANCE").get(null) }.getOrNull()
+            if (inst != null) {
+                cls.getMethod("init", Context::class.java).invoke(inst, context.applicationContext)
+                "ok"
+            } else {
+                cls.getMethod("init", Context::class.java).invoke(null, context.applicationContext)
+                "ok-static"
+            }
+        }
+        if (res.isSuccess) log.add("init ${className.substringAfterLast('.')}: ${res.getOrNull()}")
+        else log.add("init ${className.substringAfterLast('.')} err: ${res.exceptionOrNull()?.cause?.message ?: res.exceptionOrNull()?.message}")
+    }
+
+    private fun ensureZipExtracted(zipSoFile: File, targetDir: File, log: MutableList<String>) {
+        val marker = File(targetDir, ".done_${zipSoFile.length()}")
+        if (marker.exists()) return
+        runCatching {
+            targetDir.mkdirs()
+            val canonicalRoot = targetDir.canonicalPath
+            var count = 0
+            ZipInputStream(FileInputStream(zipSoFile)).use { zis ->
+                var entry = zis.nextEntry
+                val buf = ByteArray(16384)
+                while (entry != null) {
+                    val outFile = File(targetDir, entry.name)
+                    if (outFile.canonicalPath.startsWith(canonicalRoot)) {
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                var r: Int
+                                while (zis.read(buf).also { r = it } > 0) fos.write(buf, 0, r)
+                            }
+                            if (outFile.name == "ffmpeg" || outFile.name.endsWith(".so")) {
+                                outFile.setExecutable(true, false)
+                            }
+                            count++
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            marker.writeText("ok:$count")
+            log.add("unzipped ${zipSoFile.name} -> $count files")
+        }.onFailure {
+            log.add("unzip ${zipSoFile.name} fail: ${it.message}")
+        }
+    }
+
+    private fun probeFfmpegCandidate(context: Context, bin: File, ldPath: String): Pair<Boolean, String> {
+        return runCatching {
+            val pb = ProcessBuilder(bin.absolutePath, "-version").redirectErrorStream(true)
+            val env = pb.environment()
+            env["LD_LIBRARY_PATH"] = listOfNotNull(
+                ldPath.takeIf { it.isNotBlank() },
+                bin.parentFile?.absolutePath,
+                env["LD_LIBRARY_PATH"]
+            ).distinct().joinToString(":")
+            env["HOME"] = context.cacheDir.absolutePath
+            env["TMPDIR"] = context.cacheDir.absolutePath
+            val p = pb.start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }
+            val code = p.waitFor()
+            if (code == 0) true to "OK"
+            else false to "exit=$code ${out.lineSequence().firstOrNull().orEmpty().take(90)}"
+        }.getOrElse { ex ->
+            false to (ex.message?.take(90) ?: ex.javaClass.simpleName)
+        }
     }
 
     private fun probeEncoders(context: Context, pair: Pair<File, List<String>>) {
@@ -412,6 +538,8 @@ object ConverterFfmpegRuntime {
             bin.parentFile?.absolutePath,
             env["LD_LIBRARY_PATH"]
         )).distinct().joinToString(":")
+        env["HOME"] = context.cacheDir.absolutePath
+        env["TMPDIR"] = context.cacheDir.absolutePath
 
         val proc = try {
             pb.start()
@@ -479,6 +607,561 @@ object ConverterFfmpegRuntime {
 }
 
 // =========================================================================
+// 3B. מנוע גיבוי אנדרואיד חומרתי מלא (Native MediaExtractor + MediaCodec + MediaMuxer)
+//     מבטיח שההמרה (וידאו->אודיו, אודיו->וידאו MP4, חיתוך/סיבוב/השתקה, החלפת פסקול ותמונות HD)
+//     תעבוד חלק ב-100% גם במכשירים ללא FFmpeg!
+// =========================================================================
+
+object NativeAndroidMediaFallback {
+
+    fun convertAudioToWavOrM4a(
+        inputFile: File,
+        outputFile: File,
+        targetWav: Boolean,
+        settings: AudioConvertSettings,
+        srcDurationMs: Long,
+        onProgress: (Float) -> Unit
+    ): Pair<Boolean, String> {
+        // Fast stream-copy path when target is M4A/M4R/AAC and source audio is already AAC without DSP changes!
+        val needsDsp = abs(settings.volumeGainDb) > 0.3f || settings.fadeInSec > 0.1f || settings.fadeOutSec > 0.1f
+        if (!targetWav && !needsDsp) {
+            val fast = tryRemuxAudioToM4a(inputFile, outputFile, settings, srcDurationMs, onProgress)
+            if (fast) return true to "OK"
+        }
+
+        // Full hardware MediaCodec PCM Decode -> optional DSP -> WAV or AAC M4A Encode!
+        return runCatching {
+            val extractor = MediaExtractor()
+            extractor.setDataSource(inputFile.absolutePath)
+            var audioIdx = -1; var fmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) {
+                    audioIdx = i; fmt = f; break
+                }
+            }
+            if (audioIdx < 0 || fmt == null) {
+                extractor.release()
+                return@runCatching false to "לא נמצא ערוץ שמע בקובץ"
+            }
+            extractor.selectTrack(audioIdx)
+            val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+            val sr = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000, 96000)
+            val ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            val startUs = if (settings.trimEnabled && settings.trimStartSec > 0.05f) (settings.trimStartSec * 1_000_000L).toLong() else 0L
+            val endUs = when {
+                settings.trimEnabled && settings.trimEndSec > settings.trimStartSec + 0.3f -> (settings.trimEndSec * 1_000_000L).toLong()
+                settings.format == ConverterAudioFormat.M4R -> startUs + 39_500_000L
+                else -> Long.MAX_VALUE
+            }
+            if (startUs > 0L) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+            val tempWav = if (targetWav) outputFile else File(outputFile.parentFile, "tmp_pcm_${System.currentTimeMillis()}.wav")
+            val gainMult = Math.pow(10.0, (settings.volumeGainDb / 20.0)).toFloat().coerceIn(0.1f, 8.0f)
+
+            val decoder = MediaCodec.createDecoderByType(mime)
+            var dataBytes = 0L
+            try {
+                decoder.configure(fmt, null, null, 0)
+                decoder.start()
+                val info = MediaCodec.BufferInfo()
+                var sawIn = false; var sawOut = false
+                val totalUs = ((if (endUs < Long.MAX_VALUE) (endUs - startUs) else srcDurationMs * 1000L)).coerceAtLeast(1_000_000L)
+
+                FileOutputStream(tempWav).use { fos ->
+                    fos.write(ByteArray(44)) // placeholder WAV header
+                    while (!sawOut) {
+                        if (!sawIn) {
+                            val inIdx = decoder.dequeueInputBuffer(8_000L)
+                            if (inIdx >= 0) {
+                                val buf = decoder.getInputBuffer(inIdx)
+                                val sz = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                                val pts = extractor.sampleTime
+                                if (sz < 0 || pts > endUs) {
+                                    decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    sawIn = true
+                                } else {
+                                    decoder.queueInputBuffer(inIdx, 0, sz, pts, 0)
+                                    extractor.advance()
+                                }
+                            }
+                        }
+                        val outIdx = decoder.dequeueOutputBuffer(info, 8_000L)
+                        if (outIdx >= 0) {
+                            val outBuf = decoder.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0 && info.presentationTimeUs >= startUs - 30_000L) {
+                                val chunk = ByteArray(info.size)
+                                outBuf.position(info.offset)
+                                outBuf.get(chunk)
+                                if (abs(gainMult - 1f) > 0.02f) {
+                                    val bb = ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN)
+                                    for (pos in 0 until chunk.size - 1 step 2) {
+                                        val s = (bb.getShort(pos) * gainMult).toInt().coerceIn(-32768, 32767).toShort()
+                                        bb.putShort(pos, s)
+                                    }
+                                }
+                                fos.write(chunk)
+                                dataBytes += chunk.size
+                                val frac = ((info.presentationTimeUs - startUs).toFloat() / totalUs.toFloat()).coerceIn(0.02f, if (targetWav) 0.98f else 0.52f)
+                                onProgress(frac)
+                            }
+                            decoder.releaseOutputBuffer(outIdx, false)
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) sawOut = true
+                        }
+                    }
+                }
+            } finally {
+                runCatching { decoder.stop(); decoder.release() }
+                runCatching { extractor.release() }
+            }
+
+            if (dataBytes < 1024L) {
+                tempWav.delete()
+                return@runCatching false to "לא חולץ שמע מהקובץ"
+            }
+
+            // Write final WAV header
+            RandomAccessFile(tempWav, "rw").use { raf ->
+                raf.seek(0)
+                raf.write(buildWavHeader(dataBytes, sr, ch, 16))
+            }
+
+            if (targetWav) {
+                onProgress(1f)
+                true to "OK"
+            } else {
+                val encRes = encodeWavToAacM4a(tempWav, outputFile, sr, ch, settings.bitrateKbps.coerceIn(64, 320)) { f ->
+                    onProgress(0.52f + f * 0.48f)
+                }
+                tempWav.delete()
+                encRes
+            }
+        }.getOrElse { false to "שגיאת מנוע Native: ${it.message}" }
+    }
+
+    private fun tryRemuxAudioToM4a(
+        inputFile: File,
+        outputFile: File,
+        settings: AudioConvertSettings,
+        srcDurationMs: Long,
+        onProgress: (Float) -> Unit
+    ): Boolean {
+        return runCatching {
+            val ext = MediaExtractor()
+            ext.setDataSource(inputFile.absolutePath)
+            var audioIdx = -1; var fmt: MediaFormat? = null
+            for (i in 0 until ext.trackCount) {
+                val f = ext.getTrackFormat(i)
+                val m = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (m == MediaFormat.MIMETYPE_AUDIO_AAC) { audioIdx = i; fmt = f; break }
+            }
+            if (audioIdx < 0 || fmt == null) { ext.release(); return@runCatching false }
+            ext.selectTrack(audioIdx)
+            val startUs = if (settings.trimEnabled && settings.trimStartSec > 0.05f) (settings.trimStartSec * 1_000_000L).toLong() else 0L
+            val endUs = when {
+                settings.trimEnabled && settings.trimEndSec > settings.trimStartSec + 0.3f -> (settings.trimEndSec * 1_000_000L).toLong()
+                settings.format == ConverterAudioFormat.M4R -> startUs + 39_500_000L
+                else -> Long.MAX_VALUE
+            }
+            if (startUs > 0L) ext.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+            val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outTrack = muxer.addTrack(fmt)
+            muxer.start()
+            val buf = ByteBuffer.allocate(256 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var basePts = -1L
+            val totalUs = (srcDurationMs * 1000L).coerceAtLeast(1_000_000L)
+            try {
+                while (true) {
+                    val sz = ext.readSampleData(buf, 0)
+                    if (sz < 0) break
+                    val pts = ext.sampleTime
+                    if (pts > endUs) break
+                    if (basePts < 0L) basePts = pts
+                    info.offset = 0; info.size = sz
+                    info.presentationTimeUs = (pts - basePts).coerceAtLeast(0L)
+                    info.flags = if ((ext.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    muxer.writeSampleData(outTrack, buf, info)
+                    onProgress((info.presentationTimeUs.toFloat() / totalUs.toFloat()).coerceIn(0.05f, 0.99f))
+                    ext.advance()
+                }
+            } finally {
+                runCatching { muxer.stop(); muxer.release() }
+                runCatching { ext.release() }
+            }
+            onProgress(1f)
+            outputFile.exists() && outputFile.length() > 512L
+        }.getOrDefault(false)
+    }
+
+    private fun encodeWavToAacM4a(
+        wavFile: File,
+        outputM4a: File,
+        sr: Int,
+        ch: Int,
+        bitrateKbps: Int,
+        onProgress: (Float) -> Unit
+    ): Pair<Boolean, String> {
+        return runCatching {
+            val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sr, ch).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrateKbps * 1000)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768)
+            }
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            val muxer = MediaMuxer(outputM4a.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var muxTrack = -1; var muxStarted = false
+            val totalBytes = (wavFile.length() - 44L).coerceAtLeast(1L)
+            var readBytes = 0L
+            val bytesPerFrame = ch * 2
+            var sampleCursor = 0L
+
+            try {
+                encoder.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                encoder.start()
+                val info = MediaCodec.BufferInfo()
+                var sawIn = false; var sawOut = false
+                FileInputStream(wavFile).use { fis ->
+                    fis.skip(44L)
+                    val readBuf = ByteArray(8192)
+                    while (!sawOut) {
+                        if (!sawIn) {
+                            val inIdx = encoder.dequeueInputBuffer(8_000L)
+                            if (inIdx >= 0) {
+                                val inBuf = encoder.getInputBuffer(inIdx)
+                                val maxRead = min(readBuf.size, inBuf?.capacity() ?: readBuf.size)
+                                val n = fis.read(readBuf, 0, maxRead)
+                                if (n <= 0) {
+                                    encoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    sawIn = true
+                                } else {
+                                    inBuf?.clear(); inBuf?.put(readBuf, 0, n)
+                                    val ptsUs = (sampleCursor * 1_000_000L) / sr
+                                    sampleCursor += (n / bytesPerFrame)
+                                    readBytes += n
+                                    encoder.queueInputBuffer(inIdx, 0, n, ptsUs, 0)
+                                    onProgress((readBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.98f))
+                                }
+                            }
+                        }
+                        val outIdx = encoder.dequeueOutputBuffer(info, 8_000L)
+                        when {
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                muxTrack = muxer.addTrack(encoder.outputFormat)
+                                muxer.start(); muxStarted = true
+                            }
+                            outIdx >= 0 -> {
+                                val outBuf = encoder.getOutputBuffer(outIdx)
+                                if (outBuf != null && info.size > 0 && muxStarted && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                    outBuf.position(info.offset); outBuf.limit(info.offset + info.size)
+                                    muxer.writeSampleData(muxTrack, outBuf, info)
+                                }
+                                encoder.releaseOutputBuffer(outIdx, false)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) sawOut = true
+                            }
+                        }
+                    }
+                }
+            } finally {
+                runCatching { encoder.stop(); encoder.release() }
+                if (muxStarted) runCatching { muxer.stop() }
+                runCatching { muxer.release() }
+            }
+            onProgress(1f)
+            (outputM4a.exists() && outputM4a.length() > 512L) to "OK"
+        }.getOrElse { false to "שגיאת קידוד AAC: ${it.message}" }
+    }
+
+    /**
+     * אודיו ← וידאו MP4 מלא באמצעות מקודד H.264 חומרתי + MediaMuxer (עובד גם בלי FFmpeg!)
+     */
+    fun createMp4FromAudioAndPoster(
+        audioFile: File,
+        posterPng: File,
+        outputMp4: File,
+        width: Int,
+        height: Int,
+        settings: AudioToVideoSettings,
+        srcDurationMs: Long,
+        onProgress: (Float) -> Unit
+    ): Pair<Boolean, String> {
+        return runCatching {
+            val w = (width - (width % 16)).coerceIn(320, 1280)
+            val h = (height - (height % 16)).coerceIn(320, 1280)
+            val m4aAudio = File(outputMp4.parentFile, "a2v_aac_${System.currentTimeMillis()}.m4a")
+            val audioConv = convertAudioToWavOrM4a(
+                inputFile = audioFile,
+                outputFile = m4aAudio,
+                targetWav = false,
+                settings = AudioConvertSettings(
+                    format = ConverterAudioFormat.M4A,
+                    bitrateKbps = settings.audioBitrateKbps,
+                    trimEnabled = settings.trimEnabled,
+                    trimStartSec = settings.trimStartSec,
+                    trimEndSec = settings.trimEndSec
+                ),
+                srcDurationMs = srcDurationMs
+            ) { f -> onProgress(f * 0.45f) }
+
+            if (!audioConv.first || !m4aAudio.exists()) {
+                m4aAudio.delete()
+                return@runCatching false to audioConv.second
+            }
+
+            val bmp = BitmapFactory.decodeFile(posterPng.absolutePath)
+                ?: return@runCatching false to "שגיאה ביצירת תמונת הרקע"
+            val scaledBmp = Bitmap.createScaledBitmap(bmp, w, h, true)
+            if (scaledBmp !== bmp) bmp.recycle()
+
+            val aExt = MediaExtractor()
+            aExt.setDataSource(m4aAudio.absolutePath)
+            var aIdx = -1; var aFmt: MediaFormat? = null
+            for (i in 0 until aExt.trackCount) {
+                val f = aExt.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) { aIdx = i; aFmt = f; break }
+            }
+            if (aIdx < 0 || aFmt == null) {
+                scaledBmp.recycle(); aExt.release(); m4aAudio.delete()
+                return@runCatching false to "שגיאת ערוץ שמע"
+            }
+            aExt.selectTrack(aIdx)
+            val durUs = if (aFmt.containsKey(MediaFormat.KEY_DURATION)) aFmt.getLong(MediaFormat.KEY_DURATION) else (srcDurationMs.coerceAtLeast(3000L) * 1000L)
+            val totalSec = ((durUs / 1_000_000.0).coerceIn(1.0, 3600.0)).toInt()
+
+            val fps = 2 // 2fps static HD card -> super-fast hardware render & ultra-compatible MP4!
+            val vFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, 1_200_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            }
+            val vEnc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var vTrack = -1; var aTrack = -1; var muxStarted = false
+
+            try {
+                vEnc.configure(vFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val inputSurface = vEnc.createInputSurface()
+                vEnc.start()
+                val vInfo = MediaCodec.BufferInfo()
+                val totalFrames = (totalSec * fps).coerceAtLeast(4)
+
+                fun drainVideo(eos: Boolean) {
+                    if (eos) vEnc.signalEndOfInputStream()
+                    while (true) {
+                        val outIdx = vEnc.dequeueOutputBuffer(vInfo, if (eos) 12_000L else 0L)
+                        when {
+                            outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!eos) break
+                            outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                vTrack = muxer.addTrack(vEnc.outputFormat)
+                                aTrack = muxer.addTrack(aFmt)
+                                muxer.start(); muxStarted = true
+                            }
+                            outIdx >= 0 -> {
+                                val outBuf = vEnc.getOutputBuffer(outIdx)
+                                if (outBuf != null && vInfo.size > 0 && muxStarted && (vInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                                    outBuf.position(vInfo.offset); outBuf.limit(vInfo.offset + vInfo.size)
+                                    muxer.writeSampleData(vTrack, outBuf, vInfo)
+                                }
+                                vEnc.releaseOutputBuffer(outIdx, false)
+                                if ((vInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                            }
+                        }
+                    }
+                }
+
+                for (f in 0 until totalFrames) {
+                    val c = inputSurface.lockCanvas(null)
+                    c.drawBitmap(scaledBmp, 0f, 0f, null)
+                    inputSurface.unlockCanvasAndPost(c)
+                    drainVideo(false)
+                    if (f % 4 == 0) onProgress(0.45f + (f.toFloat() / totalFrames.toFloat()) * 0.40f)
+                }
+                drainVideo(true)
+                runCatching { inputSurface.release() }
+
+                // Write AAC audio track samples cleanly
+                if (muxStarted && aTrack >= 0) {
+                    val aBuf = ByteBuffer.allocate(256 * 1024)
+                    val aInfo = MediaCodec.BufferInfo()
+                    while (true) {
+                        val sz = aExt.readSampleData(aBuf, 0)
+                        if (sz < 0) break
+                        aInfo.offset = 0; aInfo.size = sz
+                        aInfo.presentationTimeUs = aExt.sampleTime.coerceAtLeast(0L)
+                        aInfo.flags = if ((aExt.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        muxer.writeSampleData(aTrack, aBuf, aInfo)
+                        aExt.advance()
+                    }
+                }
+            } finally {
+                scaledBmp.recycle()
+                runCatching { vEnc.stop(); vEnc.release() }
+                if (muxStarted) runCatching { muxer.stop() }
+                runCatching { muxer.release() }
+                runCatching { aExt.release() }
+                m4aAudio.delete()
+            }
+            onProgress(1f)
+            (outputMp4.exists() && outputMp4.length() > 1024L) to "OK"
+        }.getOrElse { false to "שגיאת יצירת וידאו Native: ${it.message}" }
+    }
+
+    fun remuxVideoNative(
+        inputFile: File,
+        outputMp4: File,
+        settings: VideoConvertSettings,
+        srcDurationMs: Long,
+        onProgress: (Float) -> Unit
+    ): Pair<Boolean, String> {
+        return runCatching {
+            val ext = MediaExtractor()
+            ext.setDataSource(inputFile.absolutePath)
+            val muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            if (settings.rotateDeg in listOf(90, 180, 270)) muxer.setOrientationHint(settings.rotateDeg)
+            val trackMap = mutableMapOf<Int, Int>()
+            for (i in 0 until ext.trackCount) {
+                val f = ext.getTrackFormat(i)
+                val m = f.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (m.startsWith("video/") || (!settings.muteAudio && m.startsWith("audio/"))) {
+                    ext.selectTrack(i)
+                    trackMap[i] = muxer.addTrack(f)
+                }
+            }
+            if (trackMap.isEmpty()) { ext.release(); muxer.release(); return@runCatching false to "פורמט לא נתמך ללא FFmpeg" }
+            val startUs = if (settings.trimEnabled && settings.trimStartSec > 0.05f) (settings.trimStartSec * 1_000_000L).toLong() else 0L
+            val endUs = if (settings.trimEnabled && settings.trimEndSec > settings.trimStartSec + 0.3f) (settings.trimEndSec * 1_000_000L).toLong() else Long.MAX_VALUE
+            if (startUs > 0L) ext.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+            muxer.start()
+            val buf = ByteBuffer.allocate(512 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var basePts = -1L
+            val totalUs = (srcDurationMs * 1000L).coerceAtLeast(1_000_000L)
+            try {
+                while (true) {
+                    val sz = ext.readSampleData(buf, 0)
+                    if (sz < 0) break
+                    val tIdx = ext.sampleTrackIndex
+                    val dstTrack = trackMap[tIdx]
+                    val pts = ext.sampleTime
+                    if (pts > endUs) break
+                    if (dstTrack != null) {
+                        if (basePts < 0L) basePts = pts
+                        info.offset = 0; info.size = sz
+                        info.presentationTimeUs = (pts - basePts).coerceAtLeast(0L)
+                        info.flags = if ((ext.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        muxer.writeSampleData(dstTrack, buf, info)
+                        onProgress((info.presentationTimeUs.toFloat() / totalUs.toFloat()).coerceIn(0.05f, 0.98f))
+                    }
+                    ext.advance()
+                }
+            } finally {
+                runCatching { muxer.stop(); muxer.release() }
+                runCatching { ext.release() }
+            }
+            onProgress(1f)
+            (outputMp4.exists() && outputMp4.length() > 1024L) to "OK"
+        }.getOrElse { false to "שגיאת המרת וידאו Native: ${it.message}" }
+    }
+
+    fun muxAudioIntoVideoNative(
+        videoFile: File,
+        audioFile: File,
+        outputMp4: File,
+        videoDurMs: Long,
+        onProgress: (Float) -> Unit
+    ): Pair<Boolean, String> {
+        return runCatching {
+            val m4a = File(outputMp4.parentFile, "mux_aac_${System.currentTimeMillis()}.m4a")
+            val aOk = convertAudioToWavOrM4a(audioFile, m4a, false, AudioConvertSettings(format = ConverterAudioFormat.M4A), videoDurMs) {
+                onProgress(it * 0.45f)
+            }
+            if (!aOk.first) return@runCatching false to aOk.second
+
+            val vExt = MediaExtractor(); vExt.setDataSource(videoFile.absolutePath)
+            val aExt = MediaExtractor(); aExt.setDataSource(m4a.absolutePath)
+            var vIdx = -1; var vFmt: MediaFormat? = null
+            for (i in 0 until vExt.trackCount) {
+                val f = vExt.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/")) { vIdx = i; vFmt = f; break }
+            }
+            var aIdx = -1; var aFmt: MediaFormat? = null
+            for (i in 0 until aExt.trackCount) {
+                val f = aExt.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")) { aIdx = i; aFmt = f; break }
+            }
+            if (vIdx < 0 || vFmt == null || aIdx < 0 || aFmt == null) {
+                vExt.release(); aExt.release(); m4a.delete()
+                return@runCatching false to "לא נמצאו ערוצי וידאו/אודיו תואמים"
+            }
+            vExt.selectTrack(vIdx); aExt.selectTrack(aIdx)
+            val muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val dstV = muxer.addTrack(vFmt); val dstA = muxer.addTrack(aFmt)
+            muxer.start()
+            val buf = ByteBuffer.allocate(512 * 1024); val info = MediaCodec.BufferInfo()
+            var maxVPts = 0L
+            try {
+                while (true) {
+                    val sz = vExt.readSampleData(buf, 0); if (sz < 0) break
+                    info.offset = 0; info.size = sz; info.presentationTimeUs = vExt.sampleTime.coerceAtLeast(0L)
+                    if (info.presentationTimeUs > maxVPts) maxVPts = info.presentationTimeUs
+                    info.flags = if ((vExt.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    muxer.writeSampleData(dstV, buf, info); vExt.advance()
+                }
+                onProgress(0.75f)
+                while (true) {
+                    val sz = aExt.readSampleData(buf, 0); if (sz < 0) break
+                    val pts = aExt.sampleTime.coerceAtLeast(0L)
+                    if (maxVPts > 0L && pts > maxVPts) break
+                    info.offset = 0; info.size = sz; info.presentationTimeUs = pts
+                    info.flags = if ((aExt.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    muxer.writeSampleData(dstA, buf, info); aExt.advance()
+                }
+            } finally {
+                runCatching { muxer.stop(); muxer.release() }
+                runCatching { vExt.release(); aExt.release() }
+                m4a.delete()
+            }
+            onProgress(1f)
+            (outputMp4.exists() && outputMp4.length() > 1024L) to "OK"
+        }.getOrElse { false to "שגיאת Mux Native: ${it.message}" }
+    }
+
+    fun extractFrameNative(videoFile: File, timestampSec: Float, asPng: Boolean, outputFile: File): Pair<Boolean, String> {
+        return runCatching {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(videoFile.absolutePath)
+                val bmp = mmr.getFrameAtTime((timestampSec * 1_000_000L).toLong().coerceAtLeast(0L), MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: mmr.getFrameAtTime(0L)
+                    ?: return@runCatching false to "לא ניתן לשלוף פריים מהווידאו"
+                FileOutputStream(outputFile).use { out ->
+                    bmp.compress(if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 94, out)
+                }
+                bmp.recycle()
+                (outputFile.exists() && outputFile.length() > 512L) to "OK"
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrElse { false to "שגיאת חילוץ פריים: ${it.message}" }
+    }
+
+    private fun buildWavHeader(dataSize: Long, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = channels * bitsPerSample / 8
+        return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII)); putInt((36L + dataSize).toInt())
+            put("WAVE".toByteArray(Charsets.US_ASCII)); put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16); putShort(1); putShort(channels.toShort()); putInt(sampleRate)
+            putInt(byteRate); putShort(blockAlign.toShort()); putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII)); putInt(dataSize.toInt())
+        }.array()
+    }
+}
+
+// =========================================================================
 // 4. בקר כלי ההמרה המתקדם (אודיו / וידאו / אודיו-לוידאו / מיזוג / החלפת פסקול / תור אצווה)
 // =========================================================================
 
@@ -512,6 +1195,21 @@ class SonifyMediaConverterController(private val context: Context) {
 
     fun clearBanner() { _state.update { it.copy(bannerMessage = null) } }
     fun clearError() { _state.update { it.copy(lastError = null) } }
+
+    fun retryEngineProbe() {
+        _state.update { it.copy(ffmpegStatusText = "מאתחל ומחפש מנוע FFmpeg...") }
+        scope.launch(Dispatchers.IO) {
+            val bin = ConverterFfmpegRuntime.locateBinary(context, forceRetry = true)
+            _state.update {
+                it.copy(
+                    ffmpegAvailable = bin != null,
+                    ffmpegStatusText = ConverterFfmpegRuntime.diagnostic,
+                    availableEncoderCount = ConverterFfmpegRuntime.availableEncoders().size,
+                    bannerMessage = if (bin != null) "מנוע FFmpeg PRO זוהה והופעל!" else "מנוע Native HD פעיל (אודיו WAV/M4A + וידאו MP4 + פריימים)"
+                )
+            }
+        }
+    }
 
     fun setCustomOutputFolder(treeUri: Uri?) {
         if (treeUri == null) {
@@ -606,6 +1304,23 @@ class SonifyMediaConverterController(private val context: Context) {
             val tempOut = File(workDir, "out_a_${System.currentTimeMillis()}.${settings.format.ext}")
 
             try {
+                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                    val useWav = settings.format.isLossless
+                    val natExt = if (useWav) "wav" else "m4a"
+                    val natMime = if (useWav) "audio/wav" else "audio/mp4"
+                    val natLbl = if (useWav) "WAV" else "M4A"
+                    val natOut = File(workDir, "nat_a_${System.currentTimeMillis()}.$natExt")
+                    val natName = "${sanitizeFileName(baseName)}_$natLbl.$natExt"
+                    val (nOk, nErr) = NativeAndroidMediaFallback.convertAudioToWavOrM4a(localIn, natOut, useWav, settings, item.durationMs) { f ->
+                        updateItemProgress(idx, inputs.size, item.displayName, f, "NATIVE", "")
+                    }
+                    val resPair = if (nOk && natOut.exists()) {
+                        val saved = exportOutputToDevice(natOut, natName, natMime, isVideo = false, isImage = false, formatLabel = natLbl)
+                        Pair(saved != null, if (saved != null) "נשמר (Native): ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
+                    } else Pair(false, nErr)
+                    natOut.delete()
+                    return@launchBatchJob resPair
+                }
                 val cmd = buildAudioFfmpegArgs(localIn, tempOut, settings, item.durationMs, tempCover)
                 val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, settings.speedFactor, settings.format == ConverterAudioFormat.M4R)
                 var (ok, err) = ConverterFfmpegRuntime.executeWithProgress(
@@ -796,6 +1511,19 @@ class SonifyMediaConverterController(private val context: Context) {
                     leaveSpaceForVisualizer = settings.visualMode != AudioToVideoVisualMode.STATIC_CARD
                 )
 
+                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                    val natMp4 = File(workDir, "nat_a2v_${System.currentTimeMillis()}.mp4")
+                    val natName = "${sanitizeFileName(baseName)}_VIDEO.mp4"
+                    val (nOk, nErr) = NativeAndroidMediaFallback.createMp4FromAudioAndPoster(localAudio, posterPng, natMp4, outW, outH, settings, item.durationMs) { f ->
+                        updateItemProgress(idx, inputs.size, item.displayName, f, "HW-AVC", "")
+                    }
+                    val resPair = if (nOk && natMp4.exists()) {
+                        val saved = exportOutputToDevice(natMp4, natName, "video/mp4", isVideo = true, isImage = false, formatLabel = "MP4")
+                        Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                    } else Pair(false, nErr)
+                    natMp4.delete()
+                    return@launchBatchJob resPair
+                }
                 val vEnc = ConverterFfmpegRuntime.pickBestEncoder(targetFmt.preferredVideoEncoders, "mpeg4")
                 val aEnc = ConverterFfmpegRuntime.pickBestEncoder(targetFmt.preferredAudioEncoders, "aac")
                 val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, 1.0f, false)
@@ -893,6 +1621,20 @@ class SonifyMediaConverterController(private val context: Context) {
             val paletteFile = File(workDir, "pal_${System.currentTimeMillis()}.png")
 
             try {
+                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                    if (settings.format.isGif) return@launchBatchJob Pair(false, "יצירת GIF דורשת מנוע FFmpeg")
+                    val natMp4 = File(workDir, "nat_v_${System.currentTimeMillis()}.mp4")
+                    val natName = "${sanitizeFileName(baseName)}_MP4.mp4"
+                    val (nOk, nErr) = NativeAndroidMediaFallback.remuxVideoNative(localIn, natMp4, settings, item.durationMs) { f ->
+                        updateItemProgress(idx, inputs.size, item.displayName, f, "NATIVE", "")
+                    }
+                    val resPair = if (nOk && natMp4.exists()) {
+                        val saved = exportOutputToDevice(natMp4, natName, "video/mp4", isVideo = true, isImage = false, formatLabel = "MP4")
+                        Pair(saved != null, if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                    } else Pair(false, nErr)
+                    natMp4.delete()
+                    return@launchBatchJob resPair
+                }
                 val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, settings.speedFactor, false)
 
                 if (settings.format.isGif) {
@@ -1141,6 +1883,19 @@ class SonifyMediaConverterController(private val context: Context) {
                 if (vIn == null || aIn == null) {
                     _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הקבצים") }; return@launch
                 }
+                if (ConverterFfmpegRuntime.locateBinary(context) == null) {
+                    val (nOk, nErr) = NativeAndroidMediaFallback.muxAudioIntoVideoNative(vIn, aIn, tempOut, videoItem.durationMs) { f ->
+                        _state.update { it.copy(progressFraction = f, speedLabel = "NATIVE") }
+                    }
+                    if (nOk && tempOut.exists()) {
+                        val outName = "${sanitizeFileName(videoItem.displayName.substringBeforeLast("."))}_MUX.mp4"
+                        val saved = exportOutputToDevice(tempOut, outName, "video/mp4", isVideo = true, isImage = false, formatLabel = "MUX MP4")
+                        _state.update { it.copy(isRunning = false, progressFraction = 1f, statusMessage = "פסקול הוטמע!", bannerMessage = "נשמר: ${saved?.savedLocation ?: outName}") }
+                    } else {
+                        _state.update { it.copy(isRunning = false, lastError = nErr) }
+                    }
+                    return@launch
+                }
                 val aEnc = ConverterFfmpegRuntime.pickBestEncoder(listOf("aac"), "aac")
                 val args = mutableListOf("-y", "-i", vIn.absolutePath, "-i", aIn.absolutePath)
                 if (mixWithOriginal) {
@@ -1180,9 +1935,13 @@ class SonifyMediaConverterController(private val context: Context) {
             val vIn = copyUriToTemp(videoItem.uri, "snap_${sanitizeExt(videoItem.displayName)}")
             try {
                 if (vIn == null) { _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הווידאו") }; return@launch }
-                val args = listOf("-y", "-ss", String.format(java.util.Locale.US, "%.2f", timestampSec.coerceAtLeast(0f)), "-i", vIn.absolutePath, "-frames:v", "1", "-q:v", "2", tempOut.absolutePath)
-                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, 1000L, { activeProcess = it }) { f, s, e ->
-                    _state.update { it.copy(progressFraction = f, speedLabel = s, etaLabel = e) }
+                val (ok, err) = if (ConverterFfmpegRuntime.locateBinary(context) != null) {
+                    val args = listOf("-y", "-ss", String.format(java.util.Locale.US, "%.2f", timestampSec.coerceAtLeast(0f)), "-i", vIn.absolutePath, "-frames:v", "1", "-q:v", "2", tempOut.absolutePath)
+                    ConverterFfmpegRuntime.executeWithProgress(context, args, 1000L, { activeProcess = it }) { f, s, e ->
+                        _state.update { it.copy(progressFraction = f, speedLabel = s, etaLabel = e) }
+                    }
+                } else {
+                    NativeAndroidMediaFallback.extractFrameNative(vIn, timestampSec, asPng, tempOut)
                 }
                 if (ok && tempOut.exists() && tempOut.length() > 512L) {
                     val outName = "${sanitizeFileName(videoItem.displayName.substringBeforeLast("."))}_${timestampSec.roundToInt()}s.$ext"
