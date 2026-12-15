@@ -2844,27 +2844,27 @@ data class DjDrumLaneInfo(
 val DJ_DRUM_LANES: List<DjDrumLaneInfo> = listOf(
     DjDrumLaneInfo(
         0, "קיק 808", "KICK", 0xFFFF3B30, DjSamplerPad.KICK_808,
-        listOf("קיק 808" to "808 kick", "קיק טכנו" to "techno kick", "קיק האוס" to "house kick", "בום באפ" to "punchy kick drum", "סאב קיק" to "sub bass kick")
+        listOf("הכל לשכבה" to "", "TR-808" to "808", "TR-909" to "909", "MPC60" to "mpc", "LinnDrum" to "linn", "SP-12" to "sp12", "DMX" to "dmx", "Club Kick" to "clubkick", "Hard Kick" to "hardkick")
     ),
     DjDrumLaneInfo(
         1, "סנר / קלאפ", "SNARE", 0xFF3B82F6, DjSamplerPad.CLAP,
-        listOf("קלאפ מועדון" to "club clap", "סנר טראפ" to "trap snare", "סנר חד" to "crispy snare", "רימשוט" to "rimshot", "סנר אקוסטי" to "acoustic snare")
+        listOf("הכל לשכבה" to "", "TR-808" to "808", "TR-909" to "909", "קלאפ" to "clap", "MPC60" to "mpc", "LinnDrum" to "linn", "SP-12" to "sp12", "רימשוט" to "rim")
     ),
     DjDrumLaneInfo(
         2, "הייהאט סגור", "HI-HAT", 0xFF14B8A6, DjSamplerPad.HIHAT_CLOSED,
-        listOf("הייהאט טראפ" to "trap hihat", "הייהאט סגור" to "closed hihat", "שייקר" to "shaker", "הייהאט טכנו" to "techno hihat")
+        listOf("הכל לשכבה" to "", "TR-808" to "808", "TR-909" to "909", "Linn Hats" to "linn", "MPC60" to "mpc", "SP-12" to "sp12", "שייקר" to "shaker")
     ),
     DjDrumLaneInfo(
         3, "מצילה / פתוח", "OPEN HAT", 0xFF22C55E, DjSamplerPad.CRASH,
-        listOf("הייהאט פתוח" to "open hihat", "מצילה קראש" to "cymbal crash", "רייד" to "ride cymbal", "ספלאש" to "splash cymbal")
+        listOf("הכל לשכבה" to "", "TR-909" to "909", "TR-808" to "808", "קראש" to "crash", "רייד" to "ride", "SP-12" to "sp12", "LinnDrum" to "linn")
     ),
     DjDrumLaneInfo(
         4, "כלי הקשה", "PERC", 0xFFFACC15, DjSamplerPad.COWBELL_PHONK,
-        listOf("קאובל פונק" to "phonk cowbell", "בונגו" to "bongo drum", "קונגה" to "conga", "טום 808" to "808 tom", "וודבלוק" to "woodblock percussion")
+        listOf("הכל לשכבה" to "", "קאובל" to "cowbell", "טום 808" to "808", "טבלה" to "tabla", "בונגו/יד" to "hand", "טמבורין" to "tambourine", "SP-12" to "sp12")
     ),
     DjDrumLaneInfo(
         5, "בס / אקורד", "BASS/STAB", 0xFFA855F7, DjSamplerPad.CHORD_STAB,
-        listOf("אקורד האוס" to "house chord stab", "בס 808" to "808 bass hit", "ריס בס" to "reese bass", "אסיד 303" to "acid synth", "ווקאל צ'ופ" to "vocal chop")
+        listOf("הכל לשכבה" to "", "אקורד האוס" to "stab", "מוג בס" to "moog", "ג'אנגל בס" to "jungbass", "בס עמוק" to "bass", "רייב" to "rave", "טכנו" to "techno", "האוס" to "house", "פלאק" to "pluck")
     )
 )
 
@@ -3184,6 +3184,742 @@ class ProDjDrumSequencer(
         }
         patternBanks[_state.value.activePatternSlot] = g
         _state.update { it.copy(grid = g, activePreset = preset) }
+    }
+}
+
+
+// =========================================================================
+// 5B-2. ספריית צלילי מקצבים ומכונות תופים אמיתיות אונליין (ייעודית ליוצר המקצבים!)
+//       מקורות נפרדים לחלוטין מחנות האפקטים:
+//       1) Tidal Drum Machines (70+ מכונות תופים קלאסיות: TR-808, TR-909, LinnDrum, MPC60, DMX...)
+//       2) TidalCycles Dirt-Samples (218 חבילות סאונד אולפן: 808, ClubKick, Bass, Moog, House Stab...)
+//       3) E-mu SP-12 / SP-1200 (דגימות 12-Bit Hip-Hop & Boom Bap מקוריות)
+//       4) VCSL Studio Percussion (כלי הקשה ומצילות אקוסטיים מוקלטים באולפן)
+// =========================================================================
+
+enum class DrumSampleSource(val labelHe: String, val labelEn: String) {
+    ALL("כל ספריות התופים (4)", "All Drum Repos (4)"),
+    DRUM_MACHINES("מכונות תופים (808/909/MPC)", "Drum Machines"),
+    DIRT_SAMPLES("Dirt-Samples Studio", "Dirt-Samples"),
+    EMU_SP12("E-mu SP-12 (Hip-Hop)", "E-mu SP-12"),
+    VCSL_STUDIO("VCSL אקוסטי והקשה", "VCSL Studio"),
+    DOWNLOADED("הצלילים שהורדתי", "My Downloaded")
+}
+
+data class ProDrumSampleItem(
+    val id: String,
+    val title: String,
+    val bankLabel: String,      // e.g. "Roland TR-808", "Akai MPC60", "Dirt-Samples (moog)"
+    val roleTag: String,        // e.g. "KICK", "SNARE", "CLAP", "HI-HAT", "OPEN HAT", "COWBELL", "BASS"
+    val laneHint: Int,          // 0..5 matching DJ_DRUM_LANES
+    val downloadUrl: String,
+    val source: DrumSampleSource,
+    val localFilePath: String? = null
+)
+
+data class DrumSampleBrowserState(
+    val activeLaneIndex: Int = 0,
+    val query: String = "",
+    val selectedSource: DrumSampleSource = DrumSampleSource.ALL,
+    val isLoadingCatalog: Boolean = false,
+    val catalogCount: Int = 0,
+    val results: List<ProDrumSampleItem> = emptyList(),
+    val downloadedSamples: List<ProDrumSampleItem> = emptyList(),
+    val downloadingIds: Set<String> = emptySet(),
+    val loadingKitName: String? = null,
+    val previewingId: String? = null,
+    val lastError: String? = null
+)
+
+data class HardwareDrumKitPreset(
+    val id: String,
+    val displayName: String,
+    val bankPrefix: String,
+    val styleHe: String,
+    val styleEn: String
+)
+
+val HARDWARE_DRUM_KITS: List<HardwareDrumKitPreset> = listOf(
+    HardwareDrumKitPreset("tr808", "Roland TR-808", "RolandTR808", "טראפ / היפ-הופ", "Trap / Hip-Hop"),
+    HardwareDrumKitPreset("tr909", "Roland TR-909", "RolandTR909", "האוס / טכנו", "House / Techno"),
+    HardwareDrumKitPreset("mpc60", "Akai MPC60", "AkaiMPC60", "בום באפ / קלאסי", "Boom Bap"),
+    HardwareDrumKitPreset("linn", "LinnDrum", "LinnDrum", "פופ / 80s פאנק", "80s Pop / Funk"),
+    HardwareDrumKitPreset("dmx", "Oberheim DMX", "OberheimDMX", "אולד סקול / אלקטרו", "Old School"),
+    HardwareDrumKitPreset("sp12", "E-mu SP-12", "EmuSP12", "היפ-הופ 12-Bit", "12-Bit Hip-Hop"),
+    HardwareDrumKitPreset("tr707", "Roland TR-707", "RolandTR707", "דיסקו / האוס", "House / Electro"),
+    HardwareDrumKitPreset("rx5", "Yamaha RX5", "YamahaRX5", "פאנצ'י אולפני", "Studio Punch")
+)
+
+class ProDjDrumSampleBrowser(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val onBanner: (String) -> Unit
+) {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val drumDir = File(context.filesDir, "sonify_dj_drum_samples_v1").apply { mkdirs() }
+    private val metaFile = File(drumDir, "drum_library.json")
+
+    private val _state = MutableStateFlow(DrumSampleBrowserState())
+    val state: StateFlow<DrumSampleBrowserState> = _state.asStateFlow()
+
+    @Volatile private var cachedCatalog: List<ProDrumSampleItem> = emptyList()
+    private var catalogLoadJob: Job? = null
+    private var previewPlayer: ExoPlayer? = null
+
+    private val hebrewDrumQueryMap = mapOf(
+        "קיק" to "kick",
+        "בס דראם" to "bd",
+        "סנר" to "snare",
+        "קלאפ" to "clap",
+        "כפיים" to "clap",
+        "רימשוט" to "rim",
+        "הייהאט" to "hh",
+        "היהאט" to "hh",
+        "מצילה" to "crash",
+        "קראש" to "crash",
+        "רייד" to "ride",
+        "פתוח" to "open",
+        "סגור" to "closed",
+        "שייקר" to "shaker",
+        "קאובל" to "cowbell",
+        "טום" to "tom",
+        "טמבורין" to "tambourine",
+        "בונגו" to "bongo",
+        "קונגה" to "conga",
+        "טבלה" to "tabla",
+        "הקשה" to "perc",
+        "אקורד" to "stab",
+        "האוס" to "house",
+        "טכנו" to "techno",
+        "רייב" to "rave",
+        "בס" to "bass",
+        "מוג" to "moog",
+        "פלאק" to "pluck",
+        "ג'אנגל" to "jungbass",
+        "אקוסטי" to "vcsl"
+    )
+
+    init {
+        loadDownloadedLibrary()
+    }
+
+    fun openForLane(laneIndex: Int) {
+        _state.update { it.copy(activeLaneIndex = laneIndex, query = "", lastError = null) }
+        ensureCatalogAndFilter()
+    }
+
+    fun setSourceFilter(src: DrumSampleSource) {
+        _state.update { it.copy(selectedSource = src) }
+        if (src == DrumSampleSource.DOWNLOADED) {
+            applyCurrentFilter()
+        } else {
+            ensureCatalogAndFilter()
+        }
+    }
+
+    fun search(rawQuery: String) {
+        _state.update { it.copy(query = rawQuery) }
+        ensureCatalogAndFilter()
+    }
+
+    fun refreshCatalogOnline() {
+        cachedCatalog = emptyList()
+        ensureCatalogAndFilter()
+    }
+
+    private fun ensureCatalogAndFilter() {
+        if (cachedCatalog.isNotEmpty()) {
+            applyCurrentFilter()
+            return
+        }
+        if (catalogLoadJob?.isActive == true) return
+        _state.update { it.copy(isLoadingCatalog = true, lastError = null) }
+        catalogLoadJob = scope.launch(Dispatchers.IO) {
+            val loaded = mutableListOf<ProDrumSampleItem>()
+            coroutineScope {
+                val j1 = async { runCatching { fetchStrudelManifest(
+                    manifestUrl = "https://raw.githubusercontent.com/felixroos/dough-samples/main/tidal-drum-machines.json",
+                    fallbackBase = "https://raw.githubusercontent.com/ritchse/tidal-drum-machines/main/machines/",
+                    source = DrumSampleSource.DRUM_MACHINES
+                ) }.getOrDefault(emptyList()) }
+                val j2 = async { runCatching { fetchStrudelManifest(
+                    manifestUrl = "https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/strudel.json",
+                    fallbackBase = "https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/",
+                    source = DrumSampleSource.DIRT_SAMPLES
+                ) }.getOrDefault(emptyList()) }
+                val j3 = async { runCatching { fetchStrudelManifest(
+                    manifestUrl = "https://raw.githubusercontent.com/felixroos/dough-samples/main/EmuSP12.json",
+                    fallbackBase = "https://raw.githubusercontent.com/felixroos/dough-samples/main/",
+                    source = DrumSampleSource.EMU_SP12
+                ) }.getOrDefault(emptyList()) }
+                val j4 = async { runCatching { fetchStrudelManifest(
+                    manifestUrl = "https://raw.githubusercontent.com/felixroos/dough-samples/main/vcsl.json",
+                    fallbackBase = "https://raw.githubusercontent.com/felixroos/dough-samples/main/",
+                    source = DrumSampleSource.VCSL_STUDIO
+                ) }.getOrDefault(emptyList()) }
+
+                loaded.addAll(j1.await())
+                loaded.addAll(j2.await())
+                loaded.addAll(j3.await())
+                loaded.addAll(j4.await())
+            }
+
+            cachedCatalog = loaded.distinctBy { it.downloadUrl }
+            _state.update {
+                it.copy(
+                    isLoadingCatalog = false,
+                    catalogCount = cachedCatalog.size,
+                    lastError = if (cachedCatalog.isEmpty()) "לא ניתן להתחבר לספריות מכונות התופים — בדוק חיבור אינטרנט ולחץ רענן" else null
+                )
+            }
+            applyCurrentFilter()
+        }
+    }
+
+    private fun applyCurrentFilter() {
+        val cur = _state.value
+        val dlMap = cur.downloadedSamples.associateBy { it.id }
+
+        if (cur.selectedSource == DrumSampleSource.DOWNLOADED) {
+            val qNorm = translateDrumQuery(cur.query)
+            val filteredDl = cur.downloadedSamples.filter { item ->
+                qNorm.isBlank() || matchesQuery(item, qNorm)
+            }
+            _state.update { it.copy(results = filteredDl) }
+            return
+        }
+
+        val qNorm = translateDrumQuery(cur.query)
+        val lane = cur.activeLaneIndex
+        val srcFilter = cur.selectedSource
+
+        val matching = cachedCatalog
+            .asSequence()
+            .filter { item -> srcFilter == DrumSampleSource.ALL || item.source == srcFilter }
+            .filter { item ->
+                if (qNorm.isBlank()) {
+                    // No search query: show crisp dedicated samples for THIS exact drum layer!
+                    item.laneHint == lane
+                } else {
+                    // Search query: match across query terms, boosting current lane!
+                    matchesQuery(item, qNorm)
+                }
+            }
+            .sortedWith(
+                compareByDescending<ProDrumSampleItem> { it.laneHint == lane }
+                    .thenByDescending { isIconicMachine(it.bankLabel) }
+                    .thenBy { it.source.ordinal }
+                    .thenBy { it.title }
+            )
+            .take(80)
+            .map { item ->
+                val dl = dlMap[item.id]
+                if (dl != null) item.copy(localFilePath = dl.localFilePath) else item
+            }
+            .toList()
+
+        _state.update {
+            it.copy(
+                results = matching,
+                lastError = if (matching.isEmpty() && cachedCatalog.isNotEmpty()) "לא נמצאו צלילי מקצב ל-\"${cur.query}\" — נסה למשל 808, 909, mpc, linn, bass, stab" else it.lastError
+            )
+        }
+    }
+
+    private fun isIconicMachine(bank: String): Int {
+        val b = bank.lowercase()
+        return when {
+            "tr808" in b || "tr-808" in b || "808" in b -> 5
+            "tr909" in b || "tr-909" in b || "909" in b -> 5
+            "mpc" in b || "linn" in b || "sp12" in b || "dmx" in b -> 4
+            "roland" in b || "korg" in b || "yamaha" in b || "moog" in b || "house" in b || "club" in b -> 3
+            else -> 1
+        }
+    }
+
+    private fun translateDrumQuery(raw: String): String {
+        var q = raw.trim().lowercase()
+        if (q.isBlank()) return ""
+        for ((he, en) in hebrewDrumQueryMap) {
+            if (q.contains(he)) q = q.replace(he, en)
+        }
+        return q.replace(Regex("[^a-z0-9\\s\\-_]"), " ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun matchesQuery(item: ProDrumSampleItem, qNorm: String): Boolean {
+        val tokens = qNorm.split(" ").filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return true
+        val hay = "${item.title} ${item.bankLabel} ${item.roleTag} ${item.downloadUrl}".lowercase()
+        return tokens.all { tok ->
+            when (tok) {
+                "kick" -> "kick" in hay || "bd" in hay
+                "snare" -> "snare" in hay || "sd" in hay || "sn" in hay
+                "clap" -> "clap" in hay || "cp" in hay
+                "hihat", "hat" -> "hat" in hay || "hh" in hay || "hc" in hay
+                "open" -> "open" in hay || "oh" in hay
+                "closed" -> "closed" in hay || "hh" in hay || "hc" in hay
+                "crash" -> "crash" in hay || "cr" in hay || "cym" in hay
+                "ride" -> "ride" in hay || "rd" in hay
+                "cowbell" -> "cowbell" in hay || "cb" in hay
+                "tom" -> "tom" in hay || "ht" in hay || "mt" in hay || "lt" in hay
+                "sp12" -> "sp12" in hay || "sp-12" in hay
+                else -> tok in hay
+            }
+        }
+    }
+
+    private fun fetchStrudelManifest(
+        manifestUrl: String,
+        fallbackBase: String,
+        source: DrumSampleSource
+    ): List<ProDrumSampleItem> {
+        val req = Request.Builder()
+            .url(manifestUrl)
+            .header("User-Agent", "SonifyProDJ/5.1 (Android BeatMaker)")
+            .build()
+        val body = http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) return emptyList()
+            r.body?.string().orEmpty()
+        }
+        if (!body.trimStart().startsWith("{")) return emptyList()
+
+        val root = JSONObject(body)
+        val rawBase = root.optString("_base", fallbackBase).ifBlank { fallbackBase }
+        val base = if (rawBase.endsWith("/")) rawBase else "$rawBase/"
+
+        val items = mutableListOf<ProDrumSampleItem>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key == "_base" || key.startsWith("_")) continue
+            val value = root.opt(key) ?: continue
+
+            val paths = mutableListOf<Pair<String, String>>() // (path, optionalNoteSuffix)
+            when (value) {
+                is String -> paths.add(value to "")
+                is JSONArray -> {
+                    val limit = min(value.length(), if (source == DrumSampleSource.VCSL_STUDIO) 4 else 8)
+                    for (i in 0 until limit) {
+                        val s = value.optString(i, "")
+                        if (s.isNotBlank()) paths.add(s to "")
+                    }
+                }
+                is JSONObject -> {
+                    val subKeys = value.keys()
+                    var taken = 0
+                    while (subKeys.hasNext() && taken < 5) {
+                        val noteK = subKeys.next()
+                        val subVal = value.opt(noteK)
+                        when (subVal) {
+                            is String -> { paths.add(subVal to noteK.uppercase()); taken++ }
+                            is JSONArray -> {
+                                val first = subVal.optString(0, "")
+                                if (first.isNotBlank()) { paths.add(first to noteK.uppercase()); taken++ }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (paths.isEmpty()) continue
+            val (laneHint, roleTag, bankNice) = classifySampleKey(key, source)
+            if (laneHint < 0) continue // Skip non-beat-maker speech/long ambient entries
+
+            paths.forEachIndexed { idx, (relPath, noteSuffix) ->
+                val lowerPath = relPath.lowercase()
+                if (!(lowerPath.endsWith(".wav") || lowerPath.endsWith(".mp3") || lowerPath.endsWith(".ogg") || lowerPath.endsWith(".flac"))) {
+                    return@forEachIndexed
+                }
+                val fullUrl = joinSampleUrl(base, relPath)
+                val fileNice = relPath.substringAfterLast("/").substringBeforeLast(".")
+                    .replace("%20", " ")
+                    .replace("_", " ")
+                    .replace("-", " ")
+                    .trim()
+                val title = buildString {
+                    append(bankNice)
+                    if (noteSuffix.isNotBlank()) append(" [$noteSuffix]")
+                    if (fileNice.isNotBlank() && !fileNice.equals(key, ignoreCase = true)) {
+                        append(" • ")
+                        append(fileNice.take(26))
+                    } else if (paths.size > 1) {
+                        append(" #${idx + 1}")
+                    }
+                }
+                items.add(
+                    ProDrumSampleItem(
+                        id = "dm_${source.ordinal}_${key}_${idx}_${relPath.hashCode()}",
+                        title = title.take(52),
+                        bankLabel = bankNice,
+                        roleTag = roleTag,
+                        laneHint = laneHint,
+                        downloadUrl = fullUrl,
+                        source = source
+                    )
+                )
+            }
+        }
+        return items
+    }
+
+    private fun joinSampleUrl(base: String, relPath: String): String {
+        if (relPath.startsWith("http://") || relPath.startsWith("https://")) {
+            return relPath.replace(" ", "%20").replace("#", "%23")
+        }
+        val cleanRel = relPath.trimStart('/')
+        val encodedRel = cleanRel.split("/").joinToString("/") { seg ->
+            seg.replace(" ", "%20").replace("#", "%23").replace("?", "%3F")
+        }
+        return base + encodedRel
+    }
+
+    /**
+     * מסווג אוטומטית כל דגימה מתוך מכונות התופים / Dirt-Samples / SP-12 / VCSL לאחת מ-6 השכבות!
+     * מחזיר Triple(laneIndex 0..5 או -1 אם לא רלוונטי, roleTag, bankDisplayName)
+     */
+    private fun classifySampleKey(key: String, source: DrumSampleSource): Triple<Int, String, String> {
+        val k = key.trim()
+        val kl = k.lowercase()
+
+        // Standard Strudel Drum Machine key pattern: e.g. "RolandTR808_bd", "AkaiMPC60_sd", "EmuSP12_hh"
+        if (k.contains("_")) {
+            val bankRaw = k.substringBeforeLast("_")
+            val suffix = k.substringAfterLast("_").lowercase()
+            val bankPretty = formatMachineName(bankRaw)
+            val mapped: Pair<Int, String>? = when (suffix) {
+                "bd" -> 0 to "KICK"
+                "sd" -> 1 to "SNARE"
+                "cp" -> 1 to "CLAP"
+                "rim" -> 1 to "RIMSHOT"
+                "hh" -> 2 to "HI-HAT"
+                "sh" -> 2 to "SHAKER"
+                "oh" -> 3 to "OPEN HAT"
+                "cr" -> 3 to "CRASH"
+                "rd" -> 3 to "RIDE"
+                "cb" -> 4 to "COWBELL"
+                "tb" -> 4 to "TAMBOURINE"
+                "ht" -> 4 to "HI TOM"
+                "mt" -> 4 to "MID TOM"
+                "lt" -> 4 to "LOW TOM"
+                "perc", "misc" -> 4 to "PERC"
+                else -> null
+            }
+            if (mapped != null) return Triple(mapped.first, mapped.second, bankPretty)
+        }
+
+        // Dirt-Samples & EmuSP12 & VCSL curated beat-maker keys
+        return when {
+            kl in setOf("bd", "808bd", "clubkick", "hardkick", "gabba", "hardcore", "kick", "bassdrum") || "kick" in kl || "bassdrum" in kl ->
+                Triple(0, "KICK", formatBankName(k, source))
+            kl in setOf("sd", "808sd", "sn", "snare", "cp", "clap", "realclaps", "rim", "electro1", "snaredrum") || "snare" in kl || "clap" in kl ->
+                Triple(1, if ("clap" in kl || kl == "cp") "CLAP" else "SNARE", formatBankName(k, source))
+            kl in setOf("hh", "hh27", "808hc", "linnhats", "hihat", "shaker", "maracas", "cabasa") || "hihat" in kl || "shaker" in kl ->
+                Triple(2, "HI-HAT", formatBankName(k, source))
+            kl in setOf("oh", "808oh", "808cy", "cr", "crash", "ride", "cymbal", "metal", "china", "splash", "gong") || "cymbal" in kl || "crash" in kl || "ride" in kl ->
+                Triple(3, "CYMBAL", formatBankName(k, source))
+            kl in setOf("808lc", "808mc", "808ht", "cb", "cowbell", "perc", "tabla", "tabla2", "bongo", "conga", "hand", "tom", "dr", "dr2", "dr55", "dr_few", "gretsch", "jazz", "east", "wood", "woodblock", "claves", "tambourine", "timbale", "agogo", "guiro", "can", "tink", "tok", "popkick") || "tom" in kl || "bongo" in kl || "conga" in kl || "woodblock" in kl || "tambourine" in kl || "cowbell" in kl || "perc" in kl || "timpani" in kl ->
+                Triple(4, "PERC", formatBankName(k, source))
+            kl in setOf("bass", "bass0", "bass1", "bass2", "bass3", "jvbass", "jungbass", "moog", "stab", "house", "rave", "techno", "hoover", "pluck", "arpy", "casio", "fm", "future", "industrial", "808", "subroc3d", "ul", "wobble", "reese", "acid", "piano", "kalimba", "marimba", "vibraphone", "glockenspiel", "xylophone", "harp", "synth", "lead", "pad", "chord", "gtr") || "bass" in kl || "moog" in kl || "stab" in kl || "synth" in kl || "marimba" in kl || "kalimba" in kl || "piano" in kl ->
+                Triple(5, "BASS/STAB", formatBankName(k, source))
+            else -> Triple(-1, "", "")
+        }
+    }
+
+    private fun formatMachineName(raw: String): String {
+        return raw
+            .replace("RolandTR", "Roland TR-")
+            .replace("RolandCR", "Roland CR-")
+            .replace("RolandMC", "Roland MC-")
+            .replace("RolandR", "Roland R")
+            .replace("AkaiMPC", "Akai MPC")
+            .replace("AkaiLinn", "Akai Linn")
+            .replace("OberheimDMX", "Oberheim DMX")
+            .replace("LinnDrum", "LinnDrum")
+            .replace("EmuSP12", "E-mu SP-12")
+            .replace("EmuDrumulator", "E-mu Drumulator")
+            .replace("KorgMinipops", "Korg Minipops")
+            .replace("YamahaRX", "Yamaha RX")
+            .replace("BossDR", "Boss DR-")
+            .replace("CasioRZ", "Casio RZ-")
+            .replace("AlesisHR", "Alesis HR-")
+            .replace("AlesisSR", "Alesis SR-")
+            .replace("_", " ")
+            .trim()
+    }
+
+    private fun formatBankName(key: String, source: DrumSampleSource): String {
+        val clean = key.replace("_", " ").replaceFirstChar { it.uppercase() }
+        return when (source) {
+            DrumSampleSource.EMU_SP12 -> "E-mu SP-12 ($clean)"
+            DrumSampleSource.VCSL_STUDIO -> "VCSL ($clean)"
+            DrumSampleSource.DIRT_SAMPLES -> "Dirt ($clean)"
+            else -> formatMachineName(key)
+        }
+    }
+
+    fun togglePreview(item: ProDrumSampleItem) {
+        if (_state.value.previewingId == item.id) {
+            stopPreview()
+            return
+        }
+        stopPreview()
+        val uri = if (!item.localFilePath.isNullOrBlank() && File(item.localFilePath).exists()) {
+            Uri.fromFile(File(item.localFilePath))
+        } else {
+            Uri.parse(item.downloadUrl)
+        }
+        val p = ExoPlayer.Builder(context)
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
+                false
+            )
+            .build()
+        previewPlayer = p
+        _state.update { it.copy(previewingId = item.id) }
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) stopPreview()
+            }
+        })
+        p.setMediaItem(MediaItem.fromUri(uri))
+        p.prepare()
+        p.play()
+    }
+
+    fun stopPreview() {
+        runCatching { previewPlayer?.stop(); previewPlayer?.release() }
+        previewPlayer = null
+        _state.update { it.copy(previewingId = null) }
+    }
+
+    fun downloadAndAssignToLane(
+        item: ProDrumSampleItem,
+        laneIndex: Int,
+        drumSequencer: ProDjDrumSequencer
+    ) {
+        if (!item.localFilePath.isNullOrBlank() && File(item.localFilePath).exists()) {
+            drumSequencer.assignCustomSoundToLane(laneIndex, File(item.localFilePath), item.title)
+            onBanner("צליל מקצב \"${item.title}\" נטען לשכבה #${laneIndex + 1}!")
+            return
+        }
+        if (item.id in _state.value.downloadingIds) return
+        _state.update { it.copy(downloadingIds = it.downloadingIds + item.id) }
+        scope.launch(Dispatchers.IO) {
+            val savedPath = downloadSampleFileBlocking(item)
+            if (savedPath != null) {
+                val updated = item.copy(localFilePath = savedPath)
+                _state.update { cur ->
+                    val nextDl = listOf(updated) + cur.downloadedSamples.filterNot { it.id == item.id }
+                    val nextRes = cur.results.map { if (it.id == item.id) updated else it }
+                    cur.copy(downloadedSamples = nextDl, results = nextRes, downloadingIds = cur.downloadingIds - item.id)
+                }
+                persistDownloadedLibrary()
+                drumSequencer.assignCustomSoundToLane(laneIndex, File(savedPath), item.title)
+                onBanner("הורד לשכבה #${laneIndex + 1}: ${item.title}")
+            } else {
+                _state.update { it.copy(downloadingIds = it.downloadingIds - item.id) }
+                onBanner("שגיאה בהורדת הדגימה — נסה דגימה אחרת")
+            }
+        }
+    }
+
+    /**
+     * טוען קיט מלא של מכונת תופים אמיתית (TR-808 / TR-909 / MPC60 / LinnDrum / DMX / SP-12) לכל 6 השכבות בלחיצה אחת!
+     */
+    fun loadFullHardwareKit(kit: HardwareDrumKitPreset, drumSequencer: ProDjDrumSequencer) {
+        if (_state.value.loadingKitName != null) return
+        _state.update { it.copy(loadingKitName = kit.displayName) }
+        scope.launch(Dispatchers.IO) {
+            if (cachedCatalog.isEmpty()) {
+                val loaded = mutableListOf<ProDrumSampleItem>()
+                coroutineScope {
+                    val j1 = async { runCatching { fetchStrudelManifest("https://raw.githubusercontent.com/felixroos/dough-samples/main/tidal-drum-machines.json", "https://raw.githubusercontent.com/ritchse/tidal-drum-machines/main/machines/", DrumSampleSource.DRUM_MACHINES) }.getOrDefault(emptyList()) }
+                    val j2 = async { runCatching { fetchStrudelManifest("https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/strudel.json", "https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/", DrumSampleSource.DIRT_SAMPLES) }.getOrDefault(emptyList()) }
+                    val j3 = async { runCatching { fetchStrudelManifest("https://raw.githubusercontent.com/felixroos/dough-samples/main/EmuSP12.json", "https://raw.githubusercontent.com/felixroos/dough-samples/main/", DrumSampleSource.EMU_SP12) }.getOrDefault(emptyList()) }
+                    loaded.addAll(j1.await()); loaded.addAll(j2.await()); loaded.addAll(j3.await())
+                }
+                cachedCatalog = loaded.distinctBy { it.downloadUrl }
+            }
+
+            val prefixLower = kit.bankPrefix.lowercase()
+            val prettyLower = kit.displayName.lowercase()
+            val machineSamples = cachedCatalog.filter { s ->
+                val hay = "${s.bankLabel} ${s.id} ${s.downloadUrl}".lowercase()
+                prefixLower in hay || prettyLower in hay
+            }
+
+            // Pick best representative sample for each of the 6 layers (0..5)
+            val picks = mutableListOf<Pair<Int, ProDrumSampleItem>>()
+            for (lane in 0..4) {
+                val chosen = machineSamples.firstOrNull { it.laneHint == lane }
+                if (chosen != null) picks.add(lane to chosen)
+            }
+            // For layer 5 (Bass / Stab), pick matching bass/stab from Dirt-Samples matching kit genre!
+            val bassKeyword = when (kit.id) {
+                "tr808", "sp12", "mpc60" -> "808"
+                "tr909", "tr707" -> "stab"
+                else -> "moog"
+            }
+            val lane5Pick = cachedCatalog.firstOrNull { it.laneHint == 5 && bassKeyword in "${it.bankLabel} ${it.title}".lowercase() }
+                ?: cachedCatalog.firstOrNull { it.laneHint == 5 }
+            if (lane5Pick != null) picks.add(5 to lane5Pick)
+
+            var assignedCount = 0
+            val newlyDownloaded = mutableListOf<ProDrumSampleItem>()
+            coroutineScope {
+                val jobs = picks.map { (laneIdx, item) ->
+                    async {
+                        val existing = _state.value.downloadedSamples.firstOrNull { it.id == item.id && !it.localFilePath.isNullOrBlank() && File(it.localFilePath).exists() }
+                        val path = existing?.localFilePath ?: downloadSampleFileBlocking(item)
+                        if (path != null) Triple(laneIdx, item.copy(localFilePath = path), path) else null
+                    }
+                }
+                jobs.forEach { d ->
+                    val res = d.await() ?: return@forEach
+                    drumSequencer.assignCustomSoundToLane(res.first, File(res.third), res.second.title)
+                    newlyDownloaded.add(res.second)
+                    assignedCount++
+                }
+            }
+
+            if (newlyDownloaded.isNotEmpty()) {
+                _state.update { cur ->
+                    val newIds = newlyDownloaded.map { it.id }.toSet()
+                    val mergedDl = newlyDownloaded + cur.downloadedSamples.filterNot { it.id in newIds }
+                    cur.copy(downloadedSamples = mergedDl, catalogCount = cachedCatalog.size, loadingKitName = null)
+                }
+                persistDownloadedLibrary()
+                onBanner("קיט מלא ${kit.displayName} נטען ($assignedCount שכבות מוכנות לניגון)!")
+            } else {
+                _state.update { it.copy(loadingKitName = null) }
+                onBanner("לא הצלחנו לטעון את קיט ${kit.displayName} — בדוק חיבור רשת")
+            }
+        }
+    }
+
+    fun importLocalDrumSample(uri: Uri, displayName: String, laneIndex: Int, drumSequencer: ProDjDrumSequencer) {
+        scope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                val cleanTitle = displayName.substringBeforeLast(".").ifBlank { "Drum Sample" }
+                val ext = displayName.substringAfterLast(".", "wav").lowercase().take(4)
+                val id = "local_dm_${System.currentTimeMillis()}"
+                val dest = File(drumDir, "$id.$ext")
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    FileOutputStream(dest).use { out -> inp.copyTo(out) }
+                } ?: return@runCatching null
+                ProDrumSampleItem(
+                    id = id,
+                    title = cleanTitle,
+                    bankLabel = "קובץ מקומי",
+                    roleTag = DJ_DRUM_LANES.getOrNull(laneIndex)?.defaultNameEn ?: "DRUM",
+                    laneHint = laneIndex,
+                    downloadUrl = dest.absolutePath,
+                    source = DrumSampleSource.DOWNLOADED,
+                    localFilePath = dest.absolutePath
+                )
+            }.getOrNull()
+            if (saved != null && saved.localFilePath != null) {
+                _state.update { it.copy(downloadedSamples = listOf(saved) + it.downloadedSamples) }
+                persistDownloadedLibrary()
+                drumSequencer.assignCustomSoundToLane(laneIndex, File(saved.localFilePath), saved.title)
+                onBanner("דגימה מקומית נטענה לשכבה #${laneIndex + 1}: ${saved.title}")
+            }
+        }
+    }
+
+    fun deleteDownloadedSample(item: ProDrumSampleItem) {
+        item.localFilePath?.let { runCatching { File(it).delete() } }
+        _state.update { cur ->
+            cur.copy(
+                downloadedSamples = cur.downloadedSamples.filterNot { it.id == item.id },
+                results = cur.results.map { if (it.id == item.id) it.copy(localFilePath = null) else it }
+            )
+        }
+        persistDownloadedLibrary()
+    }
+
+    private fun downloadSampleFileBlocking(item: ProDrumSampleItem): String? {
+        return runCatching {
+            val lower = item.downloadUrl.lowercase()
+            val ext = when {
+                lower.contains(".mp3") -> "mp3"
+                lower.contains(".ogg") -> "ogg"
+                lower.contains(".flac") -> "flac"
+                else -> "wav"
+            }
+            val safeId = item.id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+            val dest = File(drumDir, "$safeId.$ext")
+            val req = Request.Builder()
+                .url(item.downloadUrl)
+                .header("User-Agent", "SonifyProDJ/5.1 (Android BeatMaker)")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val b = resp.body ?: error("Empty body")
+                FileOutputStream(dest).use { out -> b.byteStream().copyTo(out) }
+            }
+            if (dest.length() < 512L) { dest.delete(); error("קובץ ריק") }
+            dest.absolutePath
+        }.getOrNull()
+    }
+
+    private fun loadDownloadedLibrary() {
+        if (!metaFile.exists()) return
+        val list = runCatching {
+            val arr = JSONArray(metaFile.readText())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val path = o.optString("localFilePath", "")
+                    if (path.isNotBlank() && File(path).exists()) {
+                        add(
+                            ProDrumSampleItem(
+                                id = o.optString("id"),
+                                title = o.optString("title"),
+                                bankLabel = o.optString("bankLabel", "Drum Kit"),
+                                roleTag = o.optString("roleTag", "DRUM"),
+                                laneHint = o.optInt("laneHint", 0),
+                                downloadUrl = o.optString("downloadUrl"),
+                                source = runCatching { DrumSampleSource.valueOf(o.optString("source")) }.getOrDefault(DrumSampleSource.DOWNLOADED),
+                                localFilePath = path
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        _state.update { it.copy(downloadedSamples = list) }
+    }
+
+    private fun persistDownloadedLibrary() {
+        runCatching {
+            val arr = JSONArray()
+            _state.value.downloadedSamples.forEach { it ->
+                arr.put(
+                    JSONObject()
+                        .put("id", it.id)
+                        .put("title", it.title)
+                        .put("bankLabel", it.bankLabel)
+                        .put("roleTag", it.roleTag)
+                        .put("laneHint", it.laneHint)
+                        .put("downloadUrl", it.downloadUrl)
+                        .put("source", it.source.name)
+                        .put("localFilePath", it.localFilePath ?: "")
+                )
+            }
+            metaFile.writeText(arr.toString())
+        }
+    }
+
+    fun release() {
+        catalogLoadJob?.cancel()
+        stopPreview()
     }
 }
 
@@ -4739,6 +5475,10 @@ class ProDjConsoleController(private val context: Context) {
         if (a.isMasterDeck) a.effectiveBpm else b.effectiveBpm
     }
 
+    val drumSampleBrowser = ProDjDrumSampleBrowser(context, scope) { msg ->
+        _mixer.update { it.copy(statusBanner = msg) }
+    }
+
     val liveLooper = ProDjLiveLooperEngine(scope) {
         val a = deckA.state.value; val b = deckB.state.value
         if (a.isMasterDeck) a.effectiveBpm else b.effectiveBpm
@@ -5211,6 +5951,7 @@ class ProDjConsoleController(private val context: Context) {
 
     fun release() {
         drumSequencer.stop()
+        drumSampleBrowser.release()
         liveLooper.release()
         sfxStore.release()
         metronomeJob?.cancel()
