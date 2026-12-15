@@ -191,6 +191,7 @@ fun SonifyProDjControllerOverlay(
     val deckBState by controller.deckB.state.collectAsState()
     val mixerState by controller.mixer.collectAsState()
     val drumState by controller.drumSequencer.state.collectAsState()
+    val drumBrowserState by controller.drumSampleBrowser.state.collectAsState()
     val looperSlots by controller.liveLooper.slots.collectAsState()
     val sfxState by controller.sfxStore.state.collectAsState()
     val crateItems by controller.crate.collectAsState()
@@ -233,7 +234,7 @@ fun SonifyProDjControllerOverlay(
     ) { uri: Uri? ->
         if (uri != null) {
             val name = queryUriDisplayName(context, uri) ?: "Drum Sample"
-            controller.sfxStore.importLocalDrumLaneUri(uri, name, pendingLocalDrumLane, controller.drumSequencer)
+            controller.drumSampleBrowser.importLocalDrumSample(uri, name, pendingLocalDrumLane, controller.drumSequencer)
             drumSoundPickerLaneIdx = null
         }
     }
@@ -475,13 +476,16 @@ fun SonifyProDjControllerOverlay(
                             ProDjDrumMachinePanel(
                                 sequencer = controller.drumSequencer,
                                 drumState = drumState,
+                                loadingKitName = drumBrowserState.loadingKitName,
                                 masterBpm = if (deckAState.isMasterDeck) deckAState.effectiveBpm else deckBState.effectiveBpm,
                                 isLandscape = isLandscape,
                                 isEn = isEn,
+                                onLoadHardwareKit = { kit ->
+                                    controller.drumSampleBrowser.loadFullHardwareKit(kit, controller.drumSequencer)
+                                },
                                 onOpenLaneSoundPicker = { laneIdx ->
                                     drumSoundPickerLaneIdx = laneIdx
-                                    val defaultQ = DJ_DRUM_LANES[laneIdx].suggestedQueries.first().second
-                                    controller.sfxStore.searchOnline(defaultQ)
+                                    controller.drumSampleBrowser.openForLane(laneIdx)
                                 }
                             )
                         }
@@ -558,13 +562,13 @@ fun SonifyProDjControllerOverlay(
                 )
             }
 
-            // --- חלון חיפוש והורדת צלילי מקצבים מאתרים מקצועיים לשכבה שנבחרה ביוצר המקצבים! ---
+            // --- חלון חיפוש והורדת צלילי מקצבים ומכונות תופים אמיתיות (TR-808/909/MPC/Dirt/SP-12/VCSL) ---
             drumSoundPickerLaneIdx?.let { targetLane ->
                 DrumLayerOnlineSoundSheet(
                     laneInfo = DJ_DRUM_LANES[targetLane],
                     currentCustomName = drumState.customLaneSoundNames[targetLane],
-                    sfxManager = controller.sfxStore,
-                    sfxState = sfxState,
+                    browser = controller.drumSampleBrowser,
+                    browserState = drumBrowserState,
                     drumSequencer = controller.drumSequencer,
                     isEn = isEn,
                     onPickLocalFile = {
@@ -572,7 +576,7 @@ fun SonifyProDjControllerOverlay(
                         localDrumLaneImporter.launch(arrayOf("audio/*"))
                     },
                     onDismiss = {
-                        controller.sfxStore.stopPreview()
+                        controller.drumSampleBrowser.stopPreview()
                         drumSoundPickerLaneIdx = null
                     }
                 )
@@ -2531,9 +2535,11 @@ private fun StemFaderRow(label: String, value: Float, muted: Boolean, color: Col
 private fun ProDjDrumMachinePanel(
     sequencer: ProDjDrumSequencer,
     drumState: DjDrumSequencerState,
+    loadingKitName: String?,
     masterBpm: Float,
     isLandscape: Boolean,
     isEn: Boolean,
+    onLoadHardwareKit: (HardwareDrumKitPreset) -> Unit,
     onOpenLaneSoundPicker: (Int) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -2585,6 +2591,38 @@ private fun ProDjDrumMachinePanel(
             Slider(value = drumState.volume, onValueChange = { sequencer.setVolume(it) }, valueRange = 0.05f..1f, colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber), modifier = Modifier.weight(1f).height(22.dp))
             Text("SWING ${(drumState.swingPercent * 100).toInt()}%", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
             Slider(value = drumState.swingPercent, onValueChange = { sequencer.setSwing(it) }, valueRange = 0f..0.38f, colors = SliderDefaults.colors(thumbColor = DeckACyan, activeTrackColor = DeckACyan), modifier = Modifier.weight(1f).height(22.dp))
+        }
+
+        // Row 3: 1-Tap Authentic Hardware Drum Machine Kits (Downloads & assigns all 6 layers from TR-808, TR-909, MPC60, LinnDrum, DMX, SP-12!)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (loadingKitName != null) (if (isEn) "Loading $loadingKitName..." else "טוען $loadingKitName...")
+                else (if (isEn) "KITS:" else "קיטים מלאים:"),
+                color = if (loadingKitName != null) DjAmber else DjGreen,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Black
+            )
+            HARDWARE_DRUM_KITS.forEach { kit ->
+                val isLoadingThis = loadingKitName == kit.displayName
+                Surface(
+                    onClick = { onLoadHardwareKit(kit) },
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (isLoadingThis) DjAmber.copy(alpha = 0.30f) else Color(0xFF101B29),
+                    border = BorderStroke(1.dp, if (isLoadingThis) DjAmber else DjGreen.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = kit.displayName,
+                        color = if (isLoadingThis) DjAmber else Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.5.dp)
+                    )
+                }
+            }
         }
 
         // 6 Studio Drum Layers (Each with Online Pro Sound Search/Download, Audition Hit, Mute, Solo, Pitch, Volume & 16 Velocity Steps!)
@@ -2756,7 +2794,7 @@ private fun DrumStepCell(
 }
 
 // =========================================================================
-// 11B. חלון חיפוש והורדת צלילי מקצבים מאתרים מקצועיים לשכבה ביוצר המקצבים!
+// 11B. חלון חיפוש והורדת צלילי מקצבים ומכונות תופים מקצועיות (TR-808, TR-909, MPC60, Dirt-Samples, SP-12, VCSL)
 // =========================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2764,38 +2802,42 @@ private fun DrumStepCell(
 private fun DrumLayerOnlineSoundSheet(
     laneInfo: DjDrumLaneInfo,
     currentCustomName: String?,
-    sfxManager: ProDjOnlineSfxManager,
-    sfxState: OnlineSfxStoreState,
+    browser: ProDjDrumSampleBrowser,
+    browserState: DrumSampleBrowserState,
     drumSequencer: ProDjDrumSequencer,
     isEn: Boolean,
     onPickLocalFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val col = Color(laneInfo.colorHex)
-    var queryInput by remember(laneInfo.index) { mutableStateOf(laneInfo.suggestedQueries.first().first) }
-    val displayList = if (sfxState.selectedSource == SfxSourceSite.DOWNLOADED) sfxState.downloadedSfx else sfxState.results
+    var queryInput by remember(laneInfo.index) { mutableStateOf("") }
+    val displayList = browserState.results
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF10151F), contentColor = Color.White) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 580.dp).padding(horizontal = 14.dp).padding(bottom = 24.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 600.dp).padding(horizontal = 14.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isEn) "Pro Drum Sounds • ${laneInfo.defaultNameEn}" else "חיפוש והורדת צלילים לשכבת: ${laneInfo.defaultNameHe}",
+                        text = if (isEn) "Pro Drum Machines • ${laneInfo.defaultNameEn}" else "ספריית מכונות תופים • ${laneInfo.defaultNameHe}",
                         color = col, fontSize = 14.5.sp, fontWeight = FontWeight.Black
                     )
+                    val countInfo = if (browserState.catalogCount > 0) " (${browserState.catalogCount} דגימות אולפן)" else ""
                     Text(
-                        text = (if (isEn) "Loaded: " else "צליל נוכחי: ") + (currentCustomName ?: (if (isEn) "Built-in Synth" else "סינתיסייזר מובנה")),
-                        color = Color(0xFF94A3B8), fontSize = 11.sp
+                        text = (if (isEn) "Loaded: " else "צליל נוכחי: ") + (currentCustomName ?: (if (isEn) "Built-in Synth" else "סינתיסייזר מובנה")) + countInfo,
+                        color = Color(0xFF94A3B8), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (currentCustomName != null) {
                         SmallHardwareToggle(if (isEn) "RESET" else "איפוס", false, DjRed) {
                             drumSequencer.resetLaneToDefaultSound(laneInfo.index)
                         }
+                    }
+                    IconButton(onClick = { browser.refreshCatalogOnline() }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Refresh, null, tint = DeckACyan, modifier = Modifier.size(17.dp))
                     }
                     OutlinedButton(onClick = onPickLocalFile, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                         Icon(Icons.Rounded.AudioFile, null, tint = DeckACyan, modifier = Modifier.size(15.dp))
@@ -2805,19 +2847,22 @@ private fun DrumLayerOnlineSoundSheet(
                 }
             }
 
-            // Search Input + Search Button
+            // Live Search Input across 6,000+ real drum machine one-shots
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = queryInput,
-                    onValueChange = { queryInput = it },
-                    placeholder = { Text(if (isEn) "Search pro drum samples..." else "חפש קיק, סנר, הייהאט, קאובל, בס...", fontSize = 12.sp) },
+                    onValueChange = {
+                        queryInput = it
+                        browser.search(it)
+                    },
+                    placeholder = { Text(if (isEn) "Filter: 808, 909, mpc, linn, sp12, moog, stab..." else "סנן: 808, 909, mpc, linn, קאובל, מוג, אקורד...", fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.5.sp)
                 )
                 Button(
-                    onClick = { sfxManager.searchOnline(queryInput) },
+                    onClick = { browser.search(queryInput) },
                     colors = ButtonDefaults.buttonColors(containerColor = col, contentColor = Color.Black),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
@@ -2826,45 +2871,60 @@ private fun DrumLayerOnlineSoundSheet(
                 }
             }
 
-            // Curated Quick Searches tailored specifically to THIS drum layer!
+            // Curated Quick Filters tailored to THIS layer (e.g. TR-808, TR-909, MPC60, LinnDrum, SP-12, Moog, House Stab)
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 laneInfo.suggestedQueries.forEach { (heLbl, enQ) ->
+                    val activeChip = browserState.query.equals(enQ, ignoreCase = true)
                     Surface(
-                        onClick = { queryInput = if (isEn) enQ else heLbl; sfxManager.searchOnline(enQ) },
+                        onClick = { queryInput = enQ; browser.search(enQ) },
                         shape = RoundedCornerShape(8.dp),
-                        color = col.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, col.copy(alpha = 0.55f))
+                        color = if (activeChip) col.copy(alpha = 0.34f) else col.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, if (activeChip) Color.White else col.copy(alpha = 0.55f))
                     ) {
-                        Text(if (isEn) enQ else heLbl, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        Text(if (isEn) enQ.ifBlank { "All" } else heLbl, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                     }
                 }
             }
 
-            // 4 Real Online Sources Filter
+            // 4 Dedicated Drum Machine & Beat Sample Sources (completely separate from SFX Store!)
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                SfxSourceSite.entries.forEach { src ->
-                    SmallHardwareToggle(if (isEn) src.labelEn else src.labelHe, sfxState.selectedSource == src, if (src == SfxSourceSite.DOWNLOADED) DjGreen else DeckACyan) {
-                        sfxManager.setSourceFilter(src)
+                DrumSampleSource.entries.forEach { src ->
+                    val suffix = if (src == DrumSampleSource.DOWNLOADED) " (${browserState.downloadedSamples.size})" else ""
+                    SmallHardwareToggle(
+                        label = (if (isEn) src.labelEn else src.labelHe) + suffix,
+                        active = browserState.selectedSource == src,
+                        activeColor = if (src == DrumSampleSource.DOWNLOADED) DjGreen else DeckACyan
+                    ) {
+                        browser.setSourceFilter(src)
                     }
                 }
             }
 
-            if (sfxState.isSearching) {
-                Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+            if (browserState.isLoadingCatalog) {
+                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         CircularProgressIndicator(color = col)
-                        Text(if (isEn) "Searching Mixkit, Freesound, Archive & Wikimedia..." else "מחפש צלילי מקצב ב-Mixkit, Freesound, Archive ו-Wikimedia...", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                        Text(
+                            text = if (isEn) "Loading Tidal Drum Machines, Dirt-Samples, E-mu SP-12 & VCSL..."
+                            else "טוען ספריות מכונות תופים (TR-808/909, Dirt-Samples, SP-12, VCSL)...",
+                            color = Color(0xFF94A3B8), fontSize = 11.sp, textAlign = TextAlign.Center
+                        )
                     }
                 }
             } else if (displayList.isEmpty()) {
                 Box(Modifier.fillMaxWidth().height(130.dp), contentAlignment = Alignment.Center) {
-                    Text(sfxState.lastError ?: (if (isEn) "No drum sounds found — try another query." else "לא נמצאו צלילים — נסה תגית מהירה למעלה."), color = Color(0xFF94A3B8), fontSize = 12.sp, textAlign = TextAlign.Center)
+                    Text(
+                        text = browserState.lastError ?: (if (browserState.selectedSource == DrumSampleSource.DOWNLOADED)
+                            (if (isEn) "No downloaded drum samples yet — pick one from the drum machine repos!" else "עדיין לא הורדת צלילי מקצב — בחר מקור תופים למעלה והורד!")
+                        else (if (isEn) "No matching drum one-shots — tap 'All' or clear filter." else "לא נמצאו דגימות תואמות — לחץ 'הכל לשכבה' או נקה את החיפוש.")),
+                        color = Color(0xFF94A3B8), fontSize = 12.sp, textAlign = TextAlign.Center
+                    )
                 }
             } else {
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     items(displayList, key = { it.id }) { item ->
-                        val isPreviewing = sfxState.previewingId == item.id
-                        val isDownloading = item.id in sfxState.downloadingIds
+                        val isPreviewing = browserState.previewingId == item.id
+                        val isDownloading = item.id in browserState.downloadingIds
                         val isDownloaded = !item.localFilePath.isNullOrBlank()
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(DjPanel).border(1.dp, if (isDownloaded) DjGreen.copy(alpha = 0.45f) else DjBorder, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -2872,7 +2932,7 @@ private fun DrumLayerOnlineSoundSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Surface(
-                                onClick = { sfxManager.togglePreview(item) },
+                                onClick = { browser.togglePreview(item) },
                                 shape = CircleShape,
                                 color = if (isPreviewing) DjAmber.copy(alpha = 0.30f) else Color(0xFF0E1420),
                                 border = BorderStroke(1.2.dp, if (isPreviewing) DjAmber else col),
@@ -2884,16 +2944,18 @@ private fun DrumLayerOnlineSoundSheet(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val durTxt = if (item.durationSec > 0.05f) String.format(" • %.1fs", item.durationSec) else ""
-                                Text("${item.sourceSite.labelEn}$durTxt", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(color = col.copy(alpha = 0.22f), shape = RoundedCornerShape(4.dp)) {
+                                        Text(item.roleTag, color = col, fontSize = 8.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                    }
+                                    Text("${item.source.labelEn} • ${item.bankLabel}", color = Color(0xFF94A3B8), fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                             if (isDownloading) {
                                 CircularProgressIndicator(color = col, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
                             } else {
                                 Surface(
-                                    onClick = {
-                                        sfxManager.downloadAndAssignToDrumLane(item, laneInfo.index, drumSequencer)
-                                    },
+                                    onClick = { browser.downloadAndAssignToLane(item, laneInfo.index, drumSequencer) },
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (isDownloaded) DjGreen.copy(alpha = 0.25f) else col.copy(alpha = 0.24f),
                                     border = BorderStroke(1.dp, if (isDownloaded) DjGreen else col)
@@ -2901,11 +2963,16 @@ private fun DrumLayerOnlineSoundSheet(
                                     Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Icon(if (isDownloaded) Icons.Rounded.Check else Icons.Rounded.Download, null, tint = if (isDownloaded) DjGreen else col, modifier = Modifier.size(14.dp))
                                         Text(
-                                            text = if (isDownloaded) (if (isEn) "USE" else "בחר") else (if (isEn) "DL & SET" else "הורד ושייך"),
+                                            text = if (isDownloaded) (if (isEn) "USE" else "בחר") else (if (isEn) "DL & SET" else "הורד לשכבה"),
                                             color = if (isDownloaded) DjGreen else Color.White,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Black
                                         )
+                                    }
+                                }
+                                if (browserState.selectedSource == DrumSampleSource.DOWNLOADED) {
+                                    IconButton(onClick = { browser.deleteDownloadedSample(item) }, modifier = Modifier.size(26.dp)) {
+                                        Icon(Icons.Rounded.Delete, null, tint = DjRed, modifier = Modifier.size(15.dp))
                                     }
                                 }
                             }
