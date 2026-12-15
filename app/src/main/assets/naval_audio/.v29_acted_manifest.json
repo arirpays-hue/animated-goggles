@@ -24,6 +24,36 @@
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
   },
+  "radio_chatter_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_chatter_02": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_chatter_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_chatter_04": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_chatter_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_crate_01": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
   "radio_hit_01": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
@@ -95,6 +125,11 @@
     "v": "v29"
   },
   "radio_launch_05": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_mine_01": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
@@ -204,6 +239,21 @@
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
   },
+  "radio_panic_sunk_06": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_07": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_panic_sunk_08": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
   "radio_recon_01": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
@@ -235,6 +285,11 @@
     "v": "v29"
   },
   "radio_salvo_03": {
+    "backend": "gemini",
+    "model": "gemini-2.5-flash-preview-tts",
+    "v": "v29"
+  },
+  "radio_start_01": {
     "backend": "gemini",
     "model": "gemini-2.5-flash-preview-tts",
     "v": "v29"
