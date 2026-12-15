@@ -26,7 +26,9 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,10 +43,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -68,11 +74,23 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 // =========================================================================
-// 1. גשר פתיחה מהירה מתוך MainActivity וכל מסך אחר באפליקציה
+// 1. גשר פתיחה מהירה מתוך MainActivity, תפריט 3 הנקודות וכל מסך אחר
 // =========================================================================
+
+data class SingleExportTarget(
+    val trackId: String,
+    val title: String,
+    val artist: String = "",
+    val artworkUrl: String = "",
+    val existingFile: DiscoveredOfflineFile? = null,
+    val originalTrack: Track? = null
+)
 
 object SonifyEssentialsBridge {
     private val _showHub = MutableStateFlow(false)
@@ -80,6 +98,9 @@ object SonifyEssentialsBridge {
 
     private val _showDrivingMode = MutableStateFlow(false)
     val showDrivingMode: StateFlow<Boolean> = _showDrivingMode.asStateFlow()
+
+    private val _singleTrackExport = MutableStateFlow<SingleExportTarget?>(null)
+    val singleTrackExport: StateFlow<SingleExportTarget?> = _singleTrackExport.asStateFlow()
 
     fun openHub() { _showHub.value = true }
     fun closeHub() { _showHub.value = false }
@@ -90,10 +111,36 @@ object SonifyEssentialsBridge {
     }
 
     fun closeDrivingMode() { _showDrivingMode.value = false }
+
+    fun openSingleTrackExport(track: Track) {
+        _singleTrackExport.value = SingleExportTarget(
+            trackId = track.id,
+            title = track.title,
+            artist = track.artist,
+            artworkUrl = track.artworkUrl,
+            existingFile = null,
+            originalTrack = track
+        )
+    }
+
+    fun openSingleFileExport(item: DiscoveredOfflineFile) {
+        _singleTrackExport.value = SingleExportTarget(
+            trackId = item.matchedTrackId ?: item.file.nameWithoutExtension,
+            title = item.displayTitle,
+            artist = item.artist,
+            artworkUrl = item.artworkUrl,
+            existingFile = item,
+            originalTrack = null
+        )
+    }
+
+    fun closeSingleTrackExport() {
+        _singleTrackExport.value = null
+    }
 }
 
 // =========================================================================
-// 2. הגדרות שמורות לפיצ'רים ההכרחיים ולייצוא MP3
+// 2. הגדרות שמורות לפיצ'רים ההכרחיים, איכות ייצוא MP3, תמונת שיר ומיקום כפתור
 // =========================================================================
 
 enum class Mp3ExportMode {
@@ -107,18 +154,41 @@ enum class Mp3ConflictPolicy {
     OVERWRITE  // דורס קובץ קיים באותו שם
 }
 
+enum class Mp3ExportQuality(
+    val kbps: Int,
+    val ffmpegBitrate: String,
+    val sampleRate: Int,
+    val shortLabel: String,
+    val labelHe: String,
+    val labelEn: String
+) {
+    ECONOMY_128(128, "128k", 44100, "128k", "חסכוני (128k)", "Economy (128k)"),
+    STANDARD_192(192, "192k", 44100, "192k", "מומלץ (192k)", "Standard (192k)"),
+    HIGH_256(256, "256k", 44100, "256k", "גבוה (256k)", "High (256k)"),
+    STUDIO_320(320, "320k", 48000, "320k", "מקסימלי (320k)", "Max (320k)")
+}
+
+enum class QuickToolsButtonMode {
+    EDGE_TAB,      // לשונית צד דקה וניתנת לגרירה על קצה המסך (לא מפריעה לגלילה!)
+    SETTINGS_ONLY  // ללא כפתור צף בספרייה — גישה מתוך מסך ההגדרות ומתפריט 3 הנקודות בלבד
+}
+
 data class SonifyEssentialsPrefs(
     val exportFolderUri: String? = null,
     val autoExportOnDownload: Boolean = false,
     val exportMode: Mp3ExportMode = Mp3ExportMode.COPY,
     val conflictPolicy: Mp3ConflictPolicy = Mp3ConflictPolicy.RENAME,
+    val exportQuality: Mp3ExportQuality = Mp3ExportQuality.STANDARD_192,
     val embedId3Tags: Boolean = true,
+    val embedCoverArt: Boolean = true,
+    val exportSeparateCoverJpg: Boolean = false,
+    val quickButtonMode: QuickToolsButtonMode = QuickToolsButtonMode.EDGE_TAB,
+    val edgeTabTopFraction: Float = 0.28f, // מיקום אנכי שמור ללשונית הצד (0.16..0.72)
     val pauseOnHeadphoneDisconnect: Boolean = true,
     val safeHeadphoneVolumeGuard: Boolean = true,
     val safeHeadphoneVolumePercent: Int = 55,
     val shakeToSkipEnabled: Boolean = false,
-    val shakeSensitivity: Float = 1.0f,
-    val showFloatingToolsPill: Boolean = true
+    val shakeSensitivity: Float = 1.0f
 )
 
 object SonifyEssentialsPrefsStore {
@@ -141,13 +211,21 @@ object SonifyEssentialsPrefsStore {
             conflictPolicy = runCatching {
                 Mp3ConflictPolicy.valueOf(sp.getString("conflict_policy", Mp3ConflictPolicy.RENAME.name) ?: Mp3ConflictPolicy.RENAME.name)
             }.getOrDefault(Mp3ConflictPolicy.RENAME),
+            exportQuality = runCatching {
+                Mp3ExportQuality.valueOf(sp.getString("export_quality", Mp3ExportQuality.STANDARD_192.name) ?: Mp3ExportQuality.STANDARD_192.name)
+            }.getOrDefault(Mp3ExportQuality.STANDARD_192),
             embedId3Tags = sp.getBoolean("embed_id3", true),
+            embedCoverArt = sp.getBoolean("embed_cover_art", true),
+            exportSeparateCoverJpg = sp.getBoolean("export_sep_cover", false),
+            quickButtonMode = runCatching {
+                QuickToolsButtonMode.valueOf(sp.getString("quick_btn_mode", QuickToolsButtonMode.EDGE_TAB.name) ?: QuickToolsButtonMode.EDGE_TAB.name)
+            }.getOrDefault(QuickToolsButtonMode.EDGE_TAB),
+            edgeTabTopFraction = sp.getFloat("edge_tab_y_frac", 0.28f).coerceIn(0.16f, 0.72f),
             pauseOnHeadphoneDisconnect = sp.getBoolean("pause_bt_dc", true),
             safeHeadphoneVolumeGuard = sp.getBoolean("safe_hp_vol", true),
             safeHeadphoneVolumePercent = sp.getInt("safe_hp_pct", 55).coerceIn(20, 90),
             shakeToSkipEnabled = sp.getBoolean("shake_skip", false),
-            shakeSensitivity = sp.getFloat("shake_sens", 1.0f).coerceIn(0.6f, 1.6f),
-            showFloatingToolsPill = sp.getBoolean("show_pill", true)
+            shakeSensitivity = sp.getFloat("shake_sens", 1.0f).coerceIn(0.6f, 1.6f)
         )
         _prefs.value = parsed
         loaded = true
@@ -163,31 +241,39 @@ object SonifyEssentialsPrefsStore {
             .putBoolean("auto_export", next.autoExportOnDownload)
             .putString("export_mode", next.exportMode.name)
             .putString("conflict_policy", next.conflictPolicy.name)
+            .putString("export_quality", next.exportQuality.name)
             .putBoolean("embed_id3", next.embedId3Tags)
+            .putBoolean("embed_cover_art", next.embedCoverArt)
+            .putBoolean("export_sep_cover", next.exportSeparateCoverJpg)
+            .putString("quick_btn_mode", next.quickButtonMode.name)
+            .putFloat("edge_tab_y_frac", next.edgeTabTopFraction.coerceIn(0.16f, 0.72f))
             .putBoolean("pause_bt_dc", next.pauseOnHeadphoneDisconnect)
             .putBoolean("safe_hp_vol", next.safeHeadphoneVolumeGuard)
             .putInt("safe_hp_pct", next.safeHeadphoneVolumePercent)
             .putBoolean("shake_skip", next.shakeToSkipEnabled)
             .putFloat("shake_sens", next.shakeSensitivity)
-            .putBoolean("show_pill", next.showFloatingToolsPill)
             .apply()
     }
 
     fun exportToJson(context: Context): String {
         val p = ensureLoaded(context)
         return JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("exportedAtMillis", System.currentTimeMillis())
             put("autoExportOnDownload", p.autoExportOnDownload)
             put("exportMode", p.exportMode.name)
             put("conflictPolicy", p.conflictPolicy.name)
+            put("exportQuality", p.exportQuality.name)
             put("embedId3Tags", p.embedId3Tags)
+            put("embedCoverArt", p.embedCoverArt)
+            put("exportSeparateCoverJpg", p.exportSeparateCoverJpg)
+            put("quickButtonMode", p.quickButtonMode.name)
+            put("edgeTabTopFraction", p.edgeTabTopFraction.toDouble())
             put("pauseOnHeadphoneDisconnect", p.pauseOnHeadphoneDisconnect)
             put("safeHeadphoneVolumeGuard", p.safeHeadphoneVolumeGuard)
             put("safeHeadphoneVolumePercent", p.safeHeadphoneVolumePercent)
             put("shakeToSkipEnabled", p.shakeToSkipEnabled)
             put("shakeSensitivity", p.shakeSensitivity.toDouble())
-            put("showFloatingToolsPill", p.showFloatingToolsPill)
         }.toString(2)
     }
 
@@ -203,13 +289,21 @@ object SonifyEssentialsPrefsStore {
                     conflictPolicy = runCatching {
                         Mp3ConflictPolicy.valueOf(obj.optString("conflictPolicy", cur.conflictPolicy.name))
                     }.getOrDefault(cur.conflictPolicy),
+                    exportQuality = runCatching {
+                        Mp3ExportQuality.valueOf(obj.optString("exportQuality", cur.exportQuality.name))
+                    }.getOrDefault(cur.exportQuality),
                     embedId3Tags = obj.optBoolean("embedId3Tags", cur.embedId3Tags),
+                    embedCoverArt = obj.optBoolean("embedCoverArt", cur.embedCoverArt),
+                    exportSeparateCoverJpg = obj.optBoolean("exportSeparateCoverJpg", cur.exportSeparateCoverJpg),
+                    quickButtonMode = runCatching {
+                        QuickToolsButtonMode.valueOf(obj.optString("quickButtonMode", cur.quickButtonMode.name))
+                    }.getOrDefault(cur.quickButtonMode),
+                    edgeTabTopFraction = obj.optDouble("edgeTabTopFraction", cur.edgeTabTopFraction.toDouble()).toFloat().coerceIn(0.16f, 0.72f),
                     pauseOnHeadphoneDisconnect = obj.optBoolean("pauseOnHeadphoneDisconnect", cur.pauseOnHeadphoneDisconnect),
                     safeHeadphoneVolumeGuard = obj.optBoolean("safeHeadphoneVolumeGuard", cur.safeHeadphoneVolumeGuard),
                     safeHeadphoneVolumePercent = obj.optInt("safeHeadphoneVolumePercent", cur.safeHeadphoneVolumePercent).coerceIn(20, 90),
                     shakeToSkipEnabled = obj.optBoolean("shakeToSkipEnabled", cur.shakeToSkipEnabled),
-                    shakeSensitivity = obj.optDouble("shakeSensitivity", cur.shakeSensitivity.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
-                    showFloatingToolsPill = obj.optBoolean("showFloatingToolsPill", cur.showFloatingToolsPill)
+                    shakeSensitivity = obj.optDouble("shakeSensitivity", cur.shakeSensitivity.toDouble()).toFloat().coerceIn(0.6f, 1.6f)
                 )
             }
             true
@@ -278,8 +372,9 @@ object SonifyTrackMetadataVault {
 }
 
 // =========================================================================
-// 3. מנוע ייצוא והעברת הורדות כ-MP3 לכל תיקייה במכשיר (SAF + FFmpeg + ID3 + עטיפה!)
-//    מסנן החוצה ב-100% צלילי משחקים ורעשי רקע ומזהה את השם והאמן האמיתיים של כל שיר!
+// 3. מנוע ייצוא והעברת הורדות כ-MP3 לכל תיקייה במכשיר
+//    כולל שליטה באיכות (128k/192k/256k/320k), תמונת שיר מוטמעת + JPG נפרד,
+//    ותור ייצוא אוטומטי לשיר בודד מתפריט 3 הנקודות!
 // =========================================================================
 
 data class DiscoveredOfflineFile(
@@ -306,7 +401,19 @@ data class Mp3ExportBatchResult(
     val failed: Int,
     val transcodedCount: Int,
     val movedCount: Int,
+    val coversSavedCount: Int,
     val errors: List<String>
+)
+
+data class PendingSingleTrackExport(
+    val trackId: String,
+    val targetTreeUri: Uri,
+    val mode: Mp3ExportMode,
+    val conflictPolicy: Mp3ConflictPolicy,
+    val quality: Mp3ExportQuality,
+    val embedId3Tags: Boolean,
+    val embedCoverArt: Boolean,
+    val exportSeparateCoverJpg: Boolean
 )
 
 object SonifyMp3FolderExporter {
@@ -314,7 +421,6 @@ object SonifyMp3FolderExporter {
     private val AUDIO_EXTS = setOf("mp3", "m4a", "opus", "webm", "ogg", "aac", "flac", "mp4")
     private val YT_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
 
-    // תיקיות פנימיות של האפליקציה/משחקים שלעולם לא ייסרקו כהורדות מוזיקה
     private val SKIP_DIR_NAMES = setOf(
         "naval_audio", "sfx", "ambient", "ambience", "game", "games", "arcade",
         "sounds", "sound_effects", "assets", "webview", "app_webview",
@@ -322,7 +428,6 @@ object SonifyMp3FolderExporter {
         "no_backup", "coil", "image_cache", "lyrics", "covers", "thumbnails"
     )
 
-    // קידומות קובצי אפקטים, משחקים ורעשי רקע — חסום לצמיתות מייצוא!
     private val BLOCKED_FILE_PREFIXES = listOf(
         "sfx_", "amb_", "env_", "comms_", "radio_", "bgm_", "ui_", "game_",
         "naval_", "click_", "beep_", "alarm_", "siren_", "sound_", "fx_",
@@ -330,11 +435,20 @@ object SonifyMp3FolderExporter {
         "brick_", "mine_", "sonar_", "torpedo_", "cannon_", "splash_"
     )
 
+    // תור בקשות חד-פעמיות לשירים שהמשתמש ביקש "הורד ושמור כ-MP3 בתיקייה" מתפריט 3 הנקודות
+    private val pendingSingleExports = ConcurrentHashMap<String, PendingSingleTrackExport>()
+
     private val _progress = MutableStateFlow(Mp3ExportProgressState())
     val progress: StateFlow<Mp3ExportProgressState> = _progress.asStateFlow()
 
     @Volatile
     private var ffmpegInitAttempted = false
+
+    fun queueSingleTrackExportAfterDownload(request: PendingSingleTrackExport) {
+        pendingSingleExports[request.trackId] = request
+    }
+
+    fun hasPendingExportFor(trackId: String): Boolean = pendingSingleExports.containsKey(trackId)
 
     fun saveTargetFolderUri(context: Context, treeUri: Uri): Boolean {
         val granted = try {
@@ -362,6 +476,10 @@ object SonifyMp3FolderExporter {
         return prefs.autoExportOnDownload && getSavedTargetFolderUri(context) != null
     }
 
+    fun shouldRunPostDownloadExport(context: Context, trackId: String): Boolean {
+        return pendingSingleExports.containsKey(trackId) || isAutoExportEnabled(context)
+    }
+
     fun getReadableFolderName(treeUri: Uri?, isEn: Boolean = false): String {
         if (treeUri == null) return if (isEn) "No folder selected" else "לא נבחרה תיקייה"
         return runCatching {
@@ -384,10 +502,8 @@ object SonifyMp3FolderExporter {
     private fun isBlockedInternalAudioFile(file: File): Boolean {
         val lowerName = file.name.lowercase()
         val ext = file.extension.lowercase()
-        // קובצי WAV קטנים או קובצי אפקטים/משחקים לעולם אינם הורדות שירים מ-Sonify
         if (ext == "wav") return true
         if (BLOCKED_FILE_PREFIXES.any { lowerName.startsWith(it) }) return true
-        // בדיקה אם הקובץ נמצא תחת תיקיית אפקטים/משחקים
         var parent = file.parentFile
         while (parent != null) {
             if (parent.name.lowercase() in SKIP_DIR_NAMES) return true
@@ -406,8 +522,29 @@ object SonifyMp3FolderExporter {
     }
 
     /**
-     * אוסף את כל אובייקטי ה-Track הזמינים כרגע מתוך UiState ומנוע ההורדות (כולל פלייליסטים, מועדפים, היסטוריה והורדות).
+     * בודק אם לשיר ספציפי כבר קיים קובץ שמור בהורדות האופליין ומחזיר אותו כ-DiscoveredOfflineFile.
      */
+    suspend fun findDownloadedItemForTrack(
+        context: Context,
+        engine: OfflineDownloadEngine,
+        track: Track
+    ): DiscoveredOfflineFile? = withContext(Dispatchers.IO) {
+        SonifyTrackMetadataVault.rememberTrack(context, track)
+        val file = resolveFileForTrackId(context, engine, track.id) ?: return@withContext null
+        if (!file.exists() || !file.isFile || file.length() <= 16_384L || isBlockedInternalAudioFile(file)) {
+            return@withContext null
+        }
+        DiscoveredOfflineFile(
+            file = file,
+            displayTitle = track.title.ifBlank { track.id },
+            artist = track.artist,
+            album = "Sonify",
+            artworkUrl = track.artworkUrl,
+            matchedTrackId = track.id,
+            isAlreadyMp3 = isLikelyMp3(file)
+        )
+    }
+
     private fun harvestKnownTracks(
         context: Context,
         uiState: UiState?,
@@ -479,7 +616,6 @@ object SonifyMp3FolderExporter {
         }
         if (engine != null) {
             scanObject(engine, 0, visited)
-            // ניסיון מתודות שמחזירות Track/רשימת שירים במנוע ההורדות
             val listMethods = listOf("getOfflineTracks", "getDownloadedTracks", "getAllTracks", "getAllOfflineTracks", "listOfflineTracks")
             for (mName in listMethods) {
                 runCatching {
@@ -491,9 +627,6 @@ object SonifyMp3FolderExporter {
         return map
     }
 
-    /**
-     * מחפש פרטי שירים (id + title + artist + artworkUrl) בתוך קבצי ה-JSON השמורים של Sonify (לשירים שהורדו בעבר).
-     */
     private fun harvestMetadataFromLocalJsonFiles(
         context: Context,
         neededIds: Set<String>
@@ -540,7 +673,6 @@ object SonifyMp3FolderExporter {
             }
         }
 
-        // סריקה מהירה של קבצי JSON בתיקיית האפליקציה
         val roots = listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).distinctBy { it.absolutePath }
         for (root in roots) {
             if (!root.exists()) continue
@@ -558,7 +690,6 @@ object SonifyMp3FolderExporter {
                 }
         }
 
-        // השלמה מתוך SharedPreferences של האפליקציה (למשל פלייליסטים/היסטוריה שנשמרים כ-JSON)
         if (result.size < neededIds.size) {
             val prefsDir = File(context.applicationInfo.dataDir, "shared_prefs")
             if (prefsDir.exists() && prefsDir.isDirectory) {
@@ -587,9 +718,6 @@ object SonifyMp3FolderExporter {
         return result
     }
 
-    /**
-     * קורא תגיות מטא-דאטה קיימות ישירות מתוך קובץ האודיו באמצעות MediaMetadataRetriever.
-     */
     private fun extractEmbeddedFileMeta(file: File, trackId: String?): CachedTrackMeta? {
         val mmr = MediaMetadataRetriever()
         return try {
@@ -613,10 +741,6 @@ object SonifyMp3FolderExporter {
         }
     }
 
-    /**
-     * שכבת גיבוי חכמה לשירים ישנים שמזוהים רק לפי מזהה יוטיוב (11 תווים):
-     * מושכת שם שיר, אמן ותמונת אלבום מ-YouTube oEmbed (ללא מפתח API).
-     */
     private fun fetchYouTubeOEmbedMeta(context: Context, videoId: String): CachedTrackMeta? {
         if (!YT_ID_REGEX.matches(videoId)) return null
         return runCatching {
@@ -640,7 +764,6 @@ object SonifyMp3FolderExporter {
 
                 if (rawTitle.isBlank()) return@runCatching null
 
-                // פיצול חכם אם הכותרת כבר בפורמט "אמן - שם שיר"
                 val (parsedArtist, parsedTitle) = splitArtistAndTitle(rawTitle, rawAuthor)
                 val meta = CachedTrackMeta(
                     id = videoId,
@@ -672,10 +795,6 @@ object SonifyMp3FolderExporter {
         return fallbackArtist to rawTitle
     }
 
-    /**
-     * מגלה אך ורק את הורדות השירים האמיתיות של המשתמש (אפס אפקטים של משחקים או רעשי רקע!)
-     * וממלא לכל שיר את השם, האמן, האלבום והעטיפה האמיתיים שלו.
-     */
     suspend fun discoverOfflineDownloads(
         context: Context,
         engine: OfflineDownloadEngine? = null,
@@ -685,7 +804,6 @@ object SonifyMp3FolderExporter {
         val offlineIds = runCatching { engine?.getOfflineTrackIds().orEmpty() }.getOrDefault(emptySet())
         val matchedFilesById = linkedMapOf<String, File>()
 
-        // שלב 1: איתור הקבצים ששייכים אך ורק למזהי ההורדות הרשמיים של המשתמש (offlineIds)
         if (engine != null && offlineIds.isNotEmpty()) {
             for (tid in offlineIds) {
                 val f = resolveFileForTrackId(context, engine, tid)
@@ -695,7 +813,6 @@ object SonifyMp3FolderExporter {
             }
         }
 
-        // שלב 2 (גיבוי זהיר בלבד אם offlineIds ריק): סורק רק תיקיות הורדות ייעודיות וקבצים גדולים מ-250KB
         if (matchedFilesById.isEmpty() && offlineIds.isEmpty()) {
             val dedicatedFolders = listOfNotNull(
                 File(context.filesDir, "offline"),
@@ -726,7 +843,6 @@ object SonifyMp3FolderExporter {
 
         if (matchedFilesById.isEmpty()) return@withContext emptyList()
 
-        // שלב 3: איסוף מטא-דאטה מכל השכבות (UiState -> Vault -> קבצי JSON מקומיים -> תגיות בקובץ -> YouTube oEmbed)
         val liveMeta = harvestKnownTracks(context, uiState, engine)
         val stillMissingIds = matchedFilesById.keys.filter { id ->
             val m = liveMeta[id] ?: SonifyTrackMetadataVault.get(context, id)
@@ -766,7 +882,8 @@ object SonifyMp3FolderExporter {
     }
 
     /**
-     * ייצוא אוטומטי לשיר בודד מיד בסיום ההורדה בתוך OfflineDownloadCoordinator.
+     * מטפל בייצוא מיד בסיום הורדה ב-DownloadService:
+     * נותן עדיפות לבקשה חד-פעמית מתפריט 3 הנקודות (PendingSingleTrackExport), ואחרת להגדרת Auto-Export הגלובלית.
      */
     suspend fun autoExportTrackIfConfigured(
         context: Context,
@@ -775,9 +892,35 @@ object SonifyMp3FolderExporter {
         isEn: Boolean
     ): String? = withContext(Dispatchers.IO) {
         SonifyTrackMetadataVault.rememberTrack(context, track)
+        val pendingReq = pendingSingleExports.remove(track.id)
         val prefs = SonifyEssentialsPrefsStore.ensureLoaded(context)
-        if (!prefs.autoExportOnDownload) return@withContext null
-        val targetUri = getSavedTargetFolderUri(context) ?: return@withContext null
+
+        val targetUri: Uri
+        val mode: Mp3ExportMode
+        val conflictPolicy: Mp3ConflictPolicy
+        val quality: Mp3ExportQuality
+        val embedId3: Boolean
+        val embedCover: Boolean
+        val separateCoverJpg: Boolean
+
+        if (pendingReq != null) {
+            targetUri = pendingReq.targetTreeUri
+            mode = pendingReq.mode
+            conflictPolicy = pendingReq.conflictPolicy
+            quality = pendingReq.quality
+            embedId3 = pendingReq.embedId3Tags
+            embedCover = pendingReq.embedCoverArt
+            separateCoverJpg = pendingReq.exportSeparateCoverJpg
+        } else {
+            if (!prefs.autoExportOnDownload) return@withContext null
+            targetUri = getSavedTargetFolderUri(context) ?: return@withContext null
+            mode = prefs.exportMode
+            conflictPolicy = prefs.conflictPolicy
+            quality = prefs.exportQuality
+            embedId3 = prefs.embedId3Tags
+            embedCover = prefs.embedCoverArt
+            separateCoverJpg = prefs.exportSeparateCoverJpg
+        }
 
         val file = resolveFileForTrackId(context, engine, track.id) ?: return@withContext null
         if (isBlockedInternalAudioFile(file)) return@withContext null
@@ -796,21 +939,25 @@ object SonifyMp3FolderExporter {
             context = context,
             items = listOf(item),
             targetTreeUri = targetUri,
-            mode = prefs.exportMode,
-            conflictPolicy = prefs.conflictPolicy,
-            embedId3Tags = prefs.embedId3Tags
+            mode = mode,
+            conflictPolicy = conflictPolicy,
+            quality = quality,
+            embedId3Tags = embedId3,
+            embedCoverArt = embedCover,
+            exportSeparateCoverJpg = separateCoverJpg
         )
 
         if (res.succeeded > 0) {
             val folderName = getReadableFolderName(targetUri, isEn)
-            if (isEn) "Saved MP3 to $folderName" else "נשמר כ-MP3 בתיקייה: $folderName"
+            if (isEn) "Saved \"${item.displayTitle}\" (${quality.shortLabel} MP3) to $folderName"
+            else "נשמר \"${item.displayTitle}\" (${quality.shortLabel} MP3) בתיקייה: $folderName"
         } else {
             null
         }
     }
 
     /**
-     * מעתיק או מעביר רשימת שירים לתיקייה שבחרת כקובצי MP3 אמיתיים עם שם תקין, תגיות ID3v2.3 ותמונת אלבום!
+     * מעתיק או מעביר רשימת שירים לתיקייה שבחרת כקובצי MP3 עם שליטה מלאה באיכות, תגיות ID3v2.3 ותמונת שיר!
      */
     suspend fun exportItemsToFolder(
         context: Context,
@@ -818,16 +965,19 @@ object SonifyMp3FolderExporter {
         targetTreeUri: Uri,
         mode: Mp3ExportMode,
         conflictPolicy: Mp3ConflictPolicy,
-        embedId3Tags: Boolean
+        quality: Mp3ExportQuality = Mp3ExportQuality.STANDARD_192,
+        embedId3Tags: Boolean = true,
+        embedCoverArt: Boolean = true,
+        exportSeparateCoverJpg: Boolean = false
     ): Mp3ExportBatchResult = withContext(Dispatchers.IO) {
         if (items.isEmpty()) {
-            return@withContext Mp3ExportBatchResult(0, 0, 0, 0, 0, emptyList())
+            return@withContext Mp3ExportBatchResult(0, 0, 0, 0, 0, 0, emptyList())
         }
 
         val resolver = context.contentResolver
         val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(targetTreeUri) }.getOrNull()
             ?: return@withContext Mp3ExportBatchResult(
-                0, 0, items.size, 0, 0, listOf("לא ניתן לפתוח את תיקיית היעד. בחר תיקייה מחדש.")
+                0, 0, items.size, 0, 0, 0, listOf("לא ניתן לפתוח את תיקיית היעד. בחר תיקייה מחדש.")
             )
         val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(targetTreeUri, treeDocId)
         val existingFiles = queryExistingFilesInFolder(context, targetTreeUri, treeDocId).toMutableMap()
@@ -837,6 +987,7 @@ object SonifyMp3FolderExporter {
         var failed = 0
         var transcodedCount = 0
         var movedCount = 0
+        var coversSavedCount = 0
         var ffmpegMissingWarn = false
         val errors = mutableListOf<String>()
 
@@ -849,7 +1000,6 @@ object SonifyMp3FolderExporter {
         )
 
         for ((index, rawItem) in items.withIndex()) {
-            // אם עדיין חסרים פרטי שיר והמזהה הוא YouTube ID — מנסה להשלים לפני הייצוא
             val item = if (looksLikeRawTrackId(rawItem.displayTitle, rawItem.matchedTrackId) && rawItem.matchedTrackId != null) {
                 val fetched = fetchYouTubeOEmbedMeta(context, rawItem.matchedTrackId)
                 if (fetched != null) {
@@ -866,7 +1016,7 @@ object SonifyMp3FolderExporter {
                 isRunning = true,
                 completed = index,
                 total = items.size,
-                currentTitle = item.displayTitle,
+                currentTitle = "${item.displayTitle} (${quality.shortLabel})",
                 lastSummary = null
             )
 
@@ -878,18 +1028,23 @@ object SonifyMp3FolderExporter {
                     continue
                 }
 
-                // הכנת תמונת אלבום להטמעה ב-ID3 (אם זמינה)
-                val coverBytes: ByteArray? = if (embedId3Tags) {
+                // טעינת תמונת השיר (עבור הטמעה ב-MP3 ו/או שמירה כקובץ JPG נפרד)
+                val coverBytes: ByteArray? = if (embedCoverArt || exportSeparateCoverJpg) {
                     loadCoverArtBytes(src, item.artworkUrl, item.matchedTrackId)
                 } else null
 
+                val srcIsMp3 = isLikelyMp3(src)
+                val srcBitrateKbps = if (srcIsMp3) readAudioBitrateKbps(src) else 0
+                // ממירים ל-MP3 בכל מקרה שהמקור אינו MP3, או כשהמשתמש ביקש איכות נמוכה יותר מהמקור לחיסכון במקום
+                val needsTranscode = !srcIsMp3 || (srcBitrateKbps > quality.kbps + 24)
+
                 var tempMp3: File? = null
                 var tempCover: File? = null
-                val readyMp3: File = if (isLikelyMp3(src)) {
+                val readyMp3: File = if (!needsTranscode) {
                     src
                 } else {
                     val tmp = File(context.cacheDir, "export_tmp_${System.currentTimeMillis()}_$index.mp3")
-                    if (coverBytes != null && coverBytes.isNotEmpty()) {
+                    if (embedCoverArt && coverBytes != null && coverBytes.isNotEmpty()) {
                         tempCover = File(context.cacheDir, "export_cov_${System.currentTimeMillis()}_$index.jpg").apply {
                             writeBytes(coverBytes)
                         }
@@ -898,9 +1053,10 @@ object SonifyMp3FolderExporter {
                         context = context,
                         input = src,
                         outputMp3 = tmp,
-                        title = item.displayTitle,
-                        artist = item.artist,
-                        album = item.album,
+                        quality = quality,
+                        title = if (embedId3Tags) item.displayTitle else "",
+                        artist = if (embedId3Tags) item.artist else "",
+                        album = if (embedId3Tags) item.album else "",
                         coverFile = tempCover
                     )
                     if (converted && tmp.exists() && tmp.length() > 4096L) {
@@ -909,14 +1065,14 @@ object SonifyMp3FolderExporter {
                         tmp
                     } else {
                         tmp.delete()
-                        ffmpegMissingWarn = true
+                        if (!srcIsMp3) ffmpegMissingWarn = true
                         src
                     }
                 }
 
                 try {
                     val baseName = buildSafeBaseName(item)
-                    val targetName = resolveFileName(existingFiles.keys, baseName, conflictPolicy)
+                    val targetName = resolveFileName(existingFiles.keys, baseName, "mp3", conflictPolicy)
                     if (targetName == null) {
                         skipped++
                         continue
@@ -934,13 +1090,16 @@ object SonifyMp3FolderExporter {
                     val createdUri = DocumentsContract.createDocument(resolver, parentDocUri, "audio/mpeg", targetName)
                         ?: throw IllegalStateException("נכשלה יצירת הקובץ $targetName בתיקיית היעד")
 
+                    val shouldWriteHeader = isRealMp3 && (embedId3Tags || embedCoverArt)
                     val writtenBytes = resolver.openOutputStream(createdUri, "w")?.use { out ->
                         writeAudioWithCleanId3(
                             sourceFile = readyMp3,
                             output = out,
-                            item = item,
-                            coverBytes = coverBytes,
-                            injectFreshId3 = embedId3Tags && isRealMp3
+                            title = if (embedId3Tags) item.displayTitle else "",
+                            artist = if (embedId3Tags) item.artist else "",
+                            album = if (embedId3Tags) item.album else "",
+                            coverBytes = if (embedCoverArt) coverBytes else null,
+                            injectFreshId3 = shouldWriteHeader
                         )
                     } ?: throw IllegalStateException("אין הרשאת כתיבה לקובץ $targetName")
 
@@ -952,6 +1111,31 @@ object SonifyMp3FolderExporter {
                     runCatching {
                         val createdId = DocumentsContract.getDocumentId(createdUri)
                         existingFiles[targetName] = createdId
+                    }
+
+                    // שמירת קובץ תמונת עטיפה נפרד (.jpg) ליד השיר אם המשתמש הפעיל את האפשרות
+                    if (exportSeparateCoverJpg && coverBytes != null && coverBytes.size > 512) {
+                        val jpgName = resolveFileName(existingFiles.keys, baseName, "jpg", conflictPolicy)
+                        if (jpgName != null) {
+                            if (conflictPolicy == Mp3ConflictPolicy.OVERWRITE) {
+                                existingFiles[jpgName]?.let { oldJpgId ->
+                                    val oldUri = DocumentsContract.buildDocumentUriUsingTree(targetTreeUri, oldJpgId)
+                                    runCatching { DocumentsContract.deleteDocument(resolver, oldUri) }
+                                    existingFiles.remove(jpgName)
+                                }
+                            }
+                            runCatching {
+                                val jpgUri = DocumentsContract.createDocument(resolver, parentDocUri, "image/jpeg", jpgName)
+                                if (jpgUri != null) {
+                                    resolver.openOutputStream(jpgUri, "w")?.use { jOut ->
+                                        jOut.write(coverBytes)
+                                        jOut.flush()
+                                    }
+                                    existingFiles[jpgName] = DocumentsContract.getDocumentId(jpgUri)
+                                    coversSavedCount++
+                                }
+                            }
+                        }
                     }
 
                     if (mode == Mp3ExportMode.MOVE) {
@@ -973,7 +1157,9 @@ object SonifyMp3FolderExporter {
         val summary = buildString {
             append("$succeeded ")
             append(if (mode == Mp3ExportMode.MOVE) "הועברו" else "הועתקו")
-            if (transcodedCount > 0) append(" ($transcodedCount הומרו ל-MP3 עם תגיות)")
+            append(" (${quality.shortLabel})")
+            if (transcodedCount > 0) append(" • $transcodedCount הומרו ל-MP3")
+            if (coversSavedCount > 0) append(" • $coversSavedCount תמונות JPG")
             if (skipped > 0) append(" • $skipped דולגו")
             if (failed > 0) append(" • $failed שגיאות")
             if (ffmpegMissingWarn && transcodedCount == 0) {
@@ -995,58 +1181,92 @@ object SonifyMp3FolderExporter {
             failed = failed,
             transcodedCount = transcodedCount,
             movedCount = movedCount,
+            coversSavedCount = coversSavedCount,
             errors = errors
         )
     }
 
+    private fun readAudioBitrateKbps(file: File): Int {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val bps = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            bps / 1000
+        } catch (_: Throwable) {
+            0
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * טוען וממיר תמונת שיר ל-Baseline JPEG נקי (מקסימום 640px) כדי שכל נגן ומנהל קבצים באנדרואיד יציג אותה!
+     */
     private fun loadCoverArtBytes(audioFile: File, artworkUrl: String, trackId: String?): ByteArray? {
-        // 1. ניסיון תמונה מוטמעת מתוך הקובץ עצמו
+        fun normalizeToJpeg(raw: ByteArray): ByteArray? {
+            if (raw.size < 512) return null
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return null
+            return try {
+                val maxSide = 640
+                val scaled = if (bmp.width > maxSide || bmp.height > maxSide) {
+                    val ratio = maxSide.toFloat() / max(bmp.width, bmp.height).toFloat()
+                    val w = (bmp.width * ratio).roundToInt().coerceAtLeast(1)
+                    val h = (bmp.height * ratio).roundToInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(bmp, w, h, true)
+                } else bmp
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                if (scaled !== bmp) scaled.recycle()
+                out.toByteArray().takeIf { it.size in 512..(900 * 1024) }
+            } finally {
+                bmp.recycle()
+            }
+        }
+
+        // 1. תמונה מוטמעת בקובץ האודיו עצמו
         val mmr = MediaMetadataRetriever()
         val embedded = try {
             mmr.setDataSource(audioFile.absolutePath)
-            mmr.embeddedPicture?.takeIf { it.size in 512..(1024 * 1024) }
+            mmr.embeddedPicture
         } catch (_: Throwable) {
             null
         } finally {
             runCatching { mmr.release() }
         }
-        if (embedded != null) return embedded
+        if (embedded != null) {
+            normalizeToJpeg(embedded)?.let { return it }
+        }
 
-        // 2. הורדת עטיפה מה-URL של השיר (או תמונת YouTube)
-        val urlToTry = artworkUrl.takeIf { it.startsWith("http") }
-            ?: trackId?.takeIf { YT_ID_REGEX.matches(it) }?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
-            ?: return null
-
-        return runCatching {
-            val conn = (URL(urlToTry).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4000
-                readTimeout = 4000
-                requestMethod = "GET"
+        // 2. הורדת תמונת שיר מה-URL (ועדיפות חלופית ליוטיוב)
+        val urlsToTry = buildList {
+            if (artworkUrl.startsWith("http")) add(artworkUrl)
+            if (trackId != null && YT_ID_REGEX.matches(trackId)) {
+                add("https://i.ytimg.com/vi/$trackId/hqdefault.jpg")
+                add("https://i.ytimg.com/vi/$trackId/mqdefault.jpg")
             }
-            try {
-                if (conn.responseCode != 200) return@runCatching null
-                val rawBytes = conn.inputStream.use { it.readBytes() }
-                if (rawBytes.size < 512) return@runCatching null
-                val isJpeg = rawBytes[0] == 0xFF.toByte() && rawBytes[1] == 0xD8.toByte()
-                val isPng = rawBytes[0] == 0x89.toByte() && rawBytes[1] == 0x50.toByte()
-                if ((isJpeg || isPng) && rawBytes.size <= 600 * 1024) {
-                    rawBytes
-                } else {
-                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@runCatching null
-                    val out = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
-                    bmp.recycle()
-                    out.toByteArray().takeIf { it.size in 512..(1024 * 1024) }
+        }.distinct()
+
+        for (u in urlsToTry) {
+            val loaded = runCatching {
+                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4500
+                    readTimeout = 4500
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
                 }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
+                try {
+                    if (conn.responseCode != 200) return@runCatching null
+                    val rawBytes = conn.inputStream.use { it.readBytes() }
+                    normalizeToJpeg(rawBytes)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (loaded != null) return loaded
+        }
+        return null
     }
 
-    /**
-     * מאתר את הקובץ המדויק של trackId ספציפי (בלי לסרוק קובצי משחקים או אפקטים!).
-     */
     private fun resolveFileForTrackId(context: Context, engine: OfflineDownloadEngine, trackId: String): File? {
         val candidateMethods = listOf("getOfflineFile", "getAudioFile", "getLocalFile", "getTrackFile", "findOfflineFile", "fileFor")
         for (methodName in candidateMethods) {
@@ -1116,8 +1336,8 @@ object SonifyMp3FolderExporter {
         return map
     }
 
-    private fun resolveFileName(existingNames: Set<String>, baseName: String, policy: Mp3ConflictPolicy): String? {
-        val candidate = "$baseName.mp3"
+    private fun resolveFileName(existingNames: Set<String>, baseName: String, ext: String, policy: Mp3ConflictPolicy): String? {
+        val candidate = "$baseName.$ext"
         if (candidate !in existingNames) return candidate
         return when (policy) {
             Mp3ConflictPolicy.SKIP -> null
@@ -1125,11 +1345,11 @@ object SonifyMp3FolderExporter {
             Mp3ConflictPolicy.RENAME -> {
                 var i = 1
                 while (i < 999) {
-                    val alt = "$baseName ($i).mp3"
+                    val alt = "$baseName ($i).$ext"
                     if (alt !in existingNames) return alt
                     i++
                 }
-                "${baseName}_${System.currentTimeMillis()}.mp3"
+                "${baseName}_${System.currentTimeMillis()}.$ext"
             }
         }
     }
@@ -1160,13 +1380,11 @@ object SonifyMp3FolderExporter {
         return isId3 || isSync
     }
 
-    /**
-     * ממיר M4A/WEBM/OPUS ל-MP3 אמיתי (192kbps) עם תגיות ID3v2.3 ותמונת אלבום דרך FFmpeg הכלול ב-youtubedl-android.
-     */
     private fun tryTranscodeWithBundledFfmpeg(
         context: Context,
         input: File,
         outputMp3: File,
+        quality: Mp3ExportQuality,
         title: String,
         artist: String,
         album: String,
@@ -1183,7 +1401,14 @@ object SonifyMp3FolderExporter {
                 } else {
                     cmd.add("-vn")
                 }
-                cmd.addAll(listOf("-codec:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", "-id3v2_version", "3"))
+                cmd.addAll(
+                    listOf(
+                        "-codec:a", "libmp3lame",
+                        "-b:a", quality.ffmpegBitrate,
+                        "-ar", quality.sampleRate.toString(),
+                        "-id3v2_version", "3"
+                    )
+                )
                 if (title.isNotBlank()) { cmd.add("-metadata"); cmd.add("title=$title") }
                 if (artist.isNotBlank()) { cmd.add("-metadata"); cmd.add("artist=$artist") }
                 if (album.isNotBlank()) { cmd.add("-metadata"); cmd.add("album=$album") }
@@ -1247,14 +1472,12 @@ object SonifyMp3FolderExporter {
         return foundBin?.let { it to libDirs.distinct() }
     }
 
-    /**
-     * כותב את קובץ ה-MP3 ליעד. אם injectFreshId3 פעיל, מחליף כל כותרת ID3v2 ישנה/חסרה
-     * בכותרת ID3v2.3 מלאה (שם שיר, אמן, אלבום ותמונת עטיפה APIC — עם UTF-16 לתמיכה מלאה בעברית!).
-     */
     private fun writeAudioWithCleanId3(
         sourceFile: File,
         output: OutputStream,
-        item: DiscoveredOfflineFile,
+        title: String,
+        artist: String,
+        album: String,
         coverBytes: ByteArray?,
         injectFreshId3: Boolean
     ): Long {
@@ -1269,13 +1492,15 @@ object SonifyMp3FolderExporter {
                     head10[2] == '3'.code.toByte()
 
                 val freshId3 = buildId3v23Header(
-                    title = item.displayTitle,
-                    artist = item.artist,
-                    album = item.album,
+                    title = title,
+                    artist = artist,
+                    album = album,
                     coverJpeg = coverBytes
                 )
-                output.write(freshId3)
-                written += freshId3.size
+                if (freshId3.size > 10) {
+                    output.write(freshId3)
+                    written += freshId3.size
+                }
 
                 if (hasOldId3) {
                     val oldTagSize = ((head10[6].toInt() and 0x7F) shl 21) or
@@ -1283,8 +1508,7 @@ object SonifyMp3FolderExporter {
                         ((head10[8].toInt() and 0x7F) shl 7) or
                         (head10[9].toInt() and 0x7F)
                     val hasFooter = (head10[5].toInt() and 0x10) != 0
-                    val toSkip = oldTagSize.toLong() + if (hasFooter) 10L else 0L
-                    var remainingSkip = toSkip
+                    var remainingSkip = oldTagSize.toLong() + if (hasFooter) 10L else 0L
                     while (remainingSkip > 0L) {
                         val skippedNow = input.skip(remainingSkip)
                         if (skippedNow <= 0L) break
@@ -1330,7 +1554,7 @@ object SonifyMp3FolderExporter {
             if (text.isBlank()) return
             val encoded = text.toByteArray(StandardCharsets.UTF_16)
             writeFrameHeader(id, 1 + encoded.size)
-            frames.write(0x01) // UTF-16 עם BOM לתמיכה מושלמת בעברית ובאנגלית
+            frames.write(0x01)
             frames.write(encoded)
         }
 
@@ -1339,16 +1563,14 @@ object SonifyMp3FolderExporter {
         writeTextFrame("TALB", album)
 
         if (coverJpeg != null && coverJpeg.size > 128) {
-            val isPng = coverJpeg[0] == 0x89.toByte() && coverJpeg[1] == 0x50.toByte()
-            val mime = (if (isPng) "image/png" else "image/jpeg").toByteArray(StandardCharsets.ISO_8859_1)
-            // [encoding=0x00] [mime\0] [picType=0x03 Front Cover] [desc\0] [imageData]
+            val mime = "image/jpeg".toByteArray(StandardCharsets.ISO_8859_1)
             val payloadSize = 1 + mime.size + 1 + 1 + 1 + coverJpeg.size
             writeFrameHeader("APIC", payloadSize)
-            frames.write(0x00) // ISO-8859-1 description
+            frames.write(0x00) // ISO-8859-1 description encoding
             frames.write(mime)
-            frames.write(0x00) // null terminator for MIME
+            frames.write(0x00) // MIME null terminator
             frames.write(0x03) // Front Cover
-            frames.write(0x00) // empty description null terminator
+            frames.write(0x00) // Empty description null terminator
             frames.write(coverJpeg)
         }
 
@@ -1549,12 +1771,10 @@ fun SonifyEssentialGuardsEffect(
         SonifyEssentialsPrefsStore.ensureLoaded(context)
     }
 
-    // שמירה שקטה של פרטי השיר המתנגן בכספת כדי שתמיד יהיו שמורים לייצוא MP3
     LaunchedEffect(state.currentTrack?.id, state.currentTrack?.title) {
         state.currentTrack?.let { SonifyTrackMetadataVault.rememberTrack(context, it) }
     }
 
-    // מעקב סיום שיר עבור "עצור בסיום השיר הנוכחי"
     var previousTrackId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.currentTrack?.id) {
         val cur = state.currentTrack?.id
@@ -1564,7 +1784,6 @@ fun SonifyEssentialGuardsEffect(
         previousTrackId = cur
     }
 
-    // שומר חיבור/ניתוק אוזניות ובלוטות' (ללא צורך בהרשאות!)
     DisposableEffect(context) {
         val am = context.getSystemService(AudioManager::class.java)
         val mainHandler = Handler(Looper.getMainLooper())
@@ -1627,7 +1846,6 @@ fun SonifyEssentialGuardsEffect(
         }
     }
 
-    // ניעור לדילוג לשיר הבא (פעיל רק כשהאפליקציה בחזית ורק אם הופעל ע"י המשתמש)
     DisposableEffect(context, prefs.shakeToSkipEnabled, appInForeground) {
         if (!prefs.shakeToSkipEnabled || !appInForeground) {
             return@DisposableEffect onDispose {}
@@ -1661,7 +1879,7 @@ fun SonifyEssentialGuardsEffect(
 }
 
 // =========================================================================
-// 7. גלולה צפה עליונה לטיימר שינה פעיל + כפתור כניסה נקי ל-"MP3 וכלים"
+// 7. גלולת טיימר + לשונית צד דקה וניתנת לגרירה (לא נלחצת בטעות!) + כפתור להטמעה
 // =========================================================================
 
 @Composable
@@ -1703,45 +1921,468 @@ fun SonifySleepTimerFloatingPill(
     }
 }
 
+/**
+ * לשונית צד קומפקטית וצמודה לקצה המסך (כמו Edge Panel) — ניתנת לגרירה למעלה/למטה!
+ * יושבת הרחק מאזור הגלילה והנגן המוקטן כדי שלעולם לא תילחץ בטעות.
+ */
 @Composable
-fun SonifyQuickMp3ToolsButton(
+fun SonifyEdgeDockedMp3Tab(
+    isSettingsScreen: Boolean,
     isEn: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val prefs by SonifyEssentialsPrefsStore.prefs.collectAsState()
-    if (!prefs.showFloatingToolsPill) return
+
+    if (!isSettingsScreen && prefs.quickButtonMode == QuickToolsButtonMode.SETTINGS_ONLY) {
+        return
+    }
+
+    if (isSettingsScreen) {
+        // במסך הגדרות: כפתור עליון נקי ומסודר שלא מכסה כלום
+        Surface(
+            modifier = modifier
+                .clip(RoundedCornerShape(50))
+                .clickable { SonifyEssentialsBridge.openHub() },
+            shape = RoundedCornerShape(50),
+            color = lgSurfaceBg().copy(alpha = 0.92f),
+            shadowElevation = 4.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DriveFileMove,
+                    contentDescription = null,
+                    tint = lgAccent(),
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (isEn) "MP3" else "MP3",
+                    color = SpotifyWhite,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        return
+    }
+
+    // במסך הספרייה: לשונית צד דקה וצמודה למסגרת המסך שניתנת לגרירה אנכית לכל גובה שנוח לך
+    val density = LocalDensity.current
+    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }.coerceAtLeast(600f)
+    var yFraction by remember(prefs.edgeTabTopFraction) { mutableFloatStateOf(prefs.edgeTabTopFraction.coerceIn(0.16f, 0.72f)) }
+    val offsetYPx = (screenHeightPx * yFraction).roundToInt()
+
+    // פינה עגולה בצד הפנימי וישרה בצד הצמוד למסגרת (End = קצה שמאל בעברית, קצה ימין באנגלית)
+    val tabShape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
 
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(50))
+            .offset { IntOffset(0, offsetYPx) }
+            .clip(tabShape)
+            .border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = 0.16f),
+                shape = tabShape
+            )
+            .pointerInput(screenHeightPx) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        SonifyEssentialsPrefsStore.update(context) { it.copy(edgeTabTopFraction = yFraction) }
+                    }
+                ) { change, dragAmount ->
+                    change.consume()
+                    yFraction = (yFraction + (dragAmount / screenHeightPx)).coerceIn(0.16f, 0.72f)
+                }
+            }
             .clickable { SonifyEssentialsBridge.openHub() },
-        shape = RoundedCornerShape(50),
-        color = lgSurfaceBg().copy(alpha = 0.95f),
-        shadowElevation = 6.dp
+        shape = tabShape,
+        color = Color(0xFF161D2A).copy(alpha = 0.86f),
+        shadowElevation = 4.dp
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Column(
+            modifier = Modifier.padding(start = 7.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.DriveFileMove,
-                contentDescription = null,
+                contentDescription = if (isEn) "MP3 & Tools" else "MP3 וכלים",
                 tint = lgAccent(),
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = if (isEn) "MP3 & Tools" else "MP3 וכלים",
-                color = SpotifyWhite,
-                fontSize = 13.sp,
+                text = "MP3",
+                color = SpotifyWhite.copy(alpha = 0.88f),
+                fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold
             )
         }
     }
 }
 
+/**
+ * שורה מוכנה לשילוב של שורה אחת בתוך TrackOptionsBottomSheet (תפריט 3 הנקודות של כל שיר):
+ * SonifyTrackOptionSaveMp3Row(track = track, state = state, vm = vm, onDismiss = { ... })
+ */
+@Composable
+fun SonifyTrackOptionSaveMp3Row(
+    track: Track,
+    state: UiState,
+    vm: AppViewModel,
+    onDismiss: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val isEn = state.strings.isEn
+    val isDownloaded = remember(track.id) {
+        runCatching { track.id in OfflineDownloadCoordinator.getEngine(context).getOfflineTrackIds() }.getOrDefault(false)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                SonifyTrackMetadataVault.rememberTrack(context, track)
+                onDismiss()
+                SonifyEssentialsBridge.openSingleTrackExport(track)
+            }
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.DriveFileMove,
+            contentDescription = null,
+            tint = lgAccent(),
+            modifier = Modifier.size(22.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (isDownloaded) {
+                    if (isEn) "Save MP3 to Device Folder..." else "שמור כ-MP3 בתיקייה במכשיר..."
+                } else {
+                    if (isEn) "Download & Save MP3 to Folder..." else "הורד ושמור כ-MP3 בתיקייה במכשיר..."
+                },
+                color = SpotifyWhite,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = if (isDownloaded) {
+                    if (isEn) "Choose folder, quality (128k–320k) & cover art" else "בחירת תיקייה, איכות ייצוא ותמונת שיר"
+                } else {
+                    if (isEn) "Downloads audio and saves directly as MP3" else "מוריד את השיר ושומר אותו אוטומטית כ-MP3 בתיקייה שתבחר"
+                },
+                color = SpotifySubtle,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
 // =========================================================================
-// 8. תפריט מלא: העברת הורדות MP3 (עם תצוגה מקדימה ובחירת שירים!) + כל הכלים
+// 7B. חלון ייצוא / הורדה ושמירה לתיקייה עבור שיר בודד (מתפריט 3 הנקודות או מההורדות!)
+// =========================================================================
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SonifySingleTrackExportSheet(
+    target: SingleExportTarget,
+    state: UiState,
+    vm: AppViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isEn = state.strings.isEn
+    val prefs by SonifyEssentialsPrefsStore.prefs.collectAsState()
+    val exportProgress by SonifyMp3FolderExporter.progress.collectAsState()
+
+    var downloadedItem by remember(target.trackId) { mutableStateOf(target.existingFile) }
+    var checkingOffline by remember(target.trackId) { mutableStateOf(target.existingFile == null) }
+    var targetUri by remember { mutableStateOf(SonifyMp3FolderExporter.getSavedTargetFolderUri(context)) }
+    var selectedQuality by remember { mutableStateOf(prefs.exportQuality) }
+    var selectedMode by remember { mutableStateOf(prefs.exportMode) }
+    var embedId3 by remember { mutableStateOf(prefs.embedId3Tags) }
+    var embedCover by remember { mutableStateOf(prefs.embedCoverArt) }
+    var separateCoverJpg by remember { mutableStateOf(prefs.exportSeparateCoverJpg) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(target.trackId) {
+        if (target.existingFile != null) {
+            downloadedItem = target.existingFile
+            checkingOffline = false
+        } else {
+            checkingOffline = true
+            val engine = OfflineDownloadCoordinator.getEngine(context)
+            downloadedItem = target.originalTrack?.let { trk ->
+                SonifyMp3FolderExporter.findDownloadedItemForTrack(context, engine, trk)
+            }
+            checkingOffline = false
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            SonifyMp3FolderExporter.saveTargetFolderUri(context, uri)
+            targetUri = uri
+            statusMsg = (if (isEn) "Folder selected: " else "תיקייה נבחרה: ") +
+                SonifyMp3FolderExporter.getReadableFolderName(uri, isEn)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF141820),
+        contentColor = SpotifyWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))) {
+                    ArtworkImage(
+                        url = target.artworkUrl,
+                        contentDescription = target.title,
+                        modifier = Modifier.fillMaxSize(),
+                        trackId = target.trackId,
+                        targetSizePx = 180
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = target.title,
+                        color = SpotifyWhite,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (target.artist.isNotBlank()) {
+                        Text(
+                            text = target.artist,
+                            color = SpotifySubtle,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = when {
+                            checkingOffline -> if (isEn) "Checking downloads..." else "בודק סטטוס הורדה..."
+                            downloadedItem != null -> if (isEn) "Ready in offline downloads" else "קיים בהורדות — מוכן לייצוא מיידי"
+                            else -> if (isEn) "Will download & save directly as MP3" else "יירד ויישמר אוטומטית כ-MP3 בתיקייה"
+                        },
+                        color = lgAccent(),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = SpotifySubtle)
+                }
+            }
+
+            // תיקיית יעד
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1C2330)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = (if (isEn) "Save to folder: " else "שמירה בתיקייה: ") +
+                            SonifyMp3FolderExporter.getReadableFolderName(targetUri, isEn),
+                        color = SpotifyWhite,
+                        fontSize = 13.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { folderPicker.launch(targetUri) }) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (targetUri == null) (if (isEn) "Choose Folder" else "בחר תיקייה") else (if (isEn) "Change Folder" else "שנה תיקייה"))
+                        }
+                        if (downloadedItem != null) {
+                            FilterChip(
+                                selected = selectedMode == Mp3ExportMode.COPY,
+                                onClick = { selectedMode = Mp3ExportMode.COPY },
+                                label = { Text(if (isEn) "Copy" else "העתקה") }
+                            )
+                            FilterChip(
+                                selected = selectedMode == Mp3ExportMode.MOVE,
+                                onClick = { selectedMode = Mp3ExportMode.MOVE },
+                                label = { Text(if (isEn) "Move" else "העברה") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // שליטה באיכות הייצוא
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (isEn) "MP3 Export Quality:" else "איכות ייצוא MP3:",
+                    color = SpotifyWhite,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Mp3ExportQuality.entries.forEach { q ->
+                        FilterChip(
+                            selected = selectedQuality == q,
+                            onClick = {
+                                selectedQuality = q
+                                SonifyEssentialsPrefsStore.update(context) { it.copy(exportQuality = q) }
+                            },
+                            label = { Text(q.shortLabel, fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+
+            // אפשרויות תמונת שיר ופרטי ID3
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isEn) "Include song cover art inside MP3" else "כלול תמונת שיר בתוך קובץ ה-MP3",
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(checked = embedCover, onCheckedChange = { embedCover = it })
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isEn) "Embed song details (Title, Artist, Album)" else "הטמעת פרטי שיר (שם, אמן, אלבום)",
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(checked = embedId3, onCheckedChange = { embedId3 = it })
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isEn) "Also save separate cover image (.jpg)" else "שמור גם תמונת עטיפה כקובץ JPG נפרד",
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(checked = separateCoverJpg, onCheckedChange = { separateCoverJpg = it })
+            }
+
+            if (exportProgress.isRunning) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = lgAccent())
+                Text(exportProgress.currentTitle, fontSize = 12.sp, color = SpotifySubtle)
+            }
+
+            Button(
+                enabled = !checkingOffline && !exportProgress.isRunning && targetUri != null,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = Color.Black),
+                onClick = {
+                    val uri = targetUri ?: return@Button
+                    // שמירת העדפות אחרונות
+                    SonifyEssentialsPrefsStore.update(context) {
+                        it.copy(
+                            exportQuality = selectedQuality,
+                            embedId3Tags = embedId3,
+                            embedCoverArt = embedCover,
+                            exportSeparateCoverJpg = separateCoverJpg
+                        )
+                    }
+                    val existing = downloadedItem
+                    if (existing != null) {
+                        scope.launch {
+                            val res = SonifyMp3FolderExporter.exportItemsToFolder(
+                                context = context,
+                                items = listOf(existing),
+                                targetTreeUri = uri,
+                                mode = selectedMode,
+                                conflictPolicy = prefs.conflictPolicy,
+                                quality = selectedQuality,
+                                embedId3Tags = embedId3,
+                                embedCoverArt = embedCover,
+                                exportSeparateCoverJpg = separateCoverJpg
+                            )
+                            if (res.succeeded > 0) {
+                                vm.scanLocalFilesSilently()
+                                val folderLabel = SonifyMp3FolderExporter.getReadableFolderName(uri, isEn)
+                                vm.notifyStatus(
+                                    if (isEn) "Saved \"${target.title}\" (${selectedQuality.shortLabel} MP3) to $folderLabel"
+                                    else "נשמר \"${target.title}\" (${selectedQuality.shortLabel} MP3) בתיקייה: $folderLabel"
+                                )
+                                onDismiss()
+                            } else {
+                                statusMsg = res.errors.firstOrNull() ?: (if (isEn) "Export failed" else "השמירה נכשלה")
+                            }
+                        }
+                    } else if (target.originalTrack != null) {
+                        val trk = target.originalTrack
+                        SonifyTrackMetadataVault.rememberTrack(context, trk)
+                        SonifyMp3FolderExporter.queueSingleTrackExportAfterDownload(
+                            PendingSingleTrackExport(
+                                trackId = trk.id,
+                                targetTreeUri = uri,
+                                mode = Mp3ExportMode.COPY,
+                                conflictPolicy = prefs.conflictPolicy,
+                                quality = selectedQuality,
+                                embedId3Tags = embedId3,
+                                embedCoverArt = embedCover,
+                                exportSeparateCoverJpg = separateCoverJpg
+                            )
+                        )
+                        OfflineDownloadCoordinator.enqueueSingle(context, trk, state.settings)
+                        val folderLabel = SonifyMp3FolderExporter.getReadableFolderName(uri, isEn)
+                        vm.notifyStatus(
+                            if (isEn) "Downloading \"${trk.title}\" -> will save as ${selectedQuality.shortLabel} MP3 to $folderLabel"
+                            else "מוריד את \"${trk.title}\" — יישמר אוטומטית כ-${selectedQuality.shortLabel} MP3 בתיקייה: $folderLabel"
+                        )
+                        onDismiss()
+                    } else {
+                        statusMsg = if (isEn) "Audio file not found" else "קובץ האודיו לא נמצא"
+                    }
+                }
+            ) {
+                val btnText = if (downloadedItem != null) {
+                    val v = if (selectedMode == Mp3ExportMode.MOVE) (if (isEn) "Move" else "העבר") else (if (isEn) "Save" else "שמור")
+                    if (isEn) "$v as ${selectedQuality.shortLabel} MP3 to Folder" else "$v כ-${selectedQuality.shortLabel} MP3 לתיקייה הנבחרת"
+                } else {
+                    if (isEn) "Download & Save as ${selectedQuality.shortLabel} MP3" else "הורד ושמור כ-${selectedQuality.shortLabel} MP3 בתיקייה"
+                }
+                Text(text = btnText, fontWeight = FontWeight.Bold)
+            }
+
+            statusMsg?.let { Text(text = it, color = lgAccent(), fontSize = 12.sp) }
+        }
+    }
+}
+
+// =========================================================================
+// 8. תפריט מלא: העברת הורדות MP3 (איכות + תמונת שיר + 3 נקודות לכל שיר!) + כל הכלים
 // =========================================================================
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1862,13 +2503,34 @@ fun SonifyEssentialsAndExportSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isEn) "MP3 Export & Essential Tools" else "העברת הורדות MP3 וכלים הכרחיים",
+                    text = if (isEn) "MP3 Export & Essential Tools" else "ייצוא MP3 וכלים הכרחיים",
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     color = SpotifyWhite
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = null, tint = SpotifySubtle)
+                }
+            }
+
+            // קיצור מהיר לשיר שמתנגן כרגע (הורדה ושמירה ישירה כ-MP3!)
+            state.currentTrack?.let { nowTrack ->
+                if (nowTrack.source != StreamSource.LOCAL) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            SonifyEssentialsBridge.openSingleTrackExport(nowTrack)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isEn) "Save current song as MP3: ${nowTrack.title}" else "הורד/שמור את השיר המתנגן כ-MP3: ${nowTrack.title}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1922,6 +2584,24 @@ fun SonifyEssentialsAndExportSheet(
                         )
                     }
 
+                    // שליטה באיכות הייצוא (Bitrate)
+                    Text(
+                        text = if (isEn) "Export Quality (${prefs.exportQuality.labelEn}):"
+                        else "איכות ייצוא MP3 (${prefs.exportQuality.labelHe}):",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SpotifyWhite
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Mp3ExportQuality.entries.forEach { q ->
+                            FilterChip(
+                                selected = prefs.exportQuality == q,
+                                onClick = { SonifyEssentialsPrefsStore.update(context) { it.copy(exportQuality = q) } },
+                                label = { Text(q.shortLabel, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = prefs.conflictPolicy == Mp3ConflictPolicy.RENAME,
@@ -1940,7 +2620,7 @@ fun SonifyEssentialsAndExportSheet(
                         )
                     }
 
-                    // תצוגה מקדימה ובחירת שירים לפני העברה (מציג רק שירים אמיתיים!)
+                    // רשימת השירים שבהורדות (עם כפתור 3 נקודות לייצוא אישי של כל שיר!)
                     if (!isScanning && discoveredFiles.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1949,7 +2629,7 @@ fun SonifyEssentialsAndExportSheet(
                         ) {
                             Text(
                                 text = if (isEn) "Downloaded songs (${itemsToExport.size}/${discoveredFiles.size}):"
-                                else "שירים שנמצאו להעברה (${itemsToExport.size}/${discoveredFiles.size}):",
+                                else "שירים שנמצאו בהורדות (${itemsToExport.size}/${discoveredFiles.size}):",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = SpotifyWhite
@@ -1977,7 +2657,7 @@ fun SonifyEssentialsAndExportSheet(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 190.dp)
+                                    .heightIn(max = 210.dp)
                                     .verticalScroll(rememberScrollState())
                                     .padding(vertical = 4.dp)
                             ) {
@@ -1990,7 +2670,7 @@ fun SonifyEssentialsAndExportSheet(
                                             .clickable {
                                                 selectedPaths = if (checked) selectedPaths - path else selectedPaths + path
                                             }
-                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            .padding(start = 8.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Checkbox(
@@ -2016,7 +2696,7 @@ fun SonifyEssentialsAndExportSheet(
                                                     append(" • ")
                                                 }
                                                 append(SonifyStorageDoctor.formatSize(item.file.length()))
-                                                append(if (item.isAlreadyMp3) " • MP3" else " • המרה ל-MP3")
+                                                append(if (item.isAlreadyMp3) " • MP3" else " • יומר ל-MP3")
                                             }
                                             Text(
                                                 text = sub,
@@ -2026,10 +2706,82 @@ fun SonifyEssentialsAndExportSheet(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        // כפתור 3 נקודות לשמירה אישית של שיר בודד לתיקייה ואיכות ספציפית
+                                        IconButton(
+                                            onClick = {
+                                                onDismiss()
+                                                SonifyEssentialsBridge.openSingleFileExport(item)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = if (isEn) "Export this song" else "ייצא שיר זה",
+                                                tint = SpotifySubtle,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isEn) "Include song cover art inside MP3" else "כלול תמונת שיר בתוך קובץ ה-MP3",
+                            fontSize = 13.sp,
+                            color = SpotifyWhite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = prefs.embedCoverArt,
+                            onCheckedChange = { enabled ->
+                                SonifyEssentialsPrefsStore.update(context) { it.copy(embedCoverArt = enabled) }
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isEn) "Also save cover image as separate .jpg" else "שמור גם תמונת עטיפה כקובץ JPG נפרד",
+                            fontSize = 13.sp,
+                            color = SpotifyWhite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = prefs.exportSeparateCoverJpg,
+                            onCheckedChange = { enabled ->
+                                SonifyEssentialsPrefsStore.update(context) { it.copy(exportSeparateCoverJpg = enabled) }
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isEn) "Embed ID3 tags (Title, Artist, Album)" else "הטמעת פרטי שיר (ID3 בעברית: שם, אמן, אלבום)",
+                            fontSize = 13.sp,
+                            color = SpotifyWhite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = prefs.embedId3Tags,
+                            onCheckedChange = { enabled ->
+                                SonifyEssentialsPrefsStore.update(context) { it.copy(embedId3Tags = enabled) }
+                            }
+                        )
                     }
 
                     Row(
@@ -2047,25 +2799,6 @@ fun SonifyEssentialsAndExportSheet(
                             checked = prefs.autoExportOnDownload,
                             onCheckedChange = { enabled ->
                                 SonifyEssentialsPrefsStore.update(context) { it.copy(autoExportOnDownload = enabled) }
-                            }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (isEn) "Embed ID3 tags + Cover Art (Title, Artist, Album)" else "הטמעת פרטי שיר ועטיפה (ID3 בעברית: שם, אמן, אלבום)",
-                            fontSize = 13.sp,
-                            color = SpotifyWhite,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = prefs.embedId3Tags,
-                            onCheckedChange = { enabled ->
-                                SonifyEssentialsPrefsStore.update(context) { it.copy(embedId3Tags = enabled) }
                             }
                         )
                     }
@@ -2101,7 +2834,10 @@ fun SonifyEssentialsAndExportSheet(
                                     targetTreeUri = target,
                                     mode = prefs.exportMode,
                                     conflictPolicy = prefs.conflictPolicy,
-                                    embedId3Tags = prefs.embedId3Tags
+                                    quality = prefs.exportQuality,
+                                    embedId3Tags = prefs.embedId3Tags,
+                                    embedCoverArt = prefs.embedCoverArt,
+                                    exportSeparateCoverJpg = prefs.exportSeparateCoverJpg
                                 )
                                 feedbackBanner = SonifyMp3FolderExporter.progress.value.lastSummary
                                 if (res.succeeded > 0) {
@@ -2120,9 +2856,9 @@ fun SonifyEssentialsAndExportSheet(
                             text = if (isScanning) {
                                 if (isEn) "Identifying downloaded songs..." else "מזהה שמות ופרטי שירים..."
                             } else if (isEn) {
-                                "$actionTxt ${itemsToExport.size} selected songs as MP3"
+                                "$actionTxt ${itemsToExport.size} songs (${prefs.exportQuality.shortLabel} MP3)"
                             } else {
-                                "$actionTxt ${itemsToExport.size} שירים נבחרים כ-MP3"
+                                "$actionTxt ${itemsToExport.size} שירים נבחרים (${prefs.exportQuality.shortLabel} MP3)"
                             },
                             fontWeight = FontWeight.Bold
                         )
@@ -2135,7 +2871,7 @@ fun SonifyEssentialsAndExportSheet(
             }
 
             // ---------------------------------------------------------
-            // כרטיס 2: מצב נהיגה ענק (Driving Mode) + טיימר שינה Fade-Out
+            // כרטיס 2: מיקום הכפתור + מצב נהיגה + טיימר שינה Fade-Out
             // ---------------------------------------------------------
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1C2330)),
@@ -2146,6 +2882,28 @@ fun SonifyEssentialsAndExportSheet(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isEn) "Show draggable side edge tab in Library" else "הצג לשונית צד דקה בספרייה (ניתנת לגרירה)",
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = prefs.quickButtonMode == QuickToolsButtonMode.EDGE_TAB,
+                            onCheckedChange = { on ->
+                                SonifyEssentialsPrefsStore.update(context) {
+                                    it.copy(quickButtonMode = if (on) QuickToolsButtonMode.EDGE_TAB else QuickToolsButtonMode.SETTINGS_ONLY)
+                                }
+                            }
+                        )
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
                     Button(
                         onClick = { SonifyEssentialsBridge.openDrivingMode() },
                         modifier = Modifier.fillMaxWidth(),
@@ -2510,3 +3268,4 @@ fun SonifyDrivingModeOverlay(
         }
     }
 }
+
