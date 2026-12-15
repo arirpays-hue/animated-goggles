@@ -74,7 +74,7 @@ object SonifyMediaConverterBridge {
     val initialTabIndex: StateFlow<Int> = _initialTabIndex.asStateFlow()
 
     fun open(initialTab: Int = 0) {
-        _initialTabIndex.value = initialTab.coerceIn(0, 5)
+        _initialTabIndex.value = initialTab.coerceIn(0, 6)
         _showConverter.value = true
     }
 
@@ -353,6 +353,10 @@ data class ProCutterExportRequest(
     val keptClipIndices: Set<Int> = emptySet(),
     val exportSeparateClips: Boolean = false,
     val losslessFastCut: Boolean = false,
+    val extractAudioOnly: Boolean = false,
+    val volumeMultiplier: Float = 1.0f,
+    val speedFactor: Float = 1.0f,
+    val reverseClip: Boolean = false,
     val audioFormat: ConverterAudioFormat = ConverterAudioFormat.MP3,
     val videoFormat: ConverterVideoFormat = ConverterVideoFormat.MP4,
     val audioBitrateKbps: Int = 256,
@@ -2953,7 +2957,7 @@ class SonifyMediaConverterController(private val context: Context) {
         activeJob?.cancel()
         activeJob = scope.launch(Dispatchers.IO) {
             val baseName = item.displayName.substringBeforeLast(".").ifBlank { "Sonify_Cut" }
-            val isVid = item.isVideo
+            val isVid = item.isVideo && !req.extractAudioOnly
             val outExt = if (isVid) req.videoFormat.ext else req.audioFormat.ext
             val outMime = if (isVid) req.videoFormat.mime else req.audioFormat.mime
             val outFmtLabel = if (isVid) req.videoFormat.label else req.audioFormat.label
@@ -3103,20 +3107,29 @@ class SonifyMediaConverterController(private val context: Context) {
                                     append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS[a$i];")
                                 }
                             }
+                            val vFxParts = mutableListOf<String>()
+                            if (abs(req.speedFactor - 1f) > 0.03f) {
+                                vFxParts.add("setpts=${String.format(java.util.Locale.US, "%.3f", 1.0 / req.speedFactor.coerceIn(0.5f, 2.0f))}*PTS")
+                            }
+                            if (req.reverseClip) vFxParts.add("reverse")
+                            val vFx = vFxParts.joinToString(",")
+                            val aFx = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
+
                             if (hasAudio) {
                                 keepSegments.indices.forEach { i -> append("[v$i][a$i]") }
-                                append("concat=n=${keepSegments.size}:v=1:a=1[outv][catA]")
-                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec)
-                                if (fadeChain.isNotEmpty()) {
-                                    append(";[catA]$fadeChain[outa]")
-                                }
+                                append("concat=n=${keepSegments.size}:v=1:a=1[catV][catA]")
+                                if (vFx.isNotEmpty()) append(";[catV]$vFx[outv]")
+                                if (aFx.isNotEmpty()) append(";[catA]$aFx[outa]")
                             } else {
                                 keepSegments.indices.forEach { i -> append("[v$i]") }
-                                append("concat=n=${keepSegments.size}:v=1:a=0[outv]")
+                                append("concat=n=${keepSegments.size}:v=1:a=0[catV]")
+                                if (vFx.isNotEmpty()) append(";[catV]$vFx[outv]")
                             }
                         }
-                        val outAudioPad = if (hasAudio && buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec).isNotEmpty()) "[outa]" else "[catA]"
-                        args.addAll(listOf("-filter_complex", fc, "-map", "[outv]"))
+                        val hasVFx = abs(req.speedFactor - 1f) > 0.03f || req.reverseClip
+                        val outVideoPad = if (hasVFx) "[outv]" else "[catV]"
+                        val outAudioPad = if (hasAudio && buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip).isNotEmpty()) "[outa]" else "[catA]"
+                        args.addAll(listOf("-filter_complex", fc, "-map", outVideoPad))
                         if (hasAudio) args.addAll(listOf("-map", outAudioPad))
                         args.addAll(listOf("-map_metadata", "0"))
                         val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
@@ -3143,10 +3156,10 @@ class SonifyMediaConverterController(private val context: Context) {
                             }
                             keepSegments.indices.forEach { i -> append("[a$i]") }
                             append("concat=n=${keepSegments.size}:v=0:a=1[catA]")
-                            val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec)
+                            val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
                             if (fadeChain.isNotEmpty()) append(";[catA]$fadeChain[outa]")
                         }
-                        val outAudioPad = if (buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec).isNotEmpty()) "[outa]" else "[catA]"
+                        val outAudioPad = if (buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip).isNotEmpty()) "[outa]" else "[catA]"
                         args.addAll(listOf("-filter_complex", fc, "-map", outAudioPad))
                         if (useCov) {
                             args.addAll(listOf("-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
@@ -3191,13 +3204,30 @@ class SonifyMediaConverterController(private val context: Context) {
         }
     }
 
-    private fun buildAudioFadeChain(fadeInSec: Float, fadeOutSec: Float, totalDurSec: Float): String {
+    private fun buildAudioFadeChain(
+        fadeInSec: Float,
+        fadeOutSec: Float,
+        totalDurSec: Float,
+        volumeMult: Float = 1.0f,
+        speedFactor: Float = 1.0f,
+        reverse: Boolean = false
+    ): String {
         val parts = mutableListOf<String>()
-        if (fadeInSec > 0.08f && totalDurSec > fadeInSec + 0.15f) {
+        if (abs(volumeMult - 1.0f) > 0.03f) {
+            parts.add("volume=${String.format(java.util.Locale.US, "%.2f", volumeMult.coerceIn(0.1f, 3.0f))}")
+        }
+        if (abs(speedFactor - 1.0f) > 0.03f) {
+            parts.add("atempo=${String.format(java.util.Locale.US, "%.2f", speedFactor.coerceIn(0.5f, 2.0f))}")
+        }
+        if (reverse) {
+            parts.add("areverse")
+        }
+        val effDur = (totalDurSec / speedFactor.coerceIn(0.5f, 2.0f)).coerceAtLeast(0.2f)
+        if (fadeInSec > 0.08f && effDur > fadeInSec + 0.15f) {
             parts.add("afade=t=in:st=0:d=${String.format(java.util.Locale.US, "%.2f", fadeInSec)}")
         }
-        if (fadeOutSec > 0.08f && totalDurSec > fadeOutSec + 0.15f) {
-            val st = (totalDurSec - fadeOutSec).coerceAtLeast(0.05f)
+        if (fadeOutSec > 0.08f && effDur > fadeOutSec + 0.15f) {
+            val st = (effDur - fadeOutSec).coerceAtLeast(0.05f)
             parts.add("afade=t=out:st=${String.format(java.util.Locale.US, "%.2f", st)}:d=${String.format(java.util.Locale.US, "%.2f", fadeOutSec)}")
         }
         return parts.joinToString(",")
@@ -3249,10 +3279,12 @@ class SonifyMediaConverterController(private val context: Context) {
                     Pair(false, res.second)
                 }
             } else {
-                val hasFade = req.fadeInSec > 0.08f || req.fadeOutSec > 0.08f
+                val hasFx = req.fadeInSec > 0.08f || req.fadeOutSec > 0.08f ||
+                    abs(req.volumeMultiplier - 1f) > 0.03f || abs(req.speedFactor - 1f) > 0.03f ||
+                    req.reverseClip || req.extractAudioOnly
                 val srcExt = localIn.extension.lowercase()
                 val sameContainer = (srcExt == outExt.lowercase()) || (srcExt == "mp4" && outExt.equals("mov", true))
-                val tryFastCopy = req.losslessFastCut && !hasFade && !req.videoFormat.isGif && (isVideo || sameContainer)
+                val tryFastCopy = req.losslessFastCut && !hasFx && !req.videoFormat.isGif && (isVideo || sameContainer)
 
                 fun runCut(useCopy: Boolean): Pair<Boolean, String> {
                     val args = mutableListOf("-y")
@@ -3276,13 +3308,19 @@ class SonifyMediaConverterController(private val context: Context) {
                         if (req.videoFormat.isGif) {
                             args.addAll(listOf("-vf", "fps=12,scale=480:-1:flags=lanczos"))
                         } else {
-                            args.addAll(listOf("-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"))
+                            val vfParts = mutableListOf("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+                            if (abs(req.speedFactor - 1f) > 0.03f) {
+                                val ptsMult = 1.0 / req.speedFactor.coerceIn(0.5f, 2.0f)
+                                vfParts.add("setpts=${String.format(java.util.Locale.US, "%.3f", ptsMult)}*PTS")
+                            }
+                            if (req.reverseClip) vfParts.add("reverse")
+                            args.addAll(listOf("-vf", vfParts.joinToString(",")))
                             val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
                             appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
                             args.addAll(listOf("-pix_fmt", "yuv420p"))
                             val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(localIn)
                             if (hasAudio) {
-                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec)
+                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
                                 if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
                                 val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
                                 args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
@@ -3299,7 +3337,7 @@ class SonifyMediaConverterController(private val context: Context) {
                         } else {
                             args.addAll(listOf("-vn", "-map", "0:a:0"))
                         }
-                        val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec)
+                        val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
                         if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
                         val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.audioFormat.preferredEncoders, "aac")
                         args.addAll(listOf("-c:a", aEnc))
@@ -3840,6 +3878,75 @@ class SonifyMediaConverterController(private val context: Context) {
             val parts = docId.split(":", limit = 2)
             if (parts.size == 2) parts[1].ifBlank { "אחסון פנימי" } else docId
         }.getOrElse { "תיקייה נבחרת" }
+    }
+
+    // ---------------------------------------------------------------------
+    // גשר פנימי ל-SonifyMediaProToolsEngine (36+ כלים והמרות מתקדמות)
+    // ---------------------------------------------------------------------
+    internal val appContext: Context get() = context
+    internal val tempWorkDir: File get() = workDir
+    internal fun isCancelledNow(): Boolean = cancelRequested
+    internal fun copyToolUri(uri: Uri, tempName: String): File? = copyUriToTemp(uri, tempName)
+    internal fun cleanFileName(raw: String): String = sanitizeFileName(raw)
+    internal fun cleanFileExt(name: String): String = sanitizeExt(name)
+    internal fun registerActiveProcess(p: Process) { activeProcess = p }
+    internal fun registerActiveFfmpegSession(id: Long) { activeFfmpegSessionId = id }
+    internal fun showToolBanner(msg: String) { _state.update { it.copy(bannerMessage = msg) } }
+    internal fun appendVideoEnc(args: MutableList<String>, vEnc: String, q: ConverterVideoQuality, targetK: Int, fmt: ConverterVideoFormat) =
+        appendVideoEncoderArgs(args, vEnc, q, targetK, fmt)
+
+    internal fun exportToolFile(
+        sourceFile: File,
+        displayName: String,
+        mimeType: String,
+        isVideo: Boolean,
+        isImage: Boolean,
+        formatLabel: String
+    ): ConverterOutputRecord? = exportOutputToDevice(sourceFile, displayName, mimeType, isVideo, isImage, formatLabel)
+
+    internal fun reportToolProgress(idx: Int, total: Int, name: String, frac: Float, spd: String = "", eta: String = "") {
+        updateItemProgress(idx, total, name, frac, spd, eta)
+    }
+
+    internal fun launchProToolTask(
+        initialName: String,
+        totalSteps: Int = 1,
+        block: suspend () -> Pair<Boolean, String>
+    ) {
+        cancelRequested = false
+        activeJob?.cancel()
+        activeJob = scope.launch(Dispatchers.IO) {
+            _state.update {
+                it.copy(
+                    isRunning = true,
+                    currentFileIndex = 1,
+                    totalFiles = totalSteps.coerceAtLeast(1),
+                    currentFileName = initialName,
+                    progressFraction = 0.04f,
+                    speedLabel = "",
+                    etaLabel = "",
+                    statusMessage = initialName,
+                    lastError = null
+                )
+            }
+            val (ok, msg) = try {
+                block()
+            } catch (e: Exception) {
+                Pair(false, e.message ?: "שגיאה בהפעלת הכלי")
+            } finally {
+                activeProcess = null
+                activeFfmpegSessionId = null
+            }
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    progressFraction = if (ok) 1f else 0f,
+                    statusMessage = if (ok) msg else "הפעולה נכשלה",
+                    lastError = if (!ok && !cancelRequested) msg else null,
+                    bannerMessage = msg
+                )
+            }
+        }
     }
 
     fun release() {
