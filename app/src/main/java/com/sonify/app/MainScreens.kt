@@ -5687,7 +5687,15 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
             when (tab) {
                 0 -> {
                     Text(str.create, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = SpotifyWhite)
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
+                    SonifyCreateHubProDjButton(
+                        isEn = isEn,
+                        onClick = {
+                            vm.setShowCreateSheet(false)
+                            SonifyProDjBridge.open(state.currentTrack)
+                        }
+                    )
+                    Spacer(Modifier.height(10.dp))
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("פלייליסט חדש", "New Playlist"), tint = SpotifyWhite) { tab = 1 }
                     OptionSheetRow(Icons.Rounded.AutoAwesome, "${str.aiStudioTitle} • ${str.t("בניית פלייליסט חכם", "Smart AI Builder")}", tint = SpotifyWhite) { tab = 2 }
                     OptionSheetRow(Icons.Rounded.GraphicEq, str.t("AI DJ אישי — בחירת סגנון וקול", "Personal AI DJ — Style & Voice"), tint = SpotifyWhite) { vm.startAiDj() }
@@ -6339,6 +6347,10 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         OptionSheetRow(Icons.Rounded.Description, str.t("פרטי קובץ (גודל, נתיב, פורמט)", "File Details (Size, Path, Format)"), tint = SpotifyWhite) {
                             localEditAction = LocalAudioEditAction.DETAILS
                         }
+                        OptionSheetRow(Icons.Rounded.Album, str.t("טען שיר זה לקונטרולר DJ (Deck A)", "Load Track in Pro DJ Controller"), tint = SpotifyWhite) {
+                            vm.openTrackOptions(null)
+                            SonifyProDjBridge.open(track)
+                        }
                         OptionSheetRow(Icons.Rounded.DeleteForever, str.t("מחק קובץ מהמכשיר", "Delete File from Device"), tint = Color(0xFFFF6B6B)) {
                             localEditAction = LocalAudioEditAction.DELETE
                         }
@@ -6362,6 +6374,27 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                             OptionSheetRow(offlineRowIcon, offlineRowLabel, tint = SpotifyWhite) {
                                 vm.downloadOffline(track)
                                 vm.openTrackOptions(null)
+                            }
+                        }
+                        OptionSheetRow(
+                            icon = Icons.Rounded.DriveFileMove,
+                            label = if (isOffline) str.t("שמור כ-MP3 בתיקייה במכשיר...", "Save MP3 to Device Folder...")
+                                    else str.t("הורד ושמור כ-MP3 בתיקייה במכשיר...", "Download & Save MP3 to Folder..."),
+                            tint = lgAccent()
+                        ) {
+                            SonifyTrackMetadataVault.rememberTrack(context, track)
+                            vm.openTrackOptions(null)
+                            SonifyEssentialsBridge.openSingleTrackExport(track)
+                        }
+                        if (isOffline) {
+                            OptionSheetRow(
+                                icon = Icons.Rounded.Album,
+                                label = str.t("טען שיר זה לקונטרולר DJ (Deck A)", "Load Track in Pro DJ Controller"),
+                                tint = SpotifyWhite
+                            ) {
+                                SonifyTrackMetadataVault.rememberTrack(context, track)
+                                vm.openTrackOptions(null)
+                                SonifyProDjBridge.open(track)
                             }
                         }
                         OptionSheetRow(Icons.Rounded.Share, str.t("שתף קישור ישיר לאפליקציה", "Share Direct App Link")) {
