@@ -778,6 +778,10 @@ object SonifyMp3FolderExporter {
         private set
 
     fun isFfmpegAvailableNow(context: Context): Boolean {
+        if (ConverterFfmpegRuntime.isAvailable(context)) {
+            lastFfmpegDiagnostic = ConverterFfmpegRuntime.diagnostic
+            return true
+        }
         return locateFfmpegBinary(context) != null
     }
 
@@ -2021,6 +2025,50 @@ object SonifyMp3FolderExporter {
         album: String,
         coverFile: File?
     ): Boolean {
+        // Android 15/16/17 (16KB page size): prefer In-Process FFmpegKit 8.1 JNI first!
+        if (ConverterFfmpegRuntime.isAvailable(context) && ConverterFfmpegRuntime.isUsingInProcessJni()) {
+            fun runInProcess(withCover: Boolean): Boolean {
+                val args = mutableListOf("-y", "-i", input.absolutePath)
+                if (withCover && coverFile != null && coverFile.exists()) {
+                    args.addAll(
+                        listOf(
+                            "-i", coverFile.absolutePath,
+                            "-map", "0:a:0",
+                            "-map", "1:v:0",
+                            "-c:v", "copy",
+                            "-disposition:v:0", "attached_pic",
+                            "-metadata:s:v", "title=Album cover",
+                            "-metadata:s:v", "comment=Cover (front)"
+                        )
+                    )
+                } else {
+                    args.addAll(listOf("-map", "0:a:0", "-vn"))
+                }
+                if (copyAudioStream) {
+                    args.addAll(listOf("-c:a", "copy", "-id3v2_version", "3", "-write_id3v1", "1"))
+                } else {
+                    args.addAll(
+                        listOf(
+                            "-c:a", "libmp3lame",
+                            "-b:a", "${bitrateKbps}k",
+                            "-ar", sampleRate.toString(),
+                            "-id3v2_version", "3",
+                            "-write_id3v1", "1"
+                        )
+                    )
+                }
+                args.addAll(listOf("-map_metadata", "-1"))
+                if (title.isNotBlank()) { args.add("-metadata"); args.add("title=$title") }
+                if (artist.isNotBlank()) { args.add("-metadata"); args.add("artist=$artist"); args.add("-metadata"); args.add("album_artist=$artist") }
+                if (album.isNotBlank()) { args.add("-metadata"); args.add("album=$album") }
+                args.add(outputMp3.absolutePath)
+                val (ok, _) = ConverterFfmpegRuntime.executeWithProgress(context, args, 180_000L) { _, _, _ -> }
+                return ok && outputMp3.exists() && outputMp3.length() > 4096L
+            }
+            if (coverFile != null && runInProcess(withCover = true)) return true
+            if (runInProcess(withCover = false)) return true
+        }
+
         val (ffmpegBin, extraLibDirs) = locateFfmpegBinary(context) ?: return false
 
         fun runFfmpeg(withCover: Boolean): Boolean {
@@ -3229,6 +3277,15 @@ fun SonifyEssentialsAndExportSheet(
                     Icon(Icons.Rounded.Close, contentDescription = null, tint = SpotifySubtle)
                 }
             }
+
+            // כניסה ישירה לקונטרולר ה-DJ המקצועי (גם מתוך תפריט הכלים)
+            SonifyCreateHubProDjButton(
+                isEn = isEn,
+                onClick = {
+                    onDismiss()
+                    SonifyProDjBridge.open(state.currentTrack)
+                }
+            )
 
             // קיצור מהיר לשיר שמתנגן כרגע (הורדה ושמירה ישירה כ-MP3!)
             state.currentTrack?.let { nowTrack ->
