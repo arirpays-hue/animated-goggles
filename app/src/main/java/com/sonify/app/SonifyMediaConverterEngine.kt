@@ -1,0 +1,1699 @@
+package com.sonify.app
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+// =========================================================================
+// 1. גשר פתיחה מהירה מתוך תפריט ה-+ (CreateHubSheet) ו-MainActivity
+// =========================================================================
+
+object SonifyMediaConverterBridge {
+    private val _showConverter = MutableStateFlow(false)
+    val showConverter: StateFlow<Boolean> = _showConverter.asStateFlow()
+
+    private val _initialTabIndex = MutableStateFlow(0)
+    val initialTabIndex: StateFlow<Int> = _initialTabIndex.asStateFlow()
+
+    fun open(initialTab: Int = 0) {
+        _initialTabIndex.value = initialTab.coerceIn(0, 4)
+        _showConverter.value = true
+    }
+
+    fun close() {
+        _showConverter.value = false
+    }
+}
+
+// =========================================================================
+// 2. מודלים ופורמטים (12 פורמטי אודיו + 10 פורמטי וידאו + אפקטים + אודיו-לוידאו + כלים)
+// =========================================================================
+
+enum class ConverterAudioFormat(
+    val ext: String,
+    val label: String,
+    val descHe: String,
+    val descEn: String,
+    val mime: String,
+    val preferredEncoders: List<String>,
+    val isLossless: Boolean = false,
+    val supportsCoverArt: Boolean = false
+) {
+    MP3("mp3", "MP3", "אוניברסלי (LAME)", "Universal MP3", "audio/mpeg", listOf("libmp3lame", "mp2"), false, true),
+    M4A("m4a", "M4A", "איכותי וקטן (AAC)", "Apple / Android AAC", "audio/mp4", listOf("aac", "libfdk_aac"), false, true),
+    WAV("wav", "WAV", "אולפני לא דחוס PCM", "Uncompressed Studio", "audio/wav", listOf("pcm_s16le"), true, false),
+    FLAC("flac", "FLAC", "איכות מאסטר Lossless", "Hi-Res Lossless", "audio/flac", listOf("flac"), true, true),
+    OGG("ogg", "OGG", "Vorbis לווב ומשחקים", "Ogg Vorbis", "audio/ogg", listOf("libvorbis", "vorbis", "libopus"), false, false),
+    OPUS("opus", "OPUS", "דחיסה מקסימלית וחדות", "Ultra-Compact Opus", "audio/opus", listOf("libopus", "opus"), false, false),
+    AAC("aac", "AAC", "זרם AAC גולמי", "Raw ADTS AAC", "audio/aac", listOf("aac"), false, false),
+    WMA("wma", "WMA", "Windows Media Audio", "Windows Media", "audio/x-ms-wma", listOf("wmav2", "wmav1"), false, false),
+    AIFF("aiff", "AIFF", "אולפן Apple Lossless", "Apple Studio AIFF", "audio/aiff", listOf("pcm_s16be"), true, false),
+    AC3("ac3", "AC3", "דולבי דיגיטל", "Dolby Digital", "audio/ac3", listOf("ac3"), false, false),
+    AMR("amr", "AMR", "הקלטות קול זעירות", "Tiny Voice AMR", "audio/amr", listOf("libopencore_amrnb", "amr_nb", "aac"), false, false),
+    M4R("m4r", "M4R", "רינגטון iPhone (עד 40 שנ')", "iPhone Ringtone (<=40s)", "audio/mp4", listOf("aac"), false, false)
+}
+
+enum class ConverterVideoFormat(
+    val ext: String,
+    val label: String,
+    val descHe: String,
+    val descEn: String,
+    val mime: String,
+    val preferredVideoEncoders: List<String>,
+    val preferredAudioEncoders: List<String>,
+    val isGif: Boolean = false
+) {
+    MP4("mp4", "MP4", "הכי נפוץ (כל מכשיר)", "Universal H.264/MP4", "video/mp4", listOf("libx264", "h264_mediacodec", "libopenh264", "mpeg4"), listOf("aac", "libmp3lame")),
+    MKV("mkv", "MKV", "Matroska איכות גבוהה", "Matroska Container", "video/x-matroska", listOf("libx264", "h264_mediacodec", "mpeg4"), listOf("aac", "libopus", "libmp3lame")),
+    MOV("mov", "MOV", "QuickTime / iPhone", "Apple QuickTime", "video/quicktime", listOf("libx264", "h264_mediacodec", "mpeg4"), listOf("aac")),
+    WEBM("webm", "WEBM", "קל לווב / דיסקורד", "Web / Discord VP8-9", "video/webm", listOf("libvpx-vp9", "libvpx", "vp8", "mpeg4"), listOf("libopus", "libvorbis", "vorbis")),
+    AVI("avi", "AVI", "קלאסי למחשב / טלוויזיה", "Classic AVI", "video/x-msvideo", listOf("mpeg4", "libx264", "mjpeg"), listOf("libmp3lame", "mp2", "pcm_s16le")),
+    FLV("flv", "FLV", "סטרימינג Flash", "Flash Video", "video/x-flv", listOf("flv", "libx264", "mpeg4"), listOf("libmp3lame", "aac")),
+    THREE_GP("3gp", "3GP", "מובייל קל במיוחד", "Ultra-Light Mobile", "video/3gpp", listOf("mpeg4", "h263", "libx264"), listOf("aac", "amr_nb")),
+    TS("ts", "TS", "שידור MPEG-TS", "MPEG Transport Stream", "video/mp2t", listOf("libx264", "mpeg2video", "mpeg4"), listOf("aac", "mp2")),
+    WMV("wmv", "WMV", "Windows Media Video", "Windows Media", "video/x-ms-wmv", listOf("wmv2", "wmv1", "mpeg4"), listOf("wmav2", "wmav1", "libmp3lame")),
+    GIF("gif", "GIF", "אנימציית GIF איכותית", "Palette Animated GIF", "image/gif", listOf("gif"), emptyList(), isGif = true)
+}
+
+enum class ConverterResolution(val heightPx: Int, val labelHe: String, val labelEn: String) {
+    ORIGINAL(0, "מקורי", "Original"),
+    P2160(2160, "4K (2160p)", "4K (2160p)"),
+    P1080(1080, "Full HD (1080p)", "1080p FHD"),
+    P720(720, "HD (720p)", "720p HD"),
+    P480(480, "SD (480p)", "480p SD"),
+    P360(360, "קל (360p)", "360p Compact")
+}
+
+enum class ConverterVideoQuality(
+    val crf: Int,
+    val mpeg4Q: Int,
+    val targetBitrateK: Int,
+    val maxTargetMb: Int?,
+    val labelHe: String,
+    val labelEn: String
+) {
+    ULTRA(17, 2, 8500, null, "אולטרה (ללא איבוד נראה)", "Ultra Quality"),
+    HIGH(21, 4, 4800, null, "גבוהה (מומלץ)", "High Quality"),
+    BALANCED(25, 6, 2600, null, "מאוזנת (גודל חכם)", "Balanced"),
+    WHATSAPP_16MB(28, 9, 1400, 15, "דחיסה לוואטסאפ (<15MB)", "WhatsApp (<15MB)"),
+    DISCORD_8MB(30, 11, 900, 8, "דחיסה לדיסקורד (<8MB)", "Discord (<8MB)"),
+    TINY(34, 15, 550, null, "חיסכון מקסימלי", "Ultra Compact")
+}
+
+enum class ConverterAspectRatio(val w: Int, val h: Int, val labelHe: String, val labelEn: String) {
+    ORIGINAL(0, 0, "מקורי", "Original"),
+    RATIO_16_9(1280, 720, "16:9 יוטיוב / רחב", "16:9 Landscape"),
+    RATIO_9_16(720, 1280, "9:16 טיקטוק / רילס", "9:16 Reels/TikTok"),
+    RATIO_1_1(1080, 1080, "1:1 ריבוע אינסטגרם", "1:1 Square"),
+    RATIO_4_5(1080, 1350, "4:5 פיד אנכי", "4:5 Portrait"),
+    RATIO_4_3(960, 720, "4:3 קלאסי", "4:3 Classic")
+}
+
+enum class ConverterVideoColorFx(val labelHe: String, val labelEn: String, val vfExpr: String?) {
+    NONE("רגיל", "None", null),
+    GRAYSCALE("שחור-לבן", "B&W", "format=gray"),
+    VIVID("צבעים חיים", "Vivid", "eq=saturation=1.45:contrast=1.10"),
+    SEPIA("וינטג' ספיה", "Sepia", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"),
+    WARM("קולנועי חם", "Warm Cinema", "eq=saturation=1.20:gamma_r=1.08:gamma_b=0.92"),
+    INVERT("נגטיב", "Invert", "negate")
+}
+
+enum class ConverterAudioPreset(val labelHe: String, val labelEn: String) {
+    NONE("רגיל", "Normal"),
+    NIGHTCORE("נייטקור (מהיר+גבוה)", "Nightcore"),
+    SLOWED_REVERB("Slowed + Reverb", "Slowed + Reverb"),
+    BASS_HEAD("באס בוסט מועדון", "Club Bass Boost"),
+    PODCAST_VOICE("קול צלול (פודקאסט)", "Crisp Podcast"),
+    KARAOKE_NO_VOCAL("קריוקי (הפחתת שירה)", "Karaoke Cut"),
+    SPATIAL_8D("אודיו 8D מסתובב", "8D Spatial"),
+    REVERSE("היפוך אחורה", "Reverse Audio")
+}
+
+enum class AudioToVideoVisualMode(val labelHe: String, val labelEn: String) {
+    STATIC_CARD("תמונה / כרטיס מעוצב", "Cover / Studio Card"),
+    LIVE_WAVEFORM("גל קול חי זז (Waveform)", "Animated Waveform"),
+    LIVE_SPECTRUM("ספקטרום תדרים חי", "Live Spectrum Bars"),
+    LIVE_VECTORSCOPE("ראדאר אודיו (Scope)", "Audio Vectorscope")
+}
+
+enum class AudioToVideoBgTheme(val labelHe: String, val topColor: Int, val bottomColor: Int, val accentColor: Int, val waveHex: String) {
+    OBSIDIAN_NEON("ניאון כחול", 0xFF071426.toInt(), 0xFF0A0D16.toInt(), 0xFF00E5FF.toInt(), "0x00E5FF"),
+    CYBER_MAGENTA("סייבר ורוד", 0xFF280A26.toInt(), 0xFF0B0A18.toInt(), 0xFFFF2E93.toInt(), "0xFF2E93"),
+    ROYAL_VIOLET("סגול מלכותי", 0xFF1D1138.toInt(), 0xFF0A0A14.toInt(), 0xFFA855F7.toInt(), "0xA855F7"),
+    EMERALD_STUDIO("אולפן ירוק", 0xFF09241B.toInt(), 0xFF080E12.toInt(), 0xFF22C55E.toInt(), "0x22C55E"),
+    SUNSET_GOLD("זהב שקיעה", 0xFF2E1B08.toInt(), 0xFF100B08.toInt(), 0xFFFFB020.toInt(), "0xFFB020"),
+    CRIMSON_CLUB("אדום מועדון", 0xFF2E0B10.toInt(), 0xFF0D080A.toInt(), 0xFFFF3B30.toInt(), "0xFF3B30"),
+    OCEAN_DEEP("ים עמוק", 0xFF082032.toInt(), 0xFF060B12.toInt(), 0xFF38BDF8.toInt(), "0x38BDF8"),
+    PURE_BLACK("שחור נקי", 0xFF050507.toInt(), 0xFF000000.toInt(), 0xFFFFFFFF.toInt(), "0xFFFFFF")
+}
+
+data class ConverterInputFile(
+    val id: String,
+    val uri: Uri,
+    val displayName: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val isVideo: Boolean,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mimeType: String = "",
+    val bitrateKbps: Int = 0
+)
+
+data class ConverterOutputRecord(
+    val id: String,
+    val displayName: String,
+    val savedLocation: String,
+    val publicUriString: String?,
+    val localCachePath: String?,
+    val sizeBytes: Long,
+    val formatLabel: String,
+    val isVideo: Boolean,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class AudioConvertSettings(
+    val format: ConverterAudioFormat = ConverterAudioFormat.MP3,
+    val bitrateKbps: Int = 320,
+    val sampleRateHz: Int = 44100,   // 0 = Original
+    val channels: Int = 2,           // 0 = Original, 1 = Mono, 2 = Stereo
+    val volumeGainDb: Float = 0f,    // -12..+18 dB
+    val bassBoostDb: Float = 0f,     // 0..+12 dB
+    val speedFactor: Float = 1.0f,   // 0.5..2.0
+    val normalizeLoudness: Boolean = false,
+    val noiseReduction: Boolean = false,
+    val fadeInSec: Float = 0f,
+    val fadeOutSec: Float = 0f,
+    val preset: ConverterAudioPreset = ConverterAudioPreset.NONE,
+    val trimEnabled: Boolean = false,
+    val trimStartSec: Float = 0f,
+    val trimEndSec: Float = 0f,
+    val metaTitle: String = "",
+    val metaArtist: String = "",
+    val metaAlbum: String = "",
+    val customCoverUri: Uri? = null
+)
+
+data class AudioToVideoSettings(
+    val format: ConverterVideoFormat = ConverterVideoFormat.MP4,
+    val aspectRatio: ConverterAspectRatio = ConverterAspectRatio.RATIO_16_9,
+    val visualMode: AudioToVideoVisualMode = AudioToVideoVisualMode.LIVE_WAVEFORM,
+    val bgTheme: AudioToVideoBgTheme = AudioToVideoBgTheme.OBSIDIAN_NEON,
+    val customImageUri: Uri? = null,
+    val overlayTitle: String = "",
+    val overlayArtist: String = "",
+    val showTitleCard: Boolean = true,
+    val fps: Int = 24,
+    val audioBitrateKbps: Int = 192,
+    val trimEnabled: Boolean = false,
+    val trimStartSec: Float = 0f,
+    val trimEndSec: Float = 0f
+)
+
+data class VideoConvertSettings(
+    val format: ConverterVideoFormat = ConverterVideoFormat.MP4,
+    val fastStreamCopy: Boolean = false,
+    val resolution: ConverterResolution = ConverterResolution.ORIGINAL,
+    val quality: ConverterVideoQuality = ConverterVideoQuality.HIGH,
+    val fps: Int = 0,               // 0 = Original, 24, 30, 60
+    val rotateDeg: Int = 0,         // 0, 90, 180, 270
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val aspectCrop: ConverterAspectRatio = ConverterAspectRatio.ORIGINAL,
+    val speedFactor: Float = 1.0f,  // 0.5..2.0
+    val muteAudio: Boolean = false,
+    val reverseVideo: Boolean = false,
+    val colorFx: ConverterVideoColorFx = ConverterVideoColorFx.NONE,
+    val gifFps: Int = 12,
+    val gifWidth: Int = 480,
+    val trimEnabled: Boolean = false,
+    val trimStartSec: Float = 0f,
+    val trimEndSec: Float = 0f
+)
+
+data class ConverterUiState(
+    val ffmpegAvailable: Boolean = false,
+    val ffmpegStatusText: String = "בודק מנוע FFmpeg...",
+    val availableEncoderCount: Int = 0,
+    val inputQueue: List<ConverterInputFile> = emptyList(),
+    val secondaryAudioInput: ConverterInputFile? = null, // For Video+Audio Mux / Replace Soundtrack
+    val customOutputFolderUri: Uri? = null,
+    val customOutputFolderName: String = "",
+    val isRunning: Boolean = false,
+    val currentFileIndex: Int = 0,
+    val totalFiles: Int = 0,
+    val currentFileName: String = "",
+    val progressFraction: Float = 0f,
+    val speedLabel: String = "",
+    val etaLabel: String = "",
+    val statusMessage: String = "",
+    val lastError: String? = null,
+    val bannerMessage: String? = null,
+    val history: List<ConverterOutputRecord> = emptyList()
+)
+
+// =========================================================================
+// 3. ליבת הרצת FFmpeg + זיהוי מקודדים אוטומטי + התקדמות חיה (Android 8–15 SELinux-Safe)
+// =========================================================================
+
+object ConverterFfmpegRuntime {
+    @Volatile private var initDone = false
+    @Volatile private var cachedBin: Pair<File, List<String>>? = null
+    @Volatile private var cachedEncoders: Set<String> = emptySet()
+    @Volatile var diagnostic: String = "טרם נבדק"
+        private set
+
+    fun locateBinary(context: Context): Pair<File, List<String>>? {
+        cachedBin?.let { return it }
+        if (!initDone) {
+            initDone = true
+            runCatching {
+                val ytCls = Class.forName("com.yausername.youtubedl_android.YoutubeDL")
+                val ytInst = ytCls.getMethod("getInstance").invoke(null)
+                ytCls.getMethod("init", Context::class.java).invoke(ytInst, context.applicationContext)
+            }
+            runCatching {
+                val cls = Class.forName("com.yausername.ffmpeg.FFmpeg")
+                val inst = cls.getMethod("getInstance").invoke(null)
+                cls.getMethod("init", Context::class.java).invoke(inst, context.applicationContext)
+            }
+        }
+
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val unpackDirs = listOfNotNull(
+            File(context.noBackupFilesDir, "youtubedl-android"),
+            File(context.filesDir, "youtubedl-android")
+        ).filter { it.exists() }
+
+        val libDirs = mutableListOf<String>()
+        val candidates = mutableListOf<File>()
+
+        if (nativeDir.exists()) {
+            libDirs.add(nativeDir.absolutePath)
+            nativeDir.listFiles()?.forEach { f ->
+                val n = f.name.lowercase()
+                if (f.isFile && n.contains("ffmpeg") && !n.endsWith(".zip.so")) candidates.add(f)
+            }
+        }
+        for (dir in unpackDirs) {
+            dir.walkTopDown().maxDepth(7).forEach { f ->
+                if (f.isDirectory && f.name == "lib") libDirs.add(f.absolutePath)
+                else if (f.isFile && (f.name == "ffmpeg" || (f.name.lowercase().contains("ffmpeg") && !f.name.endsWith(".zip.so")))) candidates.add(f)
+            }
+        }
+
+        val distinctLibs = libDirs.distinct()
+        val ldPath = distinctLibs.joinToString(":")
+
+        for (bin in candidates.distinctBy { it.absolutePath }) {
+            runCatching { if (!bin.canExecute()) bin.setExecutable(true) }
+            val ok = runCatching {
+                val pb = ProcessBuilder(bin.absolutePath, "-version").redirectErrorStream(true)
+                val env = pb.environment()
+                env["LD_LIBRARY_PATH"] = listOfNotNull(ldPath.takeIf { it.isNotBlank() }, env["LD_LIBRARY_PATH"]).joinToString(":")
+                val p = pb.start()
+                p.inputStream.bufferedReader().use { it.readText() }
+                p.waitFor() == 0
+            }.getOrDefault(false)
+            if (ok) {
+                val pair = bin to distinctLibs
+                cachedBin = pair
+                probeEncoders(context, pair)
+                diagnostic = "FFmpeg PRO פעיל (${cachedEncoders.size} מקודדים)"
+                return pair
+            }
+        }
+        diagnostic = "FFmpeg לא נמצא במכשיר"
+        return null
+    }
+
+    private fun probeEncoders(context: Context, pair: Pair<File, List<String>>) {
+        val (bin, libs) = pair
+        val found = mutableSetOf<String>()
+        runCatching {
+            val pb = ProcessBuilder(bin.absolutePath, "-hide_banner", "-encoders").redirectErrorStream(true)
+            val env = pb.environment()
+            env["LD_LIBRARY_PATH"] = (libs + listOfNotNull(context.applicationInfo.nativeLibraryDir, bin.parentFile?.absolutePath, env["LD_LIBRARY_PATH"])).distinct().joinToString(":")
+            val p = pb.start()
+            val regex = Regex("""^\s*[VASF\.XBD]{6}\s+([A-Za-z0-9_\-]+)\s+""")
+            p.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { ln ->
+                    regex.find(ln)?.groupValues?.getOrNull(1)?.let { found.add(it.lowercase()) }
+                }
+            }
+            p.waitFor()
+        }
+        cachedEncoders = found
+    }
+
+    fun availableEncoders(): Set<String> = cachedEncoders
+
+    fun pickBestEncoder(preferred: List<String>, fallback: String): String {
+        val avail = cachedEncoders
+        if (avail.isEmpty()) return preferred.firstOrNull() ?: fallback
+        return preferred.firstOrNull { it.lowercase() in avail } ?: fallback
+    }
+
+    fun executeWithProgress(
+        context: Context,
+        args: List<String>,
+        expectedDurationMs: Long,
+        onProcessCreated: (Process) -> Unit,
+        onProgress: (fraction: Float, speed: String, eta: String) -> Unit
+    ): Pair<Boolean, String> {
+        val pair = locateBinary(context) ?: return false to "מנוע FFmpeg לא זמין"
+        val (bin, extraLibs) = pair
+        val cmd = listOf(bin.absolutePath) + args
+        val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+        val env = pb.environment()
+        env["LD_LIBRARY_PATH"] = (extraLibs + listOfNotNull(
+            context.applicationInfo.nativeLibraryDir,
+            bin.parentFile?.absolutePath,
+            env["LD_LIBRARY_PATH"]
+        )).distinct().joinToString(":")
+
+        val proc = try {
+            pb.start()
+        } catch (e: Exception) {
+            return false to "שגיאת הפעלת FFmpeg: ${e.message}"
+        }
+        onProcessCreated(proc)
+
+        val timeRegex = Regex("""time=(\d+):(\d+):(\d+(?:\.\d+)?)""")
+        val speedRegex = Regex("""speed=\s*([0-9\.]+x)""")
+        val durRegex = Regex("""Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)""")
+        var totalDurSec = (expectedDurationMs / 1000.0).coerceAtLeast(0.0)
+        val tailLog = ArrayDeque<String>(24)
+
+        try {
+            BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val ln = line ?: continue
+                    if (tailLog.size >= 20) tailLog.removeFirst()
+                    tailLog.addLast(ln)
+
+                    if (totalDurSec <= 0.5) {
+                        durRegex.find(ln)?.let { m ->
+                            val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                            val mi = m.groupValues[2].toDoubleOrNull() ?: 0.0
+                            val s = m.groupValues[3].toDoubleOrNull() ?: 0.0
+                            val d = h * 3600.0 + mi * 60.0 + s
+                            if (d > 0.2) totalDurSec = d
+                        }
+                    }
+
+                    val tm = timeRegex.find(ln)
+                    if (tm != null && totalDurSec > 0.2) {
+                        val h = tm.groupValues[1].toDoubleOrNull() ?: 0.0
+                        val mi = tm.groupValues[2].toDoubleOrNull() ?: 0.0
+                        val s = tm.groupValues[3].toDoubleOrNull() ?: 0.0
+                        val curSec = h * 3600.0 + mi * 60.0 + s
+                        val frac = (curSec / totalDurSec).toFloat().coerceIn(0.01f, 0.99f)
+                        val spdStr = speedRegex.find(ln)?.groupValues?.getOrNull(1).orEmpty()
+                        val spdNum = spdStr.removeSuffix("x").toDoubleOrNull() ?: 0.0
+                        val etaStr = if (spdNum > 0.05 && totalDurSec > curSec) {
+                            val remSec = ((totalDurSec - curSec) / spdNum).toInt().coerceAtLeast(1)
+                            String.format("%02d:%02d", remSec / 60, remSec % 60)
+                        } else ""
+                        onProgress(frac, spdStr, etaStr)
+                    }
+                }
+            }
+            val exitCode = proc.waitFor()
+            return if (exitCode == 0) {
+                onProgress(1f, "", "00:00")
+                true to "OK"
+            } else {
+                val errSummary = tailLog.lastOrNull {
+                    it.contains("Error", true) || it.contains("Invalid", true) || it.contains("Unknown", true) || it.contains("failed", true)
+                } ?: tailLog.lastOrNull().orEmpty()
+                false to "שגיאת המרה (קוד $exitCode): ${errSummary.take(140)}"
+            }
+        } catch (e: Exception) {
+            runCatching { proc.destroyForcibly() }
+            return false to (e.message ?: "ההמרה בוטלה")
+        }
+    }
+}
+
+// =========================================================================
+// 4. בקר כלי ההמרה המתקדם (אודיו / וידאו / אודיו-לוידאו / מיזוג / החלפת פסקול / תור אצווה)
+// =========================================================================
+
+class SonifyMediaConverterController(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val workDir = File(context.cacheDir, "sonify_converter_work").apply { mkdirs() }
+    private val historyPrefs = context.applicationContext.getSharedPreferences("sonify_media_converter_v1", Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(ConverterUiState())
+    val state: StateFlow<ConverterUiState> = _state.asStateFlow()
+
+    private var activeJob: Job? = null
+    @Volatile private var activeProcess: Process? = null
+    @Volatile private var cancelRequested = false
+
+    init {
+        loadHistory()
+        restoreCustomFolder()
+        scope.launch(Dispatchers.IO) {
+            val bin = ConverterFfmpegRuntime.locateBinary(context)
+            _state.update {
+                it.copy(
+                    ffmpegAvailable = bin != null,
+                    ffmpegStatusText = ConverterFfmpegRuntime.diagnostic,
+                    availableEncoderCount = ConverterFfmpegRuntime.availableEncoders().size
+                )
+            }
+        }
+    }
+
+    fun clearBanner() { _state.update { it.copy(bannerMessage = null) } }
+    fun clearError() { _state.update { it.copy(lastError = null) } }
+
+    fun setCustomOutputFolder(treeUri: Uri?) {
+        if (treeUri == null) {
+            historyPrefs.edit().remove("custom_out_folder").apply()
+            _state.update { it.copy(customOutputFolderUri = null, customOutputFolderName = "") }
+            return
+        }
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        historyPrefs.edit().putString("custom_out_folder", treeUri.toString()).apply()
+        val readable = readableTreeName(treeUri)
+        _state.update {
+            it.copy(
+                customOutputFolderUri = treeUri,
+                customOutputFolderName = readable,
+                bannerMessage = "תיקיית יעד נשמרה: $readable"
+            )
+        }
+    }
+
+    private fun restoreCustomFolder() {
+        val raw = historyPrefs.getString("custom_out_folder", null) ?: return
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return
+        val ok = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+        if (ok) _state.update { it.copy(customOutputFolderUri = uri, customOutputFolderName = readableTreeName(uri)) }
+    }
+
+    fun addInputUris(uris: List<Uri>, replaceExisting: Boolean = false) {
+        if (uris.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val probed = uris.mapNotNull { inspectUri(it) }
+            if (probed.isEmpty()) return@launch
+            _state.update { cur ->
+                val next = if (replaceExisting) probed else (cur.inputQueue + probed).distinctBy { it.uri.toString() }
+                cur.copy(inputQueue = next, lastError = null)
+            }
+        }
+    }
+
+    fun setSecondaryAudioUri(uri: Uri?) {
+        if (uri == null) { _state.update { it.copy(secondaryAudioInput = null) }; return }
+        scope.launch(Dispatchers.IO) {
+            val info = inspectUri(uri)
+            _state.update { it.copy(secondaryAudioInput = info) }
+        }
+    }
+
+    fun removeInput(id: String) {
+        _state.update { cur -> cur.copy(inputQueue = cur.inputQueue.filterNot { it.id == id }) }
+    }
+
+    fun moveInputUp(index: Int) {
+        _state.update { cur ->
+            if (index <= 0 || index >= cur.inputQueue.size) return@update cur
+            val list = cur.inputQueue.toMutableList()
+            val item = list.removeAt(index)
+            list.add(index - 1, item)
+            cur.copy(inputQueue = list)
+        }
+    }
+
+    fun clearInputs() { _state.update { it.copy(inputQueue = emptyList(), secondaryAudioInput = null) } }
+
+    fun cancelActiveConversion() {
+        cancelRequested = true
+        runCatching { activeProcess?.destroyForcibly() }
+        activeProcess = null
+        activeJob?.cancel()
+        activeJob = null
+        _state.update { it.copy(isRunning = false, statusMessage = "ההמרה בוטלה", bannerMessage = "ההמרה הופסקה") }
+    }
+
+    // ---------------------------------------------------------------------
+    // א. המרת אודיו / חילוץ אודיו מוידאו (12 פורמטים + DSP + Batch Queue!)
+    // ---------------------------------------------------------------------
+    fun startAudioBatchConversion(settings: AudioConvertSettings) {
+        val inputs = _state.value.inputQueue
+        if (inputs.isEmpty()) {
+            _state.update { it.copy(bannerMessage = "בחר לפחות קובץ אודיו או וידאו אחד מהמכשיר") }
+            return
+        }
+        launchBatchJob(inputs) { idx, item ->
+            val localIn = copyUriToTemp(item.uri, "in_a_${idx}_${sanitizeExt(item.displayName)}")
+                ?: return@launchBatchJob false to "לא ניתן לקרוא את הקובץ ${item.displayName}"
+            val tempCover = settings.customCoverUri?.let { copyUriToTemp(it, "cov_$idx.jpg") }
+            val baseName = item.displayName.substringBeforeLast(".").ifBlank { "Converted_Audio" }
+            val outName = "${sanitizeFileName(baseName)}_${settings.format.label}.${settings.format.ext}"
+            val tempOut = File(workDir, "out_a_${System.currentTimeMillis()}.${settings.format.ext}")
+
+            try {
+                val cmd = buildAudioFfmpegArgs(localIn, tempOut, settings, item.durationMs, tempCover)
+                val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, settings.speedFactor, settings.format == ConverterAudioFormat.M4R)
+                var (ok, err) = ConverterFfmpegRuntime.executeWithProgress(
+                    context = context,
+                    args = cmd,
+                    expectedDurationMs = expDur,
+                    onProcessCreated = { activeProcess = it },
+                    onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
+                )
+                // Clean retry without optional filters / cover if advanced filter caused an error
+                if (!ok && !cancelRequested) {
+                    val safeArgs = buildAudioFfmpegArgs(localIn, tempOut, settings.copy(normalizeLoudness = false, noiseReduction = false, preset = ConverterAudioPreset.NONE), item.durationMs, null)
+                    val retry = ConverterFfmpegRuntime.executeWithProgress(
+                        context = context,
+                        args = safeArgs,
+                        expectedDurationMs = expDur,
+                        onProcessCreated = { activeProcess = it },
+                        onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
+                    )
+                    ok = retry.first; err = retry.second
+                }
+                if (ok && tempOut.exists() && tempOut.length() > 256L) {
+                    val saved = exportOutputToDevice(tempOut, outName, settings.format.mime, isVideo = false, isImage = false, formatLabel = settings.format.label)
+                    saved != null to (if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
+                } else {
+                    false to err
+                }
+            } finally {
+                localIn.delete(); tempCover?.delete(); tempOut.delete()
+            }
+        }
+    }
+
+    private fun buildAudioFfmpegArgs(
+        input: File,
+        output: File,
+        s: AudioConvertSettings,
+        srcDurationMs: Long,
+        coverFile: File?
+    ): List<String> {
+        val args = mutableListOf("-y")
+        if (s.trimEnabled && s.trimStartSec > 0.05f) {
+            args.addAll(listOf("-ss", String.format(java.util.Locale.US, "%.2f", s.trimStartSec)))
+        }
+        args.addAll(listOf("-i", input.absolutePath))
+
+        val useCover = coverFile != null && coverFile.exists() && s.format.supportsCoverArt
+        if (useCover && coverFile != null) {
+            args.addAll(listOf("-i", coverFile.absolutePath))
+        }
+
+        // Trim duration (M4R iPhone Ringtone auto-clamps to <= 40s!)
+        val maxDurSec = when {
+            s.trimEnabled && s.trimEndSec > s.trimStartSec + 0.3f -> {
+                val raw = s.trimEndSec - s.trimStartSec
+                if (s.format == ConverterAudioFormat.M4R) min(raw, 39.5f) else raw
+            }
+            s.format == ConverterAudioFormat.M4R -> 39.5f
+            else -> 0f
+        }
+        if (maxDurSec > 0.2f) {
+            args.addAll(listOf("-t", String.format(java.util.Locale.US, "%.2f", maxDurSec)))
+        }
+
+        if (useCover) {
+            args.addAll(listOf("-map", "0:a:0", "-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
+        } else {
+            args.addAll(listOf("-vn", "-map", "0:a:0"))
+        }
+
+        // Build Studio Audio Filter Chain
+        val af = mutableListOf<String>()
+        if (abs(s.volumeGainDb) > 0.2f) {
+            af.add("volume=${String.format(java.util.Locale.US, "%.1f", s.volumeGainDb)}dB")
+        }
+        if (s.bassBoostDb > 0.3f) {
+            af.add("bass=g=${String.format(java.util.Locale.US, "%.1f", s.bassBoostDb)}:f=110:w=0.6")
+        }
+        if (s.noiseReduction) {
+            af.add("afftdn=nf=-22")
+        }
+        when (s.preset) {
+            ConverterAudioPreset.NONE -> Unit
+            ConverterAudioPreset.NIGHTCORE -> af.add("asetrate=44100*1.22,aresample=44100,atempo=1.03")
+            ConverterAudioPreset.SLOWED_REVERB -> af.add("asetrate=44100*0.86,aresample=44100,aecho=0.8:0.88:55:0.45")
+            ConverterAudioPreset.BASS_HEAD -> af.add("bass=g=8:f=95:w=0.55,compand")
+            ConverterAudioPreset.PODCAST_VOICE -> af.add("highpass=f=80,lowpass=f=12000,loudnorm=I=-16:TP=-1.5:LRA=11")
+            ConverterAudioPreset.KARAOKE_NO_VOCAL -> af.add("stereotools=mlev=0.015625")
+            ConverterAudioPreset.SPATIAL_8D -> af.add("apulsator=hz=0.14")
+            ConverterAudioPreset.REVERSE -> af.add("areverse")
+        }
+        if (abs(s.speedFactor - 1.0f) > 0.02f && s.preset != ConverterAudioPreset.NIGHTCORE && s.preset != ConverterAudioPreset.SLOWED_REVERB) {
+            val sp = s.speedFactor.coerceIn(0.5f, 2.0f)
+            af.add("atempo=${String.format(java.util.Locale.US, "%.2f", sp)}")
+        }
+        if (s.fadeInSec > 0.1f) {
+            af.add("afade=t=in:st=0:d=${String.format(java.util.Locale.US, "%.2f", s.fadeInSec)}")
+        }
+        if (s.fadeOutSec > 0.1f) {
+            val effTotal = if (maxDurSec > 0.5f) maxDurSec else (srcDurationMs / 1000f)
+            val fadeStart = (effTotal - s.fadeOutSec).coerceAtLeast(0.5f)
+            if (effTotal > s.fadeOutSec + 0.5f) {
+                af.add("afade=t=out:st=${String.format(java.util.Locale.US, "%.2f", fadeStart)}:d=${String.format(java.util.Locale.US, "%.2f", s.fadeOutSec)}")
+            }
+        }
+        if (s.normalizeLoudness && s.preset != ConverterAudioPreset.PODCAST_VOICE) {
+            af.add("loudnorm=I=-14:TP=-1.0:LRA=11")
+        }
+        if (af.isNotEmpty()) {
+            args.addAll(listOf("-af", af.joinToString(",")))
+        }
+
+        // Pick best compiled encoder for target audio format
+        val enc = ConverterFfmpegRuntime.pickBestEncoder(s.format.preferredEncoders, "aac")
+        args.addAll(listOf("-c:a", enc))
+
+        when (s.format) {
+            ConverterAudioFormat.AMR -> {
+                if (enc.contains("amr")) {
+                    args.addAll(listOf("-ar", "8000", "-ac", "1", "-b:a", "12.2k"))
+                } else {
+                    args.addAll(listOf("-ar", "22050", "-ac", "1", "-b:a", "32k"))
+                }
+            }
+            ConverterAudioFormat.OPUS -> {
+                val opusSr = if (s.sampleRateHz in listOf(8000, 12000, 16000, 24000, 48000)) s.sampleRateHz else 48000
+                args.addAll(listOf("-ar", opusSr.toString(), "-b:a", "${s.bitrateKbps.coerceIn(32, 320)}k"))
+                if (s.channels in 1..2) args.addAll(listOf("-ac", s.channels.toString()))
+            }
+            ConverterAudioFormat.M4R -> {
+                args.addAll(listOf("-b:a", "${s.bitrateKbps.coerceIn(96, 256)}k", "-f", "ipod"))
+                if (s.sampleRateHz > 0) args.addAll(listOf("-ar", s.sampleRateHz.toString()))
+                if (s.channels in 1..2) args.addAll(listOf("-ac", s.channels.toString()))
+            }
+            else -> {
+                if (!s.format.isLossless) {
+                    args.addAll(listOf("-b:a", "${s.bitrateKbps.coerceIn(64, 320)}k"))
+                }
+                if (s.sampleRateHz > 0) args.addAll(listOf("-ar", s.sampleRateHz.toString()))
+                if (s.channels in 1..2) args.addAll(listOf("-ac", s.channels.toString()))
+                if (s.format == ConverterAudioFormat.MP3) {
+                    args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+                }
+            }
+        }
+
+        if (s.metaTitle.isNotBlank()) args.addAll(listOf("-metadata", "title=${s.metaTitle}"))
+        if (s.metaArtist.isNotBlank()) args.addAll(listOf("-metadata", "artist=${s.metaArtist}"))
+        if (s.metaAlbum.isNotBlank()) args.addAll(listOf("-metadata", "album=${s.metaAlbum}"))
+
+        args.add(output.absolutePath)
+        return args
+    }
+
+    // ---------------------------------------------------------------------
+    // ב. המרת אודיו לוידאו (Audio -> Video עם תמונה / רקע מעוצב / גל קול חי / ספקטרום!)
+    // ---------------------------------------------------------------------
+    fun startAudioToVideoConversion(settings: AudioToVideoSettings) {
+        val inputs = _state.value.inputQueue
+        if (inputs.isEmpty()) {
+            _state.update { it.copy(bannerMessage = "בחר קובץ אודיו (או יותר) להמרה לוידאו") }
+            return
+        }
+        val targetFmt = if (settings.format.isGif) ConverterVideoFormat.MP4 else settings.format
+        val outW = if (settings.aspectRatio.w > 0) settings.aspectRatio.w else 1280
+        val outH = if (settings.aspectRatio.h > 0) settings.aspectRatio.h else 720
+
+        launchBatchJob(inputs) { idx, item ->
+            val localAudio = copyUriToTemp(item.uri, "in_a2v_${idx}_${sanitizeExt(item.displayName)}")
+                ?: return@launchBatchJob false to "שגיאה בקריאת קובץ האודיו"
+            val posterPng = File(workDir, "poster_${System.currentTimeMillis()}.png")
+            val baseName = item.displayName.substringBeforeLast(".").ifBlank { "Audio_Video" }
+            val outName = "${sanitizeFileName(baseName)}_VIDEO.${targetFmt.ext}"
+            val tempOut = File(workDir, "out_a2v_${System.currentTimeMillis()}.${targetFmt.ext}")
+
+            try {
+                // Render a crisp 100% RTL-compatible studio backdrop PNG via Android Canvas!
+                renderAudioToVideoBackdropPng(
+                    destFile = posterPng,
+                    width = outW,
+                    height = outH,
+                    audioUri = item.uri,
+                    customImgUri = settings.customImageUri,
+                    theme = settings.bgTheme,
+                    title = settings.overlayTitle.ifBlank { baseName },
+                    artist = settings.overlayArtist,
+                    showTextCard = settings.showTitleCard,
+                    leaveSpaceForVisualizer = settings.visualMode != AudioToVideoVisualMode.STATIC_CARD
+                )
+
+                val vEnc = ConverterFfmpegRuntime.pickBestEncoder(targetFmt.preferredVideoEncoders, "mpeg4")
+                val aEnc = ConverterFfmpegRuntime.pickBestEncoder(targetFmt.preferredAudioEncoders, "aac")
+                val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, 1.0f, false)
+
+                fun buildCmd(visualMode: AudioToVideoVisualMode): List<String> {
+                    val cmd = mutableListOf("-y", "-loop", "1", "-framerate", settings.fps.toString(), "-i", posterPng.absolutePath)
+                    if (settings.trimEnabled && settings.trimStartSec > 0.05f) {
+                        cmd.addAll(listOf("-ss", String.format(java.util.Locale.US, "%.2f", settings.trimStartSec)))
+                    }
+                    cmd.addAll(listOf("-i", localAudio.absolutePath))
+                    if (settings.trimEnabled && settings.trimEndSec > settings.trimStartSec + 0.4f) {
+                        cmd.addAll(listOf("-t", String.format(java.util.Locale.US, "%.2f", settings.trimEndSec - settings.trimStartSec)))
+                    }
+
+                    val waveH = (outH * 0.24f).toInt().coerceIn(120, 320)
+                    val waveW = (outW * 0.88f).toInt().let { it - (it % 2) }
+                    val waveY = outH - waveH - (outH * 0.07f).toInt()
+                    val waveCol = settings.bgTheme.waveHex
+
+                    when (visualMode) {
+                        AudioToVideoVisualMode.STATIC_CARD -> {
+                            cmd.addAll(listOf("-map", "0:v:0", "-map", "1:a:0"))
+                        }
+                        AudioToVideoVisualMode.LIVE_WAVEFORM -> {
+                            val fc = "[1:a]showwaves=s=${waveW}x${waveH}:mode=cline:rate=${settings.fps}:colors=${waveCol}[wv];[0:v][wv]overlay=(W-w)/2:${waveY}:format=auto[outv]"
+                            cmd.addAll(listOf("-filter_complex", fc, "-map", "[outv]", "-map", "1:a:0"))
+                        }
+                        AudioToVideoVisualMode.LIVE_SPECTRUM -> {
+                            val fc = "[1:a]showfreqs=s=${waveW}x${waveH}:mode=bar:fscale=log:ascale=sqrt:colors=${waveCol}[sp];[0:v][sp]overlay=(W-w)/2:${waveY}:format=auto[outv]"
+                            cmd.addAll(listOf("-filter_complex", fc, "-map", "[outv]", "-map", "1:a:0"))
+                        }
+                        AudioToVideoVisualMode.LIVE_VECTORSCOPE -> {
+                            val scopeSz = min(outW, outH) / 3
+                            val evenSz = scopeSz - (scopeSz % 2)
+                            val fc = "[1:a]avectorscope=s=${evenSz}x${evenSz}:rate=${settings.fps}:draw=line:zoom=1.5[vs];[0:v][vs]overlay=(W-w)/2:${outH - evenSz - 48}:format=auto[outv]"
+                            cmd.addAll(listOf("-filter_complex", fc, "-map", "[outv]", "-map", "1:a:0"))
+                        }
+                    }
+
+                    appendVideoEncoderArgs(cmd, vEnc, ConverterVideoQuality.HIGH, 0, targetFmt)
+                    cmd.addAll(listOf("-c:a", aEnc, "-b:a", "${settings.audioBitrateKbps}k", "-pix_fmt", "yuv420p", "-shortest"))
+                    if (targetFmt == ConverterVideoFormat.MP4 || targetFmt == ConverterVideoFormat.MOV) {
+                        cmd.addAll(listOf("-movflags", "+faststart"))
+                    }
+                    cmd.add(tempOut.absolutePath)
+                    return cmd
+                }
+
+                var (ok, err) = ConverterFfmpegRuntime.executeWithProgress(
+                    context = context,
+                    args = buildCmd(settings.visualMode),
+                    expectedDurationMs = expDur,
+                    onProcessCreated = { activeProcess = it },
+                    onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
+                )
+                // If showwaves/showfreqs filter isn't compiled into a custom FFmpeg build, gracefully fall back to Static Card!
+                if (!ok && !cancelRequested && settings.visualMode != AudioToVideoVisualMode.STATIC_CARD) {
+                    val retry = ConverterFfmpegRuntime.executeWithProgress(
+                        context = context,
+                        args = buildCmd(AudioToVideoVisualMode.STATIC_CARD),
+                        expectedDurationMs = expDur,
+                        onProcessCreated = { activeProcess = it },
+                        onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
+                    )
+                    ok = retry.first; err = retry.second
+                }
+
+                if (ok && tempOut.exists() && tempOut.length() > 1024L) {
+                    val saved = exportOutputToDevice(tempOut, outName, targetFmt.mime, isVideo = true, isImage = false, formatLabel = targetFmt.label)
+                    saved != null to (if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הווידאו")
+                } else {
+                    false to err
+                }
+            } finally {
+                localAudio.delete(); posterPng.delete(); tempOut.delete()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // ג. המרת וידאו לכל הפורמטים + דחיסה (WhatsApp/Discord) + GIF + עריכה (סיבוב/חיתוך/מהירות/צבע)
+    // ---------------------------------------------------------------------
+    fun startVideoBatchConversion(settings: VideoConvertSettings) {
+        val inputs = _state.value.inputQueue
+        if (inputs.isEmpty()) {
+            _state.update { it.copy(bannerMessage = "בחר לפחות קובץ וידאו אחד מהמכשיר") }
+            return
+        }
+        launchBatchJob(inputs) { idx, item ->
+            val localIn = copyUriToTemp(item.uri, "in_v_${idx}_${sanitizeExt(item.displayName)}")
+                ?: return@launchBatchJob false to "שגיאה בקריאת הקובץ ${item.displayName}"
+            val baseName = item.displayName.substringBeforeLast(".").ifBlank { "Converted_Video" }
+            val outName = "${sanitizeFileName(baseName)}_${settings.format.label}.${settings.format.ext}"
+            val tempOut = File(workDir, "out_v_${System.currentTimeMillis()}.${settings.format.ext}")
+            val paletteFile = File(workDir, "pal_${System.currentTimeMillis()}.png")
+
+            try {
+                val expDur = computeExpectedDurationMs(item.durationMs, settings.trimEnabled, settings.trimStartSec, settings.trimEndSec, settings.speedFactor, false)
+
+                if (settings.format.isGif) {
+                    // 2-Pass High-Quality Animated GIF with custom palette!
+                    val gifVfBase = buildString {
+                        append("fps=${settings.gifFps.coerceIn(6, 24)},scale=${settings.gifWidth.coerceIn(240, 720)}:-1:flags=lanczos")
+                        settings.colorFx.vfExpr?.let { append(",$it") }
+                    }
+                    val trimArgs = buildTrimArgs(settings.trimEnabled, settings.trimStartSec, settings.trimEndSec)
+                    val pass1 = listOf("-y") + trimArgs + listOf("-i", localIn.absolutePath, "-vf", "$gifVfBase,palettegen", paletteFile.absolutePath)
+                    val (p1Ok, p1Err) = ConverterFfmpegRuntime.executeWithProgress(context, pass1, expDur, { activeProcess = it }) { f, s, e ->
+                        updateItemProgress(idx, inputs.size, item.displayName, f * 0.45f, s, e)
+                    }
+                    val (ok, err) = if (p1Ok && paletteFile.exists()) {
+                        val pass2 = listOf("-y") + trimArgs + listOf("-i", localIn.absolutePath, "-i", paletteFile.absolutePath, "-lavfi", "$gifVfBase [x]; [x][1:v] paletteuse", tempOut.absolutePath)
+                        ConverterFfmpegRuntime.executeWithProgress(context, pass2, expDur, { activeProcess = it }) { f, s, e ->
+                            updateItemProgress(idx, inputs.size, item.displayName, 0.45f + f * 0.55f, s, e)
+                        }
+                    } else {
+                        // Single-pass fallback
+                        val single = listOf("-y") + trimArgs + listOf("-i", localIn.absolutePath, "-vf", gifVfBase, tempOut.absolutePath)
+                        ConverterFfmpegRuntime.executeWithProgress(context, single, expDur, { activeProcess = it }) { f, s, e ->
+                            updateItemProgress(idx, inputs.size, item.displayName, f, s, e)
+                        }
+                    }
+                    if (ok && tempOut.exists() && tempOut.length() > 512L) {
+                        val saved = exportOutputToDevice(tempOut, outName, "image/gif", isVideo = false, isImage = true, formatLabel = "GIF")
+                        return@launchBatchJob (saved != null) to (saved?.savedLocation ?: p1Err)
+                    } else {
+                        return@launchBatchJob false to err
+                    }
+                }
+
+                val canRemux = settings.fastStreamCopy &&
+                    settings.resolution == ConverterResolution.ORIGINAL &&
+                    settings.rotateDeg == 0 && !settings.flipHorizontal && !settings.flipVertical &&
+                    settings.aspectCrop == ConverterAspectRatio.ORIGINAL &&
+                    abs(settings.speedFactor - 1f) < 0.02f && !settings.reverseVideo &&
+                    settings.colorFx == ConverterVideoColorFx.NONE && settings.fps == 0
+
+                val cmd = buildVideoFfmpegArgs(localIn, tempOut, settings, expDur, forceCopy = canRemux)
+                var (ok, err) = ConverterFfmpegRuntime.executeWithProgress(
+                    context = context,
+                    args = cmd,
+                    expectedDurationMs = expDur,
+                    onProcessCreated = { activeProcess = it },
+                    onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
+                )
+
+                // If stream-copy container mismatch failed, automatically transcode cleanly!
+                if (!ok && canRemux && !cancelRequested) {
+                    val transCmd = buildVideoFfmpegArgs(localIn, tempOut, settings, expDur, forceCopy = false)
+                    val retry = ConverterFfmpegRuntime.executeWithProgress(
+                        context = context,
+                        args = transCmd,
+                        expectedDurationMs = expDur,
+                        onProcessCreated = { activeProcess = it },
+                        onProgress = { f, spd, eta -> updateItemProgress(idx, inputs.size, item.displayName, f, spd, eta) }
+                    )
+                    ok = retry.first; err = retry.second
+                }
+
+                if (ok && tempOut.exists() && tempOut.length() > 1024L) {
+                    val saved = exportOutputToDevice(tempOut, outName, settings.format.mime, isVideo = true, isImage = false, formatLabel = settings.format.label)
+                    saved != null to (if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ")
+                } else {
+                    false to err
+                }
+            } finally {
+                localIn.delete(); tempOut.delete(); paletteFile.delete()
+            }
+        }
+    }
+
+    private fun buildVideoFfmpegArgs(
+        input: File,
+        output: File,
+        s: VideoConvertSettings,
+        expectedDurMs: Long,
+        forceCopy: Boolean
+    ): List<String> {
+        val args = mutableListOf("-y")
+        args.addAll(buildTrimArgs(s.trimEnabled, s.trimStartSec, s.trimEndSec))
+        args.addAll(listOf("-i", input.absolutePath))
+
+        if (forceCopy) {
+            args.addAll(listOf("-c:v", "copy"))
+            if (s.muteAudio) args.add("-an") else args.addAll(listOf("-c:a", "copy"))
+            if (s.format == ConverterVideoFormat.MP4 || s.format == ConverterVideoFormat.MOV) {
+                args.addAll(listOf("-movflags", "+faststart"))
+            }
+            args.add(output.absolutePath)
+            return args
+        }
+
+        val vf = mutableListOf<String>()
+        when (s.rotateDeg) {
+            90 -> vf.add("transpose=1")
+            180 -> vf.add("transpose=1,transpose=1")
+            270 -> vf.add("transpose=2")
+        }
+        if (s.flipHorizontal) vf.add("hflip")
+        if (s.flipVertical) vf.add("vflip")
+
+        if (s.aspectCrop != ConverterAspectRatio.ORIGINAL && s.aspectCrop.w > 0 && s.aspectCrop.h > 0) {
+            val ratio = s.aspectCrop.w.toFloat() / s.aspectCrop.h.toFloat()
+            vf.add("crop=w='if(gt(iw/ih,${String.format(java.util.Locale.US, "%.4f", ratio)}),ih*${String.format(java.util.Locale.US, "%.4f", ratio)},iw)':h='if(gt(iw/ih,${String.format(java.util.Locale.US, "%.4f", ratio)}),ih,iw/${String.format(java.util.Locale.US, "%.4f", ratio)})'")
+        }
+        if (s.resolution != ConverterResolution.ORIGINAL) {
+            vf.add("scale=-2:${s.resolution.heightPx}")
+        } else {
+            // Ensure even dimensions for YUV420P compatibility
+            vf.add("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        }
+        s.colorFx.vfExpr?.let { vf.add(it) }
+        if (abs(s.speedFactor - 1f) > 0.02f) {
+            val ptsMult = (1.0 / s.speedFactor.coerceIn(0.5f, 2.0f))
+            vf.add("setpts=${String.format(java.util.Locale.US, "%.3f", ptsMult)}*PTS")
+        }
+        if (s.reverseVideo) vf.add("reverse")
+        if (s.fps > 0) vf.add("fps=${s.fps}")
+
+        if (vf.isNotEmpty()) args.addAll(listOf("-vf", vf.joinToString(",")))
+
+        // Compute dynamic bitrate if WhatsApp/Discord target-size compression is chosen!
+        val computedTargetBitrateK = s.quality.maxTargetMb?.let { maxMb ->
+            val durSec = (expectedDurMs / 1000.0).coerceAtLeast(3.0)
+            val totalKbps = ((maxMb * 8192.0) / durSec).toInt()
+            (totalKbps - (if (s.muteAudio) 0 else 112)).coerceIn(260, 4500)
+        } ?: 0
+
+        val vEnc = ConverterFfmpegRuntime.pickBestEncoder(s.format.preferredVideoEncoders, "mpeg4")
+        appendVideoEncoderArgs(args, vEnc, s.quality, computedTargetBitrateK, s.format)
+        args.addAll(listOf("-pix_fmt", "yuv420p"))
+
+        if (s.muteAudio) {
+            args.add("-an")
+        } else {
+            val aEnc = ConverterFfmpegRuntime.pickBestEncoder(s.format.preferredAudioEncoders, "aac")
+            val af = mutableListOf<String>()
+            if (abs(s.speedFactor - 1f) > 0.02f) {
+                af.add("atempo=${String.format(java.util.Locale.US, "%.2f", s.speedFactor.coerceIn(0.5f, 2.0f))}")
+            }
+            if (s.reverseVideo) af.add("areverse")
+            if (af.isNotEmpty()) args.addAll(listOf("-af", af.joinToString(",")))
+            args.addAll(listOf("-c:a", aEnc, "-b:a", if (s.quality == ConverterVideoQuality.TINY || s.quality == ConverterVideoQuality.DISCORD_8MB) "96k" else "160k"))
+        }
+
+        if (s.format == ConverterVideoFormat.MP4 || s.format == ConverterVideoFormat.MOV) {
+            args.addAll(listOf("-movflags", "+faststart"))
+        }
+        args.add(output.absolutePath)
+        return args
+    }
+
+    // ---------------------------------------------------------------------
+    // ד. כלי אולפן מתקדמים: מיזוג קבצים / החלפת פסקול בוידאו / חילוץ פריים תמונה / יוצר רינגטון
+    // ---------------------------------------------------------------------
+    fun startMergeQueue(asVideo: Boolean, audioFormat: ConverterAudioFormat, videoFormat: ConverterVideoFormat) {
+        val inputs = _state.value.inputQueue
+        if (inputs.size < 2) {
+            _state.update { it.copy(bannerMessage = "בחר לפחות 2 קבצים למיזוג") }
+            return
+        }
+        cancelRequested = false
+        activeJob?.cancel()
+        activeJob = scope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isRunning = true, currentFileIndex = 1, totalFiles = 1, currentFileName = "ממזג ${inputs.size} קבצים...", progressFraction = 0.05f, lastError = null) }
+            val temps = mutableListOf<File>()
+            val outExt = if (asVideo) videoFormat.ext else audioFormat.ext
+            val outMime = if (asVideo) videoFormat.mime else audioFormat.mime
+            val outLabel = if (asVideo) "MERGE ${videoFormat.label}" else "MERGE ${audioFormat.label}"
+            val tempOut = File(workDir, "merged_${System.currentTimeMillis()}.$outExt")
+            val totalDurMs = inputs.sumOf { it.durationMs.coerceAtLeast(3000L) }
+
+            try {
+                inputs.forEachIndexed { idx, item ->
+                    val f = copyUriToTemp(item.uri, "m_${idx}_${sanitizeExt(item.displayName)}")
+                    if (f != null) temps.add(f)
+                }
+                if (temps.size < 2) {
+                    _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הקבצים למיזוג") }
+                    return@launch
+                }
+
+                val args = mutableListOf("-y")
+                temps.forEach { args.addAll(listOf("-i", it.absolutePath)) }
+
+                if (asVideo) {
+                    // Normalize resolution & fps across mixed videos then concat cleanly!
+                    val fc = buildString {
+                        temps.indices.forEach { i ->
+                            append("[$i:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v$i];")
+                            append("[$i:a]aformat=sample_rates=44100:channel_layouts=stereo[a$i];")
+                        }
+                        temps.indices.forEach { i -> append("[v$i][a$i]") }
+                        append("concat=n=${temps.size}:v=1:a=1[outv][outa]")
+                    }
+                    val vEnc = ConverterFfmpegRuntime.pickBestEncoder(videoFormat.preferredVideoEncoders, "mpeg4")
+                    val aEnc = ConverterFfmpegRuntime.pickBestEncoder(videoFormat.preferredAudioEncoders, "aac")
+                    args.addAll(listOf("-filter_complex", fc, "-map", "[outv]", "-map", "[outa]"))
+                    appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, videoFormat)
+                    args.addAll(listOf("-c:a", aEnc, "-b:a", "192k", "-pix_fmt", "yuv420p", tempOut.absolutePath))
+                } else {
+                    val fc = buildString {
+                        temps.indices.forEach { i -> append("[$i:a]") }
+                        append("concat=n=${temps.size}:v=0:a=1[outa]")
+                    }
+                    val aEnc = ConverterFfmpegRuntime.pickBestEncoder(audioFormat.preferredEncoders, "libmp3lame")
+                    args.addAll(listOf("-filter_complex", fc, "-map", "[outa]", "-c:a", aEnc))
+                    if (!audioFormat.isLossless) args.addAll(listOf("-b:a", "256k"))
+                    args.add(tempOut.absolutePath)
+                }
+
+                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, totalDurMs, { activeProcess = it }) { f, spd, eta ->
+                    _state.update { it.copy(progressFraction = f, speedLabel = spd, etaLabel = eta) }
+                }
+                if (ok && tempOut.exists() && tempOut.length() > 512L) {
+                    val outName = "Sonify_Merged_${System.currentTimeMillis() % 100000}.$outExt"
+                    val saved = exportOutputToDevice(tempOut, outName, outMime, isVideo = asVideo, isImage = false, formatLabel = outLabel)
+                    _state.update { it.copy(isRunning = false, progressFraction = 1f, statusMessage = "המיזוג הושלם!", bannerMessage = "קובץ ממוזג נשמר: ${saved?.savedLocation ?: outName}") }
+                } else {
+                    _state.update { it.copy(isRunning = false, lastError = err) }
+                }
+            } finally {
+                temps.forEach { it.delete() }; tempOut.delete(); activeProcess = null
+            }
+        }
+    }
+
+    fun startMuxAudioIntoVideo(mixWithOriginal: Boolean, origVol: Float, newAudioVol: Float) {
+        val videoItem = _state.value.inputQueue.firstOrNull()
+        val audioItem = _state.value.secondaryAudioInput
+        if (videoItem == null || audioItem == null) {
+            _state.update { it.copy(bannerMessage = "בחר וידאו בתור הראשי + קובץ אודיו להחלפה/מיקס") }
+            return
+        }
+        cancelRequested = false
+        activeJob?.cancel()
+        activeJob = scope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isRunning = true, currentFileIndex = 1, totalFiles = 1, currentFileName = videoItem.displayName, progressFraction = 0.05f, lastError = null) }
+            val vIn = copyUriToTemp(videoItem.uri, "mux_v_${sanitizeExt(videoItem.displayName)}")
+            val aIn = copyUriToTemp(audioItem.uri, "mux_a_${sanitizeExt(audioItem.displayName)}")
+            val tempOut = File(workDir, "mux_out_${System.currentTimeMillis()}.mp4")
+            try {
+                if (vIn == null || aIn == null) {
+                    _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הקבצים") }; return@launch
+                }
+                val aEnc = ConverterFfmpegRuntime.pickBestEncoder(listOf("aac"), "aac")
+                val args = mutableListOf("-y", "-i", vIn.absolutePath, "-i", aIn.absolutePath)
+                if (mixWithOriginal) {
+                    val fc = "[0:a]volume=${String.format(java.util.Locale.US, "%.2f", origVol)}[a0];[1:a]volume=${String.format(java.util.Locale.US, "%.2f", newAudioVol)}[a1];[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[outa]"
+                    args.addAll(listOf("-filter_complex", fc, "-map", "0:v:0", "-map", "[outa]", "-c:v", "copy", "-c:a", aEnc, "-b:a", "192k", "-shortest", "-movflags", "+faststart", tempOut.absolutePath))
+                } else {
+                    args.addAll(listOf("-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", aEnc, "-b:a", "192k", "-shortest", "-movflags", "+faststart", tempOut.absolutePath))
+                }
+
+                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, videoItem.durationMs, { activeProcess = it }) { f, spd, eta ->
+                    _state.update { it.copy(progressFraction = f, speedLabel = spd, etaLabel = eta) }
+                }
+                if (ok && tempOut.exists() && tempOut.length() > 1024L) {
+                    val outName = "${sanitizeFileName(videoItem.displayName.substringBeforeLast("."))}_MUX.mp4"
+                    val saved = exportOutputToDevice(tempOut, outName, "video/mp4", isVideo = true, isImage = false, formatLabel = "MUX MP4")
+                    _state.update { it.copy(isRunning = false, progressFraction = 1f, statusMessage = "פסקול הוטמע!", bannerMessage = "נשמר: ${saved?.savedLocation ?: outName}") }
+                } else {
+                    _state.update { it.copy(isRunning = false, lastError = err) }
+                }
+            } finally {
+                vIn?.delete(); aIn?.delete(); tempOut.delete(); activeProcess = null
+            }
+        }
+    }
+
+    fun extractVideoSnapshot(timestampSec: Float, asPng: Boolean) {
+        val videoItem = _state.value.inputQueue.firstOrNull()
+        if (videoItem == null) {
+            _state.update { it.copy(bannerMessage = "בחר קובץ וידאו לחילוץ תמונה") }; return
+        }
+        activeJob?.cancel()
+        activeJob = scope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isRunning = true, currentFileIndex = 1, totalFiles = 1, currentFileName = videoItem.displayName, progressFraction = 0.25f, lastError = null) }
+            val ext = if (asPng) "png" else "jpg"
+            val mime = if (asPng) "image/png" else "image/jpeg"
+            val tempOut = File(workDir, "frame_${System.currentTimeMillis()}.$ext")
+            val vIn = copyUriToTemp(videoItem.uri, "snap_${sanitizeExt(videoItem.displayName)}")
+            try {
+                if (vIn == null) { _state.update { it.copy(isRunning = false, lastError = "שגיאה בקריאת הווידאו") }; return@launch }
+                val args = listOf("-y", "-ss", String.format(java.util.Locale.US, "%.2f", timestampSec.coerceAtLeast(0f)), "-i", vIn.absolutePath, "-frames:v", "1", "-q:v", "2", tempOut.absolutePath)
+                val (ok, err) = ConverterFfmpegRuntime.executeWithProgress(context, args, 1000L, { activeProcess = it }) { f, s, e ->
+                    _state.update { it.copy(progressFraction = f, speedLabel = s, etaLabel = e) }
+                }
+                if (ok && tempOut.exists() && tempOut.length() > 512L) {
+                    val outName = "${sanitizeFileName(videoItem.displayName.substringBeforeLast("."))}_${timestampSec.roundToInt()}s.$ext"
+                    val saved = exportOutputToDevice(tempOut, outName, mime, isVideo = false, isImage = true, formatLabel = ext.uppercase())
+                    _state.update { it.copy(isRunning = false, progressFraction = 1f, statusMessage = "תמונה חולצה!", bannerMessage = "נשמרה בגלריה: ${saved?.savedLocation ?: outName}") }
+                } else {
+                    _state.update { it.copy(isRunning = false, lastError = err) }
+                }
+            } finally {
+                vIn?.delete(); tempOut.delete(); activeProcess = null
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // עזר: מנוע אצווה, רינדור רקע Android Canvas ל-Audio->Video, וייצוא ל-MediaStore / SAF
+    // ---------------------------------------------------------------------
+    private fun launchBatchJob(
+        inputs: List<ConverterInputFile>,
+        worker: suspend (index: Int, item: ConverterInputFile) -> Pair<Boolean, String>
+    ) {
+        cancelRequested = false
+        activeJob?.cancel()
+        activeJob = scope.launch(Dispatchers.IO) {
+            _state.update {
+                it.copy(
+                    isRunning = true,
+                    currentFileIndex = 1,
+                    totalFiles = inputs.size,
+                    currentFileName = inputs.first().displayName,
+                    progressFraction = 0.02f,
+                    speedLabel = "",
+                    etaLabel = "",
+                    statusMessage = "מתחיל המרה...",
+                    lastError = null
+                )
+            }
+            var okCount = 0
+            var lastErr: String? = null
+            for (i in inputs.indices) {
+                if (!isActive || cancelRequested) break
+                val item = inputs[i]
+                _state.update { it.copy(currentFileIndex = i + 1, currentFileName = item.displayName, progressFraction = i.toFloat() / inputs.size.toFloat()) }
+                val (ok, msg) = worker(i, item)
+                if (ok) okCount++ else lastErr = msg
+            }
+            activeProcess = null
+            val summary = when {
+                cancelRequested -> "ההמרה בוטלה ($okCount הושלמו)"
+                okCount == inputs.size -> "הושלמו בהצלחה $okCount מתוך ${inputs.size} קבצים!"
+                okCount > 0 -> "הושלמו $okCount/${inputs.size} קבצים (שגיאה: ${lastErr.orEmpty().take(70)})"
+                else -> "ההמרה נכשלה"
+            }
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    progressFraction = if (okCount > 0) 1f else 0f,
+                    statusMessage = summary,
+                    lastError = if (okCount == 0 && !cancelRequested) lastErr else null,
+                    bannerMessage = summary
+                )
+            }
+        }
+    }
+
+    private fun updateItemProgress(idx: Int, total: Int, name: String, itemFrac: Float, spd: String, eta: String) {
+        val overall = ((idx.toFloat() + itemFrac.coerceIn(0f, 1f)) / total.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        _state.update {
+            it.copy(
+                currentFileIndex = idx + 1,
+                totalFiles = total,
+                currentFileName = name,
+                progressFraction = overall,
+                speedLabel = spd,
+                etaLabel = eta,
+                statusMessage = "${(overall * 100).toInt()}% • $name"
+            )
+        }
+    }
+
+    private fun appendVideoEncoderArgs(
+        args: MutableList<String>,
+        vEnc: String,
+        quality: ConverterVideoQuality,
+        targetBitrateK: Int,
+        format: ConverterVideoFormat
+    ) {
+        args.addAll(listOf("-c:v", vEnc))
+        when {
+            vEnc == "libx264" -> {
+                args.addAll(listOf("-preset", "veryfast"))
+                if (targetBitrateK > 0) args.addAll(listOf("-b:v", "${targetBitrateK}k", "-maxrate", "${(targetBitrateK * 1.25).toInt()}k", "-bufsize", "${targetBitrateK * 2}k"))
+                else args.addAll(listOf("-crf", quality.crf.toString()))
+            }
+            vEnc.startsWith("libvpx") -> {
+                val br = if (targetBitrateK > 0) targetBitrateK else quality.targetBitrateK
+                args.addAll(listOf("-b:v", "${br}k", "-crf", quality.crf.toString(), "-deadline", "realtime", "-cpu-used", "6"))
+            }
+            vEnc == "mpeg4" || vEnc == "flv" || vEnc.startsWith("wmv") || vEnc == "mpeg2video" -> {
+                if (targetBitrateK > 0) args.addAll(listOf("-b:v", "${targetBitrateK}k"))
+                else args.addAll(listOf("-q:v", quality.mpeg4Q.toString()))
+                if (format == ConverterVideoFormat.MP4 && vEnc == "mpeg4") args.addAll(listOf("-vtag", "mp4v"))
+            }
+            else -> {
+                val br = if (targetBitrateK > 0) targetBitrateK else quality.targetBitrateK
+                args.addAll(listOf("-b:v", "${br}k"))
+            }
+        }
+    }
+
+    private fun buildTrimArgs(enabled: Boolean, startSec: Float, endSec: Float): List<String> {
+        if (!enabled) return emptyList()
+        val list = mutableListOf<String>()
+        if (startSec > 0.05f) list.addAll(listOf("-ss", String.format(java.util.Locale.US, "%.2f", startSec)))
+        if (endSec > startSec + 0.3f) list.addAll(listOf("-t", String.format(java.util.Locale.US, "%.2f", endSec - startSec)))
+        return list
+    }
+
+    private fun computeExpectedDurationMs(
+        srcDurMs: Long,
+        trimEnabled: Boolean,
+        trimStart: Float,
+        trimEnd: Float,
+        speed: Float,
+        clamp40s: Boolean
+    ): Long {
+        var dur = srcDurMs.coerceAtLeast(1000L)
+        if (trimEnabled) {
+            dur = if (trimEnd > trimStart + 0.3f) ((trimEnd - trimStart) * 1000f).toLong()
+            else (srcDurMs - (trimStart * 1000f).toLong()).coerceAtLeast(1000L)
+        }
+        if (clamp40s) dur = min(dur, 40_000L)
+        return (dur / speed.coerceIn(0.5f, 2.0f)).toLong().coerceAtLeast(1000L)
+    }
+
+    /**
+     * מצייר רקע HD מעוצב (תמונה מותאמת / עטיפת אלבום / גרדיאנט + כותרת RTL בעברית/אנגלית)
+     * ישירות ל-PNG כדי שהמרת אודיו->וידאו תיראה כמו קליפ יוטיוב/טיקטוק מקצועי ללא תלות בפונטים ב-FFmpeg!
+     */
+    private fun renderAudioToVideoBackdropPng(
+        destFile: File,
+        width: Int,
+        height: Int,
+        audioUri: Uri,
+        customImgUri: Uri?,
+        theme: AudioToVideoBgTheme,
+        title: String,
+        artist: String,
+        showTextCard: Boolean,
+        leaveSpaceForVisualizer: Boolean
+    ) {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        // 1. Background gradient
+        paint.shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), theme.topColor, theme.bottomColor, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.shader = null
+
+        // 2. Load custom photo OR embedded album art from the audio file
+        val userPhoto: Bitmap? = customImgUri?.let { uri ->
+            runCatching { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+        }
+        val embeddedArt: Bitmap? = if (userPhoto == null) {
+            runCatching {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(context, audioUri)
+                    mmr.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                } finally { runCatching { mmr.release() } }
+            }.getOrNull()
+        } else null
+
+        val activeImg = userPhoto ?: embeddedArt
+        if (activeImg != null) {
+            if (userPhoto != null && !showTextCard && !leaveSpaceForVisualizer) {
+                // Full bleed center-crop photo
+                drawCenterCropBitmap(canvas, activeImg, RectF(0f, 0f, width.toFloat(), height.toFloat()))
+            } else {
+                // Dimmed ambient backdrop + crisp centered album square!
+                paint.alpha = 72
+                drawCenterCropBitmap(canvas, activeImg, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
+                paint.alpha = 255
+                paint.color = 0x9905080F.toInt()
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+
+                val artSize = (min(width, height) * (if (leaveSpaceForVisualizer) 0.42f else 0.54f))
+                val artLeft = (width - artSize) * 0.5f
+                val artTop = if (leaveSpaceForVisualizer) (height * 0.10f) else (height * 0.16f)
+                val rect = RectF(artLeft, artTop, artLeft + artSize, artTop + artSize)
+                // Glow border
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 6f
+                paint.color = theme.accentColor
+                canvas.drawRoundRect(rect, 28f, 28f, paint)
+                paint.style = Paint.Style.FILL
+                drawCenterCropBitmap(canvas, activeImg, rect)
+            }
+            activeImg.recycle()
+        } else {
+            // Subtle decorative vinyl disc emblem when no artwork is available
+            val cx = width * 0.5f
+            val cy = height * (if (leaveSpaceForVisualizer) 0.31f else 0.40f)
+            val rad = min(width, height) * 0.21f
+            paint.color = 0xFF0D131F.toInt()
+            canvas.drawCircle(cx, cy, rad, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 5f
+            paint.color = theme.accentColor
+            canvas.drawCircle(cx, cy, rad, paint)
+            paint.strokeWidth = 2f
+            paint.alpha = 90
+            canvas.drawCircle(cx, cy, rad * 0.72f, paint)
+            canvas.drawCircle(cx, cy, rad * 0.48f, paint)
+            paint.style = Paint.Style.FILL
+            paint.alpha = 255
+            paint.color = theme.accentColor
+            canvas.drawCircle(cx, cy, rad * 0.18f, paint)
+        }
+
+        // 3. Crisp RTL-safe Title & Artist Overlay
+        if (showTextCard) {
+            val baseY = if (leaveSpaceForVisualizer) height * 0.62f else height * 0.78f
+            paint.color = 0xFFFFFFFF.toInt()
+            paint.textAlign = Paint.Align.CENTER
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.textSize = (min(width, height) * 0.056f).coerceIn(28f, 64f)
+            canvas.drawText(title.take(36), width * 0.5f, baseY, paint)
+
+            if (artist.isNotBlank()) {
+                paint.color = theme.accentColor
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                paint.textSize = (min(width, height) * 0.036f).coerceIn(20f, 44f)
+                canvas.drawText(artist.take(40), width * 0.5f, baseY + paint.textSize * 1.45f, paint)
+            }
+        }
+
+        FileOutputStream(destFile).use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 95, out) }
+        bmp.recycle()
+    }
+
+    private fun drawCenterCropBitmap(canvas: Canvas, src: Bitmap, dst: RectF, p: Paint? = null) {
+        val srcRatio = src.width.toFloat() / src.height.coerceAtLeast(1).toFloat()
+        val dstRatio = dst.width() / dst.height().coerceAtLeast(1f)
+        val cropRect = if (srcRatio > dstRatio) {
+            val newW = (src.height * dstRatio).toInt()
+            val xOff = (src.width - newW) / 2
+            android.graphics.Rect(xOff, 0, xOff + newW, src.height)
+        } else {
+            val newH = (src.width / dstRatio).toInt()
+            val yOff = (src.height - newH) / 2
+            android.graphics.Rect(0, yOff, src.width, yOff + newH)
+        }
+        canvas.drawBitmap(src, cropRect, dst, p)
+    }
+
+    private fun inspectUri(uri: Uri): ConverterInputFile? {
+        return runCatching {
+            var name = "MediaFile"
+            var size = 0L
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    name = c.getString(0)?.takeIf { it.isNotBlank() } ?: name
+                    size = c.getLong(1).coerceAtLeast(0L)
+                }
+            }
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            var durMs = 0L; var w = 0; var h = 0; var hasVideo = mime.startsWith("video/"); var br = 0
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                br = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0) / 1000
+                if (w > 0 && h > 0) hasVideo = true
+            } catch (_: Exception) {
+                val extL = name.substringAfterLast(".", "").lowercase()
+                if (extL in setOf("mp4", "mkv", "mov", "avi", "webm", "flv", "3gp", "ts", "wmv", "m4v")) hasVideo = true
+            } finally {
+                runCatching { mmr.release() }
+            }
+            ConverterInputFile(
+                id = "${uri}_${System.nanoTime()}",
+                uri = uri,
+                displayName = name,
+                sizeBytes = size,
+                durationMs = durMs,
+                isVideo = hasVideo,
+                width = w,
+                height = h,
+                mimeType = mime,
+                bitrateKbps = br
+            )
+        }.getOrNull()
+    }
+
+    private fun copyUriToTemp(uri: Uri, tempName: String): File? {
+        return runCatching {
+            val f = File(workDir, tempName)
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                FileOutputStream(f).use { out -> inp.copyTo(out) }
+            } ?: return@runCatching null
+            if (f.length() > 0L) f else null
+        }.getOrNull()
+    }
+
+    private fun exportOutputToDevice(
+        sourceFile: File,
+        displayName: String,
+        mimeType: String,
+        isVideo: Boolean,
+        isImage: Boolean,
+        formatLabel: String
+    ): ConverterOutputRecord? {
+        val customTree = _state.value.customOutputFolderUri
+        var savedUriStr: String? = null
+        var savedLoc = ""
+
+        // 1. Custom SAF folder if user selected one!
+        if (customTree != null) {
+            val savedCustom = runCatching {
+                val rootDoc = DocumentFile.fromTreeUri(context, customTree) ?: return@runCatching null
+                val doc = rootDoc.createFile(mimeType, displayName) ?: return@runCatching null
+                context.contentResolver.openOutputStream(doc.uri)?.use { out ->
+                    FileInputStream(sourceFile).use { inp -> inp.copyTo(out) }
+                }
+                doc.uri.toString()
+            }.getOrNull()
+            if (savedCustom != null) {
+                savedUriStr = savedCustom
+                savedLoc = "${_state.value.customOutputFolderName}/$displayName"
+            }
+        }
+
+        // 2. Public MediaStore (Music / Movies / Pictures -> Sonify_Converted)
+        if (savedUriStr == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val (collection, relDir) = when {
+                    isImage -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_PICTURES}/Sonify_Converted"
+                    isVideo -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MOVIES}/Sonify_Converted"
+                    else -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MUSIC}/Sonify_Converted"
+                }
+                val uri = runCatching {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val inserted = context.contentResolver.insert(collection, cv) ?: return@runCatching null
+                    context.contentResolver.openOutputStream(inserted)?.use { out ->
+                        FileInputStream(sourceFile).use { inp -> inp.copyTo(out) }
+                    }
+                    cv.clear(); cv.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    context.contentResolver.update(inserted, cv, null, null)
+                    inserted
+                }.getOrNull()
+                if (uri != null) {
+                    savedUriStr = uri.toString()
+                    savedLoc = "$relDir/$displayName"
+                }
+            }
+        }
+
+        // 3. Fallback app-external folder (works on Android 8/9 or restricted MIME types like MKV/FLV/WMA!)
+        var fallbackLocalPath: String? = null
+        if (savedUriStr == null) {
+            val baseDir = when {
+                isImage -> Environment.DIRECTORY_PICTURES
+                isVideo -> Environment.DIRECTORY_MOVIES
+                else -> Environment.DIRECTORY_MUSIC
+            }
+            val destDir = File(context.getExternalFilesDir(baseDir), "Sonify_Converted").apply { mkdirs() }
+            val dest = File(destDir, displayName)
+            runCatching {
+                sourceFile.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mimeType), null)
+                fallbackLocalPath = dest.absolutePath
+                savedLoc = "Sonify_Converted/$displayName"
+            }
+        }
+
+        if (savedUriStr == null && fallbackLocalPath == null) return null
+
+        val record = ConverterOutputRecord(
+            id = "conv_${System.currentTimeMillis()}",
+            displayName = displayName,
+            savedLocation = savedLoc,
+            publicUriString = savedUriStr,
+            localCachePath = fallbackLocalPath,
+            sizeBytes = sourceFile.length(),
+            formatLabel = formatLabel,
+            isVideo = isVideo
+        )
+        _state.update { cur -> cur.copy(history = (listOf(record) + cur.history).take(40)) }
+        persistHistory()
+        return record
+    }
+
+    fun openOutputFile(record: ConverterOutputRecord) {
+        val uri = resolveShareableUri(record) ?: return
+        val mime = if (record.isVideo) "video/*" else if (record.formatLabel in setOf("PNG", "JPG", "GIF")) "image/*" else "audio/*"
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, record.displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            _state.update { s -> s.copy(bannerMessage = "לא נמצאה אפליקציה לפתיחת ${record.formatLabel}") }
+        }
+    }
+
+    fun shareOutputFile(record: ConverterOutputRecord) {
+        val uri = resolveShareableUri(record) ?: return
+        val mime = if (record.isVideo) "video/*" else if (record.formatLabel in setOf("PNG", "JPG", "GIF")) "image/*" else "audio/*"
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, record.displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    fun removeHistoryRecord(record: ConverterOutputRecord) {
+        _state.update { cur -> cur.copy(history = cur.history.filterNot { it.id == record.id }) }
+        persistHistory()
+    }
+
+    private fun resolveShareableUri(record: ConverterOutputRecord): Uri? {
+        record.publicUriString?.let { return runCatching { Uri.parse(it) }.getOrNull() }
+        record.localCachePath?.let { p ->
+            val f = File(p)
+            if (f.exists()) {
+                return runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                }.getOrElse { Uri.fromFile(f) }
+            }
+        }
+        return null
+    }
+
+    private fun loadHistory() {
+        val raw = historyPrefs.getString("history_json", null) ?: return
+        val list = runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        ConverterOutputRecord(
+                            id = o.optString("id"),
+                            displayName = o.optString("name"),
+                            savedLocation = o.optString("loc"),
+                            publicUriString = o.optString("uri").takeIf { it.isNotBlank() },
+                            localCachePath = o.optString("path").takeIf { it.isNotBlank() },
+                            sizeBytes = o.optLong("sz", 0L),
+                            formatLabel = o.optString("fmt", "MEDIA"),
+                            isVideo = o.optBoolean("vid", false),
+                            timestampMs = o.optLong("ts", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        _state.update { it.copy(history = list) }
+    }
+
+    private fun persistHistory() {
+        runCatching {
+            val arr = JSONArray()
+            _state.value.history.forEach { r ->
+                arr.put(
+                    JSONObject()
+                        .put("id", r.id)
+                        .put("name", r.displayName)
+                        .put("loc", r.savedLocation)
+                        .put("uri", r.publicUriString ?: "")
+                        .put("path", r.localCachePath ?: "")
+                        .put("sz", r.sizeBytes)
+                        .put("fmt", r.formatLabel)
+                        .put("vid", r.isVideo)
+                        .put("ts", r.timestampMs)
+                )
+            }
+            historyPrefs.edit().putString("history_json", arr.toString()).apply()
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String =
+        raw.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().take(54).ifBlank { "Sonify_File" }
+
+    private fun sanitizeExt(name: String): String =
+        name.substringAfterLast(".", "bin").replace(Regex("[^A-Za-z0-9]"), "").lowercase().take(6).ifBlank { "bin" }
+
+    private fun readableTreeName(uri: Uri): String {
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            val parts = docId.split(":", limit = 2)
+            if (parts.size == 2) parts[1].ifBlank { "אחסון פנימי" } else docId
+        }.getOrElse { "תיקייה נבחרת" }
+    }
+
+    fun release() {
+        cancelRequested = true
+        runCatching { activeProcess?.destroyForcibly() }
+        activeJob?.cancel()
+        scope.cancel()
+    }
+}
