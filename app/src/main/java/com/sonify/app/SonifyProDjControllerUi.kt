@@ -2,6 +2,7 @@ package com.sonify.app
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -91,9 +92,10 @@ private enum class DjConsoleTab(val shortEn: String, val labelHe: String, val la
     DECKS("DECKS", "פלטות", "DECKS"),
     MIXER_EQ("MIX", "מיקסר & EQ", "MIXER"),
     PADS("PADS", "פדים (9)", "PADS"),
-    FX_XY("FX", "אפקטים (16)", "FX XY"),
+    FX_XY("FX", "אפקטים (20)", "FX XY"),
     STEMS("STEMS", "Stems", "STEMS"),
-    DRUMS("DRUMS", "תופים", "DRUMS"),
+    DRUMS("DRUMS", "יוצר מקצבים", "BEAT MAKER"),
+    LOOPER("LOOP", "לופר חי", "LIVE LOOP"),
     SAMPLER("SAMP", "סאמפלר", "SAMPLER"),
     SFX_STORE("SFX+", "חנות אפקטים", "SFX STORE")
 }
@@ -149,12 +151,12 @@ fun SonifyCreateHubProDjButton(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Surface(color = DeckACyan.copy(alpha = 0.22f), shape = RoundedCornerShape(6.dp)) {
-                            Text("PRO v4", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            Text("PRO v5", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                         }
                     }
                     Text(
-                        text = if (isEn) "Real Vinyl Scratch Audio • Landscape & Portrait • 16 FX • Stems • SFX Store • Drums • WAV REC"
-                        else "שריטת ויניל אמיתית • מסך שוכב ומאונך • 16 אפקטים • Stems • חנות אפקטים • תופים • WAV REC",
+                        text = if (isEn) "Real Vinyl Scratch • 20 Dual-Chain FX • 6-Layer Online Beat Maker • Live Looper • Stems • WAV REC"
+                        else "שריטת ויניל • 20 אפקטים כפולים • יוצר מקצבים 6 שכבות אונליין • לופר חי • Stems • WAV REC",
                         color = Color(0xFFB4C0D4),
                         fontSize = 11.5.sp,
                         maxLines = 2,
@@ -189,6 +191,7 @@ fun SonifyProDjControllerOverlay(
     val deckBState by controller.deckB.state.collectAsState()
     val mixerState by controller.mixer.collectAsState()
     val drumState by controller.drumSequencer.state.collectAsState()
+    val looperSlots by controller.liveLooper.slots.collectAsState()
     val sfxState by controller.sfxStore.state.collectAsState()
     val crateItems by controller.crate.collectAsState()
     val isLoadingCrate by controller.isLoadingCrate.collectAsState()
@@ -203,6 +206,8 @@ fun SonifyProDjControllerOverlay(
     var cueDeleteModeB by remember { mutableStateOf(false) }
     var pendingExternalDeck by remember { mutableStateOf(DjDeckId.A) }
     var assignPadTargetSfx by remember { mutableStateOf<OnlineSfxResult?>(null) }
+    var drumSoundPickerLaneIdx by remember { mutableStateOf<Int?>(null) }
+    var pendingLocalDrumLane by remember { mutableStateOf(0) }
 
     val externalAudioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -220,6 +225,16 @@ fun SonifyProDjControllerOverlay(
         if (uri != null) {
             val name = queryUriDisplayName(context, uri) ?: "Custom SFX"
             controller.sfxStore.importLocalSfxUri(uri, name)
+        }
+    }
+
+    val localDrumLaneImporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val name = queryUriDisplayName(context, uri) ?: "Drum Sample"
+            controller.sfxStore.importLocalDrumLaneUri(uri, name, pendingLocalDrumLane, controller.drumSequencer)
+            drumSoundPickerLaneIdx = null
         }
     }
 
@@ -462,6 +477,20 @@ fun SonifyProDjControllerOverlay(
                                 drumState = drumState,
                                 masterBpm = if (deckAState.isMasterDeck) deckAState.effectiveBpm else deckBState.effectiveBpm,
                                 isLandscape = isLandscape,
+                                isEn = isEn,
+                                onOpenLaneSoundPicker = { laneIdx ->
+                                    drumSoundPickerLaneIdx = laneIdx
+                                    val defaultQ = DJ_DRUM_LANES[laneIdx].suggestedQueries.first().second
+                                    controller.sfxStore.searchOnline(defaultQ)
+                                }
+                            )
+                        }
+                        DjConsoleTab.LOOPER -> {
+                            ProDjLiveLooperPanel(
+                                looper = controller.liveLooper,
+                                slots = looperSlots,
+                                masterBpm = if (deckAState.isMasterDeck) deckAState.effectiveBpm else deckBState.effectiveBpm,
+                                isLandscape = isLandscape,
                                 isEn = isEn
                             )
                         }
@@ -526,6 +555,26 @@ fun SonifyProDjControllerOverlay(
                     },
                     onRefresh = { controller.refreshCrate(state) },
                     onDismiss = { crateTargetDeck = null }
+                )
+            }
+
+            // --- חלון חיפוש והורדת צלילי מקצבים מאתרים מקצועיים לשכבה שנבחרה ביוצר המקצבים! ---
+            drumSoundPickerLaneIdx?.let { targetLane ->
+                DrumLayerOnlineSoundSheet(
+                    laneInfo = DJ_DRUM_LANES[targetLane],
+                    currentCustomName = drumState.customLaneSoundNames[targetLane],
+                    sfxManager = controller.sfxStore,
+                    sfxState = sfxState,
+                    drumSequencer = controller.drumSequencer,
+                    isEn = isEn,
+                    onPickLocalFile = {
+                        pendingLocalDrumLane = targetLane
+                        localDrumLaneImporter.launch(arrayOf("audio/*"))
+                    },
+                    onDismiss = {
+                        controller.sfxStore.stopPreview()
+                        drumSoundPickerLaneIdx = null
+                    }
                 )
             }
 
@@ -1336,7 +1385,7 @@ private fun PortraitFocusDeckConsole(
                         Box(Modifier.size(width = 20.dp, height = 6.dp).clip(RoundedCornerShape(3.dp)).background(when { lit && b == 1 -> DjRed; lit -> accent; else -> Color(0xFF1F2A3E) }))
                     }
                 }
-                Text(String.format("BAR %03d.%d • %s", deck.currentBar, deck.currentBeatInBar, formatDjTime(deck.positionMs)), color = Color(0xFFCBD5E1), fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                Text(String.format("BAR %03d.%d • -%dB • %s", deck.currentBar, deck.currentBeatInBar, deck.remainingBars, formatDjTime(deck.positionMs)), color = if (deck.remainingBars in 1..8 && deck.isPlaying) DjRed else Color(0xFFCBD5E1), fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
             }
 
             // Jog Wheel + Left & Right Thumb Columns
@@ -1384,6 +1433,8 @@ private fun PortraitFocusDeckConsole(
                 SmallHardwareToggle(if (isEn) "DROP CUT" else "דרופ קאט", false, DjRed) { ctrl.triggerDropCutMacro() }
                 SmallHardwareToggle(if (isEn) "ECHO OUT" else "עצירת אקו", false, DeckACyan) { ctrl.triggerEchoOutStop() }
                 SmallHardwareToggle(if (isEn) "BASS SWAP" else "החלפת בס", false, DjAmber) { controller.instantBassSwap() }
+                SmallHardwareToggle("SYNC+", false, DjGreen) { controller.syncAllBpmPhaseAndKey(deck.deckId) }
+                SmallHardwareToggle(if (isEn) "REV PLAY" else "ניגון הפוך", deck.reversePlayActive, DjRed) { ctrl.toggleReversePlay() }
                 SmallHardwareToggle("GRID", false, Color.White) { ctrl.setBeatGridDownbeatHere() }
             }
 
@@ -1858,18 +1909,45 @@ private fun ProDjFullMixerAndEqPanel(
     isEn: Boolean
 ) {
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Live 16-Band Master Real-Time Spectrum Analyzer + Talkover Duck + Panic Reset!
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF0A0F18)).border(1.dp, DjBorder, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Canvas(modifier = Modifier.weight(1f).height(34.dp)) {
+                val bars = mixer.spectrumBars
+                val n = bars.size.coerceAtLeast(1)
+                val gap = 3.dp.toPx()
+                val bw = ((size.width - gap * (n - 1)) / n.toFloat()).coerceAtLeast(2f)
+                for (i in 0 until n) {
+                    val h = (bars[i] * size.height).coerceIn(3f, size.height)
+                    val col = when { i < 5 -> DjRed; i < 11 -> DeckACyan; else -> DjViolet }
+                    drawRoundRect(
+                        color = col.copy(alpha = 0.85f),
+                        topLeft = Offset(i * (bw + gap), size.height - h),
+                        size = Size(bw, h),
+                        cornerRadius = CornerRadius(3f, 3f)
+                    )
+                }
+            }
+            SmallHardwareToggle(if (isEn) "DUCK -12" else "דיבור -12", mixer.talkoverDuckActive, DjAmber) { controller.toggleTalkoverDuck() }
+            SmallHardwareToggle(if (isEn) "RESET" else "איפוס", false, DjRed) { controller.panicResetMixer() }
+        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             MixerChannelStripCard(controller.deckA, deckA, DeckACyan, isEn, Modifier.weight(1f))
 
             Column(
                 modifier = Modifier.width(if (isLandscape) 110.dp else 76.dp).clip(RoundedCornerShape(14.dp)).background(DjPanel).border(1.dp, DjBorder, RoundedCornerShape(14.dp)).padding(vertical = 8.dp, horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text("MASTER", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Black)
                 ProDjRotaryKnob("VOL", mixer.masterVolume / 1.2f, DjGreen, bipolar = false, size = 44.dp, onChange = { controller.setMasterVolume(it * 1.2f) }, onReset = { controller.setMasterVolume(0.95f) })
-                ProDjLedVuMeter(mixer.masterPeakL, mixer.masterPeakR, height = 94.dp)
+                ProDjLedVuMeter(mixer.masterPeakL, mixer.masterPeakR, height = 84.dp)
                 SmallHardwareToggle("LIMIT", mixer.masterLimiterEnabled, DjGreen) { controller.toggleMasterLimiter() }
+                SmallHardwareToggle("COMP", mixer.clubCompressorEnabled, DjViolet) { controller.toggleClubCompressor() }
                 SmallHardwareToggle("AUTOG", mixer.autoGainEnabled, DeckACyan) { controller.toggleAutoGain() }
                 SmallHardwareToggle("CLICK", mixer.metronomeEnabled, DjAmber) { controller.toggleMetronome() }
                 SmallHardwareToggle("MONO", mixer.monoOutputEnabled, DjAmber) { controller.toggleMonoOutput() }
@@ -1881,12 +1959,13 @@ private fun ProDjFullMixerAndEqPanel(
 
         Card(colors = CardDefaults.cardColors(containerColor = DjPanel), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, DjBorder), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (isEn) "MASTERING SUITE: 3-BAND EQ • SUB-BASS • STEREO WIDTH • CUE MIX" else "מאסטרינג אולפן: אקולייזר מאסטר • סאב-בס • רוחב סטריאו • מיקס אוזניות", color = Color(0xFF94A3B8), fontSize = 9.5.sp, fontWeight = FontWeight.Black)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Text(if (isEn) "MASTERING SUITE: 3-BAND EQ • SUB-BASS • CLARITY • STEREO WIDTH • CUE MIX" else "מאסטרינג אולפן: אקולייזר • סאב-בס • צלילות • רוחב סטריאו • אוזניות", color = Color(0xFF94A3B8), fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ProDjRotaryKnob("M-LOW", mixer.masterEqLow, DjGreen, size = 42.dp, onChange = { controller.setMasterEq(low = it) }, onReset = { controller.setMasterEq(low = 0f) })
                     ProDjRotaryKnob("M-MID", mixer.masterEqMid, DjGreen, size = 42.dp, onChange = { controller.setMasterEq(mid = it) }, onReset = { controller.setMasterEq(mid = 0f) })
                     ProDjRotaryKnob("M-HI", mixer.masterEqHigh, DjGreen, size = 42.dp, onChange = { controller.setMasterEq(high = it) }, onReset = { controller.setMasterEq(high = 0f) })
                     ProDjRotaryKnob("SUB+", mixer.clubSubBoost, DjRed, bipolar = false, size = 42.dp, onChange = { controller.setClubSubBoost(it) }, onReset = { controller.setClubSubBoost(0f) })
+                    ProDjRotaryKnob("CLAR", mixer.masterClarity, DjViolet, bipolar = false, size = 42.dp, onChange = { controller.setMasterClarity(it) }, onReset = { controller.setMasterClarity(0f) })
                     ProDjRotaryKnob("WIDE", mixer.stereoWidth / 1.6f, DeckACyan, bipolar = false, size = 42.dp, onChange = { controller.setStereoWidth(it * 1.6f) }, onReset = { controller.setStereoWidth(1.0f) })
                     ProDjRotaryKnob("🎧MIX", mixer.headphoneCueMix, DjAmber, bipolar = false, size = 42.dp, onChange = { controller.setHeadphoneCueMix(it) }, onReset = { controller.setHeadphoneCueMix(0.5f) })
                 }
@@ -2018,16 +2097,23 @@ private fun DeckPerformancePadsCard(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         for (col in 0..3) {
                             val idx = row * 4 + col; val cueMs = deck.hotCuesMs[idx]; val padCol = HotCuePalette[idx]
-                            Surface(
-                                onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); if (deleteMode) ctrl.clearHotCue(idx) else ctrl.triggerHotCue(idx) },
-                                modifier = Modifier.weight(1f).height(52.dp),
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (cueMs != null) padCol.copy(alpha = 0.28f) else Color(0xFF0D121B),
-                                border = BorderStroke(1.4.dp, if (cueMs != null) padCol else DjBorder)
+                            val cueLbl = deck.hotCueLabels.getOrNull(idx).orEmpty().ifBlank { "CUE ${idx + 1}" }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f).height(52.dp).clip(RoundedCornerShape(9.dp))
+                                    .background(if (cueMs != null) padCol.copy(alpha = 0.28f) else Color(0xFF0D121B))
+                                    .border(1.4.dp, if (cueMs != null) padCol else DjBorder, RoundedCornerShape(9.dp))
+                                    .pointerInput(idx, deleteMode) {
+                                        detectTapGestures(
+                                            onTap = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); if (deleteMode) ctrl.clearHotCue(idx) else ctrl.triggerHotCue(idx) },
+                                            onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); ctrl.cycleHotCueLabel(idx) }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("CUE ${idx + 1}", color = if (cueMs != null) Color.White else Color(0xFF64748B), fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
-                                    Text(if (cueMs != null) formatDjTime(cueMs) else "--:--", color = if (cueMs != null) padCol else Color(0xFF475569), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(cueLbl, color = if (cueMs != null) Color.White else Color(0xFF64748B), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                    Text(if (cueMs != null) formatDjTime(cueMs) else "--:--", color = if (cueMs != null) padCol else Color(0xFF475569), fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -2056,12 +2142,16 @@ private fun DeckPerformancePadsCard(
                     SmallHardwareToggle("×2", false, DjAmber) { ctrl.doubleLoop() }
                     SmallHardwareToggle("EXIT", false, DjRed) { ctrl.exitLoop() }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    SmallHardwareToggle("« 8B", false, accent) { ctrl.beatJump(-8f) }
-                    SmallHardwareToggle("« 4B", false, accent) { ctrl.beatJump(-4f) }
-                    SmallHardwareToggle("‹ 1B", false, accent) { ctrl.beatJump(-1f) }
-                    SmallHardwareToggle("1B ›", false, accent) { ctrl.beatJump(1f) }
-                    SmallHardwareToggle("4B »", false, accent) { ctrl.beatJump(4f) }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SmallHardwareToggle("«32", false, accent) { ctrl.beatJump(-32f) }
+                    SmallHardwareToggle("«16", false, accent) { ctrl.beatJump(-16f) }
+                    SmallHardwareToggle("«8", false, accent) { ctrl.beatJump(-8f) }
+                    SmallHardwareToggle("«4", false, accent) { ctrl.beatJump(-4f) }
+                    SmallHardwareToggle("‹1", false, accent) { ctrl.beatJump(-1f) }
+                    SmallHardwareToggle("1›", false, accent) { ctrl.beatJump(1f) }
+                    SmallHardwareToggle("4»", false, accent) { ctrl.beatJump(4f) }
+                    SmallHardwareToggle("16»", false, accent) { ctrl.beatJump(16f) }
+                    SmallHardwareToggle("32»", false, accent) { ctrl.beatJump(32f) }
                     SmallHardwareToggle("REL", false, DjGreen) { ctrl.reloopLast() }
                 }
             }
@@ -2294,9 +2384,38 @@ private fun ProDjDualFxAndXyPanel(
                 }
             }
 
+            // Pioneer DJM-V10 3-Band FX Frequency Isolator!
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isEn) "FX Band Iso:" else "תדרי FX:", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    SmallHardwareToggle("FX LOW", deck.fxBandLow, DjRed) { ctrl.toggleFxBand(0) }
+                    SmallHardwareToggle("FX MID", deck.fxBandMid, DjGreen) { ctrl.toggleFxBand(1) }
+                    SmallHardwareToggle("FX HI", deck.fxBandHigh, DeckACyan) { ctrl.toggleFxBand(2) }
+                }
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("WET ${(deck.fxWetDry * 100).toInt()}%", color = accent, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                 Slider(value = deck.fxWetDry, onValueChange = { ctrl.setFxWetDry(it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent), modifier = Modifier.weight(1f).height(26.dp))
+            }
+
+            // Secondary Chained FX2 Slot (Run 2 FX Simultaneously!)
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0E1420)).border(1.dp, if (deck.fx2Enabled) DjViolet else DjBorder, RoundedCornerShape(10.dp)).padding(7.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (isEn) "FX2 CHAIN (2ND SLOT)" else "אפקט משני FX2 (שרשור כפול)", color = DjViolet, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                    SmallHardwareToggle(if (deck.fx2Enabled) "FX2 ON" else "FX2 OFF", deck.fx2Enabled, DjViolet) { ctrl.toggleFx2Enabled() }
+                }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(DjFxType.NONE, DjFxType.REVERB, DjFxType.ECHO, DjFxType.HPF_ECHO, DjFxType.OVERDRIVE, DjFxType.GATER, DjFxType.CHORUS).forEach { fx2 ->
+                        SmallHardwareToggle(if (isEn) fx2.labelEn else fx2.labelHe, deck.fx2Type == fx2, DjViolet) { ctrl.setFx2Type(fx2) }
+                    }
+                }
+                if (deck.fx2Enabled) {
+                    Slider(value = deck.fx2WetDry, onValueChange = { ctrl.setFx2WetDry(it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = DjViolet, activeTrackColor = DjViolet), modifier = Modifier.fillMaxWidth().height(22.dp))
+                }
             }
         }
     }
@@ -2405,62 +2524,476 @@ private fun StemFaderRow(label: String, value: Float, muted: Boolean, color: Col
 }
 
 // =========================================================================
-// 11. מכונת תופים 16-Step מסונכרנת BPM (16 שורות אופקיות נוחות ב-Landscape!)
+// 11. יוצר מקצבים מקצועי 6 שכבות x 16 צעדים + חיפוש והורדת צלילים מאתרים אמיתיים לכל שכבה!
 // =========================================================================
 
 @Composable
-private fun ProDjDrumMachinePanel(sequencer: ProDjDrumSequencer, drumState: DjDrumSequencerState, masterBpm: Float, isLandscape: Boolean, isEn: Boolean) {
-    val laneMeta = listOf("KICK" to DjRed, "CLAP" to Color(0xFF3B82F6), "HAT" to Color(0xFF14B8A6), "PERC" to Color(0xFFFACC15))
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = { sequencer.togglePlay() }, colors = ButtonDefaults.buttonColors(containerColor = if (drumState.isPlaying) DjRed else DjGreen, contentColor = Color.Black), shape = RoundedCornerShape(9.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                    Icon(if (drumState.isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (drumState.isPlaying) (if (isEn) "STOP" else "עצור") else (if (isEn) "PLAY" else "הפעל"), fontWeight = FontWeight.Black, fontSize = 11.sp)
-                }
-                Text(String.format("%.1f BPM", masterBpm), color = DeckACyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold)
+private fun ProDjDrumMachinePanel(
+    sequencer: ProDjDrumSequencer,
+    drumState: DjDrumSequencerState,
+    masterBpm: Float,
+    isLandscape: Boolean,
+    isEn: Boolean,
+    onOpenLaneSoundPicker: (Int) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    var expandedLaneIdx by remember { mutableStateOf<Int?>(null) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Row 1: PLAY/STOP + LIVE REC + BPM + 4 Pattern Banks (A/B/C/D) + COPY + Speed + Randomize!
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = { sequencer.togglePlay() },
+                colors = ButtonDefaults.buttonColors(containerColor = if (drumState.isPlaying) DjRed else DjGreen, contentColor = Color.Black),
+                shape = RoundedCornerShape(9.dp),
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp)
+            ) {
+                Icon(if (drumState.isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(3.dp))
+                Text(if (drumState.isPlaying) (if (isEn) "STOP" else "עצור") else (if (isEn) "PLAY" else "נגן"), fontWeight = FontWeight.Black, fontSize = 11.sp)
             }
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                DjDrumPreset.entries.forEach { preset -> SmallHardwareToggle(if (isEn) preset.labelEn else preset.labelHe, drumState.activePreset == preset, DjAmber) { sequencer.applyPreset(preset) } }
+            SmallHardwareToggle(if (isEn) "● REC" else "● הקלט", drumState.liveRecordArmed, DjRed) { sequencer.toggleLiveRecord() }
+            Text(String.format("%.0f", masterBpm * drumState.speedMult), color = DeckACyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold)
+
+            // 4 Pattern Banks A / B / C / D
+            listOf("A", "B", "C", "D").forEachIndexed { idx, lbl ->
+                SmallHardwareToggle(lbl, drumState.activePatternSlot == idx, DeckACyan) { sequencer.selectPatternBank(idx) }
+            }
+            SmallHardwareToggle(if (isEn) "CPY→" else "העתק→", false, Color.White) { sequencer.copyPatternToNextBank() }
+            SmallHardwareToggle("${drumState.speedMult}x", drumState.speedMult != 1.0f, DjAmber) { sequencer.cycleSpeedMult() }
+            SmallHardwareToggle(if (isEn) "🎲 RND" else "🎲 אקראי", false, DjViolet) { sequencer.randomizeGroove() }
+        }
+
+        // Row 2: 10 Genre Presets + Master Vol & Swing Sliders
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            DjDrumPreset.entries.forEach { preset ->
+                SmallHardwareToggle(if (isEn) preset.labelEn else preset.labelHe, drumState.activePreset == preset, DjAmber) {
+                    sequencer.applyPreset(preset)
+                }
             }
         }
 
-        for (lane in 0 until 4) {
-            val (name, col) = laneMeta[lane]; val muted = drumState.mutedLanes[lane]
-            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(DjPanel).border(1.dp, col.copy(alpha = if (muted) 0.15f else 0.45f), RoundedCornerShape(10.dp)).padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (isEn) "VOL ${(drumState.volume * 100).toInt()}%" else "עוצמה ${(drumState.volume * 100).toInt()}%", color = DjAmber, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+            Slider(value = drumState.volume, onValueChange = { sequencer.setVolume(it) }, valueRange = 0.05f..1f, colors = SliderDefaults.colors(thumbColor = DjAmber, activeTrackColor = DjAmber), modifier = Modifier.weight(1f).height(22.dp))
+            Text("SWING ${(drumState.swingPercent * 100).toInt()}%", color = DeckACyan, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+            Slider(value = drumState.swingPercent, onValueChange = { sequencer.setSwing(it) }, valueRange = 0f..0.38f, colors = SliderDefaults.colors(thumbColor = DeckACyan, activeTrackColor = DeckACyan), modifier = Modifier.weight(1f).height(22.dp))
+        }
+
+        // 6 Studio Drum Layers (Each with Online Pro Sound Search/Download, Audition Hit, Mute, Solo, Pitch, Volume & 16 Velocity Steps!)
+        DJ_DRUM_LANES.forEach { laneInfo ->
+            val lane = laneInfo.index
+            val col = Color(laneInfo.colorHex)
+            val muted = drumState.mutedLanes[lane]
+            val soloed = drumState.soloLanes[lane]
+            val customName = drumState.customLaneSoundNames[lane]
+            val isExpanded = expandedLaneIdx == lane
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(DjPanel)
+                    .border(1.dp, col.copy(alpha = if (muted) 0.16f else 0.50f), RoundedCornerShape(11.dp))
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // Layer Header: Live Hit Audition Pad | Online Sound Search/Download Button | M / S / Tune Toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    // Tap to Audition / Finger-Drum Record this Layer!
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            sequencer.triggerLaneHit(lane, velocityLevel = 2, recordIfArmed = true)
+                        },
+                        shape = RoundedCornerShape(7.dp),
+                        color = col.copy(alpha = 0.28f),
+                        border = BorderStroke(1.2.dp, col)
+                    ) {
+                        Text(
+                            text = if (isEn) laneInfo.defaultNameEn else laneInfo.defaultNameHe,
+                            color = Color.White,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    // Per-Layer Online Pro Sound Search & Download Button!
+                    Surface(
+                        onClick = { onOpenLaneSoundPicker(lane) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (customName != null) DjGreen.copy(alpha = 0.18f) else Color(0xFF0E1420),
+                        border = BorderStroke(1.dp, if (customName != null) DjGreen else DjBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (customName != null) Icons.Rounded.CloudDone else Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = if (customName != null) DjGreen else DjAmber,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = customName ?: (if (isEn) "Browse Online Sound..." else "חפש והורד צליל לשכבה..."),
+                                color = if (customName != null) Color.White else Color(0xFFAAB6C8),
+                                fontSize = 9.5.sp,
+                                fontWeight = if (customName != null) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    SmallHardwareToggle("M", muted, DjRed) { sequencer.toggleLaneMute(lane) }
+                    SmallHardwareToggle("S", soloed, DjAmber) { sequencer.toggleLaneSolo(lane) }
+                    SmallHardwareToggle(if (isExpanded) "▲" else "⚙", isExpanded, DeckACyan) {
+                        expandedLaneIdx = if (isExpanded) null else lane
+                    }
+                }
+
+                // Expandable Per-Layer Mixer: Volume, Pitch (-12..+12st), Pattern Shift (◄ / ►), Reset Sound
+                if (isExpanded) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B101A)).padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text("V:${(drumState.laneVolumes[lane] * 100).toInt()}%", color = col, fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
+                        Slider(value = drumState.laneVolumes[lane], onValueChange = { sequencer.setLaneVolume(lane, it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = col, activeTrackColor = col), modifier = Modifier.weight(1f).height(20.dp))
+                        SmallHardwareToggle("♭", false, DjAmber) { sequencer.setLanePitch(lane, drumState.lanePitches[lane] - 1) }
+                        Text("${if (drumState.lanePitches[lane] > 0) "+" else ""}${drumState.lanePitches[lane]}", color = DjAmber, fontSize = 9.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.clickable { sequencer.setLanePitch(lane, 0) })
+                        SmallHardwareToggle("♯", false, DjAmber) { sequencer.setLanePitch(lane, drumState.lanePitches[lane] + 1) }
+                        SmallHardwareToggle("◄", false, Color.White) { sequencer.shiftLanePattern(lane, -1) }
+                        SmallHardwareToggle("►", false, Color.White) { sequencer.shiftLanePattern(lane, +1) }
+                        if (customName != null) {
+                            SmallHardwareToggle("RST", false, DjRed) { sequencer.resetLaneToDefaultSound(lane) }
+                        }
+                    }
+                }
+
+                // 16 Velocity-Sensitive Steps (Single row in Landscape, 2x8 rows in Portrait!)
                 if (isLandscape) {
-                    // Single 16-step studio row in Landscape!
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        SmallHardwareToggle(name, !muted, col) { sequencer.toggleLaneMute(lane) }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         for (stepIdx in 0 until 16) {
-                            val active = drumState.grid[lane][stepIdx]; val isCursor = drumState.isPlaying && drumState.currentStep == stepIdx
-                            Box(
-                                modifier = Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(5.dp))
-                                    .background(when { isCursor && active -> Color.White; active -> col.copy(alpha = if (muted) 0.25f else 0.80f); isCursor -> col.copy(alpha = 0.28f); stepIdx % 4 == 0 -> Color(0xFF1A2233); else -> Color(0xFF0E131D) })
-                                    .border(1.dp, if (isCursor) Color.White else if (active) col else DjBorder, RoundedCornerShape(5.dp))
-                                    .clickable { sequencer.toggleStep(lane, stepIdx) },
-                                contentAlignment = Alignment.Center
-                            ) { Text("${stepIdx + 1}", color = if (isCursor && active) Color.Black else Color.White.copy(alpha = 0.7f), fontSize = 8.sp, fontWeight = FontWeight.Bold) }
+                            DrumStepCell(drumState.grid[lane][stepIdx], drumState.isPlaying && drumState.currentStep == stepIdx, stepIdx, col, muted, Modifier.weight(1f)) {
+                                sequencer.toggleStep(lane, stepIdx)
+                            }
                         }
                     }
                 } else {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, color = if (muted) Color(0xFF64748B) else col, fontSize = 10.5.sp, fontWeight = FontWeight.Black)
-                        SmallHardwareToggle(if (muted) "MUTED" else "ON", !muted, col) { sequencer.toggleLaneMute(lane) }
-                    }
                     for (half in 0..1) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
                             for (s in 0 until 8) {
-                                val stepIdx = half * 8 + s; val active = drumState.grid[lane][stepIdx]; val isCursor = drumState.isPlaying && drumState.currentStep == stepIdx
-                                Box(
-                                    modifier = Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(6.dp))
-                                        .background(when { isCursor && active -> Color.White; active -> col.copy(alpha = if (muted) 0.25f else 0.78f); isCursor -> col.copy(alpha = 0.28f); stepIdx % 4 == 0 -> Color(0xFF1A2233); else -> Color(0xFF0E131D) })
-                                        .border(1.dp, if (isCursor) Color.White else if (active) col else DjBorder, RoundedCornerShape(6.dp))
-                                        .clickable { sequencer.toggleStep(lane, stepIdx) },
-                                    contentAlignment = Alignment.Center
-                                ) { Text("${stepIdx + 1}", color = if (isCursor && active) Color.Black else Color.White.copy(alpha = 0.7f), fontSize = 8.5.sp, fontWeight = FontWeight.Bold) }
+                                val stepIdx = half * 8 + s
+                                DrumStepCell(drumState.grid[lane][stepIdx], drumState.isPlaying && drumState.currentStep == stepIdx, stepIdx, col, muted, Modifier.weight(1f)) {
+                                    sequencer.toggleStep(lane, stepIdx)
+                                }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrumStepCell(
+    level: Int, // 0=Off, 1=Normal, 2=Accent!
+    isCursor: Boolean,
+    stepIdx: Int,
+    color: Color,
+    muted: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val active = level > 0
+    val isAccent = level >= 2
+    val bg = when {
+        isCursor && active -> Color.White
+        isAccent -> color.copy(alpha = if (muted) 0.30f else 0.96f)
+        active -> color.copy(alpha = if (muted) 0.20f else 0.56f)
+        isCursor -> color.copy(alpha = 0.28f)
+        stepIdx % 4 == 0 -> Color(0xFF1A2233)
+        else -> Color(0xFF0E131D)
+    }
+    Box(
+        modifier = modifier
+            .height(26.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(bg)
+            .border(
+                width = if (isCursor || isAccent) 1.4.dp else 1.dp,
+                color = if (isCursor) Color.White else if (isAccent) Color.White.copy(alpha = 0.85f) else if (active) color else DjBorder,
+                shape = RoundedCornerShape(5.dp)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = if (isAccent) "★" else "${stepIdx + 1}",
+            color = if (isCursor && active) Color.Black else Color.White.copy(alpha = if (active) 0.95f else 0.55f),
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Black
+        )
+    }
+}
+
+// =========================================================================
+// 11B. חלון חיפוש והורדת צלילי מקצבים מאתרים מקצועיים לשכבה ביוצר המקצבים!
+// =========================================================================
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DrumLayerOnlineSoundSheet(
+    laneInfo: DjDrumLaneInfo,
+    currentCustomName: String?,
+    sfxManager: ProDjOnlineSfxManager,
+    sfxState: OnlineSfxStoreState,
+    drumSequencer: ProDjDrumSequencer,
+    isEn: Boolean,
+    onPickLocalFile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val col = Color(laneInfo.colorHex)
+    var queryInput by remember(laneInfo.index) { mutableStateOf(laneInfo.suggestedQueries.first().first) }
+    val displayList = if (sfxState.selectedSource == SfxSourceSite.DOWNLOADED) sfxState.downloadedSfx else sfxState.results
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF10151F), contentColor = Color.White) {
+        Column(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 580.dp).padding(horizontal = 14.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isEn) "Pro Drum Sounds • ${laneInfo.defaultNameEn}" else "חיפוש והורדת צלילים לשכבת: ${laneInfo.defaultNameHe}",
+                        color = col, fontSize = 14.5.sp, fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = (if (isEn) "Loaded: " else "צליל נוכחי: ") + (currentCustomName ?: (if (isEn) "Built-in Synth" else "סינתיסייזר מובנה")),
+                        color = Color(0xFF94A3B8), fontSize = 11.sp
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (currentCustomName != null) {
+                        SmallHardwareToggle(if (isEn) "RESET" else "איפוס", false, DjRed) {
+                            drumSequencer.resetLaneToDefaultSound(laneInfo.index)
+                        }
+                    }
+                    OutlinedButton(onClick = onPickLocalFile, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                        Icon(Icons.Rounded.AudioFile, null, tint = DeckACyan, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(if (isEn) "Local" else "מהמכשיר", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            // Search Input + Search Button
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = queryInput,
+                    onValueChange = { queryInput = it },
+                    placeholder = { Text(if (isEn) "Search pro drum samples..." else "חפש קיק, סנר, הייהאט, קאובל, בס...", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 12.5.sp)
+                )
+                Button(
+                    onClick = { sfxManager.searchOnline(queryInput) },
+                    colors = ButtonDefaults.buttonColors(containerColor = col, contentColor = Color.Black),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            // Curated Quick Searches tailored specifically to THIS drum layer!
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                laneInfo.suggestedQueries.forEach { (heLbl, enQ) ->
+                    Surface(
+                        onClick = { queryInput = if (isEn) enQ else heLbl; sfxManager.searchOnline(enQ) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = col.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, col.copy(alpha = 0.55f))
+                    ) {
+                        Text(if (isEn) enQ else heLbl, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+                }
+            }
+
+            // 4 Real Online Sources Filter
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SfxSourceSite.entries.forEach { src ->
+                    SmallHardwareToggle(if (isEn) src.labelEn else src.labelHe, sfxState.selectedSource == src, if (src == SfxSourceSite.DOWNLOADED) DjGreen else DeckACyan) {
+                        sfxManager.setSourceFilter(src)
+                    }
+                }
+            }
+
+            if (sfxState.isSearching) {
+                Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CircularProgressIndicator(color = col)
+                        Text(if (isEn) "Searching Mixkit, Freesound, Archive & Wikimedia..." else "מחפש צלילי מקצב ב-Mixkit, Freesound, Archive ו-Wikimedia...", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                    }
+                }
+            } else if (displayList.isEmpty()) {
+                Box(Modifier.fillMaxWidth().height(130.dp), contentAlignment = Alignment.Center) {
+                    Text(sfxState.lastError ?: (if (isEn) "No drum sounds found — try another query." else "לא נמצאו צלילים — נסה תגית מהירה למעלה."), color = Color(0xFF94A3B8), fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    items(displayList, key = { it.id }) { item ->
+                        val isPreviewing = sfxState.previewingId == item.id
+                        val isDownloading = item.id in sfxState.downloadingIds
+                        val isDownloaded = !item.localFilePath.isNullOrBlank()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(DjPanel).border(1.dp, if (isDownloaded) DjGreen.copy(alpha = 0.45f) else DjBorder, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = { sfxManager.togglePreview(item) },
+                                shape = CircleShape,
+                                color = if (isPreviewing) DjAmber.copy(alpha = 0.30f) else Color(0xFF0E1420),
+                                border = BorderStroke(1.2.dp, if (isPreviewing) DjAmber else col),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(if (isPreviewing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null, tint = if (isPreviewing) DjAmber else col, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val durTxt = if (item.durationSec > 0.05f) String.format(" • %.1fs", item.durationSec) else ""
+                                Text("${item.sourceSite.labelEn}$durTxt", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            }
+                            if (isDownloading) {
+                                CircularProgressIndicator(color = col, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            } else {
+                                Surface(
+                                    onClick = {
+                                        sfxManager.downloadAndAssignToDrumLane(item, laneInfo.index, drumSequencer)
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isDownloaded) DjGreen.copy(alpha = 0.25f) else col.copy(alpha = 0.24f),
+                                    border = BorderStroke(1.dp, if (isDownloaded) DjGreen else col)
+                                ) {
+                                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Icon(if (isDownloaded) Icons.Rounded.Check else Icons.Rounded.Download, null, tint = if (isDownloaded) DjGreen else col, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = if (isDownloaded) (if (isEn) "USE" else "בחר") else (if (isEn) "DL & SET" else "הורד ושייך"),
+                                            color = if (isDownloaded) DjGreen else Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Black
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 11C. לופר חי 4-Slot מסונכרן BPM (ProDjLiveLooperPanel — Record Live Master Mix Loops!)
+// =========================================================================
+
+@Composable
+private fun ProDjLiveLooperPanel(
+    looper: ProDjLiveLooperEngine,
+    slots: List<DjLiveLoopSlotState>,
+    masterBpm: Float,
+    isLandscape: Boolean,
+    isEn: Boolean
+) {
+    var recBars by remember { mutableIntStateOf(2) }
+    val slotColors = listOf(DeckACyan, DeckBMagenta, DjGreen, DjAmber)
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text(if (isEn) "LIVE 4-SLOT MASTER LOOPER" else "לופר מאסטר חי (4 ערוצים מסונכרנים)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                Text(if (isEn) "Capture live phrases from Decks A & B at ${String.format("%.1f", masterBpm)} BPM!" else "הקלט קטעים מהמיקס החי בזמן אמת ב-${String.format("%.1f", masterBpm)} BPM והשמע אותם בלולאה!", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(1, 2, 4).forEach { b ->
+                    SmallHardwareToggle("${b} BAR", recBars == b, DjAmber) { recBars = b }
+                }
+            }
+        }
+
+        val rows = if (isLandscape) listOf(slots) else slots.chunked(2)
+        rows.forEach { rowSlots ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowSlots.forEach { st ->
+                    val col = slotColors[st.slotIndex]
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(DjPanel)
+                            .border(1.5.dp, when { st.isRecording -> DjRed; st.isPlaying -> col; else -> DjBorder }, RoundedCornerShape(14.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("LOOP ${st.slotIndex + 1} (${st.bars}B)", color = col, fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+                            if (st.hasAudio) {
+                                SmallHardwareToggle("CLR", false, DjRed) { looper.clearSlot(st.slotIndex) }
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = { looper.toggleRecordSlot(st.slotIndex, recBars) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (st.isRecording) DjRed else Color(0xFF1F2937), contentColor = Color.White),
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(vertical = 8.dp)
+                            ) {
+                                Text(if (st.isRecording) "● REC..." else "● REC", fontSize = 10.5.sp, fontWeight = FontWeight.Black)
+                            }
+                            Button(
+                                onClick = { looper.togglePlaySlot(st.slotIndex) },
+                                modifier = Modifier.weight(1f),
+                                enabled = st.hasAudio,
+                                colors = ButtonDefaults.buttonColors(containerColor = if (st.isPlaying) col else Color(0xFF1F2937), contentColor = if (st.isPlaying) Color.Black else Color.White),
+                                shape = RoundedCornerShape(9.dp),
+                                contentPadding = PaddingValues(vertical = 8.dp)
+                            ) {
+                                Text(if (st.isPlaying) "⏸ STOP" else "▶ PLAY", fontSize = 10.5.sp, fontWeight = FontWeight.Black)
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            SmallHardwareToggle("REV", st.isReverse, DjViolet) { looper.toggleReverseSlot(st.slotIndex) }
+                            Slider(value = st.volume, onValueChange = { looper.setSlotVolume(st.slotIndex, it) }, valueRange = 0f..1f, colors = SliderDefaults.colors(thumbColor = col, activeTrackColor = col), modifier = Modifier.weight(1f).height(24.dp))
                         }
                     }
                 }
@@ -3081,8 +3614,19 @@ private fun ProDjSettingsDialog(
                 }
 
                 if (mixer.sessionHistory.isNotEmpty()) {
+                    val shareCtx = LocalContext.current
                     HorizontalDivider(color = DjBorder)
-                    Text(if (isEn) "Session History (${mixer.sessionHistory.size}):" else "היסטוריית השירים בסט (${mixer.sessionHistory.size}):", color = DjAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (isEn) "Session History (${mixer.sessionHistory.size}):" else "היסטוריית השירים בסט (${mixer.sessionHistory.size}):", color = DjAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        SmallHardwareToggle(if (isEn) "SHARE" else "שתף סט", true, DeckACyan) {
+                            val txt = controller.buildSetlistExportText()
+                            runCatching {
+                                shareCtx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, txt)
+                                }, "Setlist"))
+                            }
+                        }
+                    }
                     mixer.sessionHistory.take(8).forEachIndexed { idx, line ->
                         Text("${idx + 1}. $line", color = Color(0xFF94A3B8), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
