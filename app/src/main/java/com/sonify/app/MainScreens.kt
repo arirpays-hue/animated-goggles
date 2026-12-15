@@ -5696,6 +5696,14 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                         }
                     )
                     Spacer(Modifier.height(10.dp))
+                    SonifyCreateHubConverterButton(
+                        isEn = isEn,
+                        onClick = {
+                            vm.setShowCreateSheet(false)
+                            SonifyMediaConverterBridge.open(0)
+                        }
+                    )
+                    Spacer(Modifier.height(10.dp))
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("פלייליסט חדש", "New Playlist"), tint = SpotifyWhite) { tab = 1 }
                     OptionSheetRow(Icons.Rounded.AutoAwesome, "${str.aiStudioTitle} • ${str.t("בניית פלייליסט חכם", "Smart AI Builder")}", tint = SpotifyWhite) { tab = 2 }
                     OptionSheetRow(Icons.Rounded.GraphicEq, str.t("AI DJ אישי — בחירת סגנון וקול", "Personal AI DJ — Style & Voice"), tint = SpotifyWhite) { vm.startAiDj() }
