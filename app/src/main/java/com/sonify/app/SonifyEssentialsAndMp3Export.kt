@@ -72,6 +72,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -185,6 +186,7 @@ data class SonifyEssentialsPrefs(
     val embedId3Tags: Boolean = true,
     val embedCoverArt: Boolean = true,
     val exportSeparateCoverJpg: Boolean = false,
+    val includeArtistInFileName: Boolean = false,
     val quickButtonMode: QuickToolsButtonMode = QuickToolsButtonMode.EDGE_TAB,
     val edgeTabTopFraction: Float = 0.28f, // מיקום אנכי שמור ללשונית הצד (0.16..0.72)
     val pauseOnHeadphoneDisconnect: Boolean = true,
@@ -220,6 +222,7 @@ object SonifyEssentialsPrefsStore {
             embedId3Tags = sp.getBoolean("embed_id3", true),
             embedCoverArt = sp.getBoolean("embed_cover_art", true),
             exportSeparateCoverJpg = sp.getBoolean("export_sep_cover", false),
+            includeArtistInFileName = sp.getBoolean("artist_in_fname", false),
             quickButtonMode = runCatching {
                 QuickToolsButtonMode.valueOf(sp.getString("quick_btn_mode", QuickToolsButtonMode.EDGE_TAB.name) ?: QuickToolsButtonMode.EDGE_TAB.name)
             }.getOrDefault(QuickToolsButtonMode.EDGE_TAB),
@@ -248,6 +251,7 @@ object SonifyEssentialsPrefsStore {
             .putBoolean("embed_id3", next.embedId3Tags)
             .putBoolean("embed_cover_art", next.embedCoverArt)
             .putBoolean("export_sep_cover", next.exportSeparateCoverJpg)
+            .putBoolean("artist_in_fname", next.includeArtistInFileName)
             .putString("quick_btn_mode", next.quickButtonMode.name)
             .putFloat("edge_tab_y_frac", next.edgeTabTopFraction.coerceIn(0.16f, 0.72f))
             .putBoolean("pause_bt_dc", next.pauseOnHeadphoneDisconnect)
@@ -270,6 +274,7 @@ object SonifyEssentialsPrefsStore {
             put("embedId3Tags", p.embedId3Tags)
             put("embedCoverArt", p.embedCoverArt)
             put("exportSeparateCoverJpg", p.exportSeparateCoverJpg)
+            put("includeArtistInFileName", p.includeArtistInFileName)
             put("quickButtonMode", p.quickButtonMode.name)
             put("edgeTabTopFraction", p.edgeTabTopFraction.toDouble())
             put("pauseOnHeadphoneDisconnect", p.pauseOnHeadphoneDisconnect)
@@ -298,6 +303,7 @@ object SonifyEssentialsPrefsStore {
                     embedId3Tags = obj.optBoolean("embedId3Tags", cur.embedId3Tags),
                     embedCoverArt = obj.optBoolean("embedCoverArt", cur.embedCoverArt),
                     exportSeparateCoverJpg = obj.optBoolean("exportSeparateCoverJpg", cur.exportSeparateCoverJpg),
+                    includeArtistInFileName = obj.optBoolean("includeArtistInFileName", cur.includeArtistInFileName),
                     quickButtonMode = runCatching {
                         QuickToolsButtonMode.valueOf(obj.optString("quickButtonMode", cur.quickButtonMode.name))
                     }.getOrDefault(cur.quickButtonMode),
@@ -405,7 +411,9 @@ data class Mp3ExportBatchResult(
     val transcodedCount: Int,
     val movedCount: Int,
     val coversSavedCount: Int,
-    val errors: List<String>
+    val embeddedCoversCount: Int = 0,
+    val m4aTaggedCount: Int = 0,
+    val errors: List<String> = emptyList()
 )
 
 data class PendingSingleTrackExport(
@@ -418,6 +426,318 @@ data class PendingSingleTrackExport(
     val embedCoverArt: Boolean,
     val exportSeparateCoverJpg: Boolean
 )
+
+
+enum class AudioContainer(val ext: String, val mime: String) {
+    MP3("mp3", "audio/mpeg"),
+    M4A("m4a", "audio/mp4"),
+    WEBM("webm", "audio/webm"),
+    OGG("ogg", "audio/ogg"),
+    FLAC("flac", "audio/flac"),
+    UNKNOWN("m4a", "audio/mp4")
+}
+
+/**
+ * כותב תגיות מטא-דאטה אמיתיות (שם שיר, אמן, אמן אלבום, אלבום ותמונת שיר JPEG)
+ * ישירות לתוך קובצי M4A/MP4 ב-100% Kotlin טהור — ללא צורך ב-FFmpeg ובלי להעמיס על ה-RAM!
+ */
+object PureKotlinMp4Tagger {
+    private val CONTAINER_BOXES = setOf("moov", "trak", "mdia", "minf", "stbl", "edts")
+
+    fun writeTaggedM4a(
+        sourceFile: File,
+        output: OutputStream,
+        title: String,
+        artist: String,
+        album: String,
+        coverJpeg: ByteArray?
+    ): Long {
+        if (!sourceFile.exists() || sourceFile.length() < 32L) return 0L
+
+        var moovStart = -1L
+        var moovSize = 0L
+        var moovHdr = 8
+        val earlySidxPositions = mutableListOf<Long>()
+        val fileLen = sourceFile.length()
+
+        RandomAccessFile(sourceFile, "r").use { raf ->
+            var pos = 0L
+            val hdr16 = ByteArray(16)
+            while (pos + 8L <= fileLen) {
+                raf.seek(pos)
+                val r = raf.read(hdr16, 0, minOf(16L, fileLen - pos).toInt())
+                if (r < 8) break
+                val size32 = readUInt32BE(hdr16, 0)
+                val btype = String(hdr16, 4, 4, StandardCharsets.ISO_8859_1)
+                var boxSize = size32
+                var hdrLen = 8
+                if (size32 == 1L && r >= 16) {
+                    boxSize = readUInt64BE(hdr16, 8)
+                    hdrLen = 16
+                } else if (size32 == 0L) {
+                    boxSize = fileLen - pos
+                }
+                if (boxSize < hdrLen || pos + boxSize > fileLen) break
+
+                if (btype == "moov") {
+                    moovStart = pos
+                    moovSize = boxSize
+                    moovHdr = hdrLen
+                    break
+                } else if (btype == "sidx") {
+                    earlySidxPositions.add(pos)
+                }
+                pos += boxSize
+            }
+        }
+
+        // אם לא נמצא moov או שהוא גדול מדי לזיכרון (מעל 16MB), נחזיר 0 כדי שהמערכת תעתיק רגיל
+        if (moovStart < 0L || moovSize <= moovHdr || moovSize > 16L * 1024L * 1024L) {
+            return 0L
+        }
+
+        val oldMoov = ByteArray(moovSize.toInt())
+        RandomAccessFile(sourceFile, "r").use { raf ->
+            raf.seek(moovStart)
+            raf.readFully(oldMoov)
+        }
+
+        // בונים moov חדש ללא udta ישן + מוסיפים udta חדש עם ©nam, ©ART, aART, ©alb, covr
+        val children = ByteArrayOutputStream(oldMoov.size + (coverJpeg?.size ?: 0) + 1024)
+        var cpos = moovHdr
+        while (cpos + 8 <= oldMoov.size) {
+            val cSize32 = readUInt32BE(oldMoov, cpos)
+            val ctype = String(oldMoov, cpos + 4, 4, StandardCharsets.ISO_8859_1)
+            var cSize = cSize32
+            var cHdr = 8
+            if (cSize32 == 1L && cpos + 16 <= oldMoov.size) {
+                cSize = readUInt64BE(oldMoov, cpos + 8)
+                cHdr = 16
+            } else if (cSize32 == 0L) {
+                cSize = (oldMoov.size - cpos).toLong()
+            }
+            if (cSize < cHdr || cpos + cSize > oldMoov.size) break
+            if (ctype != "udta") {
+                children.write(oldMoov, cpos, cSize.toInt())
+            }
+            cpos += cSize.toInt()
+        }
+
+        val udtaBox = buildUdtaBox(title, artist, album, coverJpeg)
+        if (udtaBox.isNotEmpty()) {
+            children.write(udtaBox)
+        }
+
+        val newMoov = makeBox("moov", children.toByteArray())
+        val moovOldEnd = moovStart + moovSize
+        val delta = newMoov.size.toLong() - moovSize
+        if (delta != 0L) {
+            patchChunkOffsets(newMoov, 8, newMoov.size, moovOldEnd, delta)
+        }
+
+        // כתיבה זורמת ליעד (חלק לפני moov + newMoov + חלק אחרי moov)
+        var totalWritten = 0L
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(sourceFile).use { input ->
+            // 1. לפני moov
+            if (moovStart > 0L) {
+                if (earlySidxPositions.isEmpty()) {
+                    totalWritten += copyExact(input, output, moovStart, buf)
+                } else {
+                    val preBytes = ByteArray(moovStart.toInt())
+                    readFully(input, preBytes)
+                    for (sPos in earlySidxPositions) {
+                        val idx = sPos.toInt() + 4
+                        if (idx + 4 <= preBytes.size) {
+                            preBytes[idx] = 'f'.code.toByte()
+                            preBytes[idx + 1] = 'r'.code.toByte()
+                            preBytes[idx + 2] = 'e'.code.toByte()
+                            preBytes[idx + 3] = 'e'.code.toByte()
+                        }
+                    }
+                    output.write(preBytes)
+                    totalWritten += preBytes.size
+                }
+            }
+            // 2. דילוג על oldMoov וכתיבת newMoov
+            skipExact(input, moovSize)
+            output.write(newMoov)
+            totalWritten += newMoov.size
+            // 3. כתיבת שאר הקובץ (mdat / moof / וכו')
+            val remaining = fileLen - moovOldEnd
+            if (remaining > 0L) {
+                totalWritten += copyExact(input, output, remaining, buf)
+            }
+            output.flush()
+        }
+        return totalWritten
+    }
+
+    private fun buildUdtaBox(title: String, artist: String, album: String, coverJpeg: ByteArray?): ByteArray {
+        val ilstBody = ByteArrayOutputStream()
+        if (title.isNotBlank()) {
+            ilstBody.write(makeIlstTextAtom(byteArrayOf(0xA9.toByte(), 'n'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte()), title))
+        }
+        if (artist.isNotBlank()) {
+            ilstBody.write(makeIlstTextAtom(byteArrayOf(0xA9.toByte(), 'A'.code.toByte(), 'R'.code.toByte(), 'T'.code.toByte()), artist))
+            ilstBody.write(makeIlstTextAtom("aART".toByteArray(StandardCharsets.ISO_8859_1), artist))
+        }
+        if (album.isNotBlank()) {
+            ilstBody.write(makeIlstTextAtom(byteArrayOf(0xA9.toByte(), 'a'.code.toByte(), 'l'.code.toByte(), 'b'.code.toByte()), album))
+        }
+        if (coverJpeg != null && coverJpeg.size > 128) {
+            val dataPayload = ByteArrayOutputStream(8 + coverJpeg.size)
+            writeInt32BE(dataPayload, 13) // 13 (0x0D) = JPEG
+            writeInt32BE(dataPayload, 0)  // locale = 0
+            dataPayload.write(coverJpeg)
+            ilstBody.write(makeBox("covr", makeBox("data", dataPayload.toByteArray())))
+        }
+        val ilstBytes = ilstBody.toByteArray()
+        if (ilstBytes.isEmpty()) return ByteArray(0)
+
+        val hdlrPayload = ByteArrayOutputStream(26)
+        writeInt32BE(hdlrPayload, 0) // version + flags
+        writeInt32BE(hdlrPayload, 0) // pre_defined
+        hdlrPayload.write("mdir".toByteArray(StandardCharsets.ISO_8859_1))
+        hdlrPayload.write("appl".toByteArray(StandardCharsets.ISO_8859_1))
+        hdlrPayload.write(ByteArray(9)) // reserved(8) + empty name null terminator(1)
+
+        val metaPayload = ByteArrayOutputStream()
+        writeInt32BE(metaPayload, 0) // FullBox version + flags
+        metaPayload.write(makeBox("hdlr", hdlrPayload.toByteArray()))
+        metaPayload.write(makeBox("ilst", ilstBytes))
+
+        return makeBox("udta", makeBox("meta", metaPayload.toByteArray()))
+    }
+
+    private fun makeIlstTextAtom(atomType: ByteArray, text: String): ByteArray {
+        val utf8 = text.toByteArray(StandardCharsets.UTF_8)
+        val dataPayload = ByteArrayOutputStream(8 + utf8.size)
+        writeInt32BE(dataPayload, 1) // 1 = UTF-8 text
+        writeInt32BE(dataPayload, 0) // locale = 0
+        dataPayload.write(utf8)
+        return makeBox(atomType, makeBox("data", dataPayload.toByteArray()))
+    }
+
+    private fun makeBox(type: String, payload: ByteArray): ByteArray =
+        makeBox(type.toByteArray(StandardCharsets.ISO_8859_1), payload)
+
+    private fun makeBox(type4: ByteArray, payload: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(8 + payload.size)
+        writeInt32BE(out, 8 + payload.size)
+        out.write(type4, 0, 4)
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    private fun patchChunkOffsets(data: ByteArray, start: Int, end: Int, moovOldEnd: Long, delta: Long) {
+        var pos = start
+        while (pos + 8 <= end) {
+            val size32 = readUInt32BE(data, pos)
+            val btype = String(data, pos + 4, 4, StandardCharsets.ISO_8859_1)
+            var size = size32
+            var hdr = 8
+            if (size32 == 1L && pos + 16 <= end) {
+                size = readUInt64BE(data, pos + 8)
+                hdr = 16
+            } else if (size32 == 0L) {
+                size = (end - pos).toLong()
+            }
+            if (size < hdr || pos + size > end) break
+            val boxEnd = pos + size.toInt()
+            if (btype in CONTAINER_BOXES) {
+                patchChunkOffsets(data, pos + hdr, boxEnd, moovOldEnd, delta)
+            } else if (btype == "stco" && pos + hdr + 8 <= boxEnd) {
+                val count = readUInt32BE(data, pos + hdr + 4).toInt()
+                var off = pos + hdr + 8
+                for (i in 0 until count) {
+                    if (off + 4 > boxEnd) break
+                    val cur = readUInt32BE(data, off)
+                    if (cur >= moovOldEnd) {
+                        writeUInt32BEInPlace(data, off, cur + delta)
+                    }
+                    off += 4
+                }
+            } else if (btype == "co64" && pos + hdr + 8 <= boxEnd) {
+                val count = readUInt32BE(data, pos + hdr + 4).toInt()
+                var off = pos + hdr + 8
+                for (i in 0 until count) {
+                    if (off + 8 > boxEnd) break
+                    val cur = readUInt64BE(data, off)
+                    if (cur >= moovOldEnd) {
+                        writeUInt64BEInPlace(data, off, cur + delta)
+                    }
+                    off += 8
+                }
+            }
+            pos = boxEnd
+        }
+    }
+
+    private fun readUInt32BE(b: ByteArray, o: Int): Long =
+        ((b[o].toLong() and 0xFFL) shl 24) or
+            ((b[o + 1].toLong() and 0xFFL) shl 16) or
+            ((b[o + 2].toLong() and 0xFFL) shl 8) or
+            (b[o + 3].toLong() and 0xFFL)
+
+    private fun readUInt64BE(b: ByteArray, o: Int): Long =
+        (readUInt32BE(b, o) shl 32) or readUInt32BE(b, o + 4)
+
+    private fun writeInt32BE(out: ByteArrayOutputStream, v: Int) {
+        out.write((v ushr 24) and 0xFF)
+        out.write((v ushr 16) and 0xFF)
+        out.write((v ushr 8) and 0xFF)
+        out.write(v and 0xFF)
+    }
+
+    private fun writeUInt32BEInPlace(b: ByteArray, o: Int, v: Long) {
+        b[o] = ((v ushr 24) and 0xFFL).toByte()
+        b[o + 1] = ((v ushr 16) and 0xFFL).toByte()
+        b[o + 2] = ((v ushr 8) and 0xFFL).toByte()
+        b[o + 3] = (v and 0xFFL).toByte()
+    }
+
+    private fun writeUInt64BEInPlace(b: ByteArray, o: Int, v: Long) {
+        writeUInt32BEInPlace(b, o, v ushr 32)
+        writeUInt32BEInPlace(b, o + 4, v and 0xFFFFFFFFL)
+    }
+
+    private fun copyExact(input: FileInputStream, output: OutputStream, count: Long, buf: ByteArray): Long {
+        var left = count
+        var copied = 0L
+        while (left > 0L) {
+            val toRead = minOf(buf.size.toLong(), left).toInt()
+            val n = input.read(buf, 0, toRead)
+            if (n <= 0) break
+            output.write(buf, 0, n)
+            left -= n
+            copied += n
+        }
+        return copied
+    }
+
+    private fun readFully(input: FileInputStream, target: ByteArray) {
+        var off = 0
+        while (off < target.size) {
+            val n = input.read(target, off, target.size - off)
+            if (n <= 0) break
+            off += n
+        }
+    }
+
+    private fun skipExact(input: FileInputStream, count: Long) {
+        var left = count
+        while (left > 0L) {
+            val s = input.skip(left)
+            if (s <= 0L) {
+                if (input.read() < 0) break
+                left--
+            } else {
+                left -= s
+            }
+        }
+    }
+}
 
 object SonifyMp3FolderExporter {
 
@@ -446,6 +766,59 @@ object SonifyMp3FolderExporter {
 
     @Volatile
     private var ffmpegInitAttempted = false
+
+    @Volatile
+    private var cachedFfmpegPair: Pair<File, List<String>>? = null
+
+    @Volatile
+    private var ffmpegCheckedOnce = false
+
+    @Volatile
+    var lastFfmpegDiagnostic: String = "טרם נבדק"
+        private set
+
+    fun isFfmpegAvailableNow(context: Context): Boolean {
+        return locateFfmpegBinary(context) != null
+    }
+
+    /**
+     * מזהה את פורמט הקובץ האמיתי לפי הבייטים הראשונים (לעולם לא מסתמך על סיומת .media!).
+     */
+    fun detectAudioContainer(file: File): AudioContainer {
+        if (!file.exists() || file.length() < 12) return AudioContainer.UNKNOWN
+        val h = ByteArray(16)
+        val n = runCatching { FileInputStream(file).use { it.read(h) } }.getOrDefault(0)
+        if (n < 12) return AudioContainer.UNKNOWN
+
+        // MP3: כותרת ID3 או MPEG Frame Sync
+        val isId3 = h[0] == 'I'.code.toByte() && h[1] == 'D'.code.toByte() && h[2] == '3'.code.toByte()
+        val isMpegSync = (h[0].toInt() and 0xFF) == 0xFF && ((h[1].toInt() and 0xE0) == 0xE0)
+        if (isId3 || isMpegSync) return AudioContainer.MP3
+
+        // MP4 / M4A: bytes 4..7 == "ftyp"
+        if (h[4] == 'f'.code.toByte() && h[5] == 't'.code.toByte() && h[6] == 'y'.code.toByte() && h[7] == 'p'.code.toByte()) {
+            return AudioContainer.M4A
+        }
+
+        // WebM / Matroska: 1A 45 DF A3
+        if ((h[0].toInt() and 0xFF) == 0x1A && (h[1].toInt() and 0xFF) == 0x45 &&
+            (h[2].toInt() and 0xFF) == 0xDF && (h[3].toInt() and 0xFF) == 0xA3
+        ) {
+            return AudioContainer.WEBM
+        }
+
+        // Ogg: "OggS"
+        if (h[0] == 'O'.code.toByte() && h[1] == 'g'.code.toByte() && h[2] == 'g'.code.toByte() && h[3] == 'S'.code.toByte()) {
+            return AudioContainer.OGG
+        }
+
+        // FLAC: "fLaC"
+        if (h[0] == 'f'.code.toByte() && h[1] == 'L'.code.toByte() && h[2] == 'a'.code.toByte() && h[3] == 'C'.code.toByte()) {
+            return AudioContainer.FLAC
+        }
+
+        return AudioContainer.UNKNOWN
+    }
 
     fun queueSingleTrackExportAfterDownload(request: PendingSingleTrackExport) {
         pendingSingleExports[request.trackId] = request
@@ -1073,7 +1446,10 @@ object SonifyMp3FolderExporter {
         var transcodedCount = 0
         var movedCount = 0
         var coversSavedCount = 0
+        var embeddedCoversCount = 0
+        var m4aTaggedCount = 0
         var ffmpegMissingWarn = false
+        val includeArtistInFileName = SonifyEssentialsPrefsStore.ensureLoaded(context).includeArtistInFileName
         val errors = mutableListOf<String>()
 
         _progress.value = Mp3ExportProgressState(
@@ -1119,7 +1495,7 @@ object SonifyMp3FolderExporter {
 
                 // טעינת תמונת השיר (עבור הטמעה ב-MP3 ו/או שמירה כקובץ JPG נפרד)
                 val coverBytes: ByteArray? = if (embedCoverArt || exportSeparateCoverJpg) {
-                    loadCoverArtBytes(src, cleanItem.artworkUrl, cleanItem.matchedTrackId)
+                    loadCoverArtBytes(src, cleanItem.artworkUrl, cleanItem.matchedTrackId, cleanItem.displayTitle, cleanItem.artist)
                 } else null
 
                 val srcIsMp3 = isLikelyMp3(src)
@@ -1181,10 +1557,12 @@ object SonifyMp3FolderExporter {
                 }
 
                 try {
-                    val baseName = buildSafeBaseName(cleanItem)
-                    val isRealMp3 = isLikelyMp3(readyMp3)
-                    val outputExt = if (isRealMp3) "mp3" else src.extension.lowercase().ifBlank { "m4a" }
-                    val outputMime = if (isRealMp3) "audio/mpeg" else "audio/mp4"
+                    val baseName = buildSafeBaseName(cleanItem, includeArtistInFileName)
+                    val container = detectAudioContainer(readyMp3)
+                    val isRealMp3 = (container == AudioContainer.MP3)
+                    val isRealM4a = (container == AudioContainer.M4A)
+                    val outputExt = container.ext
+                    val outputMime = container.mime
 
                     val targetName = resolveFileName(existingFiles.keys, baseName, outputExt, conflictPolicy)
                     if (targetName == null) {
@@ -1203,19 +1581,52 @@ object SonifyMp3FolderExporter {
                     val createdUri = DocumentsContract.createDocument(resolver, parentDocUri, outputMime, targetName)
                         ?: throw IllegalStateException("נכשלה יצירת הקובץ $targetName בתיקיית היעד")
 
-                    // אם FFmpeg כבר הטמיע תקין ID3v2.3 + עטיפה, כותבים את הקובץ כפי שהוא; אחרת מזריקים כותרת ID3v2.3 (UTF-16LE + APIC)
-                    val shouldInjectCustomId3 = isRealMp3 && !ffmpegWroteTagsAndCover && (embedId3Tags || (embedCoverArt && coverBytes != null))
+                    var coverEmbeddedThisFile = false
                     val writtenBytes = resolver.openOutputStream(createdUri, "w")?.use { out ->
-                        writeAudioWithCleanId3(
-                            sourceFile = readyMp3,
-                            output = out,
-                            title = if (embedId3Tags) cleanItem.displayTitle else "",
-                            artist = if (embedId3Tags) cleanItem.artist else "",
-                            album = if (embedId3Tags) cleanItem.album else "",
-                            coverBytes = if (embedCoverArt) coverBytes else null,
-                            injectFreshId3 = shouldInjectCustomId3
-                        )
+                        when {
+                            isRealMp3 -> {
+                                val shouldInjectCustomId3 = !ffmpegWroteTagsAndCover && (embedId3Tags || (embedCoverArt && coverBytes != null))
+                                if (ffmpegWroteTagsAndCover && embedCoverArt && coverBytes != null) {
+                                    coverEmbeddedThisFile = true
+                                } else if (shouldInjectCustomId3 && embedCoverArt && coverBytes != null) {
+                                    coverEmbeddedThisFile = true
+                                }
+                                writeAudioWithCleanId3(
+                                    sourceFile = readyMp3,
+                                    output = out,
+                                    title = if (embedId3Tags) cleanItem.displayTitle else "",
+                                    artist = if (embedId3Tags) cleanItem.artist else "",
+                                    album = if (embedId3Tags) cleanItem.album else "",
+                                    coverBytes = if (embedCoverArt) coverBytes else null,
+                                    injectFreshId3 = shouldInjectCustomId3
+                                )
+                            }
+                            isRealM4a && (embedId3Tags || (embedCoverArt && coverBytes != null)) -> {
+                                val taggedLen = runCatching {
+                                    PureKotlinMp4Tagger.writeTaggedM4a(
+                                        sourceFile = readyMp3,
+                                        output = out,
+                                        title = if (embedId3Tags) cleanItem.displayTitle else "",
+                                        artist = if (embedId3Tags) cleanItem.artist else "",
+                                        album = if (embedId3Tags) cleanItem.album else "",
+                                        coverJpeg = if (embedCoverArt) coverBytes else null
+                                    )
+                                }.getOrDefault(0L)
+                                if (taggedLen > 1024L) {
+                                    m4aTaggedCount++
+                                    if (embedCoverArt && coverBytes != null) coverEmbeddedThisFile = true
+                                    taggedLen
+                                } else {
+                                    writeAudioWithCleanId3(readyMp3, out, "", "", "", null, false)
+                                }
+                            }
+                            else -> {
+                                writeAudioWithCleanId3(readyMp3, out, "", "", "", null, false)
+                            }
+                        }
                     } ?: throw IllegalStateException("אין הרשאת כתיבה לקובץ $targetName")
+
+                    if (coverEmbeddedThisFile) embeddedCoversCount++
 
                     // סריקת מדיה מיידית כדי שמנהל הקבצים והנגן יציגו מיד את התמונה ואת שם השיר/האמן!
                     triggerMediaScanForTreeFile(context, treeDocId, targetName)
@@ -1274,13 +1685,14 @@ object SonifyMp3FolderExporter {
         val summary = buildString {
             append("$succeeded ")
             append(if (mode == Mp3ExportMode.MOVE) "הועברו" else "הועתקו")
-            append(" (${quality.shortLabel})")
-            if (transcodedCount > 0) append(" • $transcodedCount הומרו ל-MP3")
-            if (coversSavedCount > 0) append(" • $coversSavedCount תמונות JPG")
+            if (transcodedCount > 0) append(" • $transcodedCount הומרו ל-MP3 (${quality.shortLabel})")
+            if (m4aTaggedCount > 0) append(" • $m4aTaggedCount נשמרו כ-M4A עם תגיות")
+            if (embeddedCoversCount > 0) append(" • $embeddedCoversCount עם תמונת שיר")
+            if (coversSavedCount > 0) append(" • $coversSavedCount JPG")
             if (skipped > 0) append(" • $skipped דולגו")
             if (failed > 0) append(" • $failed שגיאות")
             if (ffmpegMissingWarn && transcodedCount == 0) {
-                append(" • FFmpeg לא זמין: נשמר בפורמט המקורי בלי המרה ל-MP3 (ודא youtubedl-android:ffmpeg ב-build.gradle.kts)")
+                append(" ($lastFfmpegDiagnostic)")
             }
         }
 
@@ -1299,6 +1711,8 @@ object SonifyMp3FolderExporter {
             transcodedCount = transcodedCount,
             movedCount = movedCount,
             coversSavedCount = coversSavedCount,
+            embeddedCoversCount = embeddedCoversCount,
+            m4aTaggedCount = m4aTaggedCount,
             errors = errors
         )
     }
@@ -1319,7 +1733,7 @@ object SonifyMp3FolderExporter {
     /**
      * טוען וממיר תמונת שיר ל-Baseline JPEG נקי (מקסימום 640px) כדי שכל נגן ומנהל קבצים באנדרואיד יציג אותה!
      */
-    private fun loadCoverArtBytes(audioFile: File, artworkUrl: String, trackId: String?): ByteArray? {
+    private fun loadCoverArtBytes(audioFile: File, artworkUrl: String, trackId: String?, fallbackTitle: String = "", fallbackArtist: String = ""): ByteArray? {
         fun normalizeToJpeg(raw: ByteArray): ByteArray? {
             if (raw.size < 512) return null
             val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return null
@@ -1354,13 +1768,43 @@ object SonifyMp3FolderExporter {
             normalizeToJpeg(embedded)?.let { return it }
         }
 
-        // 2. הורדת תמונת שיר מה-URL (ועדיפות חלופית ליוטיוב)
+        fun downloadImageWithRedirects(startUrl: String): ByteArray? {
+            var currentUrl = startUrl
+            for (hop in 0..3) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                    setRequestProperty("Accept", "image/*,*/*;q=0.8")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 301..308) {
+                        val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                        if (loc.isBlank()) return null
+                        currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
+                        continue
+                    }
+                    if (code != 200) return null
+                    val rawBytes = conn.inputStream.use { it.readBytes() }
+                    return normalizeToJpeg(rawBytes)
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            return null
+        }
+
+        // 2. תמונה מקומית אם קיימת
         if (artworkUrl.startsWith("/") || artworkUrl.startsWith("file://")) {
             val localImg = File(artworkUrl.removePrefix("file://"))
             if (localImg.exists() && localImg.isFile) {
                 runCatching { normalizeToJpeg(localImg.readBytes()) }.getOrNull()?.let { return it }
             }
         }
+
         val cleanYtId = trackId?.let { id ->
             val stripped = id.removePrefix("yt_").removePrefix("youtube_").removePrefix("online_")
             if (YT_ID_REGEX.matches(stripped)) stripped else null
@@ -1368,30 +1812,40 @@ object SonifyMp3FolderExporter {
         val urlsToTry = buildList {
             if (artworkUrl.startsWith("http")) add(artworkUrl)
             if (cleanYtId != null) {
-                add("https://i.ytimg.com/vi/$cleanYtId/maxresdefault.jpg")
-                add("https://i.ytimg.com/vi/$cleanYtId/sddefault.jpg")
                 add("https://i.ytimg.com/vi/$cleanYtId/hqdefault.jpg")
+                add("https://i.ytimg.com/vi/$cleanYtId/sddefault.jpg")
                 add("https://i.ytimg.com/vi/$cleanYtId/mqdefault.jpg")
             }
         }.distinct()
 
         for (u in urlsToTry) {
-            val loaded = runCatching {
-                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+            runCatching { downloadImageWithRedirects(u) }.getOrNull()?.let { return it }
+        }
+
+        // 3. גיבוי iTunes Search API (ללא מפתח) להורדת עטיפת אלבום רשמית 600x600 כשהקישור חסר!
+        val queryStr = listOf(fallbackArtist, fallbackTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
+        if (queryStr.length >= 2) {
+            val itunesArtUrl = runCatching {
+                val enc = URLEncoder.encode(queryStr, "UTF-8")
+                val conn = (URL("https://itunes.apple.com/search?term=$enc&entity=song&limit=1").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4500
                     readTimeout = 4500
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "Mozilla/5.0")
                 }
                 try {
                     if (conn.responseCode != 200) return@runCatching null
-                    val rawBytes = conn.inputStream.use { it.readBytes() }
-                    normalizeToJpeg(rawBytes)
+                    val txt = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val arr = JSONObject(txt).optJSONArray("results") ?: return@runCatching null
+                    if (arr.length() == 0) return@runCatching null
+                    val u100 = arr.getJSONObject(0).optString("artworkUrl100", "").trim()
+                    if (u100.isBlank()) null else u100.replace("100x100bb", "600x600bb")
                 } finally {
                     conn.disconnect()
                 }
             }.getOrNull()
-            if (loaded != null) return loaded
+            if (itunesArtUrl != null) {
+                runCatching { downloadImageWithRedirects(itunesArtUrl) }.getOrNull()?.let { return it }
+            }
         }
         return null
     }
@@ -1483,10 +1937,12 @@ object SonifyMp3FolderExporter {
         }
     }
 
-    private fun buildSafeBaseName(item: DiscoveredOfflineFile): String {
-        val cleanTitle = item.displayTitle.trim()
+    private fun buildSafeBaseName(item: DiscoveredOfflineFile, includeArtist: Boolean = false): String {
+        val cleanTitle = item.displayTitle
+            .replace(Regex("""\.media$""", RegexOption.IGNORE_CASE), "")
+            .trim()
         val cleanArtist = item.artist.trim()
-        val raw = if (cleanArtist.isNotBlank() && !cleanTitle.contains(cleanArtist, ignoreCase = true)) {
+        val raw = if (includeArtist && cleanArtist.isNotBlank() && !cleanTitle.contains(cleanArtist, ignoreCase = true)) {
             "$cleanArtist - $cleanTitle"
         } else {
             cleanTitle
@@ -1612,6 +2068,9 @@ object SonifyMp3FolderExporter {
      * ומאמת בפועל עם -version לפני שימוש.
      */
     private fun locateFfmpegBinary(context: Context): Pair<File, List<String>>? {
+        if (ffmpegCheckedOnce && cachedFfmpegPair != null) return cachedFfmpegPair
+
+        var initNote = ""
         if (!ffmpegInitAttempted) {
             ffmpegInitAttempted = true
             runCatching {
@@ -1619,10 +2078,15 @@ object SonifyMp3FolderExporter {
                 val ytInst = ytCls.getMethod("getInstance").invoke(null)
                 ytCls.getMethod("init", Context::class.java).invoke(ytInst, context.applicationContext)
             }
-            runCatching {
+            val ffInitRes = runCatching {
                 val cls = Class.forName("com.yausername.ffmpeg.FFmpeg")
                 val inst = cls.getMethod("getInstance").invoke(null)
                 cls.getMethod("init", Context::class.java).invoke(inst, context.applicationContext)
+            }
+            if (ffInitRes.isFailure) {
+                val ex = ffInitRes.exceptionOrNull()
+                initNote = if (ex is ClassNotFoundException) "חסרה תלות youtubedl-android:ffmpeg ב-build.gradle.kts"
+                else "שגיאת אתחול FFmpeg: ${ex?.javaClass?.simpleName}"
             }
         }
 
@@ -1637,15 +2101,19 @@ object SonifyMp3FolderExporter {
 
         if (nativeDir.exists()) {
             libDirs.add(nativeDir.absolutePath)
-            File(nativeDir, "libffmpeg.so").takeIf { it.exists() && it.isFile }?.let { candidates.add(it) }
-            File(nativeDir, "ffmpeg").takeIf { it.exists() && it.isFile }?.let { candidates.add(it) }
+            nativeDir.listFiles()?.forEach { f ->
+                val n = f.name.lowercase()
+                if (f.isFile && n.contains("ffmpeg") && !n.endsWith(".zip.so")) {
+                    candidates.add(f)
+                }
+            }
         }
 
         for (dir in unpackDirs) {
-            dir.walkTopDown().maxDepth(6).forEach { f ->
+            dir.walkTopDown().maxDepth(7).forEach { f ->
                 if (f.isDirectory && f.name == "lib") {
                     libDirs.add(f.absolutePath)
-                } else if (f.isFile && (f.name == "ffmpeg" || f.name == "libffmpeg.so")) {
+                } else if (f.isFile && (f.name == "ffmpeg" || (f.name.lowercase().contains("ffmpeg") && !f.name.endsWith(".zip.so")))) {
                     candidates.add(f)
                 }
             }
@@ -1654,17 +2122,36 @@ object SonifyMp3FolderExporter {
         val distinctLibs = libDirs.distinct()
         val ldPath = distinctLibs.joinToString(":")
 
+        var lastRunErr = ""
         for (bin in candidates.distinctBy { it.absolutePath }) {
             runCatching { if (!bin.canExecute()) bin.setExecutable(true) }
-            val works = runCatching {
+            val probeRes = runCatching {
                 val pb = ProcessBuilder(bin.absolutePath, "-version").redirectErrorStream(true)
                 val env = pb.environment()
                 env["LD_LIBRARY_PATH"] = listOfNotNull(ldPath.takeIf { it.isNotBlank() }, env["LD_LIBRARY_PATH"]).joinToString(":")
                 val p = pb.start()
-                p.inputStream.bufferedReader().use { it.readText() }
-                p.waitFor() == 0
-            }.getOrDefault(false)
-            if (works) return bin to distinctLibs
+                val out = p.inputStream.bufferedReader().use { it.readText() }
+                val code = p.waitFor()
+                if (code != 0) lastRunErr = "${bin.name} exit=$code (${out.take(80)})"
+                code == 0
+            }
+            if (probeRes.getOrDefault(false)) {
+                val pair = bin to distinctLibs
+                cachedFfmpegPair = pair
+                ffmpegCheckedOnce = true
+                lastFfmpegDiagnostic = "פעיל (${bin.name})"
+                return pair
+            } else if (probeRes.isFailure) {
+                lastRunErr = "${bin.name}: ${probeRes.exceptionOrNull()?.message?.take(60)}"
+            }
+        }
+
+        ffmpegCheckedOnce = true
+        lastFfmpegDiagnostic = when {
+            initNote.isNotBlank() -> initNote
+            candidates.isEmpty() -> "לא נמצא קובץ FFmpeg ב-APK (ודא youtubedl-android:ffmpeg ב-build.gradle.kts)"
+            lastRunErr.isNotBlank() -> lastRunErr
+            else -> "FFmpeg לא זמין"
         }
         return null
     }
@@ -2774,6 +3261,22 @@ fun SonifyEssentialsAndExportSheet(
                         fontSize = 13.sp,
                         color = SpotifySubtle
                     )
+                    var ffmpegReady by remember { mutableStateOf<Boolean?>(null) }
+                    LaunchedEffect(Unit) {
+                        ffmpegReady = withContext(Dispatchers.IO) { SonifyMp3FolderExporter.isFfmpegAvailableNow(context) }
+                    }
+                    ffmpegReady?.let { ready ->
+                        Text(
+                            text = if (ready) {
+                                if (isEn) "MP3 Converter (FFmpeg): Active" else "מנוע המרה ל-MP3 (FFmpeg): פעיל"
+                            } else {
+                                if (isEn) "Direct M4A/MP3 tagger active (FFmpeg unavailable: ${SonifyMp3FolderExporter.lastFfmpegDiagnostic})"
+                                else "ייצוא ישיר עם תגיות ותמונת שיר פעיל (FFmpeg לא זמין: ${SonifyMp3FolderExporter.lastFfmpegDiagnostic})"
+                            },
+                            fontSize = 11.sp,
+                            color = if (ready) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+                        )
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { folderPickerLauncher.launch(savedUri) }) {
@@ -3001,6 +3504,25 @@ fun SonifyEssentialsAndExportSheet(
                             checked = prefs.embedId3Tags,
                             onCheckedChange = { enabled ->
                                 SonifyEssentialsPrefsStore.update(context) { it.copy(embedId3Tags = enabled) }
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isEn) "Include artist name in filename (Artist - Song)" else "כלול שם אמן בשם הקובץ (כבוי = שם השיר בלבד)",
+                            fontSize = 13.sp,
+                            color = SpotifyWhite,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = prefs.includeArtistInFileName,
+                            onCheckedChange = { enabled ->
+                                SonifyEssentialsPrefsStore.update(context) { it.copy(includeArtistInFileName = enabled) }
                             }
                         )
                     }
