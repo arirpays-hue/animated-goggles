@@ -1640,9 +1640,9 @@ fun AppViewModel.createAiPlaylist(config: AiPlaylistConfig) {
             )
             savePlaylists(listOf(pl) + _uiState.value.playlists)
             val doneMsg = when {
-                built.poweredByAi -> s.t("AI Studio בנה "$title" (${tracks.size} שירים)!", "AI Studio built "$title" (${tracks.size} tracks)!")
-                !built.fallbackNote.isNullOrBlank() -> s.t("נבנה "$title" (${tracks.size} שירים) • ${built.fallbackNote}", "Built "$title" (${tracks.size} tracks) • ${built.fallbackNote}")
-                else -> s.t("נבנה פלייליסט "$title" (${tracks.size} שירים)!", "Built "$title" (${tracks.size} tracks)!")
+                built.poweredByAi -> s.t("AI Studio בנה \"$title\" (${tracks.size} שירים)!", "AI Studio built \"$title\" (${tracks.size} tracks)!")
+                !built.fallbackNote.isNullOrBlank() -> s.t("נבנה \"$title\" (${tracks.size} שירים) • ${built.fallbackNote}", "Built \"$title\" (${tracks.size} tracks) • ${built.fallbackNote}")
+                else -> s.t("נבנה פלייליסט \"$title\" (${tracks.size} שירים)!", "Built \"$title\" (${tracks.size} tracks)!")
             }
             _uiState.update { it.copy(openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = doneMsg) }
             playTrack(tracks.first(), tracks, sourcePlaylist = pl)
