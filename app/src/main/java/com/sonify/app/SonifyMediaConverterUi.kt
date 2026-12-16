@@ -86,7 +86,7 @@ private val ConvPink = Color(0xFFFF2E93)
 private enum class ConverterTab(val labelHe: String, val labelEn: String) {
     AUDIO("אודיו / חילוץ", "Audio / Extract"),
     PRO_CUTTER("חותך פרו ✂", "Pro Cutter ✂"),
-    PRO_TOOLS_36("36+ כלים ⚡", "36+ Tools ⚡"),
+    PRO_TOOLS_36("72 כלים ⚡", "72 Tools ⚡"),
     AUDIO_TO_VIDEO("אודיו ← וידאו", "Audio → Video"),
     VIDEO("המרת וידאו", "Video / GIF"),
     STUDIO_TOOLS("מיזוג וכלים", "Merge & Tools"),
@@ -230,8 +230,8 @@ fun SonifyCreateHubConverterButton(
                         }
                     }
                     Text(
-                        text = if (isEn) "Pro Cutter ✂ • 36+ Tools • 22 Formats • PDF & Images • Watermark • 8D"
-                        else "חותך פרו ✂ • 36+ כלים והמרות • 22 פורמטים • תמונות ו-PDF • 8D",
+                        text = if (isEn) "Pro Cutter ✂ • 72 Studio Tools • Android 17 HEVC/HDR • CutBG • PDF"
+                        else "חותך פרו ✂ • 72 כלי אולפן • אנדרואיד 17 HEVC/HDR • חיתוך רקע • PDF",
                         color = Color(0xFFB4C4D8),
                         fontSize = 11.5.sp,
                         maxLines = 2,
