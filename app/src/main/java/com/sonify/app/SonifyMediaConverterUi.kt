@@ -1634,7 +1634,9 @@ private data class CutterUndoSnapshot(
     val startSec: Float,
     val endSec: Float,
     val splitPoints: List<Float>,
-    val keptClipIndices: Set<Int>
+    val keptClipIndices: Set<Int>,
+    val orderedClipIndices: List<Int> = emptyList(),
+    val markers: List<Float> = emptyList()
 )
 
 @Media3OptIn(UnstableApi::class)
@@ -1737,40 +1739,50 @@ private fun ProMediaCutterTabContent(
     var zoomLevel by remember(activeItem.uri) { mutableFloatStateOf(1f) }
     var splitPoints by remember(activeItem.uri) { mutableStateOf<List<Float>>(emptyList()) }
     var keptClipIndices by remember(activeItem.uri) { mutableStateOf<Set<Int>>(setOf(0)) }
+    var orderedClipIndices by remember(activeItem.uri) { mutableStateOf<List<Int>>(listOf(0)) }
+    var markers by remember(activeItem.uri) { mutableStateOf<List<Float>>(emptyList()) }
+    var crossfadeClipsSec by remember(activeItem.uri) { mutableFloatStateOf(0f) }
     var exportSeparateClips by remember(activeItem.uri) { mutableStateOf(false) }
+    var isScanningSilences by remember(activeItem.uri) { mutableStateOf(false) }
+    var cutterSmartBanner by remember(activeItem.uri) { mutableStateOf<String?>(null) }
+    var showEqualSplitRow by remember(activeItem.uri) { mutableStateOf(false) }
 
     // Undo / Redo history stacks
     var undoStack by remember(activeItem.uri) { mutableStateOf<List<CutterUndoSnapshot>>(emptyList()) }
     var redoStack by remember(activeItem.uri) { mutableStateOf<List<CutterUndoSnapshot>>(emptyList()) }
 
     fun pushUndoSnapshot() {
-        val snap = CutterUndoSnapshot(cutterMode, startSec, endSec, splitPoints, keptClipIndices)
+        val snap = CutterUndoSnapshot(cutterMode, startSec, endSec, splitPoints, keptClipIndices, orderedClipIndices, markers)
         if (undoStack.lastOrNull() != snap) {
-            undoStack = (undoStack + snap).takeLast(25)
+            undoStack = (undoStack + snap).takeLast(30)
             redoStack = emptyList()
         }
     }
 
     fun performUndo() {
         val prev = undoStack.lastOrNull() ?: return
-        redoStack = (redoStack + CutterUndoSnapshot(cutterMode, startSec, endSec, splitPoints, keptClipIndices)).takeLast(25)
+        redoStack = (redoStack + CutterUndoSnapshot(cutterMode, startSec, endSec, splitPoints, keptClipIndices, orderedClipIndices, markers)).takeLast(30)
         undoStack = undoStack.dropLast(1)
         cutterMode = prev.mode
         startSec = prev.startSec
         endSec = prev.endSec
         splitPoints = prev.splitPoints
         keptClipIndices = prev.keptClipIndices
+        orderedClipIndices = prev.orderedClipIndices
+        markers = prev.markers
     }
 
     fun performRedo() {
         val next = redoStack.lastOrNull() ?: return
-        undoStack = (undoStack + CutterUndoSnapshot(cutterMode, startSec, endSec, splitPoints, keptClipIndices)).takeLast(25)
+        undoStack = (undoStack + CutterUndoSnapshot(cutterMode, startSec, endSec, splitPoints, keptClipIndices, orderedClipIndices, markers)).takeLast(30)
         redoStack = redoStack.dropLast(1)
         cutterMode = next.mode
         startSec = next.startSec
         endSec = next.endSec
         splitPoints = next.splitPoints
         keptClipIndices = next.keptClipIndices
+        orderedClipIndices = next.orderedClipIndices
+        markers = next.markers
     }
 
     // Playback controls state
@@ -1779,12 +1791,22 @@ private fun ProMediaCutterTabContent(
     var isMuted by remember(activeItem.uri) { mutableStateOf(false) }
     var playbackSpeed by remember(activeItem.uri) { mutableFloatStateOf(1.0f) }
 
-    // Export options state (upgraded with Extract Audio Only, Volume, Speed, Reverse!)
+    // Full Ultra Studio Export options state
     var losslessFastCut by remember(activeItem.uri) { mutableStateOf(activeItem.isVideo) }
     var extractAudioOnly by remember(activeItem.uri) { mutableStateOf(false) }
     var cutVolumeMult by remember(activeItem.uri) { mutableFloatStateOf(1.0f) }
     var cutSpeedFactor by remember(activeItem.uri) { mutableFloatStateOf(1.0f) }
+    var cutPitchSemitones by remember(activeItem.uri) { mutableFloatStateOf(0f) }
+    var cutNormalizeLoudness by remember(activeItem.uri) { mutableStateOf(false) }
+    var cutMuteVideoAudio by remember(activeItem.uri) { mutableStateOf(false) }
     var reverseCut by remember(activeItem.uri) { mutableStateOf(false) }
+    var cutRotateDeg by remember(activeItem.uri) { mutableIntStateOf(0) }
+    var cutFlipH by remember(activeItem.uri) { mutableStateOf(false) }
+    var cutFlipV by remember(activeItem.uri) { mutableStateOf(false) }
+    var cutAspectCrop by remember(activeItem.uri) { mutableStateOf(ConverterAspectRatio.ORIGINAL) }
+    var cutBlurBgFit by remember(activeItem.uri) { mutableStateOf(false) }
+    var cutColorFx by remember(activeItem.uri) { mutableStateOf(ConverterVideoColorFx.NONE) }
+    var cutVideoFadeSync by remember(activeItem.uri) { mutableStateOf(true) }
     var fadeInSec by remember(activeItem.uri) { mutableFloatStateOf(0f) }
     var fadeOutSec by remember(activeItem.uri) { mutableFloatStateOf(0f) }
     var preserveMetadata by remember(activeItem.uri) { mutableStateOf(true) }
@@ -1836,10 +1858,11 @@ private fun ProMediaCutterTabContent(
         }
     }
 
-    LaunchedEffect(exoPlayer, isMuted, playbackSpeed, cutSpeedFactor) {
-        exoPlayer.volume = if (isMuted) 0f else 1f
+    LaunchedEffect(exoPlayer, isMuted, cutMuteVideoAudio, playbackSpeed, cutSpeedFactor, cutPitchSemitones) {
+        exoPlayer.volume = if (isMuted || (activeItem.isVideo && !extractAudioOnly && cutMuteVideoAudio)) 0f else 1f
         val effSpd = if (abs(cutSpeedFactor - 1f) > 0.03f) cutSpeedFactor else playbackSpeed
-        exoPlayer.playbackParameters = PlaybackParameters(effSpd.coerceIn(0.5f, 2.0f))
+        val effPitch = Math.pow(2.0, cutPitchSemitones.coerceIn(-12f, 12f).toDouble() / 12.0).toFloat().coerceIn(0.5f, 2.0f)
+        exoPlayer.playbackParameters = PlaybackParameters(effSpd.coerceIn(0.5f, 2.0f), effPitch)
     }
 
     LaunchedEffect(exoPlayer, isPlaying, cutterMode, startSec, endSec, loopSelection, splitSegments, keptClipIndices) {
@@ -1913,10 +1936,20 @@ private fun ProMediaCutterTabContent(
         }
     }
 
+    val activeOrderedClips: List<Int> = remember(orderedClipIndices, keptClipIndices, splitSegments.size) {
+        val valid = orderedClipIndices.filter { it in splitSegments.indices }
+        if (valid.isNotEmpty()) valid else splitSegments.indices.filter { it in keptClipIndices }
+    }
     val rawOutSec: Float = when (cutterMode) {
         ProCutterMode.TRIM_KEEP -> (endSec - startSec).coerceAtLeast(0f)
         ProCutterMode.CUT_MIDDLE -> (durationSec - (endSec - startSec)).coerceAtLeast(0f)
-        ProCutterMode.SPLIT_CLIPS -> splitSegments.filterIndexed { i, _ -> i in keptClipIndices }.sumOf { (it.second - it.first).toDouble() }.toFloat()
+        ProCutterMode.SPLIT_CLIPS -> {
+            val baseSum = activeOrderedClips.mapNotNull { splitSegments.getOrNull(it) }.sumOf { (it.second - it.first).toDouble() }.toFloat()
+            val xfadeDeduct = if (!exportSeparateClips && activeOrderedClips.size > 1 && crossfadeClipsSec > 0.08f) {
+                crossfadeClipsSec * (activeOrderedClips.size - 1)
+            } else 0f
+            (baseSum - xfadeDeduct).coerceAtLeast(0f)
+        }
     }
     val effectiveOutputSec = (rawOutSec / cutSpeedFactor.coerceIn(0.5f, 2.0f)).coerceAtLeast(0f)
     val preview = ui.timelinePreview?.takeIf { it.uriString == activeItem.uri.toString() }
@@ -2243,6 +2276,7 @@ private fun ProMediaCutterTabContent(
                                     val nextPts = (splitPoints + playheadSec).distinctBy { (it * 5f).roundToInt() }.sorted()
                                     splitPoints = nextPts
                                     keptClipIndices = (0..nextPts.size).toSet()
+                                    orderedClipIndices = (0..nextPts.size).toList()
                                 }
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -2261,6 +2295,7 @@ private fun ProMediaCutterTabContent(
                                     val nextPts = splitPoints - nearest
                                     splitPoints = nextPts
                                     keptClipIndices = (0..nextPts.size).toSet()
+                                    orderedClipIndices = (0..nextPts.size).toList()
                                 }
                             }
                         }
@@ -2279,6 +2314,125 @@ private fun ProMediaCutterTabContent(
                 }
             }
 
+            // Smart DSP Auto-Edit Toolbar (Peak Drop Finder, Auto-Trim Silence, Silence Split, Equal N-Split, Chapter Markers!)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ConvMiniChip(if (isEn) "⚡ Find Drop/Peak" else "⚡ מצא שיא/פזמון", false, ConvPink) {
+                    pushUndoSnapshot()
+                    val peaks = preview?.waveformPeaks.orEmpty()
+                    val winLen = min(30f, (durationSec * 0.45f).coerceAtLeast(10f))
+                    val (pkStart, pkEnd) = MediaTimelineExtractor.findBestPeakWindow(peaks, durationSec, winLen)
+                    cutterMode = ProCutterMode.TRIM_KEEP
+                    startSec = pkStart; endSec = pkEnd
+                    seekPreview(pkStart)
+                    cutterSmartBanner = if (isEn) "Locked onto highest-energy hook (${formatConvPreciseTime(pkStart)})" else "נבחר רגע השיא האנרגטי ביותר (${formatConvPreciseTime(pkStart)})"
+                }
+                ConvMiniChip(if (isEn) "✂ Auto-Trim Edges" else "✂ נקה שקט בקצוות", false, ConvEmerald) {
+                    pushUndoSnapshot()
+                    val (ns, ne) = MediaTimelineExtractor.detectSilenceEdges(preview?.waveformPeaks.orEmpty(), durationSec)
+                    cutterMode = ProCutterMode.TRIM_KEEP
+                    startSec = ns; endSec = ne
+                    seekPreview(ns)
+                    cutterSmartBanner = if (isEn) "Trimmed quiet intro/outro" else "נוקה שקט מההתחלה ומהסוף!"
+                }
+                ConvMiniChip(
+                    label = if (isScanningSilences) (if (isEn) "Scanning..." else "סורק שתיקות...")
+                    else (if (isEn) "🔇 Auto-Split Silence" else "🔇 פצל לפי שתיקות"),
+                    active = isScanningSilences,
+                    accent = ConvAmber
+                ) {
+                    if (!isScanningSilences) {
+                        isScanningSilences = true
+                        controller.detectSilenceSplitsAsync(activeItem) { foundPts, note ->
+                            isScanningSilences = false
+                            cutterSmartBanner = note
+                            if (foundPts.isNotEmpty()) {
+                                pushUndoSnapshot()
+                                cutterMode = ProCutterMode.SPLIT_CLIPS
+                                splitPoints = foundPts
+                                keptClipIndices = (0..foundPts.size).toSet()
+                                orderedClipIndices = (0..foundPts.size).toList()
+                            }
+                        }
+                    }
+                }
+                ConvMiniChip(if (isEn) "⊞ Equal Split" else "⊞ פצל שווה", showEqualSplitRow, ConvCyan) {
+                    showEqualSplitRow = !showEqualSplitRow
+                }
+                ConvMiniChip(if (isEn) "🚩 +Marker" else "🚩 +סימנייה", false, ConvViolet) {
+                    if (playheadSec > 0.2f && playheadSec < durationSec - 0.2f) {
+                        pushUndoSnapshot()
+                        markers = (markers + playheadSec).distinctBy { (it * 5f).roundToInt() }.sorted()
+                    }
+                }
+            }
+
+            if (showEqualSplitRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(if (isEn) "Equal parts:" else "חלקים שווים:", color = ConvCyan, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                    listOf(2, 3, 4, 5, 6, 8).forEach { n ->
+                        ConvMiniChip("${n}x", false, ConvCyan) {
+                            pushUndoSnapshot()
+                            val pts = (1 until n).map { i -> (durationSec * i.toFloat()) / n.toFloat() }
+                            cutterMode = ProCutterMode.SPLIT_CLIPS
+                            splitPoints = pts
+                            keptClipIndices = (0 until n).toSet()
+                            orderedClipIndices = (0 until n).toList()
+                            showEqualSplitRow = false
+                            cutterSmartBanner = if (isEn) "Split into $n equal clips" else "פוצל ל-$n קטעים שווים!"
+                        }
+                    }
+                }
+            }
+
+            if (markers.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🚩 ${markers.size}:", color = ConvViolet, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                    ConvMiniChip("◀", false, ConvViolet) {
+                        val prevM = markers.lastOrNull { it < playheadSec - 0.25f } ?: markers.last()
+                        seekPreview(prevM)
+                    }
+                    ConvMiniChip("▶", false, ConvViolet) {
+                        val nextM = markers.firstOrNull { it > playheadSec + 0.25f } ?: markers.first()
+                        seekPreview(nextM)
+                    }
+                    ConvMiniChip(if (isEn) "Markers → Splits" else "המר סימניות לפיצולים", false, ConvAmber) {
+                        pushUndoSnapshot()
+                        cutterMode = ProCutterMode.SPLIT_CLIPS
+                        val mergedPts = (splitPoints + markers).distinctBy { (it * 5f).roundToInt() }.sorted()
+                        splitPoints = mergedPts
+                        keptClipIndices = (0..mergedPts.size).toSet()
+                        orderedClipIndices = (0..mergedPts.size).toList()
+                    }
+                    ConvMiniChip(if (isEn) "Clear" else "נקה", false, ConvRed) {
+                        pushUndoSnapshot()
+                        markers = emptyList()
+                    }
+                }
+            }
+
+            cutterSmartBanner?.let { note ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ConvViolet.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(note, color = Color(0xFFE2E8F0), fontSize = 10.sp, modifier = Modifier.weight(1f))
+                    Icon(Icons.Rounded.Close, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(14.dp).clickable { cutterSmartBanner = null })
+                }
+            }
+
             // Quick Cut Window Duration Presets (15s Story / 30s Ringtone / 60s Reels / Halves / Reset)
             if (cutterMode != ProCutterMode.SPLIT_CLIPS) {
                 Row(
@@ -2294,7 +2448,17 @@ private fun ProMediaCutterTabContent(
                         seekPreview(startSec)
                     }
                     ConvMiniChip("15s Story", false, ConvPink) { applyWindowPreset(15f) }
-                    ConvMiniChip("30s Ringtone", false, ConvEmerald) { applyWindowPreset(30f) }
+                    ConvMiniChip("🔔 30s Ringtone", false, ConvEmerald) {
+                        pushUndoSnapshot()
+                        val (pkS, pkE) = MediaTimelineExtractor.findBestPeakWindow(preview?.waveformPeaks.orEmpty(), durationSec, min(30f, durationSec))
+                        cutterMode = ProCutterMode.TRIM_KEEP
+                        startSec = pkS; endSec = pkE
+                        if (activeItem.isVideo) extractAudioOnly = true
+                        targetAudioFmt = ConverterAudioFormat.M4R
+                        fadeInSec = 1f; fadeOutSec = 2f; cutNormalizeLoudness = true; losslessFastCut = false
+                        seekPreview(pkS)
+                        cutterSmartBanner = if (isEn) "30s Ringtone Ready (Peak + Fade + -14 LUFS)" else "פריסט רינגטון 30 שניות מוכן (שיא + Fade + נרמול)!"
+                    }
                     ConvMiniChip("60s Reels", false, ConvCyan) { applyWindowPreset(60f) }
                     ConvMiniChip(if (isEn) "1st Half" else "חצי 1", false, ConvViolet) {
                         pushUndoSnapshot(); startSec = 0f; endSec = durationSec * 0.5f; seekPreview(0f)
@@ -2308,7 +2472,7 @@ private fun ProMediaCutterTabContent(
                 }
             }
 
-            if (preview?.isLoading == true) {
+            if (preview?.isLoading == true || isScanningSilences) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)), color = ConvCyan, trackColor = ConvBorder)
             }
 
@@ -2323,6 +2487,7 @@ private fun ProMediaCutterTabContent(
                 videoThumbnails = preview?.videoThumbnails.orEmpty(),
                 splitPointsSec = splitPoints,
                 keptClipIndices = keptClipIndices,
+                markerPointsSec = markers,
                 fadeInSec = fadeInSec,
                 fadeOutSec = fadeOutSec,
                 autoFollowPlayhead = isPlaying,
@@ -2372,6 +2537,7 @@ private fun ProMediaCutterTabContent(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         splitSegments.forEachIndexed { idx, (s, e) ->
                             val kept = idx in keptClipIndices
+                            val dupCount = activeOrderedClips.count { it == idx }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2380,26 +2546,100 @@ private fun ProMediaCutterTabContent(
                                     .border(1.dp, if (kept) ConvEmerald.copy(alpha = 0.65f) else ConvRed.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                                     .clickable {
                                         pushUndoSnapshot()
-                                        keptClipIndices = if (kept) keptClipIndices - idx else keptClipIndices + idx
+                                        if (kept) {
+                                            keptClipIndices = keptClipIndices - idx
+                                            orderedClipIndices = activeOrderedClips.filterNot { it == idx }
+                                        } else {
+                                            keptClipIndices = keptClipIndices + idx
+                                            orderedClipIndices = activeOrderedClips + idx
+                                        }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(if (kept) Icons.Rounded.CheckCircle else Icons.Rounded.DeleteOutline, null, tint = if (kept) ConvEmerald else ConvRed, modifier = Modifier.size(18.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("${if (isEn) "Clip" else "קטע"} ${idx + 1} • ${if (kept) (if (isEn) "KEEP" else "נשמר") else (if (isEn) "DELETED" else "יימחק")}", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    val dupTxt = if (dupCount > 1) " (×$dupCount)" else ""
+                                    Text("${if (isEn) "Clip" else "קטע"} ${idx + 1}$dupTxt • ${if (kept) (if (isEn) "KEEP" else "נשמר") else (if (isEn) "DELETED" else "יימחק")}", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                                     Text("\u2066${formatConvPreciseTime(s)} → ${formatConvPreciseTime(e)} (${formatConvPreciseTime(e - s)})\u2069", color = Color(0xFFAAB8CC), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                 }
-                                IconButton(onClick = { seekPreview(s); if (!exoPlayer.isPlaying) exoPlayer.play() }, modifier = Modifier.size(28.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        pushUndoSnapshot()
+                                        keptClipIndices = keptClipIndices + idx
+                                        orderedClipIndices = activeOrderedClips + idx
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, null, tint = ConvAmber, modifier = Modifier.size(15.dp))
+                                }
+                                IconButton(onClick = { seekPreview(s); if (!exoPlayer.isPlaying) exoPlayer.play() }, modifier = Modifier.size(26.dp)) {
                                     Icon(Icons.Rounded.PlayArrow, null, tint = ConvCyan, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     }
+
+                    if (activeOrderedClips.size > 1) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (isEn) "Export Sequence Order (Reorder ◀/▶):" else "סדר איחוד הקטעים (שנה סדר עם ◀/▶):",
+                            color = ConvCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            activeOrderedClips.forEachIndexed { pos, clipIdx ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFF121C2E),
+                                    border = BorderStroke(1.dp, ConvCyan.copy(alpha = 0.55f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        if (pos > 0) {
+                                            Text("◀", color = ConvCyan, fontSize = 10.sp, modifier = Modifier.clickable {
+                                                pushUndoSnapshot()
+                                                val m = activeOrderedClips.toMutableList()
+                                                val tmp = m[pos - 1]; m[pos - 1] = m[pos]; m[pos] = tmp
+                                                orderedClipIndices = m
+                                            })
+                                        }
+                                        Text("#${clipIdx + 1}", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black)
+                                        if (pos < activeOrderedClips.lastIndex) {
+                                            Text("▶", color = ConvCyan, fontSize = 10.sp, modifier = Modifier.clickable {
+                                                pushUndoSnapshot()
+                                                val m = activeOrderedClips.toMutableList()
+                                                val tmp = m[pos + 1]; m[pos + 1] = m[pos]; m[pos] = tmp
+                                                orderedClipIndices = m
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ConvMiniChip(if (isEn) "Merge Kept into 1 File" else "אחד לקובץ אחד (ללא המחוקים)", !exportSeparateClips, ConvEmerald) { exportSeparateClips = false }
                         ConvMiniChip(if (isEn) "Save Separate Files" else "שמור כקבצים נפרדים", exportSeparateClips, ConvAmber) { exportSeparateClips = true }
+                    }
+
+                    if (!exportSeparateClips && activeOrderedClips.size > 1) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (isEn) "Clip Crossfade:" else "Crossfade בין קטעים:", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(0f, 0.5f, 1.0f, 1.5f, 2.0f).forEach { cf ->
+                                    val lbl = if (cf == 0f) "0" else "${cf}s"
+                                    ConvMiniChip(lbl, abs(crossfadeClipsSec - cf) < 0.05f, ConvPink) { crossfadeClipsSec = cf }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2449,11 +2689,11 @@ private fun ProMediaCutterTabContent(
                 }
             }
 
-            // Cut Volume + Cut Speed + Reverse row
+            // Audio Studio Controls (Volume, Speed, Pitch, Reverse, -14 LUFS Normalize, Mute)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("${if (isEn) "Volume" else "עוצמה"}: ${(cutVolumeMult * 100).roundToInt()}%", color = Color(0xFF94A3B8), fontSize = 10.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0.5f to "50%", 1.0f to "100%", 1.5f to "150%", 2.0f to "200%").forEach { (v, lbl) ->
+                    listOf(0.5f to "50%", 1.0f to "100%", 1.5f to "150%", 2.0f to "200%", 3.0f to "300%").forEach { (v, lbl) ->
                         ConvMiniChip(lbl, abs(cutVolumeMult - v) < 0.05f, ConvEmerald) {
                             cutVolumeMult = v; if (abs(v - 1f) > 0.05f) losslessFastCut = false
                         }
@@ -2461,15 +2701,40 @@ private fun ProMediaCutterTabContent(
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("${if (isEn) "Cut Speed" else "מהירות קטע"}:", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                Text("${if (isEn) "Speed" else "מהירות"}:", color = Color(0xFF94A3B8), fontSize = 10.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f).forEach { sp ->
+                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
                         ConvMiniChip("${sp}x", abs(cutSpeedFactor - sp) < 0.04f, ConvCyan) {
                             cutSpeedFactor = sp; if (abs(sp - 1f) > 0.04f) losslessFastCut = false
                         }
                     }
-                    ConvMiniChip(if (isEn) "Rev" else "רוורס", reverseCut, ConvPink) {
-                        reverseCut = !reverseCut; if (reverseCut) losslessFastCut = false
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${if (isEn) "Pitch" else "פיץ' (טון)"}:", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(-6f, -3f, -1f, 0f, 1f, 3f, 6f).forEach { st ->
+                        val lbl = when {
+                            st > 0f -> "+${st.toInt()}"
+                            st < 0f -> "${st.toInt()}"
+                            else -> "0"
+                        }
+                        ConvMiniChip(lbl, abs(cutPitchSemitones - st) < 0.1f, ConvPink) {
+                            cutPitchSemitones = st; if (abs(st) > 0.1f) losslessFastCut = false
+                        }
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                ConvMiniChip(if (isEn) "Normalize -14 LUFS" else "נרמול -14 LUFS", cutNormalizeLoudness, ConvEmerald) {
+                    cutNormalizeLoudness = !cutNormalizeLoudness; if (cutNormalizeLoudness) losslessFastCut = false
+                }
+                ConvMiniChip(if (isEn) "Reverse ⏪" else "רוורס ⏪", reverseCut, ConvPink) {
+                    reverseCut = !reverseCut; if (reverseCut) losslessFastCut = false
+                }
+                if (activeItem.isVideo && !extractAudioOnly) {
+                    ConvMiniChip(if (isEn) "Mute Video 🔇" else "השתק פסקול 🔇", cutMuteVideoAudio, ConvRed) {
+                        cutMuteVideoAudio = !cutMuteVideoAudio; if (cutMuteVideoAudio) losslessFastCut = false
                     }
                 }
             }
@@ -2478,7 +2743,7 @@ private fun ProMediaCutterTabContent(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isEn) "Fade In:" else "כניסה חלקה:", color = Color(0xFF94A3B8), fontSize = 10.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0f, 0.5f, 1f, 2f, 3f).forEach { f ->
+                    listOf(0f, 0.5f, 1f, 2f, 3f, 5f).forEach { f ->
                         val lbl = if (f == 0f) "0" else "${if (f % 1f == 0f) f.toInt().toString() else f.toString()}s"
                         ConvMiniChip(lbl, abs(fadeInSec - f) < 0.05f, ConvViolet) { fadeInSec = f; if (f > 0f) losslessFastCut = false }
                     }
@@ -2487,15 +2752,57 @@ private fun ProMediaCutterTabContent(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(if (isEn) "Fade Out:" else "יציאה חלקה:", color = Color(0xFF94A3B8), fontSize = 10.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0f, 0.5f, 1f, 2f, 3f).forEach { f ->
+                    listOf(0f, 0.5f, 1f, 2f, 3f, 5f).forEach { f ->
                         val lbl = if (f == 0f) "0" else "${if (f % 1f == 0f) f.toInt().toString() else f.toString()}s"
                         ConvMiniChip(lbl, abs(fadeOutSec - f) < 0.05f, ConvViolet) { fadeOutSec = f; if (f > 0f) losslessFastCut = false }
                     }
                 }
             }
 
-            // Target format strip
+            // Video Studio Transform, Aspect Crop, Blur-BG & Color Grading (only when exporting Video)
             val exportingAsVideo = activeItem.isVideo && !extractAudioOnly
+            if (exportingAsVideo) {
+                HorizontalDivider(color = ConvBorder, modifier = Modifier.padding(vertical = 2.dp))
+                Text(if (isEn) "Video Transform, Framing & Color Grade:" else "עריכת וידאו: סיבוב, יחס מסך וצבעים:", color = ConvCyan, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConvMiniChip("↻ ${cutRotateDeg}°", cutRotateDeg != 0, ConvCyan) {
+                        cutRotateDeg = (cutRotateDeg + 90) % 360; if (cutRotateDeg != 0) losslessFastCut = false
+                    }
+                    ConvMiniChip(if (isEn) "Flip H ↔" else "מראה ↔", cutFlipH, ConvCyan) {
+                        cutFlipH = !cutFlipH; if (cutFlipH) losslessFastCut = false
+                    }
+                    ConvMiniChip(if (isEn) "Flip V ↕" else "היפוך ↕", cutFlipV, ConvCyan) {
+                        cutFlipV = !cutFlipV; if (cutFlipV) losslessFastCut = false
+                    }
+                    if (fadeInSec > 0f || fadeOutSec > 0f) {
+                        ConvMiniChip(if (isEn) "Video Fade Sync" else "Fade גם לוידאו", cutVideoFadeSync, ConvViolet) {
+                            cutVideoFadeSync = !cutVideoFadeSync
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConverterAspectRatio.entries.forEach { ar ->
+                        ConvMiniChip(if (isEn) ar.labelEn.substringBefore(" ") else ar.labelHe.substringBefore(" "), cutAspectCrop == ar, ConvAmber) {
+                            cutAspectCrop = ar; if (ar != ConverterAspectRatio.ORIGINAL) losslessFastCut = false
+                        }
+                    }
+                }
+                if (cutAspectCrop != ConverterAspectRatio.ORIGINAL) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ConvMiniChip(if (isEn) "Center Crop" else "חיתוך מלא", !cutBlurBgFit, ConvAmber) { cutBlurBgFit = false }
+                        ConvMiniChip(if (isEn) "Blur BG Fit (Reels)" else "רקע מטושטש (Reels)", cutBlurBgFit, ConvPink) { cutBlurBgFit = true }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ConverterVideoColorFx.entries.forEach { fx ->
+                        ConvMiniChip(if (isEn) fx.labelEn else fx.labelHe, cutColorFx == fx, ConvPink) {
+                            cutColorFx = fx; if (fx != ConverterVideoColorFx.NONE) losslessFastCut = false
+                        }
+                    }
+                }
+            }
+
+            // Target format strip
             Text(if (isEn) "Output Format:" else "פורמט קובץ הפלט:", color = Color(0xFF94A3B8), fontSize = 10.sp)
             if (exportingAsVideo) {
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -2519,7 +2826,7 @@ private fun ProMediaCutterTabContent(
         val canExport = !ui.isRunning && when (cutterMode) {
             ProCutterMode.TRIM_KEEP -> endSec > startSec + 0.1f
             ProCutterMode.CUT_MIDDLE -> rawOutSec > 0.2f
-            ProCutterMode.SPLIT_CLIPS -> keptClipIndices.isNotEmpty()
+            ProCutterMode.SPLIT_CLIPS -> activeOrderedClips.isNotEmpty()
         }
         val btnText = when (cutterMode) {
             ProCutterMode.TRIM_KEEP -> if (isEn) "Cut & Save (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
@@ -2527,10 +2834,10 @@ private fun ProMediaCutterTabContent(
             ProCutterMode.CUT_MIDDLE -> if (isEn) "Remove Middle & Export (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
             else "✂ מחק אמצע ושמור (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
             ProCutterMode.SPLIT_CLIPS -> if (exportSeparateClips) {
-                if (isEn) "Export ${keptClipIndices.size} Separate Clips • $outFmtLbl" else "✂ ייצא ${keptClipIndices.size} קטעים נפרדים • $outFmtLbl"
+                if (isEn) "Export ${activeOrderedClips.size} Separate Clips • $outFmtLbl" else "✂ ייצא ${activeOrderedClips.size} קטעים נפרדים • $outFmtLbl"
             } else {
-                if (isEn) "Merge ${keptClipIndices.size} Kept Clips (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
-                else "✂ אחד ${keptClipIndices.size} קטעים שמורים (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
+                if (isEn) "Merge ${activeOrderedClips.size} Clips (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
+                else "✂ אחד ${activeOrderedClips.size} קטעים (${formatConvPreciseTime(effectiveOutputSec)}) • $outFmtLbl"
             }
         }
         Button(
@@ -2544,12 +2851,24 @@ private fun ProMediaCutterTabContent(
                         endSec = endSec,
                         splitPointsSec = splitPoints,
                         keptClipIndices = keptClipIndices,
+                        orderedClipIndices = activeOrderedClips,
+                        crossfadeClipsSec = crossfadeClipsSec,
                         exportSeparateClips = exportSeparateClips,
                         losslessFastCut = losslessFastCut,
                         extractAudioOnly = extractAudioOnly,
                         volumeMultiplier = cutVolumeMult,
                         speedFactor = cutSpeedFactor,
+                        pitchSemitones = cutPitchSemitones,
+                        normalizeLoudness = cutNormalizeLoudness,
+                        muteVideoAudio = cutMuteVideoAudio,
                         reverseClip = reverseCut,
+                        videoRotateDeg = cutRotateDeg,
+                        videoFlipH = cutFlipH,
+                        videoFlipV = cutFlipV,
+                        videoAspectCrop = cutAspectCrop,
+                        videoBlurBgFit = cutBlurBgFit,
+                        videoColorFx = cutColorFx,
+                        videoFadeSync = cutVideoFadeSync,
                         audioFormat = targetAudioFmt,
                         videoFormat = targetVideoFmt,
                         fadeInSec = fadeInSec,
@@ -2626,6 +2945,7 @@ private fun ProInteractiveTimeline(
     videoThumbnails: List<Bitmap>,
     splitPointsSec: List<Float>,
     keptClipIndices: Set<Int>,
+    markerPointsSec: List<Float> = emptyList(),
     fadeInSec: Float = 0f,
     fadeOutSec: Float = 0f,
     autoFollowPlayhead: Boolean = false,
@@ -2920,6 +3240,20 @@ private fun ProInteractiveTimeline(
                                     drawCircle(ConvAmber, radius = 5.5f, center = Offset(px, 7f))
                                 }
                             }
+                        }
+
+                        // D2. Chapter / Bookmark Markers
+                        markerPointsSec.forEach { mk ->
+                            val mx = handleWpx + (mk / safeDur).coerceIn(0f, 1f) * usableW
+                            drawLine(ConvViolet.copy(alpha = 0.85f), Offset(mx, 0f), Offset(mx, h), strokeWidth = 2f)
+                            val diamond = Path().apply {
+                                moveTo(mx, 2f)
+                                lineTo(mx + 6f, 9f)
+                                lineTo(mx, 16f)
+                                lineTo(mx - 6f, 9f)
+                                close()
+                            }
+                            drawPath(diamond, color = ConvPink)
                         }
 
                         // E. Live Playhead Needle
