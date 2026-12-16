@@ -10,6 +10,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 enum class AiProvider(
@@ -165,7 +166,7 @@ class AiApiClient {
             when (settings.aiProvider) {
                 AiProvider.GEMINI -> {
                     val req = Request.Builder()
-                        .url("https://generativelanguage.googleapis.com/v1beta/models?key=$key&pageSize=100")
+                        .url("https://generativelanguage.googleapis.com/v1beta/models?key=${URLEncoder.encode(key, "UTF-8")}&pageSize=100")
                         .get()
                         .build()
                     http.newCall(req).execute().use { resp ->
@@ -298,6 +299,16 @@ class AiApiClient {
         }
     }
 
+    private fun computeRetryDelayMs(retryAfterHeader: String?, defaultMs: Long = 900L): Long {
+        val sec = retryAfterHeader?.trim()?.toLongOrNull()
+        return if (sec != null && sec > 0L) (sec * 1000L).coerceIn(600L, 2_500L) else defaultMs
+    }
+
+    private fun supportsThinkingBudgetControl(model: String): Boolean {
+        val m = model.lowercase()
+        return (m.contains("2.5") || m.contains("3.")) && !m.contains("pro")
+    }
+
     private suspend fun callGeminiWithFallback(
         prompt: String,
         apiKey: String,
@@ -316,22 +327,34 @@ class AiApiClient {
             "gemini-flash-latest"
         ).filter { it.isNotBlank() }.distinct()
         var lastError = if (isEn) "Gemini connection error" else "שגיאת חיבור ל-Gemini"
+        val encKey = URLEncoder.encode(apiKey, "UTF-8")
 
         for (model in modelQueue) {
-            val genConfig = JSONObject().apply {
-                put("temperature", temperature)
-                put("maxOutputTokens", maxTokens)
-                if (expectJson) put("responseMimeType", "application/json")
-            }
-            val payload = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-                put("generationConfig", genConfig)
-            }
+            val encModel = URLEncoder.encode(model, "UTF-8")
+            var disableThinking = expectJson && supportsThinkingBudgetControl(model)
+            var useJsonMime = expectJson
+            // Keep generous output cap so playlists with 35–60 songs never get truncated mid-JSON
+            val effectiveMaxTokens = if (expectJson) maxOf(maxTokens, 3200) else maxTokens
 
             for (attempt in 0..1) {
                 var shouldRetry = false
+                var retryWaitMs = 850L
+
+                val genConfig = JSONObject().apply {
+                    put("temperature", temperature)
+                    put("maxOutputTokens", effectiveMaxTokens)
+                    if (useJsonMime) put("responseMimeType", "application/json")
+                    if (disableThinking) {
+                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    }
+                }
+                val payload = JSONObject().apply {
+                    put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                    put("generationConfig", genConfig)
+                }
+
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$encModel:generateContent?key=$encKey")
                     .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
@@ -350,8 +373,17 @@ class AiApiClient {
                             ) {
                                 return null to lastError
                             }
-                            if ((resp.code == 429 || resp.code in 500..599) && attempt == 0) {
+                            if (resp.code == 400 && attempt == 0 && (disableThinking || useJsonMime)) {
+                                // Some model variants reject thinkingConfig or responseMimeType -> strip and retry cleanly on same model
+                                disableThinking = false
+                                if (apiMsg.contains("responseMimeType", true) || apiMsg.contains("mime", true)) {
+                                    useJsonMime = false
+                                }
                                 shouldRetry = true
+                                retryWaitMs = 120L
+                            } else if ((resp.code == 429 || resp.code in 500..599) && attempt == 0) {
+                                shouldRetry = true
+                                retryWaitMs = computeRetryDelayMs(resp.header("Retry-After"), 950L)
                             }
                         }
                     }
@@ -363,7 +395,7 @@ class AiApiClient {
                     if (attempt == 0) shouldRetry = true
                 }
                 if (shouldRetry) {
-                    delay(850L)
+                    delay(retryWaitMs)
                 } else {
                     break
                 }
@@ -475,7 +507,7 @@ class AiApiClient {
             put("model", model)
             put("messages", messages)
             if (usesCompletionTokens) {
-                put("max_completion_tokens", maxTokens)
+                put("max_completion_tokens", if (expectJson) maxOf(maxTokens, 4096) else maxTokens)
             } else {
                 put("temperature", temperature)
                 put("max_tokens", maxTokens)
@@ -488,6 +520,7 @@ class AiApiClient {
         var lastError = if (isEn) "Connection error to ${provider.labelEn}" else "שגיאת חיבור ל-${provider.labelHe}"
         for (attempt in 0..1) {
             var shouldRetry = false
+            var retryWaitMs = 850L
             val rb = Request.Builder()
                 .url(endpoint)
                 .header("Authorization", "Bearer $apiKey")
@@ -525,6 +558,7 @@ class AiApiClient {
                             shouldRetry = true
                         } else if ((resp.code == 429 || resp.code in 500..599) && attempt == 0) {
                             shouldRetry = true
+                            retryWaitMs = computeRetryDelayMs(resp.header("Retry-After"), 950L)
                         }
                     }
                 }
@@ -535,7 +569,7 @@ class AiApiClient {
                 else "בעיית רשת בגישה ל-${provider.labelHe} (${e.javaClass.simpleName})"
                 if (attempt == 0) shouldRetry = true
             }
-            if (shouldRetry) delay(850L) else break
+            if (shouldRetry) delay(retryWaitMs) else break
         }
         return null to lastError
     }
