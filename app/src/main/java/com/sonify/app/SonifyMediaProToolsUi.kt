@@ -574,8 +574,8 @@ private fun ProToolAudioBody(
         ProToolId.AUDIO_AUTO_SPLIT -> {
             Text("${if (isEn) "Part Length" else "אורך כל פרק"}: ${s.autoSplitSec}s", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf(30 to "30s", 60 to "1m", 180 to "3m", 300 to "5m", 600 to "10m").forEach { (s, lbl) ->
-                    PtChip(lbl, s.autoSplitSec == s, PtAmber) { s.autoSplitSec = s }
+                listOf(30 to "30s", 60 to "1m", 180 to "3m", 300 to "5m", 600 to "10m").forEach { (secVal, lbl) ->
+                    PtChip(lbl, s.autoSplitSec == secVal, PtAmber) { s.autoSplitSec = secVal }
                 }
             }
             AudioFmtRow(s.targetAudioFmt) { s.targetAudioFmt = it }
@@ -841,8 +841,8 @@ private fun ProToolVideoBody(
         ProToolId.VIDEO_SLOWMO_TIME -> {
             Text("${if (isEn) "Speed" else "מהירות"}: ${String.format("%.2fx", s.vidSpeed)}", color = PtCyan, fontSize = 12.sp, fontWeight = FontWeight.Black)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                listOf(0.25f to "0.25x Slow", 0.5f to "0.5x Slow", 2f to "2x Fast", 4f to "4x Lapse", 8f to "8x Hyper").forEach { (s, lbl) ->
-                    PtChip(lbl, abs(s.vidSpeed - s) < 0.05f, PtCyan) { s.vidSpeed = s }
+                listOf(0.25f to "0.25x Slow", 0.5f to "0.5x Slow", 2f to "2x Fast", 4f to "4x Lapse", 8f to "8x Hyper").forEach { (spdVal, lbl) ->
+                    PtChip(lbl, abs(s.vidSpeed - spdVal) < 0.05f, PtCyan) { s.vidSpeed = spdVal }
                 }
             }
         }
