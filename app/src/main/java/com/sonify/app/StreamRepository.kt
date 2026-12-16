@@ -68,7 +68,9 @@ data class AiPlaylistBuildResult(
     val title: String,
     val subtitle: String,
     val styleTag: String,
-    val tracks: List<Track>
+    val tracks: List<Track>,
+    val poweredByAi: Boolean = false,
+    val fallbackNote: String? = null
 )
 
 class StreamRepository(private val context: Context) {
@@ -1323,8 +1325,8 @@ class StreamRepository(private val context: Context) {
         val (raw, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 320)
         AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
         if (raw.isNullOrBlank()) return emptyList()
-        val jsonBody = raw.substringAfter("{").substringBeforeLast("}")
-        val arr = JSONObject("{$jsonBody}").optJSONArray("indices") ?: return emptyList()
+        val jsonStr = AiPlaylistPrompts.extractJsonObject(raw) ?: return emptyList()
+        val arr = runCatching { JSONObject(jsonStr).optJSONArray("indices") }.getOrNull() ?: return emptyList()
         val picked = mutableListOf<RemotePlaylist>()
         for (i in 0 until arr.length()) {
             val idx = arr.optInt(i, -1)
@@ -1361,8 +1363,8 @@ class StreamRepository(private val context: Context) {
         val (raw, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 450)
         AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
         if (raw.isNullOrBlank()) return emptyList()
-        val jsonBody = raw.substringAfter("{").substringBeforeLast("}")
-        val arr = JSONObject("{$jsonBody}").optJSONArray("indices") ?: return emptyList()
+        val jsonStr = AiPlaylistPrompts.extractJsonObject(raw) ?: return emptyList()
+        val arr = runCatching { JSONObject(jsonStr).optJSONArray("indices") }.getOrNull() ?: return emptyList()
         val picked = mutableListOf<Track>()
         for (i in 0 until arr.length()) {
             val idx = arr.optInt(i, -1)
@@ -4359,12 +4361,12 @@ class StreamRepository(private val context: Context) {
         settings: AppSettings
     ): Triple<String, String, List<Triple<String, String, String>>>? {
         val prompt = AiPlaylistPrompts.buildHomeShelfPrompt(topArtists, likedTracks, existingTitles, isEn)
-        val (text, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 700, temperature = 0.50)
+        val (text, err) = aiClient.generateText(prompt, settings, expectJson = true, maxTokens = 850, temperature = 0.50)
         AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
         if (text.isNullOrBlank()) return null
         return runCatching {
-            val jsonBody = text.substringAfter("{").substringBeforeLast("}")
-            val parsed = JSONObject("{$jsonBody}")
+            val jsonStr = AiPlaylistPrompts.extractJsonObject(text) ?: return null
+            val parsed = JSONObject(jsonStr)
             val defaultSecTitle = if (isEn) "Made For Your Mood" else "מותאם לאווירה שלך"
             val defaultSub = if (isEn) "Curated for your taste" else "מבוסס על ההאזנות שלך"
             val secTitle = AiPlaylistPrompts.sanitizeTitle(parsed.optString("sectionTitle"), defaultSecTitle)
@@ -4398,109 +4400,177 @@ class StreamRepository(private val context: Context) {
         settings: AppSettings,
         likedContext: List<Track> = emptyList(),
         strictStyle: Boolean = false,
-        excludeTrackIds: Set<String> = emptySet()
+        excludeTrackIds: Set<String> = emptySet(),
+        excludedArtists: Set<String> = emptySet()
     ): Pair<String, List<Track>> {
-        val rich = buildAiPlaylistRich(config, settings, likedContext, strictStyle, excludeTrackIds)
+        val rich = buildAiPlaylistRich(
+            config = config,
+            settings = settings,
+            likedContext = likedContext,
+            strictStyle = strictStyle,
+            excludeTrackIds = excludeTrackIds,
+            excludedArtists = excludedArtists
+        )
         return rich.title to rich.tracks
     }
 
     /**
      * Full Studio-Grade AI + Non-AI Playlist Builder:
-     * - With AI ON: requests curated songs + backup queries at temperature=0.55, verifies EVERY song
-     *   against YouTube Music results (blocking covers/mismatches/duplicates), auto-tops up via backup
-     *   queries & RDAMVM radio to reach exact targetCount, enforces languagePref, and interleaves artists!
-     * - With AI OFF / quota saved: builds an intelligent non-AI playlist using prompt artist detection,
-     *   YouTube Music community playlists, RDAMVM radio expansion, and mood/genre/era/language matching!
+     * - Parses user intent (effective language, single-artist mode, activity BPM, exclusions, fresh discovery, studio-only).
+     * - With AI ON: requests curated songs + backup queries, recovers even truncated JSON, cleans/dedupes before searching,
+     *   verifies EVERY song strictly against YouTube Music (with early exit as soon as targetCount is reached!),
+     *   enforces exclusions / blocked artists / explicit / studio-only / language, and tops up cleanly via backup queries & RDAMVM radio.
+     * - With AI OFF / quota cooldown / API error: seamlessly runs the smart non-AI engine with clear status reporting!
      */
     suspend fun buildAiPlaylistRich(
         config: AiPlaylistConfig,
         settings: AppSettings,
         likedContext: List<Track> = emptyList(),
         strictStyle: Boolean = false,
-        excludeTrackIds: Set<String> = emptySet()
+        excludeTrackIds: Set<String> = emptySet(),
+        excludedArtists: Set<String> = emptySet()
     ): AiPlaylistBuildResult = withContext(Dispatchers.IO) {
         val isEn = settings.language == AppLanguage.ENGLISH
-        val targetCount = if (config.autoCountByAi) inferAutoTrackCount(config.prompt) else config.targetCount.coerceIn(10, 50)
-        val effectiveLikedContext = if (strictStyle) emptyList() else likedContext
+        val intent = AiPlaylistPrompts.analyzeIntent(config, isEn)
+        val effectiveStrictStyle = strictStyle || intent.strictVibeOnly || intent.isSingleArtistRequest
+        val targetCount = if (config.autoCountByAi) inferAutoTrackCount(intent.coreSearchPrompt) else config.targetCount.coerceIn(10, 50)
+        val effectiveLikedContext = if (effectiveStrictStyle) emptyList() else likedContext
         val skippedIds = PersonalTasteAiEngine.getFrequentlySkippedTrackIds(context)
-        val allExcludedIds = excludeTrackIds + skippedIds
+        val freshExcludedIds = if (intent.freshDiscoveryOnly) likedContext.map { it.id }.toSet() else emptySet()
+        val freshExcludedSigs = if (intent.freshDiscoveryOnly) likedContext.map { canonicalTrackSignature(it) }.toSet() else emptySet()
+        val allExcludedIds = excludeTrackIds + skippedIds + freshExcludedIds
+        val maxPerArtist = if (intent.isSingleArtistRequest) targetCount.coerceAtLeast(35) else 2
+        val topSingleArtistWindow = if (intent.isSingleArtistRequest) 0 else 6
 
         fun matchesLanguagePref(t: Track): Boolean {
-            return when (config.languagePref) {
+            return when (intent.effectiveLang) {
                 "עברית" -> hasHebrewChars(t.title) || hasHebrewChars(t.artist)
                 "אנגלית" -> !hasHebrewChars(t.title) && !hasHebrewChars(t.artist)
                 else -> true
             }
         }
 
-        // 1. Primary AI Studio Path
-        if (
-            aiClient.hasValidConfig(settings) &&
-            AiQuotaSaverStore.shouldCallAiApi(context, AiCallPriority.USER_EXPLICIT_WITH_FALLBACK, AiQuotaFeature.EXPLICIT_PLAYLIST)
-        ) {
-            val aiPlan = runCatching { requestAiSongPlan(config, effectiveLikedContext, settings, strictStyle = strictStyle) }.getOrNull()
-            if (aiPlan != null && aiPlan.songs.isNotEmpty()) {
-                val desiredCount = if (config.autoCountByAi) aiPlan.songs.size.coerceIn(15, 36) else targetCount
-                val verified = resolveVerifiedSongQueriesParallel(
-                    songSpecs = aiPlan.songs.take((desiredCount + 12).coerceAtMost(60)),
-                    settings = settings,
-                    languagePref = config.languagePref,
-                    excludeTrackIds = allExcludedIds
-                ).toMutableList()
+        fun isTrackAllowed(t: Track): Boolean {
+            if (t.id in allExcludedIds) return false
+            if (t.isPodcastOrAudiobook) return false
+            if (!settings.allowExplicit && t.isExplicit) return false
+            if (BlockedArtistsStore.isTrackBlocked(t)) return false
+            if (excludedArtists.any { ex -> ex.isNotBlank() && t.artist.contains(ex, ignoreCase = true) }) return false
+            if (AiPlaylistPrompts.matchesAnyExclusion(t.title, t.artist, intent.exclusions)) return false
+            if (AiPlaylistPrompts.isUnwantedVersion(t.title, intent.coreSearchPrompt, intent.studioVersionsOnly)) return false
+            if (freshExcludedSigs.isNotEmpty() && canonicalTrackSignature(t) in freshExcludedSigs) return false
+            return true
+        }
 
-                // Auto top-up if verification filtered out unavailable tracks
-                if (verified.size < desiredCount) {
-                    val seenIds = verified.map { it.id }.toMutableSet()
-                    val seenSigs = verified.map { canonicalTrackSignature(it) }.toMutableSet()
-                    val topUpBuckets = coroutineScope {
-                        val qJobs = aiPlan.searchQueries.take(3).map { q ->
-                            async { runCatching { searchTracks(q, settings, maxResults = 14) }.getOrDefault(emptyList()) }
-                        }
-                        val radJobs = verified.take(2).filter { it.id.length == 11 }.map { seed ->
-                            async { runCatching { fetchYtMusicRadioTracks(seed.id, limit = 14) }.getOrDefault(emptyList()) }
-                        }
-                        qJobs.awaitAll().flatten() + radJobs.awaitAll().flatten()
-                    }
-                    for (cand in topUpBuckets) {
-                        if (verified.size >= desiredCount) break
-                        if (cand.id in allExcludedIds || cand.id in seenIds) continue
-                        if (!isLikelySingleSong(cand) || cand.isPodcastOrAudiobook) continue
-                        if (!matchesLanguagePref(cand)) continue
-                        val sig = canonicalTrackSignature(cand)
-                        if (!seenSigs.add(sig)) continue
-                        seenIds.add(cand.id)
-                        verified.add(cand)
-                    }
-                }
+        var fallbackNote: String? = null
 
-                if (verified.size >= 5) {
-                    val sequenced = if (strictStyle) {
-                        interleaveTracksByArtist(verified.shuffled(), maxPerArtist = 2, topWindowSinglePerArtist = 6)
-                    } else {
-                        interleaveTracksByArtist(verified, maxPerArtist = 2, topWindowSinglePerArtist = 6)
-                    }.take(desiredCount)
-
-                    return@withContext AiPlaylistBuildResult(
-                        title = aiPlan.title,
-                        subtitle = aiPlan.subtitle.ifBlank { "${config.prompt} • ${config.energyPref}" },
-                        styleTag = aiPlan.styleTag,
-                        tracks = sequenced
+        // 1. Primary Cloud AI Studio Path
+        if (aiClient.hasValidConfig(settings)) {
+            val cooldownSec = AiQuotaSaverStore.ensureLoaded(context).cooldownSecondsRemaining()
+            val quotaAllows = AiQuotaSaverStore.shouldCallAiApi(
+                context,
+                AiCallPriority.USER_EXPLICIT_WITH_FALLBACK,
+                AiQuotaFeature.EXPLICIT_PLAYLIST
+            )
+            if (!quotaAllows) {
+                fallbackNote = if (cooldownSec > 0) {
+                    if (isEn) "API cooldown (${cooldownSec}s) • Smart Engine used" else "הגנת 429 (${cooldownSec}ש׳) • מנוע חכם"
+                } else null
+            } else {
+                val bypassCache = strictStyle || excludeTrackIds.isNotEmpty() || intent.freshDiscoveryOnly
+                val (aiPlan, aiErr) = runCatching {
+                    requestAiSongPlan(
+                        config = config,
+                        intent = intent,
+                        likedContext = effectiveLikedContext,
+                        settings = settings,
+                        strictStyle = effectiveStrictStyle,
+                        bypassCache = bypassCache
                     )
+                }.getOrElse { null to (it.message ?: "AI error") }
+
+                if (aiPlan != null && aiPlan.songs.isNotEmpty()) {
+                    val desiredCount = if (config.autoCountByAi) aiPlan.songs.size.coerceIn(15, 36) else targetCount
+                    val verified = resolveVerifiedSongQueriesParallel(
+                        songSpecs = aiPlan.songs.take((desiredCount + 14).coerceAtMost(60)),
+                        desiredCount = desiredCount,
+                        settings = settings,
+                        intent = intent,
+                        excludeTrackIds = allExcludedIds,
+                        excludedArtists = excludedArtists,
+                        excludedSigs = freshExcludedSigs
+                    ).toMutableList()
+
+                    // Auto top-up if strict verification filtered out unavailable/excluded tracks
+                    if (verified.size < desiredCount) {
+                        val seenIds = verified.map { it.id }.toMutableSet()
+                        val seenSigs = verified.map { canonicalTrackSignature(it) }.toMutableSet()
+                        val topUpBuckets = coroutineScope {
+                            val qJobs = aiPlan.searchQueries.take(3).map { q ->
+                                async { runCatching { searchTracks(q, settings, maxResults = 14) }.getOrDefault(emptyList()) }
+                            }
+                            val radJobs = verified.take(2).filter { it.id.length == 11 }.map { seed ->
+                                async { runCatching { fetchYtMusicRadioTracks(seed.id, limit = 16) }.getOrDefault(emptyList()) }
+                            }
+                            qJobs.awaitAll().flatten() + radJobs.awaitAll().flatten()
+                        }
+                        for (cand in topUpBuckets) {
+                            if (verified.size >= desiredCount) break
+                            if (cand.id in seenIds || !isTrackAllowed(cand)) continue
+                            if (!isLikelySingleSong(cand, intent.coreSearchPrompt)) continue
+                            if (!matchesLanguagePref(cand)) continue
+                            val sig = canonicalTrackSignature(cand)
+                            if (!seenSigs.add(sig)) continue
+                            seenIds.add(cand.id)
+                            verified.add(cand)
+                        }
+                    }
+
+                    if (verified.size >= 5) {
+                        val orderedBase = if (strictStyle && !intent.isSingleArtistRequest) verified.shuffled() else verified
+                        val sequenced = if (intent.isSingleArtistRequest) {
+                            orderedBase.distinctBy { canonicalTrackSignature(it) }.take(desiredCount)
+                        } else {
+                            interleaveTracksByArtist(
+                                orderedBase,
+                                maxPerArtist = maxPerArtist,
+                                topWindowSinglePerArtist = topSingleArtistWindow
+                            ).take(desiredCount)
+                        }
+
+                        return@withContext AiPlaylistBuildResult(
+                            title = aiPlan.title,
+                            subtitle = aiPlan.subtitle.ifBlank { "${intent.coreSearchPrompt} • ${config.energyPref}" },
+                            styleTag = aiPlan.styleTag,
+                            tracks = sequenced,
+                            poweredByAi = true,
+                            fallbackNote = null
+                        )
+                    } else {
+                        fallbackNote = if (isEn) "AI songs unavailable • Smart Engine used" else "חלק מהשירים לא נמצאו • הופעל מנוע חכם"
+                    }
+                } else if (!aiErr.isNullOrBlank()) {
+                    fallbackNote = aiErr
                 }
             }
         }
 
-        // 2. Smart Non-AI Playlist Studio Engine (Works accurately even when AI is OFF or quota-limited!)
-        val (playlistTitle, styleTag, queries) = expandConfigIntoSmartQueries(config, effectiveLikedContext, strictStyle = strictStyle)
-        val promptClean = config.prompt.trim()
+        // 2. Smart Non-AI Playlist Studio Engine (Respects intent, language, single-artist, exclusions & studio-only!)
+        val (playlistTitle, styleTag, queries) = expandConfigIntoSmartQueries(
+            config = config,
+            intent = intent,
+            likedContext = effectiveLikedContext,
+            strictStyle = effectiveStrictStyle
+        )
+        val promptClean = intent.coreSearchPrompt
         val curated = mutableListOf<Track>()
         val seenIds = HashSet<String>()
         val seenSigs = HashSet<String>()
 
         fun addCandidate(t: Track, enforceLang: Boolean): Boolean {
             if (curated.size >= targetCount) return false
-            if (t.id in allExcludedIds || t.id in seenIds) return false
-            if (!isLikelySingleSong(t, promptClean) || t.isPodcastOrAudiobook) return false
+            if (t.id in seenIds || !isTrackAllowed(t)) return false
+            if (!isLikelySingleSong(t, promptClean)) return false
             if (enforceLang && !matchesLanguagePref(t)) return false
             val sig = canonicalTrackSignature(t)
             if (!seenSigs.add(sig)) return false
@@ -4512,27 +4582,33 @@ class StreamRepository(private val context: Context) {
         // Phase A: Mine matching YouTube Music community playlists + parallel smart queries
         val (communityTracks, queryTracks) = coroutineScope {
             val plJob = async {
-                val plQuery = listOf(promptClean, if (config.languagePref == "עברית") "ישראלי" else "").filter { it.isNotBlank() }.joinToString(" ")
+                if (intent.isSingleArtistRequest && intent.singleArtistName.isNotBlank()) {
+                    return@async emptyList<Track>()
+                }
+                val plQuery = listOf(promptClean, if (intent.effectiveLang == "עברית") "ישראלי" else "").filter { it.isNotBlank() }.joinToString(" ")
                 val commPls = runCatching { searchYtMusicPlaylistsByParam(plQuery, "EgeKAQQoAEABagoQAxAEEAkQChAF").take(2) }.getOrDefault(emptyList())
                 commPls.map { rp ->
                     async { runCatching { fetchPlaylistTracks(rp.id, maxTracks = 24) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }
             val qJobs = queries.take(8).map { q ->
-                async { runCatching { searchTracks(q, settings, maxResults = 12) }.getOrDefault(emptyList()) }
+                async { runCatching { searchTracks(q, settings, maxResults = 14) }.getOrDefault(emptyList()) }
             }
             plJob.await() to qJobs.awaitAll().flatten()
         }
 
-        // Interleave community playlist gems & targeted search results with strict language matching first
-        val combinedPool = (queryTracks.shuffled() + communityTracks.shuffled()).distinctBy { it.id }
+        val combinedPool = if (intent.isSingleArtistRequest) {
+            queryTracks.distinctBy { it.id }
+        } else {
+            (queryTracks.shuffled() + communityTracks.shuffled()).distinctBy { it.id }
+        }
         for (t in combinedPool) {
             if (curated.size >= targetCount) break
             addCandidate(t, enforceLang = true)
         }
 
-        // Phase B: Expand via real RDAMVM radio seeded from the top 2 matched tracks!
-        if (curated.size < targetCount && curated.isNotEmpty()) {
+        // Phase B: Expand via real RDAMVM radio seeded from the top 2 matched tracks
+        if (curated.size < targetCount && curated.isNotEmpty() && !intent.isSingleArtistRequest) {
             val radioExtra = coroutineScope {
                 curated.take(2).filter { it.id.length == 11 }.map { seed ->
                     async { runCatching { fetchYtMusicRadioTracks(seed.id, limit = 18) }.getOrDefault(emptyList()) }
@@ -4552,76 +4628,105 @@ class StreamRepository(private val context: Context) {
             }
         }
 
-        val finalSequenced = interleaveTracksByArtist(curated, maxPerArtist = 2, topWindowSinglePerArtist = 6).take(targetCount)
-        val fallbackSub = if (isEn) "${config.prompt} • ${config.energyPref}" else "${config.prompt} • ${config.energyPref} • ${config.eraPref}"
+        val finalSequenced = if (intent.isSingleArtistRequest) {
+            curated.take(targetCount)
+        } else {
+            interleaveTracksByArtist(curated, maxPerArtist = maxPerArtist, topWindowSinglePerArtist = topSingleArtistWindow).take(targetCount)
+        }
+        val fallbackSub = if (isEn) "${intent.coreSearchPrompt} • ${config.energyPref}" else "${intent.coreSearchPrompt} • ${config.energyPref} • ${config.eraPref}"
         AiPlaylistBuildResult(
             title = playlistTitle,
             subtitle = fallbackSub,
             styleTag = styleTag,
-            tracks = finalSequenced
+            tracks = finalSequenced,
+            poweredByAi = false,
+            fallbackNote = fallbackNote
         )
     }
 
     /**
-     * Resolves AI-curated "Artist - Song" entries in parallel batches and VERIFIES each candidate
-     * against the requested artist & song title so hallucinated/cover/unrelated matches are rejected!
+     * Resolves AI-curated "Artist - Song" entries in parallel batches with strict title/artist verification,
+     * early exit once desiredCount is met, and full respect for exclusions, blocked artists & studio-only mode!
      */
     private suspend fun resolveVerifiedSongQueriesParallel(
         songSpecs: List<String>,
+        desiredCount: Int,
         settings: AppSettings,
-        languagePref: String,
-        excludeTrackIds: Set<String>
+        intent: AiPlaylistIntent,
+        excludeTrackIds: Set<String>,
+        excludedArtists: Set<String>,
+        excludedSigs: Set<String>
     ): List<Track> {
         val verified = mutableListOf<Track>()
         val seenIds = HashSet<String>()
-        val seenSigs = HashSet<String>()
+        val seenSigs = HashSet<String>(excludedSigs)
 
         for (batch in songSpecs.chunked(5)) {
+            if (verified.size >= desiredCount) break
             val picks = coroutineScope {
                 batch.map { rawSpec ->
                     async {
-                        val cleaned = rawSpec.replace(Regex("^\\d+[.)\\s-]+"), "").trim()
+                        val cleaned = AiPlaylistPrompts.cleanSongEntry(rawSpec)
+                            ?: rawSpec.replace(Regex("^\\d+[.)\\s-]+"), "").trim()
                         if (cleaned.length < 3) return@async null
                         val sep = listOf(" - ", " – ", " — ").firstOrNull { cleaned.contains(it) }
                         val wantArtist = if (sep != null) cleaned.substringBefore(sep).trim() else ""
-                        val wantTitle = if (sep != null) cleaned.substringAfter(sep).trim() else cleaned
-                        val query = "$wantArtist $wantTitle".trim()
+                        val wantTitleRaw = if (sep != null) cleaned.substringAfter(sep).trim() else cleaned
+                        // Strip "(feat. ...)" / "(ft. ...)" so featured-artist formatting differences never cause false rejections
+                        val wantTitleClean = wantTitleRaw
+                            .replace(Regex("\\s*[\\(\\[](?:feat\\.?|ft\\.?|with|prod\\.?)[^)\\]]*[\\)\\]]", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                            .ifBlank { wantTitleRaw }
+                        val primaryArtist = wantArtist.split(",", "&", "feat.", "ft.", " x ", ignoreCase = true).first().trim()
+                        val query = "$primaryArtist $wantTitleClean".trim()
 
                         val candidates = runCatching { searchTracks(query, settings, maxResults = 5) }.getOrDefault(emptyList())
                         if (candidates.isEmpty()) return@async null
 
-                        val wantTitleTokens = tokenizeMatchText(wantTitle)
-                        val wantArtistTokens = tokenizeMatchText(wantArtist)
-                        val wantLower = query.lowercase()
-                        val badEditWords = listOf("karaoke", "cover", "tribute", "slowed", "reverb", "nightcore", "8d", "קריוקי", "קאבר")
+                        val wantTitleTokens = tokenizeMatchText(wantTitleClean)
+                        val wantArtistTokens = tokenizeMatchText(primaryArtist.ifBlank { wantArtist })
 
                         candidates.mapNotNull { cand ->
-                            if (cand.id in excludeTrackIds || cand.isPodcastOrAudiobook || !isLikelySingleSong(cand, query)) return@mapNotNull null
+                            if (cand.id in excludeTrackIds || cand.isPodcastOrAudiobook) return@mapNotNull null
+                            if (!settings.allowExplicit && cand.isExplicit) return@mapNotNull null
+                            if (BlockedArtistsStore.isTrackBlocked(cand)) return@mapNotNull null
+                            if (excludedArtists.any { ex -> ex.isNotBlank() && cand.artist.contains(ex, ignoreCase = true) }) return@mapNotNull null
+                            if (AiPlaylistPrompts.matchesAnyExclusion(cand.title, cand.artist, intent.exclusions)) return@mapNotNull null
+                            if (AiPlaylistPrompts.isUnwantedVersion(cand.title, intent.coreSearchPrompt, intent.studioVersionsOnly)) return@mapNotNull null
+                            if (!isLikelySingleSong(cand, query)) return@mapNotNull null
+
                             val cTitleLow = cand.title.lowercase()
                             val cArtistLow = cand.artist.lowercase()
                             val cCombined = "$cTitleLow $cArtistLow"
-                            if (badEditWords.any { w -> cTitleLow.contains(w) && !wantLower.contains(w) }) return@mapNotNull null
 
-                            val tHits = wantTitleTokens.count { tok -> cCombined.contains(tok) }
-                            val tRatio = if (wantTitleTokens.isEmpty()) 0.7f else tHits.toFloat() / wantTitleTokens.size.toFloat()
-                            if (wantTitleTokens.isNotEmpty() && tRatio < 0.45f) return@mapNotNull null
+                            // Match title primarily against cand.title (preventing unrelated songs by same artist hijacking score)
+                            val tDirectHits = wantTitleTokens.count { tok -> cTitleLow.contains(tok) }
+                            val tCombinedHits = wantTitleTokens.count { tok -> cCombined.contains(tok) }
+                            val tDirectRatio = if (wantTitleTokens.isEmpty()) 0.7f else tDirectHits.toFloat() / wantTitleTokens.size.toFloat()
+                            val tCombinedRatio = if (wantTitleTokens.isEmpty()) 0.7f else tCombinedHits.toFloat() / wantTitleTokens.size.toFloat()
+                            val tScore = (tDirectRatio * 0.75f + tCombinedRatio * 0.25f)
+                            if (wantTitleTokens.isNotEmpty() && tCombinedRatio < 0.45f) return@mapNotNull null
 
-                            val aHits = wantArtistTokens.count { tok -> cCombined.contains(tok) }
-                            val aRatio = if (wantArtistTokens.isEmpty()) 0.8f else aHits.toFloat() / wantArtistTokens.size.toFloat()
-                            if (wantArtistTokens.isNotEmpty() && aRatio == 0f && tRatio < 0.85f) return@mapNotNull null
+                            val aDirectHits = wantArtistTokens.count { tok -> cArtistLow.contains(tok) }
+                            val aCombinedHits = wantArtistTokens.count { tok -> cCombined.contains(tok) }
+                            val aDirectRatio = if (wantArtistTokens.isEmpty()) 0.8f else aDirectHits.toFloat() / wantArtistTokens.size.toFloat()
+                            val aCombinedRatio = if (wantArtistTokens.isEmpty()) 0.8f else aCombinedHits.toFloat() / wantArtistTokens.size.toFloat()
+                            val aScore = (aDirectRatio * 0.70f + aCombinedRatio * 0.30f)
+                            if (wantArtistTokens.isNotEmpty() && aCombinedRatio == 0f && tDirectRatio < 0.85f) return@mapNotNull null
 
-                            val langBonus = when (languagePref) {
-                                "עברית" -> if (hasHebrewChars(cand.title) || hasHebrewChars(cand.artist)) 0.20f else -0.35f
-                                "אנגלית" -> if (!hasHebrewChars(cand.title) && !hasHebrewChars(cand.artist)) 0.20f else -0.35f
+                            val langBonus = when (intent.effectiveLang) {
+                                "עברית" -> if (hasHebrewChars(cand.title) || hasHebrewChars(cand.artist)) 0.16f else -0.14f
+                                "אנגלית" -> if (!hasHebrewChars(cand.title) && !hasHebrewChars(cand.artist)) 0.16f else -0.22f
                                 else -> 0f
                             }
-                            cand to (tRatio * 0.62f + aRatio * 0.38f + langBonus)
-                        }.maxByOrNull { it.second }?.takeIf { it.second >= 0.42f }?.first
+                            cand to (tScore * 0.62f + aScore * 0.38f + langBonus)
+                        }.maxByOrNull { it.second }?.takeIf { it.second >= 0.44f }?.first
                     }
                 }.awaitAll()
             }
 
             picks.filterNotNull().forEach { trk ->
+                if (verified.size >= desiredCount) return@forEach
                 val sig = canonicalTrackSignature(trk)
                 if (seenIds.add(trk.id) && seenSigs.add(sig)) {
                     verified.add(trk)
@@ -4645,13 +4750,14 @@ class StreamRepository(private val context: Context) {
 
     private fun expandConfigIntoSmartQueries(
         config: AiPlaylistConfig,
+        intent: AiPlaylistIntent,
         likedContext: List<Track>,
         strictStyle: Boolean = false
     ): Triple<String, String, List<String>> {
-        val prompt = config.prompt.trim()
+        val prompt = intent.coreSearchPrompt.trim()
         val lower = prompt.lowercase()
-        val isHeb = config.languagePref == "עברית" || (config.languagePref == "משולב" && prompt.any { it in '\u0590'..'\u05FF' })
-        val isEng = config.languagePref == "אנגלית" || config.languagePref == "משולב"
+        val isHeb = intent.effectiveLang == "עברית" || (intent.effectiveLang == "משולב" && prompt.any { it in '\u0590'..'\u05FF' })
+        val isEng = intent.effectiveLang == "אנגלית" || intent.effectiveLang == "משולב"
         val eraSuffix = when (config.eraPref) {
             "חדש (2024+)" -> " 2025 2026"
             "2010s" -> " 2010s hits"
@@ -4667,7 +4773,17 @@ class StreamRepository(private val context: Context) {
         val queries = mutableListOf<String>()
         var styleTag = "MIX"
 
-        when {
+        if (intent.isSingleArtistRequest && intent.singleArtistName.isNotBlank()) {
+            val a = intent.singleArtistName
+            styleTag = if (hasHebrewChars(a)) "IL" else "HITS"
+            queries += listOf(
+                "$a top songs$eraSuffix".trim(),
+                "$a greatest hits",
+                "$a official audio",
+                "$a best tracks",
+                "$a album songs"
+            )
+        } else when {
             lower.contains("פוקוס") || lower.contains("לימודים") || lower.contains("ריכוז") || lower.contains("focus") || lower.contains("study") || lower.contains("lofi") || lower.contains("synthwave") -> {
                 styleTag = "FOCUS"
                 queries += listOf("lofi hip hop chill beats", "synthwave chill instrumental", "ambient study music", "Tycho Bonobo instrumental", "calm piano focus beats")
@@ -4720,7 +4836,6 @@ class StreamRepository(private val context: Context) {
                 queries += listOf("Arcane soundtrack", "YOASOBI anime", "LiSA anime", "Cyberpunk Edgerunners soundtrack", "Imagine Dragons Enemy", "phonk gaming")
             }
             else -> {
-                // Direct artist/vibe prompt: preserve user's exact words + smart era/energy variants
                 queries += listOf(
                     "$prompt$eraSuffix$energySuffix".trim(),
                     "$prompt top songs",
@@ -4730,77 +4845,98 @@ class StreamRepository(private val context: Context) {
                 )
             }
         }
-        if (!strictStyle) {
+        if (!strictStyle && !intent.isSingleArtistRequest) {
             likedContext
                 .filter { t ->
-                    when (config.languagePref) {
+                    when (intent.effectiveLang) {
                         "עברית" -> hasHebrewChars(t.title) || hasHebrewChars(t.artist)
                         "אנגלית" -> !hasHebrewChars(t.title) && !hasHebrewChars(t.artist)
                         else -> true
                     }
                 }
                 .map { lyricsEngine.cleanArtist(it.artist) }
-                .filter { it.length >= 2 }
+                .filter { it.length >= 2 && !AiPlaylistPrompts.matchesAnyExclusion("", it, intent.exclusions) }
                 .distinct()
                 .take(2)
                 .forEach { fav -> queries.add("$fav$energySuffix".trim()) }
         }
-        val cleanTitle = AiPlaylistPrompts.sanitizeTitle(prompt, "מיקס אישי")
+        val cleanTitle = AiPlaylistPrompts.sanitizeTitle(
+            if (intent.isSingleArtistRequest && intent.singleArtistName.isNotBlank()) intent.singleArtistName else prompt,
+            if (intent.effectiveLang == "אנגלית") "Personal Mix" else "מיקס אישי"
+        )
         return Triple(cleanTitle, styleTag, queries.distinct())
     }
 
     private suspend fun requestAiSongPlan(
         config: AiPlaylistConfig,
+        intent: AiPlaylistIntent,
         likedContext: List<Track>,
         settings: AppSettings,
-        strictStyle: Boolean = false
-    ): AiPlaylistPlanData? {
+        strictStyle: Boolean = false,
+        bypassCache: Boolean = false
+    ): Pair<AiPlaylistPlanData?, String?> {
         val isEn = settings.language == AppLanguage.ENGLISH
         val countKey = if (config.autoCountByAi) "auto" else config.targetCount.toString()
-        val cacheKey = "ai_pl_v2_${config.prompt.lowercase().trim()}_${countKey}_${config.languagePref}_${config.energyPref}_${config.eraPref}_${strictStyle}_$isEn"
-        val cachedJson = AiQuotaSaverStore.readDiskCache(context, cacheKey, maxAgeHours = 72L)
+        val tasteSig = if (strictStyle) "strict" else likedContext.take(4).joinToString(",") { it.id }.hashCode().toString()
+        val cacheKey = "ai_pl_v3_${intent.cleanPrompt.lowercase()}_${countKey}_${intent.effectiveLang}_${config.energyPref}_${config.eraPref}_${tasteSig}_$isEn"
+
+        val cachedJson = if (bypassCache) null else AiQuotaSaverStore.readDiskCache(context, cacheKey, maxAgeHours = 6L)
+        var apiError: String? = null
         val text = if (!cachedJson.isNullOrBlank()) {
             cachedJson
         } else {
             val sysPrompt = AiPlaylistPrompts.buildCustomPlaylistPrompt(config, likedContext, isEn, strictStyle = strictStyle)
-            val (rawResp, err) = aiClient.generateText(sysPrompt, settings, expectJson = true, maxTokens = 2600, temperature = 0.55)
+            val (rawResp, err) = aiClient.generateText(sysPrompt, settings, expectJson = true, maxTokens = 3200, temperature = 0.55)
+            apiError = err
             AiQuotaSaverStore.recordRateLimitErrorIfNeeded(context, err)
-            if (!rawResp.isNullOrBlank()) AiQuotaSaverStore.writeDiskCache(context, cacheKey, rawResp)
             rawResp
         }
-        if (text.isNullOrBlank()) return null
-        return runCatching {
-            val jsonBody = text.substringAfter("{").substringBeforeLast("}")
-            val parsed = JSONObject("{$jsonBody}")
-            val fallbackTitle = config.prompt.trim().split(" ").take(3).joinToString(" ").ifBlank { if (isEn) "Personal Mix" else "מיקס אישי" }
-            val title = AiPlaylistPrompts.sanitizeTitle(parsed.optString("title"), fallbackTitle)
-            val subtitle = AiPlaylistPrompts.sanitizeSubtitle(parsed.optString("subtitle"), "")
-            val styleTag = AiPlaylistPrompts.sanitizeTag(parsed.optString("styleTag", "MIX"))
+        if (text.isNullOrBlank()) return null to apiError
 
-            val backupQueries = mutableListOf<String>()
-            parsed.optJSONArray("searchQueries")?.let { qArr ->
-                for (i in 0 until qArr.length().coerceAtMost(4)) {
-                    qArr.optString(i).trim().takeIf { it.length >= 3 }?.let { backupQueries.add(it) }
-                }
+        val parsed = AiPlaylistPrompts.parseOrRecoverPlaylistJson(text)
+            ?: return null to (if (isEn) "AI response was malformed" else "תשובת ה-AI לא הייתה תקינה")
+
+        val fallbackTitle = intent.coreSearchPrompt.split(" ").take(3).joinToString(" ")
+            .ifBlank { if (isEn) "Personal Mix" else "מיקס אישי" }
+        val title = AiPlaylistPrompts.sanitizeTitle(parsed.optString("title"), fallbackTitle)
+        val subtitle = AiPlaylistPrompts.sanitizeSubtitle(parsed.optString("subtitle"), "")
+        val styleTag = AiPlaylistPrompts.sanitizeTag(parsed.optString("styleTag", "MIX"))
+
+        val rawQueries = mutableListOf<String>()
+        parsed.optJSONArray("searchQueries")?.let { qArr ->
+            for (i in 0 until qArr.length().coerceAtMost(5)) {
+                rawQueries.add(qArr.optString(i))
             }
+        }
+        val backupQueries = AiPlaylistPrompts.sanitizeSearchQueries(rawQueries, intent.coreSearchPrompt)
 
-            val songsArr = parsed.optJSONArray("songs") ?: return null
-            val songs = buildList {
-                for (i in 0 until songsArr.length()) {
-                    val rawEl = songsArr.opt(i) ?: continue
-                    val formatted = when (rawEl) {
-                        is JSONObject -> {
-                            val a = rawEl.optString("artist").trim()
-                            val t = rawEl.optString("title").ifBlank { rawEl.optString("song") }.trim()
-                            if (a.isNotBlank() && t.isNotBlank()) "$a - $t" else t.ifBlank { a }
-                        }
-                        else -> rawEl.toString().trim()
+        val songsArr = parsed.optJSONArray("songs") ?: return null to apiError
+        val rawSongs = buildList {
+            for (i in 0 until songsArr.length()) {
+                val rawEl = songsArr.opt(i) ?: continue
+                val formatted = when (rawEl) {
+                    is JSONObject -> {
+                        val a = rawEl.optString("artist").trim()
+                        val t = rawEl.optString("title").ifBlank { rawEl.optString("song") }.trim()
+                        if (a.isNotBlank() && t.isNotBlank()) "$a - $t" else t.ifBlank { a }
                     }
-                    if (formatted.length >= 3) add(formatted)
+                    else -> rawEl.toString().trim()
                 }
+                if (formatted.length >= 3) add(formatted)
             }
-            if (songs.isEmpty()) null else AiPlaylistPlanData(title, subtitle, styleTag, backupQueries, songs)
-        }.getOrNull()
+        }
+        val cleanedSongs = AiPlaylistPrompts.dedupeAndSpaceSongs(
+            rawSongs = rawSongs,
+            maxPerArtist = if (intent.isSingleArtistRequest) 60 else 2,
+            targetCount = 60
+        )
+        if (cleanedSongs.isEmpty()) return null to apiError
+
+        // ONLY cache valid, parsed plans with >= 5 real songs (fixes caching malformed/empty responses for 72h!)
+        if (cachedJson.isNullOrBlank() && !bypassCache && cleanedSongs.size >= 5) {
+            AiQuotaSaverStore.writeDiskCache(context, cacheKey, parsed.toString())
+        }
+        return AiPlaylistPlanData(title, subtitle, styleTag, backupQueries, cleanedSongs) to null
     }
 
     // ---------- 5. Multi-Provider AI Lyrics Translation ----------
