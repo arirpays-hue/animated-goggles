@@ -51,7 +51,8 @@ fun ProToolsHubTabContent(
     ui: ConverterUiState,
     controller: SonifyMediaConverterController,
     onPickMedia: () -> Unit,
-    isEn: Boolean
+    isEn: Boolean,
+    onOpenCapCutStudio: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(ProToolCategory.ALL) }
@@ -93,7 +94,7 @@ fun ProToolsHubTabContent(
             Column(modifier = Modifier.weight(1f)) {
                 val cur = ui.inputQueue.firstOrNull()
                 Text(
-                    text = if (cur != null) "\u2066${cur.displayName}\u2069" else (if (isEn) "72 Pro Studio & Android 17 Tools" else "72 כלי עריכה, המרה ואנדרואיד 17"),
+                    text = if (cur != null) "\u2066${cur.displayName}\u2069" else (if (isEn) "80 Pro Studio, CapCut & Android 17 Tools" else "80 כלי עריכה, CapCut, וידאו←אודיו ואנדרואיד 17"),
                     color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -123,7 +124,7 @@ fun ProToolsHubTabContent(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text(if (isEn) "Search 72 tools (CutBG, HEVC, HDR, KenBurns, LUFS, PDF...)" else "חפש בין 72 כלים (רקע, HEVC, HDR, LUFS, זום, PDF, פרקים...)", fontSize = 11.sp) },
+            placeholder = { Text(if (isEn) "Search 80 tools (Video→Audio, CapCut, Velocity, Chroma, CutBG...)" else "חפש בין 80 כלים (וידאו לאודיו, CapCut, מסך ירוק, מהירות, רקע...)", fontSize = 11.sp) },
             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = PtCyan, modifier = Modifier.size(18.dp)) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -168,7 +169,7 @@ fun ProToolsHubTabContent(
                 pair.forEach { tool ->
                     val acc = categoryAccent(tool.category)
                     Surface(
-                        onClick = { activeTool = tool },
+                        onClick = { if (tool == ProToolId.UTIL_OPEN_CAPCUT_STUDIO) onOpenCapCutStudio() else activeTool = tool },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(13.dp),
                         color = PtCard,
@@ -374,6 +375,18 @@ private fun ProToolWorkstationDialog(
     var thumbHeadline by remember(tool) { mutableStateOf("") }
     var thumbBadge by remember(tool) { mutableStateOf("NEW HD") }
     var chaptersInput by remember(tool) { mutableStateOf("0:00 Intro\n0:30 Verse 1\n1:15 Chorus") }
+    var v2aBitrate by remember(tool) { mutableIntStateOf(320) }
+    var v2aFastCopy by remember(tool) { mutableStateOf(false) }
+    var v2aNormalize by remember(tool) { mutableStateOf(true) }
+    var v2aFadeOut by remember(tool) { mutableFloatStateOf(0f) }
+    var underwaterMode by remember(tool) { mutableStateOf("UNDERWATER") }
+    var quickTitleText by remember(tool) { mutableStateOf("כותרת הסרטון") }
+    var quickTitleStyle by remember(tool) { mutableStateOf(CapCutTextStyle.DARK_PILL) }
+    var quickTitlePos by remember(tool) { mutableStateOf(CapCutOverlayPosition.BOTTOM) }
+    var rampStyle by remember(tool) { mutableStateOf("VELOCITY_DROP") }
+    var chromaColor by remember(tool) { mutableStateOf("0x00FF00") }
+    var chromaSim by remember(tool) { mutableFloatStateOf(0.22f) }
+    var beatSecPerPhoto by remember(tool) { mutableFloatStateOf(0.65f) }
 
     // Inspector & Loudness/Android 17 HW reports
     var inspectorReport by remember(tool, activeItem?.id) { mutableStateOf<MediaInspectorReport?>(null) }
@@ -439,7 +452,7 @@ private fun ProToolWorkstationDialog(
                     ProToolId.PDF_TO_IMAGES, ProToolId.IMG_COLLAGE, ProToolId.IMG_FX_EDITOR, ProToolId.IMG_COLOR_PALETTE,
                     ProToolId.IMG_REMOVE_BG, ProToolId.IMG_CROP_AVATAR, ProToolId.IMG_PRIVACY_BLUR,
                     ProToolId.IMG_POLAROID_CARD, ProToolId.IMG_WATERMARK_BATCH, ProToolId.IMG_IG_GRID_SPLIT,
-                    ProToolId.IMG_MEME_CREATOR, ProToolId.PDF_MERGE_COMPRESS
+                    ProToolId.IMG_MEME_CREATOR, ProToolId.PDF_MERGE_COMPRESS, ProToolId.VIDEO_BEAT_MONTAGE, ProToolId.UTIL_OPEN_CAPCUT_STUDIO
                 )
                 if (needsQueueMedia) {
                     Row(
@@ -1152,6 +1165,92 @@ private fun ProToolWorkstationDialog(
                             }
                         }
                     }
+
+                    // --- NEW 8 TOOLS: VIDEO->AUDIO + CAPCUT STUDIO PACK ---
+                    ProToolId.AUDIO_VIDEO_TO_AUDIO -> {
+                        Text(if (isEn) "Extract studio-grade audio from any MP4/MKV/MOV/WEBM video:" else "חלץ פסקול נקי ואיכותי מכל סרטון וידאו:", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                        if (!targetAudioFmt.isLossless) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf(128, 192, 256, 320).forEach { b -> PtChip("${b}k", v2aBitrate == b, PtCyan) { v2aBitrate = b } }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            PtChip(if (isEn) "Normalize -14 LUFS" else "נרמול -14 LUFS", v2aNormalize, PtEmerald) { v2aNormalize = !v2aNormalize; if (v2aNormalize) v2aFastCopy = false }
+                            if (targetAudioFmt == ConverterAudioFormat.M4A) {
+                                PtChip(if (isEn) "Fast Copy ⚡" else "חילוץ מהיר ⚡", v2aFastCopy, PtAmber) { v2aFastCopy = !v2aFastCopy; if (v2aFastCopy) v2aNormalize = false }
+                            }
+                            listOf(0f to "Fade 0", 2f to "Fade Out 2s").forEach { (f, lbl) ->
+                                PtChip(lbl, abs(v2aFadeOut - f) < 0.05f, PtViolet) { v2aFadeOut = f; if (f > 0f) v2aFastCopy = false }
+                            }
+                        }
+                    }
+                    ProToolId.AUDIO_BATCH_VIDEO_TO_MP3 -> {
+                        Text(
+                            text = if (isEn) "${ui.inputQueue.size} file(s) in queue will be converted to audio in 1 tap."
+                            else "${ui.inputQueue.size} קבצים בתור יומרו כולם לאודיו בבת אחת!",
+                            color = PtEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                        )
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                        if (!targetAudioFmt.isLossless) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf(128, 192, 256, 320).forEach { b -> PtChip("${b}k", v2aBitrate == b, PtCyan) { v2aBitrate = b } }
+                            }
+                        }
+                    }
+                    ProToolId.AUDIO_UNDERWATER_LOFI -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("UNDERWATER" to (if (isEn) "🌊 Underwater" else "🌊 תת-ימי"), "PARTY_WALL" to (if (isEn) "🚪 Outside Club" else "🚪 מחוץ למסיבה"), "LOFI_CHILL" to "☕ Lo-Fi Soft").forEach { (id, lbl) ->
+                                PtChip(lbl, underwaterMode == id, PtCyan) { underwaterMode = id }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.VIDEO_CAPCUT_TEXT_OVERLAY -> {
+                        OutlinedTextField(value = quickTitleText, onValueChange = { quickTitleText = it }, label = { Text(if (isEn) "Title / Caption (RTL)" else "כותרת / כתובית (עברית או אנגלית)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            CapCutTextStyle.entries.forEach { st -> PtChip(if (isEn) st.labelEn else st.labelHe, quickTitleStyle == st, PtPink) { quickTitleStyle = st } }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CapCutOverlayPosition.entries.forEach { p -> PtChip(if (isEn) p.labelEn else p.labelHe, quickTitlePos == p, PtCyan) { quickTitlePos = p } }
+                        }
+                    }
+                    ProToolId.VIDEO_SPEED_RAMP -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("VELOCITY_DROP" to "Velocity Drop ⚡", "FAST_SLOW_FAST" to "Fast→Slow→Fast", "CINEMA_SLOW" to "Cinema Slow-Mo").forEach { (id, lbl) ->
+                                PtChip(lbl, rampStyle == id, PtPink) { rampStyle = id }
+                            }
+                        }
+                    }
+                    ProToolId.VIDEO_CHROMA_KEY -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip(if (isEn) "Green Screen 🟢" else "מסך ירוק 🟢", chromaColor == "0x00FF00", PtEmerald) { chromaColor = "0x00FF00" }
+                            PtChip(if (isEn) "Blue Screen 🔵" else "מסך כחול 🔵", chromaColor == "0x0000FF", PtCyan) { chromaColor = "0x0000FF" }
+                        }
+                        Text("${if (isEn) "Key Sensitivity" else "רגישות הסרה"}: ${(chromaSim * 100).roundToInt()}%", color = Color.White, fontSize = 10.5.sp)
+                        Slider(value = chromaSim, onValueChange = { chromaSim = it }, valueRange = 0.08f..0.42f)
+                        OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedExtraUri != null) (if (isEn) "Custom BG Photo Selected ✓" else "נבחרה תמונת רקע ✓") else (if (isEn) "Pick Replacement BG Photo (Optional)" else "בחר תמונת רקע חלופית (אופציונלי)"))
+                        }
+                    }
+                    ProToolId.VIDEO_BEAT_MONTAGE -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos ready ✓" else "תמונות מוכנות ✓"}" else (if (isEn) "Pick 3–25 Photos for Beat Montage" else "בחר 3–25 תמונות למונטאז' קצבי"))
+                        }
+                        OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedExtraUri != null) (if (isEn) "Music Track Added ✓" else "נבחר שיר רקע ✓") else (if (isEn) "Pick Beat Music Track" else "בחר שיר קצבי לרקע"))
+                        }
+                        Text("${if (isEn) "Beat Cut Interval" else "קצב החלפת תמונה"}: ${String.format(Locale.US, "%.2fs", beatSecPerPhoto)}", color = Color.White, fontSize = 10.5.sp)
+                        Slider(value = beatSecPerPhoto, onValueChange = { beatSecPerPhoto = it }, valueRange = 0.35f..1.8f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(ConverterAspectRatio.RATIO_9_16, ConverterAspectRatio.RATIO_16_9, ConverterAspectRatio.RATIO_1_1).forEach { r ->
+                                PtChip(if (isEn) r.labelEn.substringBefore(" ") else r.labelHe.substringBefore(" "), blurRatio == r, PtCyan) { blurRatio = r }
+                            }
+                        }
+                    }
+                    ProToolId.UTIL_OPEN_CAPCUT_STUDIO -> {
+                        Text(if (isEn) "Opens the full CapCut-style Multi-Track Video & Audio Studio." else "פותח את מסך העריכה הרב-ערוצי המלא בסגנון CapCut.", fontSize = 11.sp)
+                    }
                 }
             }
         },
@@ -1393,6 +1492,29 @@ private fun ProToolWorkstationDialog(
                             ProToolId.UTIL_CHAPTER_SPLIT -> activeItem?.let { SonifyProToolsEngine.runChapterListSplit(controller, it, chaptersInput, targetAudioFmt) }
                             ProToolId.SOC_CREATOR_PACK_X4 -> activeItem?.let { SonifyProToolsEngine.runCreatorExportPackX4(controller, it, thumbHeadline) }
 
+                            ProToolId.AUDIO_VIDEO_TO_AUDIO -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoToAudioExtractor(controller, it, targetAudioFmt, v2aBitrate, v2aFastCopy, v2aNormalize, v2aFadeOut)
+                            }
+                            ProToolId.AUDIO_BATCH_VIDEO_TO_MP3 -> SonifyProToolsEngine.runBatchVideoToAudio(controller, ui.inputQueue, targetAudioFmt, v2aBitrate)
+                            ProToolId.AUDIO_UNDERWATER_LOFI -> activeItem?.let {
+                                val chain = when (underwaterMode) {
+                                    "PARTY_WALL" -> "lowpass=f=320,bass=g=8:f=75,aecho=0.8:0.85:70:0.4"
+                                    "LOFI_CHILL" -> "highpass=f=120,lowpass=f=4800,bass=g=3:f=110,aecho=0.8:0.8:32:0.22"
+                                    else -> "lowpass=f=520,aecho=0.8:0.88:55:0.42"
+                                }
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, underwaterMode, chain, targetAudioFmt)
+                            }
+                            ProToolId.VIDEO_CAPCUT_TEXT_OVERLAY -> activeItem?.let {
+                                SonifyProToolsEngine.runQuickTimedTitleBurn(controller, it, quickTitleText, quickTitleStyle, quickTitlePos, 0f, (it.durationMs / 1000f))
+                            }
+                            ProToolId.VIDEO_SPEED_RAMP -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoSpeedRampVelocity(controller, it, rampStyle)
+                            }
+                            ProToolId.VIDEO_CHROMA_KEY -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoChromaKey(controller, it, pickedExtraUri, chromaColor, chromaSim)
+                            }
+                            ProToolId.VIDEO_BEAT_MONTAGE -> SonifyProToolsEngine.runPhotoSlideshowToVideo(controller, pickedImages, pickedExtraUri, beatSecPerPhoto, blurRatio)
+                            ProToolId.UTIL_OPEN_CAPCUT_STUDIO -> Unit
                             ProToolId.UTIL_MEDIA_INFO, ProToolId.IMG_COLOR_PALETTE, ProToolId.UTIL_LOUDNESS_AUDIT -> Unit
                         }
                         onDismiss()
@@ -1536,6 +1658,14 @@ private fun toolIcon(tool: ProToolId): ImageVector = when (tool) {
     ProToolId.UTIL_CHAPTER_SPLIT -> Icons.Rounded.FormatListNumbered
     ProToolId.SOC_CREATOR_PACK_X4 -> Icons.Rounded.RocketLaunch
     ProToolId.UTIL_LOUDNESS_AUDIT -> Icons.Rounded.Analytics
+    ProToolId.AUDIO_VIDEO_TO_AUDIO -> Icons.Rounded.Audiotrack
+    ProToolId.AUDIO_BATCH_VIDEO_TO_MP3 -> Icons.Rounded.LibraryMusic
+    ProToolId.AUDIO_UNDERWATER_LOFI -> Icons.Rounded.WaterDrop
+    ProToolId.VIDEO_CAPCUT_TEXT_OVERLAY -> Icons.Rounded.Title
+    ProToolId.VIDEO_SPEED_RAMP -> Icons.Rounded.Speed
+    ProToolId.VIDEO_CHROMA_KEY -> Icons.Rounded.FilterFrames
+    ProToolId.VIDEO_BEAT_MONTAGE -> Icons.Rounded.Slideshow
+    ProToolId.UTIL_OPEN_CAPCUT_STUDIO -> Icons.Rounded.Movie
 }
 
 private fun formatToolDuration(ms: Long): String {
