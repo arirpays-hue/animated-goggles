@@ -74,7 +74,7 @@ object SonifyMediaConverterBridge {
     val initialTabIndex: StateFlow<Int> = _initialTabIndex.asStateFlow()
 
     fun open(initialTab: Int = 0) {
-        _initialTabIndex.value = initialTab.coerceIn(0, 6)
+        _initialTabIndex.value = initialTab.coerceIn(0, 7)
         _showConverter.value = true
     }
 
