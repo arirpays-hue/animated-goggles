@@ -84,9 +84,10 @@ private val ConvRed = Color(0xFFFF3B30)
 private val ConvPink = Color(0xFFFF2E93)
 
 private enum class ConverterTab(val labelHe: String, val labelEn: String) {
-    AUDIO("אודיו / חילוץ", "Audio / Extract"),
+    AUDIO("וידאו ← אודיו", "Video → Audio"),
+    CAPCUT_STUDIO("עורך CapCut 🎬", "CapCut Studio 🎬"),
     PRO_CUTTER("חותך פרו ✂", "Pro Cutter ✂"),
-    PRO_TOOLS_36("72 כלים ⚡", "72 Tools ⚡"),
+    PRO_TOOLS_36("80 כלים ⚡", "80 Tools ⚡"),
     AUDIO_TO_VIDEO("אודיו ← וידאו", "Audio → Video"),
     VIDEO("המרת וידאו", "Video / GIF"),
     STUDIO_TOOLS("מיזוג וכלים", "Merge & Tools"),
@@ -230,8 +231,8 @@ fun SonifyCreateHubConverterButton(
                         }
                     }
                     Text(
-                        text = if (isEn) "Pro Cutter ✂ • 72 Studio Tools • Android 17 HEVC/HDR • CutBG • PDF"
-                        else "חותך פרו ✂ • 72 כלי אולפן • אנדרואיד 17 HEVC/HDR • חיתוך רקע • PDF",
+                        text = if (isEn) "CapCut Studio 🎬 • Video → Audio • Pro Cutter ✂ • 80 Studio Tools"
+                        else "עורך CapCut 🎬 • המרת וידאו לאודיו • חותך פרו ✂ • 80 כלי אולפן",
                         color = Color(0xFFB4C4D8),
                         fontSize = 11.5.sp,
                         maxLines = 2,
@@ -415,6 +416,7 @@ fun SonifyMediaConverterOverlay(
                     val sel = activeTab == tab
                     val col = when (tab) {
                         ConverterTab.AUDIO -> ConvEmerald
+                        ConverterTab.CAPCUT_STUDIO -> ConvCyan
                         ConverterTab.PRO_CUTTER -> ConvPink
                         ConverterTab.PRO_TOOLS_36 -> ConvViolet
                         ConverterTab.AUDIO_TO_VIDEO -> Color(0xFFC084FC)
@@ -482,6 +484,14 @@ fun SonifyMediaConverterOverlay(
                             isEn = isEn
                         )
                     }
+                    ConverterTab.CAPCUT_STUDIO -> {
+                        CapCutStudioEditorTabContent(
+                            ui = ui,
+                            controller = controller,
+                            onPickMedia = { multiMediaPicker.launch(arrayOf("video/*")) },
+                            isEn = isEn
+                        )
+                    }
                     ConverterTab.PRO_CUTTER -> {
                         ProMediaCutterTabContent(
                             ui = ui,
@@ -495,7 +505,8 @@ fun SonifyMediaConverterOverlay(
                             ui = ui,
                             controller = controller,
                             onPickMedia = { multiMediaPicker.launch(arrayOf("video/*", "audio/*", "image/*")) },
-                            isEn = isEn
+                            isEn = isEn,
+                            onOpenCapCutStudio = { activeTab = ConverterTab.CAPCUT_STUDIO }
                         )
                     }
                     ConverterTab.AUDIO_TO_VIDEO -> {
