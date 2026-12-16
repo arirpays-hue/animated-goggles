@@ -164,15 +164,20 @@ enum class ConverterAspectRatio(val w: Int, val h: Int, val labelHe: String, val
     RATIO_9_16(720, 1280, "9:16 טיקטוק / רילס", "9:16 Reels/TikTok"),
     RATIO_1_1(1080, 1080, "1:1 ריבוע אינסטגרם", "1:1 Square"),
     RATIO_4_5(1080, 1350, "4:5 פיד אנכי", "4:5 Portrait"),
-    RATIO_4_3(960, 720, "4:3 קלאסי", "4:3 Classic")
+    RATIO_4_3(960, 720, "4:3 קלאסי", "4:3 Classic"),
+    RATIO_21_9(1680, 720, "21:9 קולנועי רחב", "21:9 Cinema")
 }
 
 enum class ConverterVideoColorFx(val labelHe: String, val labelEn: String, val vfExpr: String?) {
     NONE("רגיל", "None", null),
-    GRAYSCALE("שחור-לבן", "B&W", "format=gray"),
     VIVID("צבעים חיים", "Vivid", "eq=saturation=1.45:contrast=1.10"),
-    SEPIA("וינטג' ספיה", "Sepia", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"),
     WARM("קולנועי חם", "Warm Cinema", "eq=saturation=1.20:gamma_r=1.08:gamma_b=0.92"),
+    TEAL_ORANGE("קולנוע Teal-Orange", "Teal & Orange", "colorbalance=rs=.12:gs=-.02:bs=-.12:rm=.06:bm=-.06:rh=.08:bh=-.08,eq=contrast=1.08:saturation=1.18"),
+    COOL_CYBER("קר ניאון", "Cool Cyber", "eq=saturation=1.25:contrast=1.12:gamma_b=1.12:gamma_r=0.90"),
+    VHS_RETRO("רטרו VHS", "Retro VHS", "eq=contrast=1.14:saturation=1.28:brightness=0.02,noise=alls=14:allf=t+u"),
+    SEPIA("וינטג' ספיה", "Sepia", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"),
+    GRAYSCALE("שחור-לבן", "B&W", "format=gray"),
+    NOIR_DRAMATIC("נואר דרמטי", "Film Noir", "format=gray,eq=contrast=1.35:brightness=-0.04"),
     INVERT("נגטיב", "Invert", "negate")
 }
 
@@ -351,12 +356,24 @@ data class ProCutterExportRequest(
     val endSec: Float = 0f,
     val splitPointsSec: List<Float> = emptyList(),
     val keptClipIndices: Set<Int> = emptySet(),
+    val orderedClipIndices: List<Int> = emptyList(),
+    val crossfadeClipsSec: Float = 0f,
     val exportSeparateClips: Boolean = false,
     val losslessFastCut: Boolean = false,
     val extractAudioOnly: Boolean = false,
     val volumeMultiplier: Float = 1.0f,
     val speedFactor: Float = 1.0f,
+    val pitchSemitones: Float = 0f,
+    val normalizeLoudness: Boolean = false,
+    val muteVideoAudio: Boolean = false,
     val reverseClip: Boolean = false,
+    val videoRotateDeg: Int = 0,
+    val videoFlipH: Boolean = false,
+    val videoFlipV: Boolean = false,
+    val videoAspectCrop: ConverterAspectRatio = ConverterAspectRatio.ORIGINAL,
+    val videoBlurBgFit: Boolean = false,
+    val videoColorFx: ConverterVideoColorFx = ConverterVideoColorFx.NONE,
+    val videoFadeSync: Boolean = true,
     val audioFormat: ConverterAudioFormat = ConverterAudioFormat.MP3,
     val videoFormat: ConverterVideoFormat = ConverterVideoFormat.MP4,
     val audioBitrateKbps: Int = 256,
@@ -1991,6 +2008,82 @@ object MediaTimelineExtractor {
             runCatching { ext.release() }
         }
     }
+
+    /**
+     * Scans decoded waveform peaks with a sliding energy window to locate the highest-impact chorus/drop.
+     */
+    fun findBestPeakWindow(peaks: List<Float>, durationSec: Float, windowSec: Float): Pair<Float, Float> {
+        val safeDur = durationSec.coerceAtLeast(1f)
+        val win = windowSec.coerceIn(3f, safeDur)
+        if (peaks.size < 8 || win >= safeDur - 0.5f) return 0f to safeDur
+        val barsPerSec = peaks.size.toFloat() / safeDur
+        val winBars = (win * barsPerSec).roundToInt().coerceIn(3, peaks.size)
+        val minStartBar = if (safeDur > win * 1.5f) (peaks.size * 0.08f).toInt() else 0
+        val maxStartBar = (peaks.size - winBars).coerceAtLeast(minStartBar)
+        var bestIdx = minStartBar
+        var bestScore = -1f
+        for (i in minStartBar..maxStartBar) {
+            var sum = 0f
+            var peakMax = 0f
+            for (j in i until (i + winBars).coerceAtMost(peaks.size)) {
+                val v = peaks[j]
+                sum += v * v
+                if (v > peakMax) peakMax = v
+            }
+            val score = (sum / winBars) + peakMax * 0.25f
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = i
+            }
+        }
+        val st = ((bestIdx.toFloat() / peaks.size.toFloat()) * safeDur).coerceIn(0f, (safeDur - win).coerceAtLeast(0f))
+        return st to (st + win).coerceAtMost(safeDur)
+    }
+
+    /**
+     * Instantly detects dead silence at the start and end of a waveform for 1-tap edge trimming.
+     */
+    fun detectSilenceEdges(peaks: List<Float>, durationSec: Float, threshold: Float = 0.11f): Pair<Float, Float> {
+        val safeDur = durationSec.coerceAtLeast(1f)
+        if (peaks.size < 8) return 0f to safeDur
+        val firstLoud = peaks.indexOfFirst { it >= threshold }.let { if (it < 0) 0 else it }
+        val lastLoud = peaks.indexOfLast { it >= threshold }.let { if (it < 0) peaks.lastIndex else it }
+        if (lastLoud <= firstLoud) return 0f to safeDur
+        val startSec = (((firstLoud - 1).coerceAtLeast(0).toFloat() / peaks.size.toFloat()) * safeDur).coerceIn(0f, safeDur - 0.5f)
+        val endSec = (((lastLoud + 2).coerceAtMost(peaks.size).toFloat() / peaks.size.toFloat()) * safeDur).coerceIn(startSec + 0.3f, safeDur)
+        return startSec to endSec
+    }
+
+    /**
+     * Scans waveform valleys to locate silent pauses and suggest automatic split timestamps.
+     */
+    fun detectSilenceSplitPoints(
+        peaks: List<Float>,
+        durationSec: Float,
+        threshold: Float = 0.13f,
+        minGapSec: Float = 1.6f
+    ): List<Float> {
+        val safeDur = durationSec.coerceAtLeast(2f)
+        if (peaks.size < 16) return emptyList()
+        val splits = mutableListOf<Float>()
+        var inSilent = false
+        var silStart = 0
+        for (i in peaks.indices) {
+            val quiet = peaks[i] <= threshold
+            if (quiet && !inSilent) {
+                inSilent = true
+                silStart = i
+            } else if (!quiet && inSilent) {
+                inSilent = false
+                val midBar = (silStart + i) * 0.5f
+                val sec = (midBar / peaks.size.toFloat()) * safeDur
+                if (sec > 1.0f && sec < safeDur - 1.0f && (splits.isEmpty() || sec - splits.last() >= minGapSec)) {
+                    splits.add(sec)
+                }
+            }
+        }
+        return splits.take(24)
+    }
 }
 
 // =========================================================================
@@ -2924,12 +3017,140 @@ class SonifyMediaConverterController(private val context: Context) {
         }
     }
 
+    /**
+     * Deep FFmpeg `silencedetect` scanner for ultra-accurate podcast/lecture pause splitting
+     * (falls back cleanly to instant waveform valley scan if FFmpeg is unavailable).
+     */
+    fun detectSilenceSplitsAsync(
+        item: ConverterInputFile,
+        noiseDb: Int = -32,
+        minSilenceSec: Float = 0.65f,
+        onResult: (List<Float>, String) -> Unit
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val durSec = (item.durationMs / 1000f).coerceAtLeast(1f)
+            if (!ConverterFfmpegRuntime.isAvailable(context)) {
+                val peaks = _state.value.timelinePreview?.waveformPeaks.orEmpty()
+                val localPts = MediaTimelineExtractor.detectSilenceSplitPoints(peaks, durSec)
+                withContext(Dispatchers.Main) {
+                    onResult(localPts, if (localPts.isNotEmpty()) "זוהו ${localPts.size} הפסקות מהגל" else "לא זוהו הפסקות שקטות בולטות")
+                }
+                return@launch
+            }
+            val localIn = copyUriToTemp(item.uri, "sil_scan_${System.currentTimeMillis()}_${sanitizeExt(item.displayName)}")
+            if (localIn == null) {
+                withContext(Dispatchers.Main) { onResult(emptyList(), "שגיאה בקריאת הקובץ לסריקת שתיקות") }
+                return@launch
+            }
+            try {
+                val filterExpr = "silencedetect=noise=${noiseDb}dB:d=${String.format(java.util.Locale.US, "%.2f", minSilenceSec.coerceIn(0.25f, 3.0f))}"
+                val args = listOf("-hide_banner", "-i", localIn.absolutePath, "-af", filterExpr, "-f", "null", "-")
+                val rawLogs = StringBuilder()
+                val cmdLine = args.joinToString(" ") { a ->
+                    if (a.any { it.isWhitespace() || it == '"' || it == '\'' }) "\"${a.replace("\"", "\\\"")}\"" else a
+                }
+                runCatching {
+                    val session = FFmpegKit.execute(cmdLine)
+                    rawLogs.append(session?.allLogsAsString.orEmpty())
+                }
+                val text = rawLogs.toString()
+                val startMatches = Regex("silence_start:\\s*([0-9.]+)").findAll(text).mapNotNull { it.groupValues[1].toFloatOrNull() }.toList()
+                val endMatches = Regex("silence_end:\\s*([0-9.]+)").findAll(text).mapNotNull { it.groupValues[1].toFloatOrNull() }.toList()
+                val splits = mutableListOf<Float>()
+                val count = min(startMatches.size, endMatches.size)
+                for (i in 0 until count) {
+                    val mid = (startMatches[i] + endMatches[i]) * 0.5f
+                    if (mid > 0.6f && mid < durSec - 0.6f && (splits.isEmpty() || mid - splits.last() >= 0.8f)) {
+                        splits.add(mid)
+                    }
+                }
+                val finalPts = if (splits.isNotEmpty()) splits.take(30) else {
+                    MediaTimelineExtractor.detectSilenceSplitPoints(_state.value.timelinePreview?.waveformPeaks.orEmpty(), durSec)
+                }
+                withContext(Dispatchers.Main) {
+                    onResult(
+                        finalPts,
+                        if (finalPts.isNotEmpty()) "זוהו אוטומטית ${finalPts.size} הפסקות שתיקה!"
+                        else "לא נמצאו שתיקות משמעותיות בקובץ"
+                    )
+                }
+            } finally {
+                localIn.delete()
+            }
+        }
+    }
+
+    private fun buildAtempoFilterChain(targetFactor: Double): List<String> {
+        var rem = targetFactor.coerceIn(0.25, 4.0)
+        if (abs(rem - 1.0) <= 0.015) return emptyList()
+        val out = mutableListOf<String>()
+        while (rem > 2.0) {
+            out.add("atempo=2.0")
+            rem /= 2.0
+        }
+        while (rem < 0.5) {
+            out.add("atempo=0.5")
+            rem /= 0.5
+        }
+        if (abs(rem - 1.0) > 0.015) {
+            out.add("atempo=${String.format(java.util.Locale.US, "%.4f", rem)}")
+        }
+        return out
+    }
+
+    private fun buildVideoBaseTransforms(req: ProCutterExportRequest, includeAspectCrop: Boolean): MutableList<String> {
+        val parts = mutableListOf<String>()
+        when (req.videoRotateDeg % 360) {
+            90 -> parts.add("transpose=1")
+            180 -> parts.add("hflip,vflip")
+            270 -> parts.add("transpose=2")
+        }
+        if (req.videoFlipH) parts.add("hflip")
+        if (req.videoFlipV) parts.add("vflip")
+        if (includeAspectCrop && req.videoAspectCrop != ConverterAspectRatio.ORIGINAL && req.videoAspectCrop.w > 0 && req.videoAspectCrop.h > 0) {
+            val tw = req.videoAspectCrop.w
+            val th = req.videoAspectCrop.h
+            parts.add("scale=$tw:$th:force_original_aspect_ratio=increase,crop=$tw:$th")
+        } else {
+            parts.add("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+        }
+        req.videoColorFx.vfExpr?.let { parts.add(it) }
+        return parts
+    }
+
+    private fun buildVideoFadeFilters(fadeInSec: Float, fadeOutSec: Float, effDurSec: Float, syncVideoFade: Boolean): List<String> {
+        if (!syncVideoFade) return emptyList()
+        val out = mutableListOf<String>()
+        if (fadeInSec > 0.08f && effDurSec > fadeInSec + 0.15f) {
+            out.add("fade=t=in:st=0:d=${String.format(java.util.Locale.US, "%.2f", fadeInSec)}")
+        }
+        if (fadeOutSec > 0.08f && effDurSec > fadeOutSec + 0.15f) {
+            val st = (effDurSec - fadeOutSec).coerceAtLeast(0.05f)
+            out.add("fade=t=out:st=${String.format(java.util.Locale.US, "%.2f", st)}:d=${String.format(java.util.Locale.US, "%.2f", fadeOutSec)}")
+        }
+        return out
+    }
+
+    private fun hasAnyProCutterFx(req: ProCutterExportRequest, isVideo: Boolean): Boolean {
+        val audioFx = req.fadeInSec > 0.08f || req.fadeOutSec > 0.08f ||
+            abs(req.volumeMultiplier - 1f) > 0.03f || abs(req.speedFactor - 1f) > 0.03f ||
+            abs(req.pitchSemitones) > 0.15f || req.normalizeLoudness || req.reverseClip ||
+            req.extractAudioOnly || req.muteVideoAudio
+        val videoFx = isVideo && (
+            (req.videoRotateDeg % 360) != 0 ||
+                req.videoFlipH || req.videoFlipV ||
+                req.videoAspectCrop != ConverterAspectRatio.ORIGINAL ||
+                req.videoColorFx != ConverterVideoColorFx.NONE
+            )
+        return audioFx || videoFx
+    }
+
     fun startProCutExport(item: ConverterInputFile, req: ProCutterExportRequest) {
         val totalSec = (item.durationMs / 1000f).coerceAtLeast(0.5f)
         val safeStart = req.startSec.coerceIn(0f, (totalSec - 0.1f).coerceAtLeast(0f))
         val safeEnd = (if (req.endSec <= safeStart + 0.05f) totalSec else req.endSec).coerceIn(safeStart + 0.1f, totalSec)
 
-        // Build target keep segments depending on Cutter Mode!
+        // Build target keep segments depending on Cutter Mode (with custom clip reordering & duplication support!)
         val keepSegments: List<Pair<Float, Float>> = when (req.mode) {
             ProCutterMode.TRIM_KEEP -> listOf(safeStart to safeEnd)
             ProCutterMode.CUT_MIDDLE -> buildList {
@@ -2943,8 +3164,12 @@ class SonifyMediaConverterController(private val context: Context) {
                     .sorted()
                 val bounds = listOf(0f) + pts + listOf(totalSec)
                 val allSegs = (0 until bounds.size - 1).map { i -> bounds[i] to bounds[i + 1] }
-                val keepSet = if (req.keptClipIndices.isEmpty()) allSegs.indices.toSet() else req.keptClipIndices
-                allSegs.filterIndexed { idx, _ -> idx in keepSet }
+                if (req.orderedClipIndices.isNotEmpty()) {
+                    req.orderedClipIndices.mapNotNull { idx -> allSegs.getOrNull(idx) }
+                } else {
+                    val keepSet = if (req.keptClipIndices.isEmpty()) allSegs.indices.toSet() else req.keptClipIndices
+                    allSegs.filterIndexed { idx, _ -> idx in keepSet }
+                }
             }
         }
 
@@ -2962,7 +3187,7 @@ class SonifyMediaConverterController(private val context: Context) {
             val outMime = if (isVid) req.videoFormat.mime else req.audioFormat.mime
             val outFmtLabel = if (isVid) req.videoFormat.label else req.audioFormat.label
             val modeTag = when (req.mode) {
-                ProCutterMode.TRIM_KEEP -> "CUT"
+                ProCutterMode.TRIM_KEEP -> if (req.audioFormat == ConverterAudioFormat.M4R) "RINGTONE" else "CUT"
                 ProCutterMode.CUT_MIDDLE -> "TRIMMED"
                 ProCutterMode.SPLIT_CLIPS -> if (req.exportSeparateClips) "PART" else "EDITED"
             }
@@ -2976,7 +3201,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     progressFraction = 0.03f,
                     speedLabel = "",
                     etaLabel = "",
-                    statusMessage = "מכין חיתוך מדויק...",
+                    statusMessage = "מכין עריכה וחיתוך מקצועי...",
                     lastError = null
                 )
             }
@@ -3077,7 +3302,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     return@launch
                 }
 
-                // CASE 3: Multi-Segment Seamless Stitch (CUT_MIDDLE or Multi-Cut Delete & Merge!)
+                // CASE 3: Multi-Segment Seamless Stitch (with optional Crossfade, Reorder, Duplicate & Full FX!)
                 if (!ffmpegReady) {
                     _state.update {
                         it.copy(
@@ -3092,74 +3317,170 @@ class SonifyMediaConverterController(private val context: Context) {
                 val tempOut = File(workDir, "cut_stitch_${System.currentTimeMillis()}.$outExt")
                 var verifiedOut: File? = null
                 try {
-                    val totalKeepMs = (keepSegments.sumOf { (it.second - it.first).toDouble() } * 1000.0).toLong().coerceAtLeast(500L)
-                    val totalKeepSec = totalKeepMs / 1000f
+                    val minSegSec = keepSegments.minOfOrNull { (it.second - it.first).coerceAtLeast(0.1f) } ?: 1f
+                    val safeXfade = if (req.crossfadeClipsSec > 0.08f && minSegSec > 0.6f) {
+                        req.crossfadeClipsSec.coerceIn(0.15f, (minSegSec * 0.38f).coerceAtMost(2.0f))
+                    } else 0f
+                    val rawTotalSec = keepSegments.sumOf { (it.second - it.first).toDouble() }.toFloat()
+                    val stitchedDurSec = (rawTotalSec - safeXfade * (keepSegments.size - 1)).coerceAtLeast(0.4f)
+                    val effDurSec = (stitchedDurSec / req.speedFactor.coerceIn(0.25f, 4.0f)).coerceAtLeast(0.3f)
+                    val totalKeepMs = (effDurSec * 1000f).toLong().coerceAtLeast(500L)
                     val args = mutableListOf("-y", "-i", localIn.absolutePath)
 
                     if (isVid) {
-                        val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(localIn)
+                        val hasAudio = !req.muteVideoAudio && MediaTimelineExtractor.fileHasAudioTrack(localIn)
+                        val useBlurBg = req.videoBlurBgFit && req.videoAspectCrop != ConverterAspectRatio.ORIGINAL && req.videoAspectCrop.w > 0
+                        val useXfade = safeXfade > 0.1f && !req.videoFormat.isGif && keepSegments.size <= 10
+
+                        val postVParts = mutableListOf<String>()
+                        if (!useBlurBg) {
+                            postVParts.addAll(buildVideoBaseTransforms(req, includeAspectCrop = true))
+                        } else {
+                            when (req.videoRotateDeg % 360) {
+                                90 -> postVParts.add("transpose=1")
+                                180 -> postVParts.add("hflip,vflip")
+                                270 -> postVParts.add("transpose=2")
+                            }
+                            if (req.videoFlipH) postVParts.add("hflip")
+                            if (req.videoFlipV) postVParts.add("vflip")
+                            req.videoColorFx.vfExpr?.let { postVParts.add(it) }
+                        }
+                        if (abs(req.speedFactor - 1f) > 0.03f) {
+                            postVParts.add("setpts=${String.format(java.util.Locale.US, "%.4f", 1.0 / req.speedFactor.coerceIn(0.25f, 4.0f))}*PTS")
+                        }
+                        if (req.reverseClip) postVParts.add("reverse")
+                        postVParts.addAll(buildVideoFadeFilters(req.fadeInSec, req.fadeOutSec, effDurSec, req.videoFadeSync))
+                        if (req.videoFormat.isGif) postVParts.add("fps=12,scale=480:-1:flags=lanczos")
+
+                        val aFx = if (hasAudio) {
+                            buildAudioFadeChain(
+                                fadeInSec = req.fadeInSec,
+                                fadeOutSec = req.fadeOutSec,
+                                totalDurSec = stitchedDurSec,
+                                volumeMult = req.volumeMultiplier,
+                                speedFactor = req.speedFactor,
+                                reverse = req.reverseClip,
+                                pitchSemitones = req.pitchSemitones,
+                                normalizeLoudness = req.normalizeLoudness
+                            )
+                        } else ""
+
+                        var finalVPad: String
+                        var finalAPad = "[catA]"
                         val fc = buildString {
                             keepSegments.forEachIndexed { i, (st, en) ->
                                 val stS = String.format(java.util.Locale.US, "%.3f", st)
                                 val enS = String.format(java.util.Locale.US, "%.3f", en)
-                                append("[0:v]trim=start=$stS:end=$enS,setpts=PTS-STARTPTS[v$i];")
+                                append("[0:v]trim=start=$stS:end=$enS,setpts=PTS-STARTPTS")
+                                if (useXfade) append(",format=yuv420p")
+                                append("[v$i];")
                                 if (hasAudio) {
                                     append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS[a$i];")
                                 }
                             }
-                            val vFxParts = mutableListOf<String>()
-                            if (abs(req.speedFactor - 1f) > 0.03f) {
-                                vFxParts.add("setpts=${String.format(java.util.Locale.US, "%.3f", 1.0 / req.speedFactor.coerceIn(0.5f, 2.0f))}*PTS")
-                            }
-                            if (req.reverseClip) vFxParts.add("reverse")
-                            val vFx = vFxParts.joinToString(",")
-                            val aFx = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
-
-                            if (hasAudio) {
-                                keepSegments.indices.forEach { i -> append("[v$i][a$i]") }
-                                append("concat=n=${keepSegments.size}:v=1:a=1[catV][catA]")
-                                if (vFx.isNotEmpty()) append(";[catV]$vFx[outv]")
-                                if (aFx.isNotEmpty()) append(";[catA]$aFx[outa]")
+                            if (useXfade) {
+                                val dStr = String.format(java.util.Locale.US, "%.3f", safeXfade)
+                                var curV = "[v0]"
+                                var accDur = (keepSegments[0].second - keepSegments[0].first)
+                                for (i in 1 until keepSegments.size) {
+                                    val off = (accDur - safeXfade).coerceAtLeast(0.05f)
+                                    val offStr = String.format(java.util.Locale.US, "%.3f", off)
+                                    val nextV = if (i == keepSegments.lastIndex) "[catV]" else "[xv$i]"
+                                    append("${curV}[v$i]xfade=transition=fade:duration=$dStr:offset=$offStr$nextV;")
+                                    curV = nextV
+                                    accDur = off + (keepSegments[i].second - keepSegments[i].first)
+                                }
+                                if (hasAudio) {
+                                    var curA = "[a0]"
+                                    for (i in 1 until keepSegments.size) {
+                                        val nextA = if (i == keepSegments.lastIndex) "[catA]" else "[xa$i]"
+                                        append("${curA}[a$i]acrossfade=d=$dStr:c1=tri:c2=tri$nextA;")
+                                        curA = nextA
+                                    }
+                                }
                             } else {
-                                keepSegments.indices.forEach { i -> append("[v$i]") }
-                                append("concat=n=${keepSegments.size}:v=1:a=0[catV]")
-                                if (vFx.isNotEmpty()) append(";[catV]$vFx[outv]")
+                                if (hasAudio) {
+                                    keepSegments.indices.forEach { i -> append("[v$i][a$i]") }
+                                    append("concat=n=${keepSegments.size}:v=1:a=1[catV][catA];")
+                                } else {
+                                    keepSegments.indices.forEach { i -> append("[v$i]") }
+                                    append("concat=n=${keepSegments.size}:v=1:a=0[catV];")
+                                }
                             }
-                        }
-                        val hasVFx = abs(req.speedFactor - 1f) > 0.03f || req.reverseClip
-                        val outVideoPad = if (hasVFx) "[outv]" else "[catV]"
-                        val outAudioPad = if (hasAudio && buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip).isNotEmpty()) "[outa]" else "[catA]"
-                        args.addAll(listOf("-filter_complex", fc, "-map", outVideoPad))
-                        if (hasAudio) args.addAll(listOf("-map", outAudioPad))
+
+                            var workV = "[catV]"
+                            if (postVParts.isNotEmpty()) {
+                                append("${workV}${postVParts.joinToString(",")}[vfx];")
+                                workV = "[vfx]"
+                            }
+                            if (useBlurBg) {
+                                val tw = req.videoAspectCrop.w
+                                val th = req.videoAspectCrop.h
+                                append("${workV}split[bg][fg];[bg]scale=$tw:$th:force_original_aspect_ratio=increase,crop=$tw:$th,boxblur=20:5[bgb];[fg]scale=$tw:$th:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2[outv]")
+                                finalVPad = "[outv]"
+                            } else {
+                                finalVPad = workV
+                            }
+
+                            if (hasAudio && aFx.isNotEmpty()) {
+                                if (!endsWith(";")) append(";")
+                                append("[catA]$aFx[outa]")
+                                finalAPad = "[outa]"
+                            }
+                        }.trimEnd(';')
+
+                        args.addAll(listOf("-filter_complex", fc, "-map", finalVPad))
+                        if (hasAudio && !req.videoFormat.isGif) args.addAll(listOf("-map", finalAPad))
                         args.addAll(listOf("-map_metadata", "0"))
-                        val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
-                        appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
-                        args.addAll(listOf("-pix_fmt", "yuv420p"))
-                        if (hasAudio) {
-                            val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
-                            args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
-                        } else {
-                            args.add("-an")
-                        }
-                        if (req.videoFormat == ConverterVideoFormat.MP4 || req.videoFormat == ConverterVideoFormat.MOV) {
-                            args.addAll(listOf("-movflags", "+faststart"))
+                        if (!req.videoFormat.isGif) {
+                            val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
+                            appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
+                            args.addAll(listOf("-pix_fmt", "yuv420p"))
+                            if (hasAudio) {
+                                val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
+                                args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
+                            } else {
+                                args.add("-an")
+                            }
+                            if (req.videoFormat == ConverterVideoFormat.MP4 || req.videoFormat == ConverterVideoFormat.MOV) {
+                                args.addAll(listOf("-movflags", "+faststart"))
+                            }
                         }
                         args.add(tempOut.absolutePath)
                     } else {
                         val useCov = tempCoverFile != null && tempCoverFile.exists()
                         if (useCov && tempCoverFile != null) args.addAll(listOf("-i", tempCoverFile.absolutePath))
+                        val fadeChain = buildAudioFadeChain(
+                            fadeInSec = req.fadeInSec,
+                            fadeOutSec = req.fadeOutSec,
+                            totalDurSec = stitchedDurSec,
+                            volumeMult = req.volumeMultiplier,
+                            speedFactor = req.speedFactor,
+                            reverse = req.reverseClip,
+                            pitchSemitones = req.pitchSemitones,
+                            normalizeLoudness = req.normalizeLoudness
+                        )
                         val fc = buildString {
                             keepSegments.forEachIndexed { i, (st, en) ->
                                 val stS = String.format(java.util.Locale.US, "%.3f", st)
                                 val enS = String.format(java.util.Locale.US, "%.3f", en)
                                 append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS[a$i];")
                             }
-                            keepSegments.indices.forEach { i -> append("[a$i]") }
-                            append("concat=n=${keepSegments.size}:v=0:a=1[catA]")
-                            val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
-                            if (fadeChain.isNotEmpty()) append(";[catA]$fadeChain[outa]")
-                        }
-                        val outAudioPad = if (buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, totalKeepSec, req.volumeMultiplier, req.speedFactor, req.reverseClip).isNotEmpty()) "[outa]" else "[catA]"
+                            if (safeXfade > 0.1f) {
+                                val dStr = String.format(java.util.Locale.US, "%.3f", safeXfade)
+                                var curA = "[a0]"
+                                for (i in 1 until keepSegments.size) {
+                                    val nextA = if (i == keepSegments.lastIndex) "[catA]" else "[xa$i]"
+                                    append("${curA}[a$i]acrossfade=d=$dStr:c1=tri:c2=tri$nextA;")
+                                    curA = nextA
+                                }
+                            } else {
+                                keepSegments.indices.forEach { i -> append("[a$i]") }
+                                append("concat=n=${keepSegments.size}:v=0:a=1[catA];")
+                            }
+                            if (fadeChain.isNotEmpty()) append("[catA]$fadeChain[outa]")
+                        }.trimEnd(';')
+                        val outAudioPad = if (fadeChain.isNotEmpty()) "[outa]" else "[catA]"
                         args.addAll(listOf("-filter_complex", fc, "-map", outAudioPad))
                         if (useCov) {
                             args.addAll(listOf("-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
@@ -3185,7 +3506,7 @@ class SonifyMediaConverterController(private val context: Context) {
                         val readyFile = if (!isVid && req.preserveMetadataAndCover) {
                             ConverterMetadataPreserver.ensureOutputMetadataAndCover(tempOut, outExt, srcMeta, workDir).also { verifiedOut = it }
                         } else tempOut
-                        val saved = exportOutputToDevice(readyFile, outName, outMime, isVideo = isVid, isImage = false, formatLabel = "$modeTag $outFmtLabel")
+                        val saved = exportOutputToDevice(readyFile, outName, outMime, isVideo = isVid, isImage = req.videoFormat.isGif, formatLabel = "$modeTag $outFmtLabel")
                         val msg = if (saved != null) "נשמר: ${saved.savedLocation}" else "שגיאה בשמירת הקובץ"
                         _state.update { it.copy(isRunning = false, progressFraction = if (saved != null) 1f else 0f, statusMessage = msg, bannerMessage = msg) }
                     } else {
@@ -3210,19 +3531,38 @@ class SonifyMediaConverterController(private val context: Context) {
         totalDurSec: Float,
         volumeMult: Float = 1.0f,
         speedFactor: Float = 1.0f,
-        reverse: Boolean = false
+        reverse: Boolean = false,
+        pitchSemitones: Float = 0f,
+        normalizeLoudness: Boolean = false
     ): String {
         val parts = mutableListOf<String>()
-        if (abs(volumeMult - 1.0f) > 0.03f) {
-            parts.add("volume=${String.format(java.util.Locale.US, "%.2f", volumeMult.coerceIn(0.1f, 3.0f))}")
+        val safeSpeed = speedFactor.coerceIn(0.25f, 4.0f).toDouble()
+        val hasPitch = abs(pitchSemitones) > 0.15f
+
+        if (hasPitch) {
+            val pitchRatio = Math.pow(2.0, pitchSemitones.coerceIn(-12f, 12f).toDouble() / 12.0)
+            val newRate = (44100.0 * pitchRatio).roundToInt().coerceIn(8000, 192000)
+            parts.add("aresample=44100")
+            parts.add("asetrate=$newRate")
+            parts.add("aresample=44100")
+            val tempoComp = safeSpeed / pitchRatio
+            parts.addAll(buildAtempoFilterChain(tempoComp))
+        } else if (abs(safeSpeed - 1.0) > 0.03) {
+            parts.addAll(buildAtempoFilterChain(safeSpeed))
         }
-        if (abs(speedFactor - 1.0f) > 0.03f) {
-            parts.add("atempo=${String.format(java.util.Locale.US, "%.2f", speedFactor.coerceIn(0.5f, 2.0f))}")
-        }
+
         if (reverse) {
             parts.add("areverse")
         }
-        val effDur = (totalDurSec / speedFactor.coerceIn(0.5f, 2.0f)).coerceAtLeast(0.2f)
+        if (normalizeLoudness) {
+            parts.add("loudnorm=I=-14:TP=-1.5:LRA=11")
+        }
+        if (abs(volumeMult - 1.0f) > 0.03f) {
+            parts.add("volume=${String.format(java.util.Locale.US, "%.2f", volumeMult.coerceIn(0.1f, 3.5f))}")
+            if (volumeMult > 1.35f) parts.add("alimiter=limit=0.95")
+        }
+
+        val effDur = (totalDurSec / safeSpeed.toFloat()).coerceAtLeast(0.2f)
         if (fadeInSec > 0.08f && effDur > fadeInSec + 0.15f) {
             parts.add("afade=t=in:st=0:d=${String.format(java.util.Locale.US, "%.2f", fadeInSec)}")
         }
@@ -3249,7 +3589,8 @@ class SonifyMediaConverterController(private val context: Context) {
         onProgress: (Float, String, String) -> Unit
     ): Pair<Boolean, String> {
         val segDurSec = (endSec - startSec).coerceAtLeast(0.15f)
-        val segDurMs = (segDurSec * 1000f).toLong().coerceAtLeast(200L)
+        val effDurSec = (segDurSec / req.speedFactor.coerceIn(0.25f, 4.0f)).coerceAtLeast(0.15f)
+        val segDurMs = (effDurSec * 1000f).toLong().coerceAtLeast(200L)
         val tempOut = File(workDir, "seg_out_${System.currentTimeMillis()}.$outExt")
         var verifiedFile: File? = null
 
@@ -3279,9 +3620,7 @@ class SonifyMediaConverterController(private val context: Context) {
                     Pair(false, res.second)
                 }
             } else {
-                val hasFx = req.fadeInSec > 0.08f || req.fadeOutSec > 0.08f ||
-                    abs(req.volumeMultiplier - 1f) > 0.03f || abs(req.speedFactor - 1f) > 0.03f ||
-                    req.reverseClip || req.extractAudioOnly
+                val hasFx = hasAnyProCutterFx(req, isVideo)
                 val srcExt = localIn.extension.lowercase()
                 val sameContainer = (srcExt == outExt.lowercase()) || (srcExt == "mp4" && outExt.equals("mov", true))
                 val tryFastCopy = req.losslessFastCut && !hasFx && !req.videoFormat.isGif && (isVideo || sameContainer)
@@ -3305,22 +3644,68 @@ class SonifyMediaConverterController(private val context: Context) {
                             args.addAll(listOf("-c:a", "copy", "-avoid_negative_ts", "make_zero"))
                         }
                     } else if (isVideo) {
+                        val useBlurBg = !req.videoFormat.isGif && req.videoBlurBgFit &&
+                            req.videoAspectCrop != ConverterAspectRatio.ORIGINAL && req.videoAspectCrop.w > 0
+                        val hasAudio = !req.muteVideoAudio && !req.videoFormat.isGif && MediaTimelineExtractor.fileHasAudioTrack(localIn)
+
                         if (req.videoFormat.isGif) {
-                            args.addAll(listOf("-vf", "fps=12,scale=480:-1:flags=lanczos"))
-                        } else {
-                            val vfParts = mutableListOf("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+                            val gifVf = buildVideoBaseTransforms(req, includeAspectCrop = true)
                             if (abs(req.speedFactor - 1f) > 0.03f) {
-                                val ptsMult = 1.0 / req.speedFactor.coerceIn(0.5f, 2.0f)
-                                vfParts.add("setpts=${String.format(java.util.Locale.US, "%.3f", ptsMult)}*PTS")
+                                gifVf.add("setpts=${String.format(java.util.Locale.US, "%.4f", 1.0 / req.speedFactor.coerceIn(0.25f, 4.0f))}*PTS")
+                            }
+                            if (req.reverseClip) gifVf.add("reverse")
+                            gifVf.add("fps=12,scale=480:-1:flags=lanczos")
+                            args.addAll(listOf("-vf", gifVf.joinToString(",")))
+                        } else if (useBlurBg) {
+                            val preParts = mutableListOf<String>()
+                            when (req.videoRotateDeg % 360) {
+                                90 -> preParts.add("transpose=1")
+                                180 -> preParts.add("hflip,vflip")
+                                270 -> preParts.add("transpose=2")
+                            }
+                            if (req.videoFlipH) preParts.add("hflip")
+                            if (req.videoFlipV) preParts.add("vflip")
+                            req.videoColorFx.vfExpr?.let { preParts.add(it) }
+                            if (abs(req.speedFactor - 1f) > 0.03f) {
+                                preParts.add("setpts=${String.format(java.util.Locale.US, "%.4f", 1.0 / req.speedFactor.coerceIn(0.25f, 4.0f))}*PTS")
+                            }
+                            if (req.reverseClip) preParts.add("reverse")
+                            val postFade = buildVideoFadeFilters(req.fadeInSec, req.fadeOutSec, effDurSec, req.videoFadeSync)
+                            val tw = req.videoAspectCrop.w
+                            val th = req.videoAspectCrop.h
+                            val preStr = if (preParts.isNotEmpty()) "${preParts.joinToString(",")}," else ""
+                            val fadeStr = if (postFade.isNotEmpty()) ",${postFade.joinToString(",")}" else ""
+                            val fc = "[0:v]${preStr}split[bg][fg];[bg]scale=$tw:$th:force_original_aspect_ratio=increase,crop=$tw:$th,boxblur=20:5[bgb];[fg]scale=$tw:$th:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2${fadeStr}[outv]"
+                            args.addAll(listOf("-filter_complex", fc, "-map", "[outv]"))
+                            if (hasAudio) {
+                                args.addAll(listOf("-map", "0:a:0"))
+                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip, req.pitchSemitones, req.normalizeLoudness)
+                                if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
+                                val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
+                                args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
+                            } else {
+                                args.add("-an")
+                            }
+                            val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
+                            appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
+                            args.addAll(listOf("-pix_fmt", "yuv420p"))
+                            if (req.videoFormat == ConverterVideoFormat.MP4 || req.videoFormat == ConverterVideoFormat.MOV) {
+                                args.addAll(listOf("-movflags", "+faststart"))
+                            }
+                        } else {
+                            val vfParts = buildVideoBaseTransforms(req, includeAspectCrop = true)
+                            if (abs(req.speedFactor - 1f) > 0.03f) {
+                                val ptsMult = 1.0 / req.speedFactor.coerceIn(0.25f, 4.0f)
+                                vfParts.add("setpts=${String.format(java.util.Locale.US, "%.4f", ptsMult)}*PTS")
                             }
                             if (req.reverseClip) vfParts.add("reverse")
+                            vfParts.addAll(buildVideoFadeFilters(req.fadeInSec, req.fadeOutSec, effDurSec, req.videoFadeSync))
                             args.addAll(listOf("-vf", vfParts.joinToString(",")))
                             val vEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredVideoEncoders, "mpeg4")
                             appendVideoEncoderArgs(args, vEnc, ConverterVideoQuality.HIGH, 0, req.videoFormat)
                             args.addAll(listOf("-pix_fmt", "yuv420p"))
-                            val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(localIn)
                             if (hasAudio) {
-                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
+                                val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip, req.pitchSemitones, req.normalizeLoudness)
                                 if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
                                 val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.videoFormat.preferredAudioEncoders, "aac")
                                 args.addAll(listOf("-c:a", aEnc, "-b:a", "192k"))
@@ -3337,7 +3722,7 @@ class SonifyMediaConverterController(private val context: Context) {
                         } else {
                             args.addAll(listOf("-vn", "-map", "0:a:0"))
                         }
-                        val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip)
+                        val fadeChain = buildAudioFadeChain(req.fadeInSec, req.fadeOutSec, segDurSec, req.volumeMultiplier, req.speedFactor, req.reverseClip, req.pitchSemitones, req.normalizeLoudness)
                         if (fadeChain.isNotEmpty()) args.addAll(listOf("-af", fadeChain))
                         val aEnc = ConverterFfmpegRuntime.pickBestEncoder(req.audioFormat.preferredEncoders, "aac")
                         args.addAll(listOf("-c:a", aEnc))
