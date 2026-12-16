@@ -2342,7 +2342,7 @@ private fun ProMediaCutterTabContent(
                     label = if (isScanningSilences) (if (isEn) "Scanning..." else "סורק שתיקות...")
                     else (if (isEn) "🔇 Auto-Split Silence" else "🔇 פצל לפי שתיקות"),
                     active = isScanningSilences,
-                    accent = ConvAmber
+                    color = ConvAmber
                 ) {
                     if (!isScanningSilences) {
                         isScanningSilences = true
