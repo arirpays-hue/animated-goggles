@@ -1,19 +1,25 @@
 package com.sonify.app
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
+data class AiPlaylistIntent(
+    val cleanPrompt: String,
+    val coreSearchPrompt: String,
+    val effectiveLang: String, // "עברית" | "אנגלית" | "משולב"
+    val isSingleArtistRequest: Boolean,
+    val singleArtistName: String,
+    val exclusions: List<String>,
+    val activityHint: String,
+    val freshDiscoveryOnly: Boolean,
+    val studioVersionsOnly: Boolean,
+    val strictVibeOnly: Boolean
+)
+
 /**
- * Editorial Prompt, Intent Analyzer, Sanitizer & Post-Processing Engine for Sonify AI Playlists & AI DJ.
- *
- * Key upgrades & bug fixes:
- * 1. Auto-detects language, single-artist requests, activity BPM, and explicit exclusions ("בלי..." / "no...")
- *    directly from the user's prompt so preferences never clash with what the user actually wrote.
- * 2. Filters liked-track taste context by script/language so Hebrew likes never pollute English prompts
- *    and English likes never pollute Hebrew prompts.
- * 3. Eliminates mid-word truncation in sanitizeTitle/sanitizeSubtitle, strips emojis/markdown/quotes,
- *    and fixes sanitizeTag so it never emits truncated gibberish like "CLASSI" or "DEEPHO".
- * 4. Provides pure-Kotlin JSON extraction, song-line normalization, deduplication, and artist-spacing
- *    helpers (`extractJsonObject`, `cleanSongEntry`, `dedupeAndSpaceSongs`, `sanitizeSearchQueries`).
+ * Editorial Prompt, Intent Analyzer, Sanitizer, Truncated-JSON Recovery & Post-Processing Engine
+ * for Sonify AI Playlists & AI DJ.
  */
 object AiPlaylistPrompts {
 
@@ -56,16 +62,13 @@ object AiPlaylistPrompts {
         "\\s*[\\(\\[](?:official\\s*(?:music\\s*)?(?:video|audio|lyric(?:s)?\\s*video|visualizer)|lyrics?|hd|4k|hq|audio|video|קליפ\\s*רשמי|אודיו\\s*רשמי|מילים)[\\)\\]]",
         RegexOption.IGNORE_CASE
     )
-
-    private data class PromptIntent(
-        val cleanPrompt: String,
-        val effectiveLang: String, // "עברית" | "אנגלית" | "משולב"
-        val isSingleArtistRequest: Boolean,
-        val exclusions: List<String>,
-        val activityHint: String,
-        val freshDiscoveryOnly: Boolean,
-        val studioVersionsOnly: Boolean,
-        val strictVibeOnly: Boolean
+    private val alwaysBannedVersionWords = listOf(
+        "karaoke", "קריוקי", "slowed", "reverb", "nightcore", "sped up", "speed up",
+        "8d audio", "bass boosted", "tribute", "fan cover", "ringtone", "1 hour", "hour loop"
+    )
+    private val studioOnlyBannedWords = listOf(
+        "remix", "רמיקס", "live", "לייב", "הופעה", "concert", "acoustic", "אקוסטי",
+        "unplugged", "mashup", "cover", "קאבר", "instrumental", "אינסטרומנטלי", "פלייבק"
     )
 
     private fun cleanUserText(raw: String, maxLen: Int = 360): String {
@@ -79,69 +82,90 @@ object AiPlaylistPrompts {
             .take(maxLen)
     }
 
-    private fun analyzePromptIntent(config: AiPlaylistConfig, isEn: Boolean): PromptIntent {
+    fun analyzeIntent(config: AiPlaylistConfig, isEn: Boolean): AiPlaylistIntent {
         val rawClean = cleanUserText(config.prompt)
         val low = rawClean.lowercase(Locale.ROOT)
 
-        val hebCount = hebrewCharRegex.findAll(rawClean).count()
-        val latCount = latinCharRegex.findAll(rawClean).count()
+        // Strip UI-injected quality modifiers & parenthetical exclusions to get a clean core search/title prompt
+        val coreStripped = rawClean
+            .replace(Regex("\\s*\\((?:החרגות|exclude)\\s*:[^)]*\\)", RegexOption.IGNORE_CASE), "")
+            .replace(
+                Regex(
+                    "\\s*•\\s*(?:אולפן בלבד|בלי רימיקסים|גילוי שירים חדשים לי|היצמדות קפדנית לסגנון|studio only|no remixes|fresh discovery|strict vibe)[\\s,•א-תA-Za-z-]*$",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '•', ',', '-', '|')
 
-        val explicitHeb = low.contains("רק עברית") || low.contains("בעברית בלבד") ||
-            low.contains("שירים בעברית") || low.contains("ישראלי") || low.contains("מזרחית") ||
-            low.contains("ים תיכוני") || low.contains("עברית בלבד") || low.contains("hebrew only") ||
-            low.contains("israeli")
-        val explicitEng = low.contains("רק אנגלית") || low.contains("באנגלית בלבד") ||
-            low.contains("שירים באנגלית") || low.contains("לועזי") || low.contains("לועזית") ||
-            low.contains("english only") || low.contains("only english") || low.contains("international only")
+        val fallbackPrompt = if (isEn) "Curated modern hits & discovery mix" else "מיקס להיטים ושירים מומלצים"
+        val corePrompt = coreStripped.ifBlank { rawClean.ifBlank { fallbackPrompt } }
+        val coreLow = corePrompt.lowercase(Locale.ROOT)
+
+        val hebCount = hebrewCharRegex.findAll(corePrompt).count()
+        val latCount = latinCharRegex.findAll(corePrompt).count()
+
+        val explicitHeb = coreLow.contains("רק עברית") || coreLow.contains("בעברית בלבד") ||
+            coreLow.contains("שירים בעברית") || coreLow.contains("ישראלי") || coreLow.contains("מזרחית") ||
+            coreLow.contains("ים תיכוני") || coreLow.contains("עברית בלבד") || coreLow.contains("hebrew only") ||
+            coreLow.contains("israeli")
+        val explicitEng = coreLow.contains("רק אנגלית") || coreLow.contains("באנגלית בלבד") ||
+            coreLow.contains("שירים באנגלית") || coreLow.contains("לועזי") || coreLow.contains("לועזית") ||
+            coreLow.contains("english only") || coreLow.contains("only english") || coreLow.contains("international only")
 
         val effectiveLang = when {
             config.languagePref == "עברית" -> "עברית"
             config.languagePref == "אנגלית" -> "אנגלית"
             explicitHeb && !explicitEng -> "עברית"
             explicitEng && !explicitHeb -> "אנגלית"
-            // If user wrote purely in English with Latin characters & zero Hebrew chars, don't inject random Israeli songs!
             latCount >= 4 && hebCount == 0 -> "אנגלית"
             else -> "משולב"
         }
 
-        val isSingleArtist = Regex(
-            "(?:^|\\s)(?:רק\\s+(?:שירים\\s+)?של|100%\\s+|רק\\s+האמן|הכי\\s+טובים\\s+של|only\\s+songs\\s+by|only\\s+by|best\\s+of\\s+|all\\s+songs\\s+by)\\s+\\S+",
+        val singleArtistMatch = Regex(
+            "(?:^|\\s)(?:רק\\s+(?:שירים\\s+)?של|100%\\s+|רק\\s+האמן|הכי\\s+טובים\\s+של|only\\s+songs\\s+by|only\\s+by|best\\s+of|all\\s+songs\\s+by)\\s+([^,.;()•]{2,36})",
             RegexOption.IGNORE_CASE
-        ).containsMatchIn(rawClean)
+        ).find(corePrompt)
+        val extractedArtist = singleArtistMatch?.groupValues?.getOrNull(1)
+            ?.replace(Regex("\\s+(?:בלי|ללא|without|no|with|ואווירה|קצבי|רגוע|שקט).*$", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            .orEmpty()
+        val isSingleArtist = singleArtistMatch != null && extractedArtist.length >= 2 &&
+            !extractedArtist.contains(" ו") && !extractedArtist.contains(" and ", ignoreCase = true)
 
-        // Extract explicit exclusions like "(החרגות: ...)" or "בלי ..." / "ללא ..." / "no ..." / "without ..."
         val exclusions = mutableListOf<String>()
         Regex("\\((?:החרגות|exclude)\\s*:\\s*([^)]+)\\)", RegexOption.IGNORE_CASE)
             .findAll(rawClean)
             .forEach { m ->
-                m.groupValues[1].split(",", ";", "|")
+                m.groupValues[1].split(",", ";", "|", " ו")
                     .map { it.trim() }
                     .filter { it.length >= 2 }
                     .forEach { exclusions.add(it) }
             }
-        Regex("(?:^|[\\s,.])(?:בלי|ללא|without|no\\s+)(?!\\s*(?:רימיקסים|remixes|לייב|live))([^,.;()]{2,34})", RegexOption.IGNORE_CASE)
-            .findAll(rawClean)
+        Regex("(?:^|[\\s,.])(?:בלי|ללא|without|no\\s+)(?!\\s*(?:רימיקסים|remixes|לייב|live|הפרעות|distractions))([^,.;()•]{2,34})", RegexOption.IGNORE_CASE)
+            .findAll(corePrompt)
             .forEach { m ->
                 val ex = m.groupValues[1].trim()
-                if (ex.length >= 2 && ex.lowercase(Locale.ROOT) !in setOf("מילים", "vocals", "lyrics")) {
+                if (ex.length >= 2 && ex.lowercase(Locale.ROOT) !in setOf("מילים", "vocals", "lyrics", "הפרעות")) {
                     exclusions.add(ex)
                 }
             }
 
         val activityHint = when {
-            listOf("אימון", "כושר", "ריצה", "חדר כושר", "ג'ים", "gym", "workout", "running", "cardio", "beast", "pump").any { low.contains(it) } ->
+            listOf("אימון", "כושר", "ריצה", "חדר כושר", "ג'ים", "gym", "workout", "running", "cardio", "beast", "pump").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (WORKOUT/GYM): High-adrenaline, punchy rhythm, 122–150 BPM, strong drops & hooks. Avoid slow intros or sleepy ballads."
-            listOf("לימודים", "ריכוז", "עבודה", "קריאה", "קוד", "תכנות", "study", "focus", "coding", "deep work", "lofi", "lo-fi").any { low.contains(it) } ->
+            listOf("לימודים", "ריכוז", "עבודה", "קריאה", "קוד", "תכנות", "study", "focus", "coding", "deep work", "lofi", "lo-fi").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (FOCUS/STUDY): Smooth, steady, non-distracting flow (75–105 BPM). Prefer lo-fi, ambient, neo-classical, or subtle soft vocals; avoid jarring shouting."
-            listOf("שינה", "לישון", "לילה רגוע", "הירגעות", "מדיטציה", "sleep", "calm", "relax", "bedtime", "ambient").any { low.contains(it) } ->
+            listOf("שינה", "לישון", "לילה רגוע", "הירגעות", "מדיטציה", "sleep", "calm", "relax", "bedtime", "ambient").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (SLEEP/CALM): Gentle, warm, low-dynamic tracks (60–85 BPM). Soft acoustic, piano, or mellow indie/ambient. Zero loud drums."
-            listOf("נסיעה", "דרייב", "כביש", "לילה", "אוטו", "drive", "night drive", "road trip", "highway", "cruising").any { low.contains(it) } ->
+            listOf("נסיעה", "דרייב", "כביש", "לילה", "אוטו", "drive", "night drive", "road trip", "highway", "cruising").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (NIGHT DRIVE): Atmospheric, sleek, cinematic grooves (95–122 BPM) with rich basslines and memorable choruses."
-            listOf("מסיבה", "מועדון", "חברים", "קריוקי", "ריקודים", "party", "club", "dance", "pregame", "bangers").any { low.contains(it) } ->
+            listOf("מסיבה", "מועדון", "חברים", "קריוקי", "ריקודים", "party", "club", "dance", "pregame", "bangers").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (PARTY/CLUB): Instant crowd-pleasers, high danceability, unmistakable hooks, upbeat momentum from track #1."
-            listOf("עצוב", "פרידה", "לב שבור", "גשם", "נוסטלגיה", "sad", "heartbreak", "rainy", "melancholy", "crying").any { low.contains(it) } ->
+            listOf("עצוב", "פרידה", "לב שבור", "גשם", "נוסטלגיה", "sad", "heartbreak", "rainy", "melancholy", "crying").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (EMOTIONAL/MELANCHOLY): Deeply expressive vocals, heartfelt lyrics, cohesive moody atmosphere."
-            listOf("גיימינג", "משחקים", "gaming", "esports", "phonk", "cyberpunk", "arcade").any { low.contains(it) } ->
+            listOf("גיימינג", "משחקים", "gaming", "esports", "phonk", "cyberpunk", "arcade").any { coreLow.contains(it) } ->
                 "ACTIVITY CONTEXT (GAMING): Driving electronic, phonk, alt-rock, or hip-hop momentum with relentless energy."
             else -> ""
         }
@@ -150,17 +174,35 @@ object AiPlaylistPrompts {
         val studioOnly = low.contains("אולפן בלבד") || low.contains("בלי רימיקסים") || low.contains("ללא לייב") || low.contains("studio only") || low.contains("no remixes")
         val strictVibe = low.contains("היצמדות קפדנית") || low.contains("strict vibe")
 
-        val fallbackPrompt = if (isEn) "Curated modern hits & discovery mix" else "מיקס להיטים ושירים מומלצים"
-        return PromptIntent(
+        return AiPlaylistIntent(
             cleanPrompt = rawClean.ifBlank { fallbackPrompt },
+            coreSearchPrompt = corePrompt,
             effectiveLang = effectiveLang,
             isSingleArtistRequest = isSingleArtist,
-            exclusions = exclusions.distinct().take(6),
+            singleArtistName = extractedArtist,
+            exclusions = exclusions.distinctBy { it.lowercase(Locale.ROOT) }.take(8),
             activityHint = activityHint,
             freshDiscoveryOnly = freshOnly,
             studioVersionsOnly = studioOnly,
             strictVibeOnly = strictVibe
         )
+    }
+
+    fun matchesAnyExclusion(trackTitle: String, trackArtist: String, exclusions: List<String>): Boolean {
+        if (exclusions.isEmpty()) return false
+        val hay = "$trackTitle $trackArtist".lowercase(Locale.ROOT)
+        return exclusions.any { ex ->
+            val clean = ex.trim().lowercase(Locale.ROOT)
+            clean.length >= 2 && hay.contains(clean)
+        }
+    }
+
+    fun isUnwantedVersion(trackTitle: String, userPrompt: String, studioOnly: Boolean): Boolean {
+        val tLow = trackTitle.lowercase(Locale.ROOT)
+        val pLow = userPrompt.lowercase(Locale.ROOT)
+        if (alwaysBannedVersionWords.any { w -> tLow.contains(w) && !pLow.contains(w) }) return true
+        if (studioOnly && studioOnlyBannedWords.any { w -> tLow.contains(w) && !pLow.contains(w) }) return true
+        return false
     }
 
     private fun isMostlyHebrew(text: String): Boolean {
@@ -234,21 +276,20 @@ object AiPlaylistPrompts {
         isEn: Boolean,
         strictStyle: Boolean = false
     ): String {
-        val intent = analyzePromptIntent(config, isEn)
+        val intent = analyzeIntent(config, isEn)
         val useStrictStyle = strictStyle || intent.strictVibeOnly || intent.isSingleArtistRequest
 
         val baseCount = if (config.autoCountByAi) {
             when {
-                intent.activityHint.contains("WORKOUT") || intent.activityHint.contains("DRIVE") -> 30
-                intent.activityHint.contains("FOCUS") || intent.activityHint.contains("SLEEP") -> 28
-                else -> 25
+                intent.activityHint.contains("WORKOUT") || intent.activityHint.contains("DRIVE") -> 28
+                intent.activityHint.contains("FOCUS") || intent.activityHint.contains("SLEEP") -> 26
+                else -> 24
             }
         } else {
             config.targetCount.coerceIn(10, 50)
         }
 
-        // Request ~30% extra real verified songs so strict YouTube matching & deduplication still hit targetCount cleanly
-        val requestedBuffer = (baseCount + (baseCount * 0.30f).toInt().coerceAtLeast(5)).coerceAtMost(60)
+        val requestedBuffer = (baseCount + (baseCount * 0.28f).toInt().coerceAtLeast(5)).coerceAtMost(60)
         val countRule = if (config.autoCountByAi) {
             "Return $requestedBuffer real, officially released songs (ideal playlist length is $baseCount–35 verified songs for this vibe)."
         } else {
@@ -282,7 +323,7 @@ object AiPlaylistPrompts {
         }
 
         val artistRule = if (intent.isSingleArtistRequest) {
-            "ARTIST FOCUS: The user explicitly asked for a specific artist — focus heavily on that artist's official catalog & major collaborations (still ZERO duplicate songs or live/remix duplicates)."
+            "ARTIST FOCUS: The user explicitly asked for ${intent.singleArtistName.ifBlank { "a single artist" }} — focus heavily on that artist's official catalog & major collaborations (still ZERO duplicate songs or live/remix duplicates)."
         } else {
             "ARTIST DIVERSITY (STRICT): Maximum 2 songs per artist across the entire list, and NEVER place the same artist back-to-back."
         }
@@ -291,7 +332,6 @@ object AiPlaylistPrompts {
             "EXCLUSIONS (HARD CONSTRAINT — NEVER INCLUDE): Do NOT include any songs, artists, or styles related to: [${intent.exclusions.joinToString(", ")}]."
         } else ""
 
-        // Filter listener taste context by matching language so cross-language likes NEVER contaminate the playlist!
         val relevantLikes = likedContext.filter { trk ->
             val combined = "${trk.artist} ${trk.title}"
             when (intent.effectiveLang) {
@@ -337,7 +377,7 @@ object AiPlaylistPrompts {
         return """
             You are an elite Spotify editorial curator & DJ crafting a cohesive, authentic playlist.
             $countRule
-            User request: "${intent.cleanPrompt}".
+            User request: "${intent.coreSearchPrompt}".
             $languageRule
             $energyRule
             $eraRule
@@ -371,9 +411,6 @@ object AiPlaylistPrompts {
         """.trimIndent().replace(Regex("\\n{3,}"), "\n\n")
     }
 
-    /**
-     * Truncates text cleanly on a word boundary so Hebrew/English words are NEVER chopped in half.
-     */
     private fun truncateAtWordBoundary(text: String, maxChars: Int): String {
         val t = text.trim()
         if (t.length <= maxChars) return t
@@ -444,10 +481,8 @@ object AiPlaylistPrompts {
             .map { it.replace(Regex("[^A-Z0-9]"), "") }
             .filter { it.isNotBlank() }
 
-        // 1. Direct match on any token
         tokens.firstOrNull { it in allowedStyleTags }?.let { return it }
 
-        // 2. Semantic mapping across all tokens (prevents gibberish like "CLASSI" or "DEEPHO")
         for (tok in tokens) {
             when {
                 tok.startsWith("IND") || tok == "ALT" || tok == "ALTERNATIVE" -> return "INDIE"
@@ -457,14 +492,14 @@ object AiPlaylistPrompts {
                     tok.startsWith("ACO") || tok.startsWith("AMB") || tok.startsWith("REL") || tok.startsWith("SOF") -> return "CHILL"
                 tok.startsWith("GYM") || tok.startsWith("WOR") || tok.startsWith("FIT") || tok.startsWith("RUN") ||
                     tok.startsWith("ENE") || tok.startsWith("SPO") || tok.startsWith("PUM") -> return "GYM"
-                tok.startsWith("NIG") || tok.startsWith("DAR") || tok.startsWith("LAT") && tok.startsWith("LATE") || tok.startsWith("MIDN") -> return "NIGHT"
-                tok.startsWith("HIP") || tok.startsWith("RAP") || tok.startsWith("TRA") && tok == "TRAP" || tok.startsWith("DRI") && tok == "DRILL" -> return "RAP"
+                tok.startsWith("NIG") || tok.startsWith("DAR") || tok.startsWith("LATE") || tok.startsWith("MIDN") -> return "NIGHT"
+                tok.startsWith("HIP") || tok.startsWith("RAP") || tok == "TRAP" || tok == "DRILL" -> return "RAP"
                 tok.startsWith("FOC") || tok.startsWith("STU") || tok.startsWith("COD") || tok.startsWith("INS") -> return "FOCUS"
                 tok.startsWith("DRI") || tok.startsWith("ROA") || tok.startsWith("CAR") -> return "DRIVE"
                 tok.startsWith("EDM") || tok.startsWith("ELE") || tok.startsWith("DAN") || tok.startsWith("SYN") ||
                     tok.startsWith("HOU") || tok.startsWith("TEC") || tok.startsWith("TRAN") || tok.startsWith("CLU") || tok.startsWith("PHO") -> return "EDM"
                 tok.startsWith("DEE") -> return "DEEP"
-                tok.startsWith("OST") || tok.startsWith("SOU") && tok.startsWith("SOUNDT") || tok.startsWith("ANI") ||
+                tok.startsWith("OST") || tok.startsWith("SOUNDT") || tok.startsWith("ANI") ||
                     tok.startsWith("GAM") || tok.startsWith("CIN") || tok.startsWith("MOV") -> return "OST"
                 tok.startsWith("LIV") || tok.startsWith("CON") -> return "LIVE"
                 tok.startsWith("SAD") || tok.startsWith("MOO") || tok.startsWith("SOU") || tok.startsWith("RNB") ||
@@ -481,13 +516,9 @@ object AiPlaylistPrompts {
     }
 
     // =========================================================================
-    // Post-Processing & Robustness Helpers (JSON extraction, cleaning, dedupe & artist spacing)
+    // JSON Extraction, Truncation Recovery, Song Cleaning & Artist Spacing
     // =========================================================================
 
-    /**
-     * Safely extracts the outermost balanced JSON object from raw LLM output
-     * even when wrapped in ```json fences or preceded/followed by commentary.
-     */
     fun extractJsonObject(rawResponse: String): String? {
         val stripped = rawResponse
             .trim()
@@ -526,13 +557,52 @@ object AiPlaylistPrompts {
     }
 
     /**
-     * Cleans a single LLM-returned song string ("1. Artist – Song (Official Video)") into a crisp
-     * YouTube-Music-friendly `"Artist - Song"` query, or returns null if invalid.
+     * Parses a playlist JSON response even if the LLM hit maxOutputTokens mid-array and cut off the closing `]}`.
+     * Rescues `title`, `subtitle`, `styleTag`, `searchQueries`, and all complete `"Artist - Song"` entries!
      */
+    fun parseOrRecoverPlaylistJson(rawResponse: String): JSONObject? {
+        extractJsonObject(rawResponse)?.let { balanced ->
+            runCatching { JSONObject(balanced) }.getOrNull()?.let { return it }
+        }
+        val stripped = rawResponse
+            .trim()
+            .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*```$"), "")
+            .trim()
+        if (!stripped.contains("{")) return null
+
+        fun grabStringField(key: String): String {
+            val m = Regex("\"$key\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").find(stripped) ?: return ""
+            return m.groupValues[1].replace("\\\"", "\"").replace("\\n", " ").trim()
+        }
+
+        fun grabQuotedArrayItems(key: String): List<String> {
+            val keyMatch = Regex("\"$key\"\\s*:\\s*\\[").find(stripped) ?: return emptyList()
+            val afterBracket = stripped.substring(keyMatch.range.last + 1)
+            val endBracket = afterBracket.indexOf(']')
+            val slice = if (endBracket >= 0) afterBracket.substring(0, endBracket) else afterBracket
+            return Regex("\"((?:\\\\.|[^\"\\\\])*)\"").findAll(slice)
+                .map { it.groupValues[1].replace("\\\"", "\"").trim() }
+                .filter { it.length >= 3 }
+                .toList()
+        }
+
+        val recoveredSongs = grabQuotedArrayItems("songs")
+        if (recoveredSongs.isEmpty()) return null
+
+        return JSONObject().apply {
+            put("title", grabStringField("title"))
+            put("subtitle", grabStringField("subtitle"))
+            put("styleTag", grabStringField("styleTag").ifBlank { "MIX" })
+            put("searchQueries", JSONArray(grabQuotedArrayItems("searchQueries")))
+            put("songs", JSONArray(recoveredSongs))
+        }
+    }
+
     fun cleanSongEntry(rawLine: String): String? {
-        var s = rawLine
+        val s = rawLine
             .replace(Regex("[\\r\\n\\t]+"), " ")
-            .replace(Regex("^\\s*(?:\\d+[.)\\-:]|[-•*▪▪]+)\\s*"), "")
+            .replace(Regex("^\\s*(?:\\d+[.)\\-:]|[-•*▪]+)\\s*"), "")
             .replace("\"", "")
             .replace("“", "")
             .replace("”", "")
@@ -549,10 +619,6 @@ object AiPlaylistPrompts {
         return "$artist - $title"
     }
 
-    /**
-     * Deduplicates LLM song suggestions (ignoring case/punctuation/feat/remix clutter),
-     * enforces max tracks per artist, and re-sequences so the same artist never plays back-to-back.
-     */
     fun dedupeAndSpaceSongs(
         rawSongs: List<String>,
         maxPerArtist: Int = 2,
@@ -565,7 +631,7 @@ object AiPlaylistPrompts {
 
         val seenSongs = HashSet<String>()
         val artistCounts = HashMap<String, Int>()
-        val pool = mutableListOf<Pair<String, String>>() // (artistKey, cleanLine)
+        val pool = mutableListOf<Pair<String, String>>()
 
         for (raw in rawSongs) {
             val clean = cleanSongEntry(raw) ?: continue
@@ -581,7 +647,6 @@ object AiPlaylistPrompts {
             pool.add(artistKey to clean)
         }
 
-        // Greedy spacing pass: avoid placing the same artist consecutively
         val remaining = pool.toMutableList()
         val ordered = mutableListOf<String>()
         var lastArtist = ""
@@ -594,9 +659,6 @@ object AiPlaylistPrompts {
         return ordered
     }
 
-    /**
-     * Cleans fallback YouTube Music search queries from the LLM response.
-     */
     fun sanitizeSearchQueries(rawQueries: List<String>, fallbackQuery: String): List<String> {
         val cleaned = rawQueries
             .map { q ->
