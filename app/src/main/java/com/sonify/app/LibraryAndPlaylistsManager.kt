@@ -1584,48 +1584,88 @@ fun AppViewModel.importPlaylist(name: String, rawInput: String) {
 
 // ---------- AI Playlist Studio & Strict-Style AI DJ ----------
 fun AppViewModel.createAiPlaylist(config: AiPlaylistConfig) {
-    val s = _uiState.value.strings
-    if (config.prompt.isBlank()) { _uiState.update { it.copy(statusMessage = s.t("תאר איזה פלייליסט תרצה", "Describe your playlist")) }; return }
-    if (_uiState.value.settings.offlineMode) {
+    val st = _uiState.value
+    val s = st.strings
+    if (st.isBuildingAiPlaylist) {
+        _uiState.update { it.copy(statusMessage = s.t("ה-AI כבר בונה פלייליסט — המתן לסיום", "AI is already building a playlist")) }
+        return
+    }
+    if (config.prompt.isBlank()) {
+        _uiState.update { it.copy(statusMessage = s.t("תאר איזה פלייליסט תרצה", "Describe your playlist")) }
+        return
+    }
+    if (st.settings.offlineMode) {
         _uiState.update { it.copy(statusMessage = s.t("יצירת פלייליסט ב-AI דורשת חיבור לאינטרנט", "AI Playlist requires internet")) }
         return
     }
-    val countHint = if (config.autoCountByAi) s.t("ה-AI בוחר את כמות השירים האידיאלית...", "AI choosing optimal track count...") else s.t("AI Studio בונה פלייליסט של ${config.targetCount} שירים...", "AI Studio building ${config.targetCount} tracks...")
+    val intent = AiPlaylistPrompts.analyzeIntent(config, s.isEn)
+    val countHint = if (config.autoCountByAi) {
+        s.t("ה-AI בוחר את כמות השירים האידיאלית...", "AI choosing optimal track count...")
+    } else {
+        s.t("AI Studio בונה פלייליסט של ${config.targetCount} שירים...", "AI Studio building ${config.targetCount} tracks...")
+    }
     _uiState.update { it.copy(showCreateSheet = false, isBuildingAiPlaylist = true, statusMessage = countHint) }
-    viewModelScope.launch {
-        val built = repo.buildAiPlaylistRich(config, _uiState.value.settings, _uiState.value.likedTracks)
-        val title = built.title
-        val tracks = built.tracks
-        if (tracks.isEmpty()) { _uiState.update { it.copy(isBuildingAiPlaylist = false, statusMessage = s.t("לא נמצאו שירים — נסה תיאור אחר", "No tracks found — try another prompt")) }; return@launch }
-        val mainArtist = tracks.firstOrNull()?.artist.orEmpty()
-        val artPhoto = if (mainArtist.isNotBlank()) runCatching { repo.fetchArtistPhotoUrl(mainArtist) }.getOrDefault("") else ""
-        val pl = Playlist(
-            name = title,
-            creator = "AI Studio",
-            description = built.subtitle.ifBlank { "${config.prompt} • ${config.energyPref} • ${config.eraPref}" },
-            coverUrl = tracks.first().artworkUrl,
-            artistCoverUrl = artPhoto,
-            tracks = tracks,
-            aiSeedPrompt = config.prompt,
-            aiStyleTag = built.styleTag.ifBlank { "MIX" }
-        )
-        savePlaylists(listOf(pl) + _uiState.value.playlists)
-        _uiState.update { it.copy(isBuildingAiPlaylist = false, openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = s.t("נבנה פלייליסט עם ${tracks.size} שירים!", "Built ${tracks.size}-track playlist!")) }
-        playTrack(tracks.first(), tracks, sourcePlaylist = pl)
 
-        val curSettings = _uiState.value.settings
-        if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
-            generateAiCoverForPlaylist(pl.id, customPromptHint = config.prompt, silent = true)
-        } else if (curSettings.playlistCoverStyle == PlaylistCoverStyleMode.ARTIST_CUTOUT) {
-            val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
-            val accent = palettePool[abs(title.hashCode()) % palettePool.size]
-            renderSpotifyPlaylistCover(
-                playlistId = pl.id,
-                style = if (artPhoto.isNotBlank()) SpotifyCoverStyle.CUTOUT_MIX else SpotifyCoverStyle.DIAGONAL_STRIPES,
-                bgHex = accent,
-                titleText = title,
-                artistNameQuery = mainArtist
+    viewModelScope.launch {
+        try {
+            val snap = _uiState.value
+            val excludedTrackIds = snap.hiddenTrackIds + snap.snoozedTracks.keys
+            val built = repo.buildAiPlaylistRich(
+                config = config,
+                settings = snap.settings,
+                likedContext = snap.likedTracks,
+                excludeTrackIds = excludedTrackIds,
+                excludedArtists = snap.excludedArtistsFromTaste
             )
+            val title = built.title
+            val tracks = built.tracks
+            if (tracks.isEmpty()) {
+                val emptyMsg = built.fallbackNote?.takeIf { it.isNotBlank() }
+                    ?: s.t("לא נמצאו שירים — נסה תיאור אחר", "No tracks found — try another prompt")
+                _uiState.update { it.copy(statusMessage = emptyMsg) }
+                return@launch
+            }
+            val mainArtist = tracks.firstOrNull()?.artist.orEmpty()
+            val artPhoto = if (mainArtist.isNotBlank()) runCatching { repo.fetchArtistPhotoUrl(mainArtist) }.getOrDefault("") else ""
+            val cleanPromptForMeta = intent.coreSearchPrompt.ifBlank { config.prompt.trim() }
+            val pl = Playlist(
+                name = title,
+                creator = if (built.poweredByAi) "AI Studio" else s.t("מנוע חכם", "Smart Studio"),
+                description = built.subtitle.ifBlank { "$cleanPromptForMeta • ${config.energyPref} • ${config.eraPref}" },
+                coverUrl = tracks.first().artworkUrl,
+                artistCoverUrl = artPhoto,
+                tracks = tracks,
+                aiSeedPrompt = cleanPromptForMeta,
+                aiStyleTag = built.styleTag.ifBlank { "MIX" }
+            )
+            savePlaylists(listOf(pl) + _uiState.value.playlists)
+            val doneMsg = when {
+                built.poweredByAi -> s.t("AI Studio בנה "$title" (${tracks.size} שירים)!", "AI Studio built "$title" (${tracks.size} tracks)!")
+                !built.fallbackNote.isNullOrBlank() -> s.t("נבנה "$title" (${tracks.size} שירים) • ${built.fallbackNote}", "Built "$title" (${tracks.size} tracks) • ${built.fallbackNote}")
+                else -> s.t("נבנה פלייליסט "$title" (${tracks.size} שירים)!", "Built "$title" (${tracks.size} tracks)!")
+            }
+            _uiState.update { it.copy(openedPlaylist = pl, selectedTab = MainTab.LIBRARY, statusMessage = doneMsg) }
+            playTrack(tracks.first(), tracks, sourcePlaylist = pl)
+
+            val curSettings = _uiState.value.settings
+            if (curSettings.aiGenerateCoversApi && curSettings.geminiApiKey.isNotBlank()) {
+                generateAiCoverForPlaylist(pl.id, customPromptHint = cleanPromptForMeta, silent = true)
+            } else if (curSettings.playlistCoverStyle == PlaylistCoverStyleMode.ARTIST_CUTOUT) {
+                val palettePool = listOf(0xFFE8115B, 0xFF1DB954, 0xFF0D73EC, 0xFF8D67AB, 0xFFBC5900, 0xFF007A5E)
+                val accent = palettePool[abs(title.hashCode()) % palettePool.size]
+                renderSpotifyPlaylistCover(
+                    playlistId = pl.id,
+                    style = if (artPhoto.isNotBlank()) SpotifyCoverStyle.CUTOUT_MIX else SpotifyCoverStyle.DIAGONAL_STRIPES,
+                    bgHex = accent,
+                    titleText = title,
+                    artistNameQuery = mainArtist
+                )
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            _uiState.update { it.copy(statusMessage = s.t("שגיאה בבניית הפלייליסט — נסה שוב", "Error building playlist — please retry")) }
+        } finally {
+            _uiState.update { it.copy(isBuildingAiPlaylist = false) }
         }
     }
 }
@@ -1688,7 +1728,8 @@ fun AppViewModel.launchAiDj(config: AiDjConfig) {
                 settings = updatedSettings,
                 likedContext = emptyList(),
                 strictStyle = true,
-                excludeTrackIds = avoidOpenerIds
+                excludeTrackIds = avoidOpenerIds + st.hiddenTrackIds + st.snoozedTracks.keys,
+                excludedArtists = st.excludedArtistsFromTaste
             )
             built.ifEmpty {
                 repo.searchTracks(chosenPrompt, updatedSettings, maxResults = 25)
