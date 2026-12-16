@@ -39,11 +39,11 @@ import kotlin.math.roundToInt
 // =========================================================================
 
 enum class ProToolCategory(val labelHe: String, val labelEn: String) {
-    ALL("הכל (72)", "All (72)"),
-    AUDIO("אודיו (21)", "Audio (21)"),
-    VIDEO("וידאו (23)", "Video (23)"),
+    ALL("הכל (80)", "All (80)"),
+    AUDIO("אודיו (24)", "Audio (24)"),
+    VIDEO("וידאו (27)", "Video (27)"),
     IMAGE_PDF("תמונות ו-PDF (15)", "Image & PDF (15)"),
-    SOCIAL_UTILS("אנדרואיד 17 ויוצרים (13)", "Android 17 & Creators (13)")
+    SOCIAL_UTILS("אנדרואיד 17 ויוצרים (14)", "Android 17 & Creators (14)")
 }
 
 enum class ProToolId(
@@ -76,6 +76,9 @@ enum class ProToolId(
     AUDIO_CROSSFADE_DJ(ProToolCategory.AUDIO, "מיזוג DJ עם Crossfade", "DJ Crossfade Mix", "חיבור חלק של 2+ שירים מהתור עם מעבר 2–8 שנ'", "Seamlessly crossfade 2+ songs in queue", "DJ"),
     AUDIO_CHANNEL_SPLIT(ProToolCategory.AUDIO, "פיצול ערוצי L / R / Side", "Split Stereo Channels", "חילוץ ערוץ שמאל, ימין, אמצע (Mid) או צדדים (Side)", "Extract Left, Right, Mid or Side stems", "L/R"),
     AUDIO_WAVEFORM_VIDEO(ProToolCategory.AUDIO, "וידאו גלי סאונד HD", "Waveform Video HD", "הפיכת שיר לסרטון HD/9:16 עם גל קול או ספקטרום חי", "Turn audio into live waveform/spectrum MP4", "WAVE"),
+    AUDIO_VIDEO_TO_AUDIO(ProToolCategory.AUDIO, "המרת וידאו לאודיו", "Video → Audio Pro", "חילוץ פסקול מכל וידאו ל-MP3 320k, WAV, FLAC, M4A או OPUS", "Extract crisp MP3/WAV/FLAC/M4A from any video", "V→A"),
+    AUDIO_BATCH_VIDEO_TO_MP3(ProToolCategory.AUDIO, "חילוץ אודיו באצווה מוידאו", "Batch Video → Audio", "המרת כל הסרטונים בתור לאודיו בלחיצה אחת", "Extract audio from all queued videos at once", "BATCH"),
+    AUDIO_UNDERWATER_LOFI(ProToolCategory.AUDIO, "אפקט תת-ימי / Lo-Fi", "Underwater & Lo-Fi", "צליל עמום מחוץ למסיבה, תת-ימי או Lo-Fi רך ומרגיע", "Muffled party wall, underwater & soft Lo-Fi FX", "LOFI"),
 
     // --- Category B: Video Studio (11) ---
     VIDEO_EXACT_MB(ProToolCategory.VIDEO, "דחיסה לגודל מדויק", "Exact MB Compress", "דחיסת וידאו ל-5/8/15/25/50MB בדיוק", "Compress video to target MB size", "SIZE"),
@@ -101,6 +104,10 @@ enum class ProToolId(
     VIDEO_FREEZE_FRAME(ProToolCategory.VIDEO, "הקפאת רגע (Freeze)", "Freeze Frame Moment", "עצירת הסרטון ברגע שבחרת ל-2 עד 5 שניות דרמטיות", "Pause & hold any video moment for 2–5s", "HOLD"),
     VIDEO_MUTE_MIX(ProToolCategory.VIDEO, "השתקה / החלפת פסקול", "Mute & Audio Mix", "השתקת וידאו או מיקס פסקול חדש עם עוצמה מותאמת", "Mute video or mix/replace soundtrack", "MIX"),
     VIDEO_HDR_TO_SDR(ProToolCategory.VIDEO, "המרת HDR10 ל-SDR", "HDR10 → SDR Fix", "תיקון צבעים דהויים בצילומי 10-bit מאנדרואיד 15–17", "Tonemap 10-bit HLG/PQ HDR to vivid SDR", "HDR"),
+    VIDEO_CAPCUT_TEXT_OVERLAY(ProToolCategory.VIDEO, "כותרות וכתוביות CapCut", "Timed RTL Titles", "הוספת כותרת מעוצבת בעברית/אנגלית עם סגנון וזמן הופעה", "Burn styled Hebrew/English titles with timing", "TEXT"),
+    VIDEO_SPEED_RAMP(ProToolCategory.VIDEO, "עקומת מהירות Velocity", "Velocity Speed Ramp", "אפקט CapCut ויראלי: רגיל ← סלואו-מו ← פאנץ' מהיר", "Viral CapCut velocity montage ramp effect", "RAMP"),
+    VIDEO_CHROMA_KEY(ProToolCategory.VIDEO, "מסך ירוק / כחול", "Chroma Key Green BG", "הסרת רקע ירוק או כחול והחלפה בתמונה מהגלריה", "Remove green/blue screen & swap background", "KEY"),
+    VIDEO_BEAT_MONTAGE(ProToolCategory.VIDEO, "מונטאז' קצבי (Beat Sync)", "Beat-Sync Montage", "סרטון קצבי מהיר (0.4–1.2 שנ' לתמונה) עם שיר רקע", "Fast beat-cut photo montage with music", "BEAT"),
 
     // --- Category C: Image & PDF Lab (7) ---
     IMG_CONVERT(ProToolCategory.IMAGE_PDF, "ממיר פורמט תמונות", "Image Converter", "המרת אצווה ל-JPG, PNG, WEBP, BMP, GIF", "Batch convert JPG/PNG/WEBP/BMP", "IMG"),
@@ -132,7 +139,8 @@ enum class ProToolId(
     SOC_YT_THUMBNAIL(ProToolCategory.SOCIAL_UTILS, "מחולל טאמבנייל HD", "HD Thumbnail Studio", "פוסטר 1280×720 מפריים וידאו/תמונה + כותרת ותגית", "1280×720 YouTube/Reels cover + RTL title", "THUMB"),
     UTIL_CHAPTER_SPLIT(ProToolCategory.SOCIAL_UTILS, "פיצול לפי פרקי זמן", "Chapter List Split", "הדבקת רשימת פרקים (0:00 Intro, 1:25 Drop) ← קבצים", "Paste timestamp chapters to split into files", "CHAP"),
     SOC_CREATOR_PACK_X4(ProToolCategory.SOCIAL_UTILS, "חבילת יוצר x4 בלחיצה", "Creator Export x4", "Reels 9:16 + WhatsApp + MP3 + טאמבנייל יחד", "Reels + WhatsApp + MP3 + Thumbnail in 1 tap", "x4"),
-    UTIL_LOUDNESS_AUDIT(ProToolCategory.SOCIAL_UTILS, "מנתח LUFS וחומרת 17", "LUFS & Android 17 HW", "מדידת עוצמת LUFS/פסגות + סריקת קודקי חומרה במכשיר", "Measure EBU R128 LUFS + Android 17 HW codecs", "AUDIT")
+    UTIL_LOUDNESS_AUDIT(ProToolCategory.SOCIAL_UTILS, "מנתח LUFS וחומרת 17", "LUFS & Android 17 HW", "מדידת עוצמת LUFS/פסגות + סריקת קודקי חומרה במכשיר", "Measure EBU R128 LUFS + Android 17 HW codecs", "AUDIT"),
+    UTIL_OPEN_CAPCUT_STUDIO(ProToolCategory.SOCIAL_UTILS, "עורך CapCut רב-ערוצי", "CapCut Pro Studio", "פתיחת מסך העריכה המתקדם: פיצול, מעברים, טקסט, מדבקות ואודיו", "Open full multi-track CapCut-style editor", "EDIT")
 }
 
 enum class ImageOutputFormat(val ext: String, val label: String, val mime: String) {
@@ -2597,6 +2605,254 @@ object SonifyProToolsEngine {
             supportsHevcHw = hevcHw,
             supportsAv1Hw = av1Hw,
             supportsVp9Hw = vp9Hw
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // ו. כלי וידאו←אודיו מתקדמים + כלי CapCut (Velocity Ramp, Chroma Key, Beat Montage, Titles)
+    // ---------------------------------------------------------------------
+
+    fun runVideoToAudioExtractor(
+        ctrl: SonifyMediaConverterController,
+        item: ConverterInputFile,
+        targetFormat: ConverterAudioFormat,
+        bitrateKbps: Int = 320,
+        fastLosslessCopy: Boolean = false,
+        normalizeLufs: Boolean = false,
+        fadeOutSec: Float = 0f
+    ) {
+        val base = ctrl.cleanFileName(item.displayName.substringBeforeLast("."))
+        val outName = "${base}_AUDIO.${targetFormat.ext}"
+        ctrl.launchProToolTask(outName) {
+            val inFile = ctrl.copyToolUri(item.uri, "v2a_in_${System.currentTimeMillis()}.${ctrl.cleanFileExt(item.displayName)}")
+                ?: return@launchProToolTask Pair(false, "שגיאה בקריאת קובץ הווידאו")
+            val outFile = File(ctrl.tempWorkDir, "v2a_out_${System.currentTimeMillis()}.${targetFormat.ext}")
+            try {
+                if (!ConverterFfmpegRuntime.isAvailable(ctrl.appContext)) {
+                    val useWav = targetFormat == ConverterAudioFormat.WAV
+                    val res = NativeAndroidMediaFallback.convertAudioToWavOrM4a(
+                        inFile, outFile, useWav,
+                        AudioConvertSettings(format = targetFormat, bitrateKbps = bitrateKbps),
+                        item.durationMs
+                    ) { f -> ctrl.reportToolProgress(0, 1, outName, f, "NATIVE", "") }
+                    if (res.first && outFile.exists() && outFile.length() > 256L) {
+                        val saved = ctrl.exportToolFile(outFile, outName, targetFormat.mime, false, false, targetFormat.label)
+                        return@launchProToolTask Pair(saved != null, if (saved != null) "חולץ אודיו: ${saved.savedLocation}" else "שגיאה בשמירה")
+                    }
+                    return@launchProToolTask Pair(false, res.second)
+                }
+
+                if (!MediaTimelineExtractor.fileHasAudioTrack(inFile)) {
+                    return@launchProToolTask Pair(false, "לקובץ וידאו זה אין ערוץ שמע לחילוץ")
+                }
+
+                val af = mutableListOf<String>()
+                if (normalizeLufs) af.add("loudnorm=I=-14:TP=-1.5:LRA=11")
+                val durSec = (item.durationMs / 1000f).coerceAtLeast(1f)
+                if (fadeOutSec > 0.1f && durSec > fadeOutSec + 0.3f) {
+                    val st = (durSec - fadeOutSec).coerceAtLeast(0.1f)
+                    af.add("afade=t=out:st=${String.format(Locale.US, "%.2f", st)}:d=${String.format(Locale.US, "%.2f", fadeOutSec)}")
+                }
+                val canCopy = fastLosslessCopy && af.isEmpty() && targetFormat in setOf(ConverterAudioFormat.M4A, ConverterAudioFormat.AAC)
+
+                fun runExtract(useCopy: Boolean): Pair<Boolean, String> {
+                    val args = mutableListOf("-y", "-i", inFile.absolutePath, "-vn", "-map", "0:a:0", "-map_metadata", "0")
+                    if (useCopy) {
+                        args.addAll(listOf("-c:a", "copy"))
+                    } else {
+                        if (af.isNotEmpty()) args.addAll(listOf("-af", af.joinToString(",")))
+                        val enc = ConverterFfmpegRuntime.pickBestEncoder(targetFormat.preferredEncoders, "aac")
+                        args.addAll(listOf("-c:a", enc))
+                        if (!targetFormat.isLossless) args.addAll(listOf("-b:a", "${bitrateKbps.coerceIn(96, 320)}k"))
+                        if (targetFormat == ConverterAudioFormat.MP3) args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+                        if (targetFormat == ConverterAudioFormat.M4R) args.addAll(listOf("-f", "ipod"))
+                    }
+                    args.add(outFile.absolutePath)
+                    return runFfmpeg(ctrl, args, item.durationMs, 0, 1, outName)
+                }
+
+                var (ok, err) = runExtract(canCopy)
+                if (!ok && canCopy && !ctrl.isCancelledNow()) {
+                    val fb = runExtract(false)
+                    ok = fb.first; err = fb.second
+                }
+                if (ok && outFile.exists() && outFile.length() > 256L) {
+                    val saved = ctrl.exportToolFile(outFile, outName, targetFormat.mime, false, false, "V→${targetFormat.label}")
+                    Pair(saved != null, if (saved != null) "האודיו חולץ ונשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                } else Pair(false, err)
+            } finally {
+                inFile.delete(); outFile.delete()
+            }
+        }
+    }
+
+    fun runBatchVideoToAudio(
+        ctrl: SonifyMediaConverterController,
+        items: List<ConverterInputFile>,
+        targetFormat: ConverterAudioFormat,
+        bitrateKbps: Int = 256
+    ) {
+        if (items.isEmpty()) { ctrl.showToolBanner("בחר סרטון אחד או יותר בתור"); return }
+        ctrl.launchProToolTask("מחלץ אודיו מ-${items.size} קבצים...", totalSteps = items.size) {
+            if (!ConverterFfmpegRuntime.isAvailable(ctrl.appContext)) return@launchProToolTask Pair(false, "דורש מנוע FFmpeg")
+            val enc = ConverterFfmpegRuntime.pickBestEncoder(targetFormat.preferredEncoders, "aac")
+            var okCount = 0
+            for ((i, item) in items.withIndex()) {
+                if (ctrl.isCancelledNow()) break
+                val base = ctrl.cleanFileName(item.displayName.substringBeforeLast("."))
+                val outName = "${base}_AUDIO.${targetFormat.ext}"
+                val inF = ctrl.copyToolUri(item.uri, "bv2a_${i}_${System.currentTimeMillis()}.${ctrl.cleanFileExt(item.displayName)}") ?: continue
+                val outF = File(ctrl.tempWorkDir, "bv2a_o_${i}_${System.currentTimeMillis()}.${targetFormat.ext}")
+                try {
+                    val args = mutableListOf("-y", "-i", inF.absolutePath, "-vn", "-map", "0:a:0", "-map_metadata", "0", "-c:a", enc)
+                    if (!targetFormat.isLossless) args.addAll(listOf("-b:a", "${bitrateKbps.coerceIn(96, 320)}k"))
+                    if (targetFormat == ConverterAudioFormat.MP3) args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+                    args.add(outF.absolutePath)
+                    if (runFfmpeg(ctrl, args, item.durationMs, i, items.size, outName).first && outF.exists() && outF.length() > 256L) {
+                        if (ctrl.exportToolFile(outF, outName, targetFormat.mime, false, false, targetFormat.label) != null) okCount++
+                    }
+                } finally {
+                    inF.delete(); outF.delete()
+                }
+            }
+            Pair(okCount > 0, "חולצו $okCount/${items.size} קבצי ${targetFormat.label}!")
+        }
+    }
+
+    fun runVideoSpeedRampVelocity(
+        ctrl: SonifyMediaConverterController,
+        item: ConverterInputFile,
+        rampStyle: String // "VELOCITY_DROP", "FAST_SLOW_FAST", "CINEMA_SLOW"
+    ) {
+        val base = ctrl.cleanFileName(item.displayName.substringBeforeLast("."))
+        val outName = "${base}_RAMP.mp4"
+        ctrl.launchProToolTask(outName) {
+            if (!ConverterFfmpegRuntime.isAvailable(ctrl.appContext)) return@launchProToolTask Pair(false, "דורש מנוע FFmpeg")
+            val inFile = ctrl.copyToolUri(item.uri, "rmp_in_${System.currentTimeMillis()}.${ctrl.cleanFileExt(item.displayName)}")
+                ?: return@launchProToolTask Pair(false, "שגיאה בקריאת הווידאו")
+            val outFile = File(ctrl.tempWorkDir, "rmp_out_${System.currentTimeMillis()}.mp4")
+            try {
+                val dur = (item.durationMs / 1000f).coerceAtLeast(3f)
+                val p1 = dur * 0.30f
+                val p2 = dur * 0.68f
+                val (s1, s2, s3) = when (rampStyle) {
+                    "FAST_SLOW_FAST" -> Triple(1.8f, 0.45f, 1.8f)
+                    "CINEMA_SLOW" -> Triple(1.0f, 0.45f, 1.0f)
+                    else -> Triple(1.0f, 0.40f, 1.75f) // VELOCITY_DROP
+                }
+                val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(inFile)
+                val segs = listOf(Triple(0f, p1, s1), Triple(p1, p2, s2), Triple(p2, dur, s3))
+                val fc = buildString {
+                    segs.forEachIndexed { i, (st, en, sp) ->
+                        val stS = String.format(Locale.US, "%.3f", st)
+                        val enS = String.format(Locale.US, "%.3f", en)
+                        val ptsM = String.format(Locale.US, "%.4f", 1.0 / sp.toDouble())
+                        append("[0:v]trim=start=$stS:end=$enS,setpts=PTS-STARTPTS,setpts=$ptsM*PTS,scale=trunc(iw/2)*2:trunc(ih/2)*2[v$i];")
+                        if (hasAudio) {
+                            val at = if (sp < 0.5f) "atempo=0.5,atempo=${String.format(Locale.US, "%.3f", sp / 0.5f)}" else "atempo=${String.format(Locale.US, "%.3f", sp)}"
+                            append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS,$at[a$i];")
+                        }
+                    }
+                    if (hasAudio) {
+                        append("[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[outv][outa]")
+                    } else {
+                        append("[v0][v1][v2]concat=n=3:v=1:a=0[outv]")
+                    }
+                }
+                val args = mutableListOf("-y", "-i", inFile.absolutePath, "-filter_complex", fc, "-map", "[outv]")
+                if (hasAudio) args.addAll(listOf("-map", "[outa]", "-c:a", "aac", "-b:a", "192k")) else args.add("-an")
+                val vEnc = ConverterFfmpegRuntime.pickBestEncoder(ConverterVideoFormat.MP4.preferredVideoEncoders, "mpeg4")
+                ctrl.appendVideoEnc(args, vEnc, ConverterVideoQuality.HIGH, 0, ConverterVideoFormat.MP4)
+                args.addAll(listOf("-pix_fmt", "yuv420p", "-movflags", "+faststart", outFile.absolutePath))
+                val (ok, err) = runFfmpeg(ctrl, args, (item.durationMs * 1.25).toLong(), 0, 1, outName)
+                if (ok && outFile.exists() && outFile.length() > 1024L) {
+                    val saved = ctrl.exportToolFile(outFile, outName, "video/mp4", true, false, "RAMP MP4")
+                    Pair(saved != null, if (saved != null) "אפקט Velocity נשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                } else Pair(false, err)
+            } finally {
+                inFile.delete(); outFile.delete()
+            }
+        }
+    }
+
+    fun runVideoChromaKey(
+        ctrl: SonifyMediaConverterController,
+        item: ConverterInputFile,
+        bgPhotoUri: Uri?,
+        keyColorHex: String, // "0x00FF00" or "0x0000FF"
+        similarity: Float
+    ) {
+        val base = ctrl.cleanFileName(item.displayName.substringBeforeLast("."))
+        val outName = "${base}_CHROMA.mp4"
+        ctrl.launchProToolTask(outName) {
+            if (!ConverterFfmpegRuntime.isAvailable(ctrl.appContext)) return@launchProToolTask Pair(false, "דורש מנוע FFmpeg")
+            val inFile = ctrl.copyToolUri(item.uri, "ck_in_${System.currentTimeMillis()}.${ctrl.cleanFileExt(item.displayName)}")
+                ?: return@launchProToolTask Pair(false, "שגיאה בקריאת הווידאו")
+            val bgFile = File(ctrl.tempWorkDir, "ck_bg_${System.currentTimeMillis()}.jpg")
+            val outFile = File(ctrl.tempWorkDir, "ck_out_${System.currentTimeMillis()}.mp4")
+            try {
+                val tw = if (item.width in 320..1920) (item.width / 2) * 2 else 1280
+                val th = if (item.height in 320..1920) (item.height / 2) * 2 else 720
+                val bgBmp = if (bgPhotoUri != null) {
+                    ctrl.appContext.contentResolver.openInputStream(bgPhotoUri)?.use { BitmapFactory.decodeStream(it) }
+                } else null
+                val renderedBg = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                val c = Canvas(renderedBg)
+                if (bgBmp != null) {
+                    c.drawBitmap(bgBmp, null, RectF(0f, 0f, tw.toFloat(), th.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+                    bgBmp.recycle()
+                } else {
+                    val p = Paint().apply {
+                        shader = android.graphics.LinearGradient(
+                            0f, 0f, tw.toFloat(), th.toFloat(),
+                            AndroidColor.rgb(12, 24, 52), AndroidColor.rgb(42, 14, 58),
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                    }
+                    c.drawRect(0f, 0f, tw.toFloat(), th.toFloat(), p)
+                }
+                FileOutputStream(bgFile).use { renderedBg.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                renderedBg.recycle()
+
+                val simStr = String.format(Locale.US, "%.2f", similarity.coerceIn(0.08f, 0.45f))
+                val hasAudio = MediaTimelineExtractor.fileHasAudioTrack(inFile)
+                val fc = "[0:v]scale=$tw:$th,chromakey=${keyColorHex}:$simStr:0.12[fg];[1:v][fg]overlay=0:0:shortest=1[outv]"
+                val args = mutableListOf("-y", "-i", inFile.absolutePath, "-loop", "1", "-i", bgFile.absolutePath, "-filter_complex", fc, "-map", "[outv]")
+                if (hasAudio) args.addAll(listOf("-map", "0:a:0", "-c:a", "copy")) else args.add("-an")
+                val vEnc = ConverterFfmpegRuntime.pickBestEncoder(ConverterVideoFormat.MP4.preferredVideoEncoders, "mpeg4")
+                ctrl.appendVideoEnc(args, vEnc, ConverterVideoQuality.HIGH, 0, ConverterVideoFormat.MP4)
+                args.addAll(listOf("-pix_fmt", "yuv420p", "-movflags", "+faststart", outFile.absolutePath))
+                val (ok, err) = runFfmpeg(ctrl, args, item.durationMs, 0, 1, outName)
+                if (ok && outFile.exists() && outFile.length() > 1024L) {
+                    val saved = ctrl.exportToolFile(outFile, outName, "video/mp4", true, false, "CHROMA MP4")
+                    Pair(saved != null, if (saved != null) "מסך ירוק הוסר ונשמר: ${saved.savedLocation}" else "שגיאה בשמירה")
+                } else Pair(false, err)
+            } finally {
+                inFile.delete(); bgFile.delete(); outFile.delete()
+            }
+        }
+    }
+
+    fun runQuickTimedTitleBurn(
+        ctrl: SonifyMediaConverterController,
+        item: ConverterInputFile,
+        titleText: String,
+        style: CapCutTextStyle,
+        position: CapCutOverlayPosition,
+        startSec: Float,
+        endSec: Float
+    ) {
+        val total = (item.durationMs / 1000f).coerceAtLeast(1f)
+        val st = startSec.coerceIn(0f, (total - 0.3f).coerceAtLeast(0f))
+        val en = (if (endSec <= st + 0.2f) total else endSec).coerceIn(st + 0.2f, total)
+        CapCutProjectRenderEngine.renderFullProject(
+            ctrl = ctrl,
+            item = item,
+            cfg = CapCutProjectConfig(
+                clips = listOf(CapCutClipSegment("t_0", 0f, total)),
+                textOverlays = listOf(CapCutTextOverlay("t_ov", titleText, st, en, position, style)),
+                exportHeightPx = if (item.height in 480..1080) item.height else 1080
+            )
         )
     }
 
