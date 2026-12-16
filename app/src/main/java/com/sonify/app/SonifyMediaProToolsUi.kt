@@ -93,7 +93,7 @@ fun ProToolsHubTabContent(
             Column(modifier = Modifier.weight(1f)) {
                 val cur = ui.inputQueue.firstOrNull()
                 Text(
-                    text = if (cur != null) "\u2066${cur.displayName}\u2069" else (if (isEn) "36 Pro Media & Document Tools" else "36 כלי המרה ועריכה מקצועיים"),
+                    text = if (cur != null) "\u2066${cur.displayName}\u2069" else (if (isEn) "72 Pro Studio & Android 17 Tools" else "72 כלי עריכה, המרה ואנדרואיד 17"),
                     color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -123,7 +123,7 @@ fun ProToolsHubTabContent(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text(if (isEn) "Search 36 tools (PDF, Watermark, 8D, Silence, Collage...)" else "חפש בין 36 כלים (PDF, סימן מים, 8D, שתיקות, קולאז', סטיקר...)", fontSize = 11.sp) },
+            placeholder = { Text(if (isEn) "Search 72 tools (CutBG, HEVC, HDR, KenBurns, LUFS, PDF...)" else "חפש בין 72 כלים (רקע, HEVC, HDR, LUFS, זום, PDF, פרקים...)", fontSize = 11.sp) },
             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = PtCyan, modifier = Modifier.size(18.dp)) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -322,19 +322,84 @@ private fun ProToolWorkstationDialog(
     var discordTargetMb by remember(tool) { mutableFloatStateOf(8f) }
     var bundleType by remember(tool) { mutableStateOf(if (activeItem?.isVideo == true) "VIDEO_TRIO" else "AUDIO_TRIO") }
 
-    // Inspector report
+    // New 36 Pro Tools states
+    var viralAudioMode by remember(tool) { mutableStateOf("NIGHTCORE") }
+    var subBassGain by remember(tool) { mutableFloatStateOf(9f) }
+    var stereoMode by remember(tool) { mutableStateOf("WIDE") }
+    var lufsTarget by remember(tool) { mutableIntStateOf(-14) }
+    var voiceFxMode by remember(tool) { mutableStateOf("ROBOT") }
+    var ringLenSec by remember(tool) { mutableFloatStateOf(30f) }
+    var ringAutoPeak by remember(tool) { mutableStateOf(true) }
+    var ringStartSec by remember(tool) { mutableFloatStateOf(0f) }
+    var ringAsM4r by remember(tool) { mutableStateOf(false) }
+    var analogMode by remember(tool) { mutableStateOf("VINYL") }
+    var djCrossfadeSec by remember(tool) { mutableFloatStateOf(4f) }
+    var channelSplitMode by remember(tool) { mutableStateOf("LEFT") }
+    var waveStyleMode by remember(tool) { mutableStateOf("WAVE") }
+    var waveColorHex by remember(tool) { mutableStateOf("0x00E5FF") }
+
+    var targetFps by remember(tool) { mutableIntStateOf(60) }
+    var cropAnchor by remember(tool) { mutableStateOf("CENTER") }
+    var vidRotDeg by remember(tool) { mutableIntStateOf(90) }
+    var vidFlipH by remember(tool) { mutableStateOf(false) }
+    var vidFlipV by remember(tool) { mutableStateOf(false) }
+    var kenBurnsMode by remember(tool) { mutableStateOf("ZOOM_IN") }
+    var kenBurnsDurSec by remember(tool) { mutableFloatStateOf(8f) }
+    var cinemaGrain by remember(tool) { mutableStateOf(true) }
+    var creativeVfx by remember(tool) { mutableStateOf("VHS") }
+    var privacyRegion by remember(tool) { mutableStateOf("CENTER") }
+    var privacyPixelate by remember(tool) { mutableStateOf(false) }
+    var hudRecLabel by remember(tool) { mutableStateOf("REC") }
+    var hudDateText by remember(tool) { mutableStateOf("HD • 60FPS • SONIFY") }
+    var freezeAtSec by remember(tool) { mutableFloatStateOf(3f) }
+    var freezeHoldSec by remember(tool) { mutableFloatStateOf(3f) }
+    var muteOnlyMode by remember(tool) { mutableStateOf(true) }
+    var hdrVividBoost by remember(tool) { mutableStateOf(true) }
+
+    var cutoutSens by remember(tool) { mutableFloatStateOf(0.55f) }
+    var cutoutFeather by remember(tool) { mutableFloatStateOf(1.6f) }
+    var cutoutBgMode by remember(tool) { mutableStateOf("TRANSPARENT") }
+    var imgCropMode by remember(tool) { mutableStateOf("CIRCLE_PNG") }
+    var imgPrivMode by remember(tool) { mutableStateOf("STORY_BLUR") }
+    var polaroidDark by remember(tool) { mutableStateOf(false) }
+    var memeTopText by remember(tool) { mutableStateOf("") }
+    var memeBottomText by remember(tool) { mutableStateOf("") }
+    var igGridCols by remember(tool) { mutableIntStateOf(3) }
+    var igGridRows by remember(tool) { mutableIntStateOf(3) }
+    var pickedPdfs by remember(tool) { mutableStateOf<List<Uri>>(emptyList()) }
+
+    var a17CodecMode by remember(tool) { mutableStateOf("HEVC") }
+    var a17Crf by remember(tool) { mutableIntStateOf(26) }
+    var thumbTimeSec by remember(tool) { mutableFloatStateOf(2f) }
+    var thumbHeadline by remember(tool) { mutableStateOf("") }
+    var thumbBadge by remember(tool) { mutableStateOf("NEW HD") }
+    var chaptersInput by remember(tool) { mutableStateOf("0:00 Intro\n0:30 Verse 1\n1:15 Chorus") }
+
+    // Inspector & Loudness/Android 17 HW reports
     var inspectorReport by remember(tool, activeItem?.id) { mutableStateOf<MediaInspectorReport?>(null) }
+    var auditReport by remember(tool, activeItem?.id) { mutableStateOf<LoudnessAndHardwareReport?>(null) }
+    var isAuditing by remember(tool, activeItem?.id) { mutableStateOf(false) }
     LaunchedEffect(tool, activeItem?.uri) {
         if (tool == ProToolId.UTIL_MEDIA_INFO && activeItem != null) {
             inspectorReport = withContext(Dispatchers.IO) {
                 SonifyProToolsEngine.inspectMediaDeep(context, activeItem)
             }
         }
+        if (tool == ProToolId.UTIL_LOUDNESS_AUDIT || tool == ProToolId.A17_HEVC_AV1_ENC) {
+            isAuditing = true
+            auditReport = withContext(Dispatchers.IO) {
+                SonifyProToolsEngine.inspectLoudnessAndAndroid17Hardware(context, if (tool == ProToolId.UTIL_LOUDNESS_AUDIT) activeItem else null)
+            }
+            isAuditing = false
+        }
     }
 
     // Pickers
     val multiImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) pickedImages = uris
+    }
+    val multiPdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) pickedPdfs = uris
     }
     val singleDocPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -369,9 +434,12 @@ private fun ProToolWorkstationDialog(
             ) {
                 // Show primary media file requirement for Audio / Video / Social tools (except Slideshow / Image / PDF tools)
                 val needsQueueMedia = tool !in setOf(
-                    ProToolId.VIDEO_SLIDESHOW,
+                    ProToolId.VIDEO_SLIDESHOW, ProToolId.VIDEO_KEN_BURNS,
                     ProToolId.IMG_CONVERT, ProToolId.IMG_COMPRESS, ProToolId.IMG_TO_PDF,
-                    ProToolId.PDF_TO_IMAGES, ProToolId.IMG_COLLAGE, ProToolId.IMG_FX_EDITOR, ProToolId.IMG_COLOR_PALETTE
+                    ProToolId.PDF_TO_IMAGES, ProToolId.IMG_COLLAGE, ProToolId.IMG_FX_EDITOR, ProToolId.IMG_COLOR_PALETTE,
+                    ProToolId.IMG_REMOVE_BG, ProToolId.IMG_CROP_AVATAR, ProToolId.IMG_PRIVACY_BLUR,
+                    ProToolId.IMG_POLAROID_CARD, ProToolId.IMG_WATERMARK_BATCH, ProToolId.IMG_IG_GRID_SPLIT,
+                    ProToolId.IMG_MEME_CREATOR, ProToolId.PDF_MERGE_COMPRESS
                 )
                 if (needsQueueMedia) {
                     Row(
@@ -741,11 +809,354 @@ private fun ProToolWorkstationDialog(
                             PtChip("MP4 + MP3 + GIF", bundleType == "VIDEO_TRIO", PtCyan) { bundleType = "VIDEO_TRIO" }
                         }
                     }
+
+                    // --- NEW AUDIO TOOLS (+10) ---
+                    ProToolId.AUDIO_NIGHTCORE_SLOWED -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("NIGHTCORE" to "Nightcore ⚡", "SLOWED" to "Slowed+Reverb 🌙", "DAYCORE" to "Daycore", "SPEDUP" to "Sped Up 1.25x").forEach { (id, lbl) ->
+                                PtChip(lbl, viralAudioMode == id, PtPink) { viralAudioMode = id }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_SUB_BASS -> {
+                        Text("${if (isEn) "Sub-Bass Boost" else "חיזוק Sub-Bass (65Hz)"}: +${subBassGain.roundToInt()} dB", color = Color.White, fontSize = 11.sp)
+                        Slider(value = subBassGain, onValueChange = { subBassGain = it }, valueRange = 3f..16f)
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_STEREO_TOOLS -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("WIDE" to (if (isEn) "Ultra Wide" else "במה רחבה"), "MONO" to "Mono", "SWAP" to (if (isEn) "Swap L/R" else "החלף L↔R"), "SIDE" to "Side Only").forEach { (id, lbl) ->
+                                PtChip(lbl, stereoMode == id, PtEmerald) { stereoMode = id }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_LUFS_MASTER -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(-14 to "Spotify/YT (-14)", -16 to "Podcast (-16)", -9 to "Club Loud (-9)").forEach { (v, lbl) ->
+                                PtChip(lbl, lufsTarget == v, PtEmerald) { lufsTarget = v }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_VOICE_CHANGER -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("ROBOT" to "🤖 רובוט", "CHIPMUNK" to "🐿 צ'יפמאנק", "DEEP" to "👹 עמוק", "RADIO" to "📻 רדיו 1950", "PHONE" to "📞 טלפון").forEach { (id, lbl) ->
+                                PtChip(lbl, voiceFxMode == id, PtViolet) { voiceFxMode = id }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_RINGTONE_STUDIO -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip(if (isEn) "Auto-Detect Peak ⚡" else "זיהוי שיא אוטומטי ⚡", ringAutoPeak, PtPink) { ringAutoPeak = true }
+                            PtChip(if (isEn) "Manual Start" else "התחלה ידנית", !ringAutoPeak, PtCyan) { ringAutoPeak = false }
+                        }
+                        if (!ringAutoPeak) {
+                            val maxS = ((activeItem?.durationMs ?: 120_000L) / 1000f).coerceAtLeast(30f)
+                            Text("${if (isEn) "Start" else "התחלה"}: ${ringStartSec.roundToInt()}s", color = Color.White, fontSize = 11.sp)
+                            Slider(value = ringStartSec.coerceIn(0f, maxS), onValueChange = { ringStartSec = it }, valueRange = 0f..maxS)
+                        }
+                        Text("${if (isEn) "Duration" else "אורך"}: ${ringLenSec.roundToInt()}s", color = Color.White, fontSize = 11.sp)
+                        Slider(value = ringLenSec, onValueChange = { ringLenSec = it }, valueRange = 10f..39f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip("MP3 (Android)", !ringAsM4r, PtEmerald) { ringAsM4r = false }
+                            PtChip("M4R (iPhone)", ringAsM4r, PtAmber) { ringAsM4r = true }
+                        }
+                    }
+                    ProToolId.AUDIO_ANALOG_WARMTH -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("VINYL" to "ויניל חם", "TAPE" to "קלטת קסטה", "DEESS" to "ריכוך צרידות De-Ess").forEach { (id, lbl) ->
+                                PtChip(lbl, analogMode == id, PtAmber) { analogMode = id }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_CROSSFADE_DJ -> {
+                        Text(
+                            text = if (ui.inputQueue.size >= 2) (if (isEn) "${ui.inputQueue.size} tracks ready in queue for seamless DJ mix ✓" else "${ui.inputQueue.size} שירים מוכנים בתור למיזוג DJ רציף ✓")
+                            else (if (isEn) "Pick 2 or more audio files in the queue above" else "בחר 2 שירים או יותר בתור למעלה כדי למזג ב-Crossfade"),
+                            color = if (ui.inputQueue.size >= 2) PtEmerald else PtAmber, fontSize = 11.sp
+                        )
+                        Text("Crossfade: ${String.format(Locale.US, "%.1fs", djCrossfadeSec)}", color = Color.White, fontSize = 11.sp)
+                        Slider(value = djCrossfadeSec, onValueChange = { djCrossfadeSec = it }, valueRange = 1f..8f)
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_CHANNEL_SPLIT -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("LEFT" to "Left (L)", "RIGHT" to "Right (R)", "MID" to "Mid (Center)", "SIDE" to "Side (Diff)").forEach { (id, lbl) ->
+                                PtChip(lbl, channelSplitMode == id, PtCyan) { channelSplitMode = id }
+                            }
+                        }
+                        AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.AUDIO_WAVEFORM_VIDEO -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("WAVE" to (if (isEn) "Waveform" else "גל קול"), "SPECTRUM" to (if (isEn) "Spectrum" else "ספקטרום"), "BARS" to "CQT Bars").forEach { (id, lbl) ->
+                                PtChip(lbl, waveStyleMode == id, PtCyan) { waveStyleMode = id }
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(ConverterAspectRatio.RATIO_16_9, ConverterAspectRatio.RATIO_9_16, ConverterAspectRatio.RATIO_1_1).forEach { r ->
+                                PtChip(if (isEn) r.labelEn.substringBefore(" ") else r.labelHe.substringBefore(" "), blurRatio == r, PtViolet) { blurRatio = r }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("0x00E5FF" to "Cyan", "0x22C55E" to "Green", "0xFF2E93" to "Pink", "0xFFB020" to "Gold").forEach { (hex, lbl) ->
+                                PtChip(lbl, waveColorHex == hex, PtEmerald) { waveColorHex = hex }
+                            }
+                        }
+                    }
+
+                    // --- NEW VIDEO TOOLS (+12) ---
+                    ProToolId.VIDEO_STABILIZE -> {
+                        Text(if (isEn) "Applies FFmpeg deshake optical smoothing to reduce handheld camera shake." else "מפעיל ייצוב אופטי (deshake) להחלקת רעידות צילום ביד.", fontSize = 11.sp)
+                    }
+                    ProToolId.VIDEO_FPS_CONVERT -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(24 to "24fps Cinema", 30 to "30fps Std", 60 to "60fps Smooth").forEach { (fps, lbl) ->
+                                PtChip(lbl, targetFps == fps, PtCyan) { targetFps = fps }
+                            }
+                        }
+                    }
+                    ProToolId.VIDEO_ASPECT_CROP -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(ConverterAspectRatio.RATIO_9_16, ConverterAspectRatio.RATIO_1_1, ConverterAspectRatio.RATIO_4_5, ConverterAspectRatio.RATIO_16_9, ConverterAspectRatio.RATIO_21_9).forEach { r ->
+                                PtChip(if (isEn) r.labelEn.substringBefore(" ") else r.labelHe.substringBefore(" "), blurRatio == r, PtCyan) { blurRatio = r }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("TOP" to (if (isEn) "Top" else "עליון"), "CENTER" to (if (isEn) "Center" else "מרכז"), "BOTTOM" to (if (isEn) "Bottom" else "תחתון")).forEach { (a, lbl) ->
+                                PtChip(lbl, cropAnchor == a, PtAmber) { cropAnchor = a }
+                            }
+                        }
+                    }
+                    ProToolId.VIDEO_ROTATE_FLIP -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(0, 90, 180, 270).forEach { d -> PtChip("${d}°", vidRotDeg == d, PtCyan) { vidRotDeg = d } }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip(if (isEn) "Flip H ↔" else "מראה ↔", vidFlipH, PtViolet) { vidFlipH = !vidFlipH }
+                            PtChip(if (isEn) "Flip V ↕" else "היפוך ↕", vidFlipV, PtViolet) { vidFlipV = !vidFlipV }
+                        }
+                    }
+                    ProToolId.VIDEO_KEN_BURNS -> {
+                        OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedExtraUri != null) (if (isEn) "Photo Selected ✓" else "נבחרה תמונה ✓") else (if (isEn) "Pick Photo for Motion" else "בחר תמונה לאנימציית זום"))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("ZOOM_IN" to "Zoom In", "ZOOM_OUT" to "Zoom Out", "PAN_RIGHT" to "Pan →").forEach { (m, lbl) ->
+                                PtChip(lbl, kenBurnsMode == m, PtCyan) { kenBurnsMode = m }
+                            }
+                        }
+                        Text("${if (isEn) "Duration" else "משך"}: ${kenBurnsDurSec.roundToInt()}s", color = Color.White, fontSize = 11.sp)
+                        Slider(value = kenBurnsDurSec, onValueChange = { kenBurnsDurSec = it }, valueRange = 4f..16f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(ConverterAspectRatio.RATIO_9_16, ConverterAspectRatio.RATIO_16_9, ConverterAspectRatio.RATIO_1_1).forEach { r ->
+                                PtChip(if (isEn) r.labelEn.substringBefore(" ") else r.labelHe.substringBefore(" "), blurRatio == r, PtAmber) { blurRatio = r }
+                            }
+                        }
+                    }
+                    ProToolId.VIDEO_CINEMA_BARS -> {
+                        Text(if (isEn) "Adds 21:9 cinema black bars, soft dark vignette & subtle film contrast." else "מוסיף פסי קולנוע 21:9, וינייט קולנועי וניגודיות סרט.", fontSize = 11.sp)
+                        PtChip(if (isEn) "Add Film Grain ✓" else "הוסף מרקם פילם (Grain) ✓", cinemaGrain, PtAmber) { cinemaGrain = !cinemaGrain }
+                    }
+                    ProToolId.VIDEO_CREATIVE_FX -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("VHS" to "VHS Retro", "GLITCH" to "RGB Glitch", "NEON" to "Neon Edge", "THERMAL" to "Thermal", "PIXEL" to "Pixelate").forEach { (id, lbl) ->
+                                PtChip(lbl, creativeVfx == id, PtPink) { creativeVfx = id }
+                            }
+                        }
+                    }
+                    ProToolId.VIDEO_PRIVACY_BLUR -> {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("TOP" to (if (isEn) "Top Strip" else "חלק עליון"), "CENTER" to (if (isEn) "Center" else "מרכז"), "BOTTOM" to (if (isEn) "Bottom" else "חלק תחתון"), "FULL" to (if (isEn) "Full Video" else "כל המסך")).forEach { (r, lbl) ->
+                                PtChip(lbl, privacyRegion == r, PtCyan) { privacyRegion = r }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip(if (isEn) "Smooth Blur" else "טשטוש חלק", !privacyPixelate, PtViolet) { privacyPixelate = false }
+                            PtChip(if (isEn) "Mosaic Pixelate" else "פיקסול צנזורה", privacyPixelate, PtPink) { privacyPixelate = true }
+                        }
+                    }
+                    ProToolId.VIDEO_REC_HUD -> {
+                        OutlinedTextField(value = hudRecLabel, onValueChange = { hudRecLabel = it }, label = { Text("REC Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = hudDateText, onValueChange = { hudDateText = it }, label = { Text(if (isEn) "Bottom Stamp" else "חותמת תחתונה (תאריך/טקסט)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    ProToolId.VIDEO_FREEZE_FRAME -> {
+                        val maxS = ((activeItem?.durationMs ?: 30_000L) / 1000f).coerceAtLeast(2f)
+                        Text("${if (isEn) "Freeze At" else "הקפא בשנייה"}: ${String.format(Locale.US, "%.1fs", freezeAtSec)}", color = Color.White, fontSize = 11.sp)
+                        Slider(value = freezeAtSec.coerceIn(0.3f, maxS), onValueChange = { freezeAtSec = it }, valueRange = 0.3f..maxS)
+                        Text("${if (isEn) "Hold Duration" else "משך הקפאה"}: ${String.format(Locale.US, "%.1fs", freezeHoldSec)}", color = Color.White, fontSize = 11.sp)
+                        Slider(value = freezeHoldSec, onValueChange = { freezeHoldSec = it }, valueRange = 1f..6f)
+                    }
+                    ProToolId.VIDEO_MUTE_MIX -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip(if (isEn) "Mute Video Audio 🔇" else "השתק סאונד 🔇", muteOnlyMode, PtRed) { muteOnlyMode = true }
+                            PtChip(if (isEn) "Replace Soundtrack 🎵" else "החלף פסקול 🎵", !muteOnlyMode, PtEmerald) { muteOnlyMode = false }
+                        }
+                        if (!muteOnlyMode) {
+                            OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (pickedExtraUri != null) (if (isEn) "Audio Ready ✓" else "נבחר קובץ אודיו ✓") else (if (isEn) "Pick Replacement Audio" else "בחר קובץ אודיו להחלפה"))
+                            }
+                        }
+                    }
+                    ProToolId.VIDEO_HDR_TO_SDR -> {
+                        Text(if (isEn) "Converts 10-bit HLG/PQ HDR videos (Android 15–17 cameras) into accurate, vivid BT.709 SDR." else "ממיר סרטוני HDR 10-bit (ממצלמות אנדרואיד 15–17) ל-SDR BT.709 חד ועשיר ללא צבעים דהויים.", fontSize = 11.sp)
+                        PtChip(if (isEn) "Extra Vivid Boost ✓" else "חיזוק צבע וניגודיות ✓", hdrVividBoost, PtCyan) { hdrVividBoost = !hdrVividBoost }
+                    }
+
+                    // --- NEW IMAGE & PDF TOOLS (+8) ---
+                    ProToolId.IMG_REMOVE_BG -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos selected ✓" else "תמונות נבחרו ✓"}" else (if (isEn) "Pick Photo(s) to Cut Background" else "בחר תמונה/ות לחיתוך רקע"))
+                        }
+                        Text("${if (isEn) "Cutout Sensitivity" else "רגישות חיתוך"}: ${(cutoutSens * 100).roundToInt()}%", color = Color.White, fontSize = 10.5.sp)
+                        Slider(value = cutoutSens, onValueChange = { cutoutSens = it }, valueRange = 0.25f..0.85f)
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("TRANSPARENT" to (if (isEn) "Transparent PNG" else "שקוף PNG"), "WHITE" to (if (isEn) "White BG" else "רקע לבן"), "BLACK" to (if (isEn) "Dark Studio" else "אולפן כהה"), "STUDIO_BLUE" to (if (isEn) "Blue BG" else "כחול")).forEach { (id, lbl) ->
+                                PtChip(lbl, cutoutBgMode == id, PtAmber) { cutoutBgMode = id }
+                            }
+                        }
+                    }
+                    ProToolId.IMG_CROP_AVATAR -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos ✓" else "תמונות ✓"}" else (if (isEn) "Pick Photo(s)" else "בחר תמונה/ות"))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("CIRCLE_PNG" to "⭕ Avatar PNG", "1:1" to "1:1", "4:5" to "4:5", "9:16" to "9:16", "16:9" to "16:9").forEach { (id, lbl) ->
+                                PtChip(lbl, imgCropMode == id, PtAmber) { imgCropMode = id }
+                            }
+                        }
+                    }
+                    ProToolId.IMG_PRIVACY_BLUR -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos ✓" else "תמונות ✓"}" else (if (isEn) "Pick Photo(s)" else "בחר תמונה/ות"))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("STORY_BLUR" to "9:16 Story Blur", "PIXEL_TOP" to (if (isEn) "Pixel Top" else "פיקסל למעלה"), "PIXEL_CENTER" to (if (isEn) "Pixel Center" else "פיקסל מרכז"), "PIXEL_BOTTOM" to (if (isEn) "Pixel Bottom" else "פיקסל למטה")).forEach { (id, lbl) ->
+                                PtChip(lbl, imgPrivMode == id, PtPink) { imgPrivMode = id }
+                            }
+                        }
+                    }
+                    ProToolId.IMG_POLAROID_CARD -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos ✓" else "תמונות ✓"}" else (if (isEn) "Pick Photo(s)" else "בחר תמונה/ות"))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip(if (isEn) "Classic White" else "לבן קלאסי", !polaroidDark, PtAmber) { polaroidDark = false }
+                            PtChip(if (isEn) "Dark Luxe" else "שחור יוקרתי", polaroidDark, PtViolet) { polaroidDark = true }
+                        }
+                        OutlinedTextField(value = memeBottomText, onValueChange = { memeBottomText = it }, label = { Text(if (isEn) "Polaroid Caption (RTL)" else "כיתוב מתחת לתמונה (עברית/אנגלית)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    ProToolId.IMG_WATERMARK_BATCH -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos ✓" else "תמונות ✓"}" else (if (isEn) "Pick Photos for Watermark" else "בחר תמונות לסימן מים"))
+                        }
+                        OutlinedTextField(value = wmText, onValueChange = { wmText = it }, label = { Text(if (isEn) "Watermark Text" else "טקסט סימן מים") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedExtraUri != null) (if (isEn) "Logo PNG Selected ✓" else "נבחר לוגו ✓") else (if (isEn) "Or Pick Logo Image" else "או בחר תמונת לוגו"))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            WatermarkPosition.entries.forEach { pos -> PtChip(if (isEn) pos.labelEn else pos.labelHe, wmPos == pos, PtAmber) { wmPos = pos } }
+                        }
+                    }
+                    ProToolId.IMG_IG_GRID_SPLIT -> {
+                        OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedExtraUri != null) (if (isEn) "Photo Selected ✓" else "תמונה נבחרה ✓") else (if (isEn) "Pick 1 Photo to Split" else "בחר תמונה אחת לפיצול"))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip("3×3 (9)", igGridCols == 3 && igGridRows == 3, PtAmber) { igGridCols = 3; igGridRows = 3 }
+                            PtChip("3×2 (6)", igGridCols == 3 && igGridRows == 2, PtAmber) { igGridCols = 3; igGridRows = 2 }
+                            PtChip("3×1 (3)", igGridCols == 3 && igGridRows == 1, PtAmber) { igGridCols = 3; igGridRows = 1 }
+                            PtChip("2×2 (4)", igGridCols == 2 && igGridRows == 2, PtAmber) { igGridCols = 2; igGridRows = 2 }
+                        }
+                    }
+                    ProToolId.IMG_MEME_CREATOR -> {
+                        OutlinedButton(onClick = { multiImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedImages.isNotEmpty()) "${pickedImages.size} ${if (isEn) "photos ✓" else "תמונות ✓"}" else (if (isEn) "Pick Meme Photo" else "בחר תמונה למם"))
+                        }
+                        OutlinedTextField(value = memeTopText, onValueChange = { memeTopText = it }, label = { Text(if (isEn) "Top Caption" else "כותרת עליונה") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = memeBottomText, onValueChange = { memeBottomText = it }, label = { Text(if (isEn) "Bottom Caption" else "כותרת תחתונה") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    ProToolId.PDF_MERGE_COMPRESS -> {
+                        OutlinedButton(onClick = { multiPdfPicker.launch(arrayOf("application/pdf")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedPdfs.isNotEmpty()) "${pickedPdfs.size} ${if (isEn) "PDF files selected ✓" else "קובצי PDF נבחרו ✓"}" else (if (isEn) "Pick 1 or Multiple PDF Files" else "בחר קובץ PDF אחד או יותר לאיחוד/כיווץ"))
+                        }
+                        OutlinedTextField(value = pdfTitle, onValueChange = { pdfTitle = it }, label = { Text(if (isEn) "Output PDF Name" else "שם קובץ ה-PDF המאוחד") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Text("${if (isEn) "Compression Quality" else "איכות כיווץ"}: $imgQuality%", color = Color.White, fontSize = 10.5.sp)
+                        Slider(value = imgQuality.toFloat(), onValueChange = { imgQuality = it.roundToInt() }, valueRange = 45f..95f)
+                    }
+
+                    // --- NEW ANDROID 17 & CREATOR TOOLS (+6) ---
+                    ProToolId.A17_HEVC_AV1_ENC -> {
+                        auditReport?.let { rep ->
+                            Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Color(0xFF0A101C)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                InfoLine("OS", rep.androidVersionLabel)
+                                InfoLine("HW Encoders", rep.hwCodecsSummary)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PtChip("HEVC (H.265 MP4)", a17CodecMode == "HEVC", PtCyan) { a17CodecMode = "HEVC" }
+                            PtChip("VP9 (WebM)", a17CodecMode == "VP9", PtViolet) { a17CodecMode = "VP9" }
+                        }
+                        Text("CRF (${if (isEn) "Lower = Higher Quality" else "נמוך = איכות גבוהה"}): $a17Crf", color = Color.White, fontSize = 10.5.sp)
+                        Slider(value = a17Crf.toFloat(), onValueChange = { a17Crf = it.roundToInt() }, valueRange = 20f..34f)
+                    }
+                    ProToolId.SOC_LIVE_WALLPAPER -> {
+                        Text(if (isEn) "Exports a smooth muted 9:16 (1080×1920) 60fps MP4 tailored for Android Lockscreen Live Wallpapers." else "מייצא סרטון 9:16 (1080×1920) מושתק וחלק ב-60fps מותאם במיוחד לרקע חי במסך הנעילה.", fontSize = 11.sp)
+                    }
+                    ProToolId.SOC_YT_THUMBNAIL -> {
+                        OutlinedButton(onClick = { singleDocPicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (pickedExtraUri != null) (if (isEn) "Custom Photo Selected ✓" else "נבחרה תמונה ✓") else (if (isEn) "Optional: Pick Photo (or uses Video Frame)" else "אופציונלי: בחר תמונה (או יצלם פריים מהווידאו)"))
+                        }
+                        if (pickedExtraUri == null && activeItem != null) {
+                            val maxS = (activeItem.durationMs / 1000f).coerceAtLeast(5f)
+                            Text("${if (isEn) "Frame Timestamp" else "שנייה בסרטון"}: ${thumbTimeSec.roundToInt()}s", color = Color.White, fontSize = 10.5.sp)
+                            Slider(value = thumbTimeSec.coerceIn(0f, maxS), onValueChange = { thumbTimeSec = it }, valueRange = 0f..maxS)
+                        }
+                        OutlinedTextField(value = thumbHeadline, onValueChange = { thumbHeadline = it }, label = { Text(if (isEn) "Big Headline" else "כותרת גדולה על הטאמבנייל") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = thumbBadge, onValueChange = { thumbBadge = it }, label = { Text(if (isEn) "Corner Badge" else "תגית בפינה (למשל חדש / HD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    ProToolId.UTIL_CHAPTER_SPLIT -> {
+                        Text(if (isEn) "One chapter per line (MM:SS Name):" else "הדבק פרק אחד בכל שורה (למשל 0:00 פתיח):", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
+                        OutlinedTextField(value = chaptersInput, onValueChange = { chaptersInput = it }, minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth())
+                        if (activeItem?.isVideo != true) AudioFmtRow(targetAudioFmt) { targetAudioFmt = it }
+                    }
+                    ProToolId.SOC_CREATOR_PACK_X4 -> {
+                        Text(if (isEn) "Exports 4 creator deliverables in 1 tap: Reels 9:16 + WhatsApp <15MB + MP3 + 1280×720 Thumbnail!" else "מייצא 4 קבצים מוכנים לפרסום בלחיצה אחת: Reels 9:16 + WhatsApp + MP3 + טאמבנייל HD!", fontSize = 11.sp)
+                        OutlinedTextField(value = thumbHeadline, onValueChange = { thumbHeadline = it }, label = { Text(if (isEn) "Thumbnail Headline (optional)" else "כותרת לטאמבנייל (אופציונלי)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    ProToolId.UTIL_LOUDNESS_AUDIT -> {
+                        if (isAuditing) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = PtCyan)
+                                Text(if (isEn) "Scanning EBU R128 LUFS & Hardware Codecs..." else "סורק עוצמת LUFS וקודקי חומרה של המכשיר...", fontSize = 11.sp)
+                            }
+                        } else {
+                            auditReport?.let { rep ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF0A101C)).padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    InfoLine("System", rep.androidVersionLabel)
+                                    InfoLine("HW Encoders", rep.hwCodecsSummary)
+                                    InfoLine("HEVC / AV1 / VP9", "${if (rep.supportsHevcHw) "✓" else "—"} / ${if (rep.supportsAv1Hw) "✓" else "—"} / ${if (rep.supportsVp9Hw) "✓" else "—"}")
+                                    HorizontalDivider(color = PtBorder, modifier = Modifier.padding(vertical = 3.dp))
+                                    InfoLine("Integrated LUFS", rep.integratedLufs)
+                                    InfoLine("Loudness Range", rep.loudnessRangeLu)
+                                    InfoLine("True Peak", rep.truePeakDbfs)
+                                    Text(if (isEn) rep.recommendationEn else rep.recommendationHe, color = PtEmerald, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
-            if (tool != ProToolId.UTIL_MEDIA_INFO && tool != ProToolId.IMG_COLOR_PALETTE) {
+            if (tool != ProToolId.UTIL_MEDIA_INFO && tool != ProToolId.IMG_COLOR_PALETTE && tool != ProToolId.UTIL_LOUDNESS_AUDIT) {
                 Button(
                     onClick = {
                         when (tool) {
@@ -829,7 +1240,160 @@ private fun ProToolWorkstationDialog(
                             ProToolId.SOC_STICKER_WEBP -> activeItem?.let { SonifyProToolsEngine.runAnimatedStickerMaker(controller, it, stickerWebp) }
                             ProToolId.UTIL_STRIP_META -> activeItem?.let { SonifyProToolsEngine.runPrivacyMetadataStripper(controller, it) }
                             ProToolId.UTIL_MULTI_BUNDLE -> activeItem?.let { SonifyProToolsEngine.runMultiFormatBundle(controller, it, bundleType) }
-                            ProToolId.UTIL_MEDIA_INFO, ProToolId.IMG_COLOR_PALETTE -> Unit
+
+                            // --- NEW AUDIO EXEC (+10) ---
+                            ProToolId.AUDIO_NIGHTCORE_SLOWED -> activeItem?.let {
+                                val chain = when (viralAudioMode) {
+                                    "SLOWED" -> "asetrate=44100*0.84,aresample=44100,aecho=0.8:0.88:60|110:0.42|0.25"
+                                    "DAYCORE" -> "asetrate=44100*0.88,aresample=44100"
+                                    "SPEDUP" -> "atempo=1.25"
+                                    else -> "asetrate=44100*1.24,aresample=44100,atempo=1.02"
+                                }
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, viralAudioMode, chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_SUB_BASS -> activeItem?.let {
+                                val g = subBassGain.roundToInt()
+                                val chain = "equalizer=f=55:t=q:w=0.9:g=$g,bass=g=${(g * 0.6f).roundToInt()}:f=95:w=0.6,alimiter=limit=0.95"
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, "SUBBASS", chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_STEREO_TOOLS -> activeItem?.let {
+                                val chain = when (stereoMode) {
+                                    "MONO" -> "pan=mono|c0=0.5*c0+0.5*c1"
+                                    "SWAP" -> "pan=stereo|c0=c1|c1=c0"
+                                    "SIDE" -> "stereotools=mlev=0.015625:slev=1.4"
+                                    else -> "extrastereo=m=1.9"
+                                }
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, stereoMode, chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_LUFS_MASTER -> activeItem?.let {
+                                val chain = "loudnorm=I=$lufsTarget:TP=-1.0:LRA=11"
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, "LUFS${abs(lufsTarget)}", chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_VOICE_CHANGER -> activeItem?.let {
+                                val chain = when (voiceFxMode) {
+                                    "CHIPMUNK" -> "asetrate=44100*1.45,aresample=44100"
+                                    "DEEP" -> "asetrate=44100*0.72,aresample=44100,bass=g=6"
+                                    "RADIO" -> "highpass=f=450,lowpass=f=2800,acrusher=bits=8:mode=log"
+                                    "PHONE" -> "bandpass=f=1500:width_type=h:w=1800,compand"
+                                    else -> "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75"
+                                }
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, voiceFxMode, chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_RINGTONE_STUDIO -> activeItem?.let {
+                                SonifyProToolsEngine.runAudioRingtoneStudio(controller, it, ringLenSec, ringAutoPeak, ringStartSec, ringAsM4r)
+                            }
+                            ProToolId.AUDIO_ANALOG_WARMTH -> activeItem?.let {
+                                val chain = when (analogMode) {
+                                    "TAPE" -> "lowpass=f=11500,bass=g=3:f=120,compand=attacks=0.05:decays=0.2"
+                                    "DEESS" -> "equalizer=f=6800:t=q:w=2.0:g=-5,equalizer=f=9200:t=q:w=2.0:g=-4"
+                                    else -> "highpass=f=35,lowpass=f=13500,bass=g=4:f=100,equalizer=f=3500:t=q:w=1.2:g=2"
+                                }
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, analogMode, chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_CROSSFADE_DJ -> SonifyProToolsEngine.runAudioCrossfadeDjMix(controller, ui.inputQueue, djCrossfadeSec, targetAudioFmt)
+                            ProToolId.AUDIO_CHANNEL_SPLIT -> activeItem?.let {
+                                val chain = when (channelSplitMode) {
+                                    "RIGHT" -> "pan=mono|c0=c1"
+                                    "MID" -> "pan=mono|c0=0.5*c0+0.5*c1"
+                                    "SIDE" -> "pan=mono|c0=0.5*c0-0.5*c1"
+                                    else -> "pan=mono|c0=c0"
+                                }
+                                SonifyProToolsEngine.runAudioFilterTool(controller, it, "CH_$channelSplitMode", chain, targetAudioFmt)
+                            }
+                            ProToolId.AUDIO_WAVEFORM_VIDEO -> activeItem?.let {
+                                SonifyProToolsEngine.runAudioWaveformVideoPro(controller, it, waveStyleMode, blurRatio, waveColorHex)
+                            }
+
+                            // --- NEW VIDEO EXEC (+12) ---
+                            ProToolId.VIDEO_STABILIZE -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, "STAB", "deshake=rx=24:ry=24:edge=mirror", "")
+                            }
+                            ProToolId.VIDEO_FPS_CONVERT -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, "${targetFps}FPS", "fps=$targetFps", "")
+                            }
+                            ProToolId.VIDEO_ASPECT_CROP -> activeItem?.let {
+                                val tw = if (blurRatio.w > 0) blurRatio.w else 720
+                                val th = if (blurRatio.h > 0) blurRatio.h else 1280
+                                val yExpr = when (cropAnchor) {
+                                    "TOP" -> "0"
+                                    "BOTTOM" -> "ih-$th"
+                                    else -> "(ih-$th)/2"
+                                }
+                                val vf = "scale=$tw:$th:force_original_aspect_ratio=increase,crop=$tw:$th:(iw-$tw)/2:$yExpr"
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, "CROP", vf, "")
+                            }
+                            ProToolId.VIDEO_ROTATE_FLIP -> activeItem?.let {
+                                val parts = mutableListOf<String>()
+                                when (vidRotDeg) {
+                                    90 -> parts.add("transpose=1")
+                                    180 -> parts.add("hflip,vflip")
+                                    270 -> parts.add("transpose=2")
+                                }
+                                if (vidFlipH) parts.add("hflip")
+                                if (vidFlipV) parts.add("vflip")
+                                if (parts.isEmpty()) parts.add("transpose=1")
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, "ROT", parts.joinToString(","), "")
+                            }
+                            ProToolId.VIDEO_KEN_BURNS -> pickedExtraUri?.let { photo ->
+                                SonifyProToolsEngine.runVideoKenBurnsMotion(controller, photo, activeItem?.takeIf { !it.isVideo }?.uri, kenBurnsMode, kenBurnsDurSec, blurRatio)
+                            }
+                            ProToolId.VIDEO_CINEMA_BARS -> activeItem?.let {
+                                val grainPart = if (cinemaGrain) ",noise=alls=8:allf=t+u" else ""
+                                val vf = "drawbox=x=0:y=0:w=iw:h=ih*0.12:color=black@1:t=fill,drawbox=x=0:y=ih*0.88:w=iw:h=ih*0.12:color=black@1:t=fill,vignette=PI/4,eq=contrast=1.08:saturation=1.10$grainPart"
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, "CINEMA21_9", vf, "")
+                            }
+                            ProToolId.VIDEO_CREATIVE_FX -> activeItem?.let {
+                                val vf = when (creativeVfx) {
+                                    "GLITCH" -> "rgbashift=rh=-6:bh=6:rv=2:bv=-2,eq=contrast=1.12"
+                                    "NEON" -> "edgedetect=low=0.08:high=0.25:mode=colormix"
+                                    "THERMAL" -> "format=gray,pseudocolor=preset=heat"
+                                    "PIXEL" -> "scale=iw/12:ih/12:flags=neighbor,scale=iw*12:ih*12:flags=neighbor"
+                                    else -> "rgbashift=rh=-2:bh=2,eq=contrast=1.12:saturation=1.28,noise=alls=14:allf=t+u"
+                                }
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, creativeVfx, vf, "")
+                            }
+                            ProToolId.VIDEO_PRIVACY_BLUR -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoPrivacyBlur(controller, it, privacyRegion, privacyPixelate)
+                            }
+                            ProToolId.VIDEO_REC_HUD -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoRecHudOverlay(controller, it, hudRecLabel, hudDateText)
+                            }
+                            ProToolId.VIDEO_FREEZE_FRAME -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoFreezeFrameMoment(controller, it, freezeAtSec, freezeHoldSec)
+                            }
+                            ProToolId.VIDEO_MUTE_MIX -> activeItem?.let {
+                                if (muteOnlyMode) {
+                                    SonifyProToolsEngine.runVideoTransformTool(controller, it, "MUTE", "null", "volume=0")
+                                } else if (pickedExtraUri != null) {
+                                    controller.setSecondaryAudioUri(pickedExtraUri)
+                                    controller.startMuxAudioIntoVideo(mixWithOriginal = false, origVol = 0f, newAudioVol = 1f)
+                                }
+                            }
+                            ProToolId.VIDEO_HDR_TO_SDR -> activeItem?.let {
+                                SonifyProToolsEngine.runVideoHdrToSdrTonemap(controller, it, hdrVividBoost)
+                            }
+
+                            // --- NEW IMAGE & PDF EXEC (+8) ---
+                            ProToolId.IMG_REMOVE_BG -> SonifyProToolsEngine.runImageSmartBackgroundRemove(controller, pickedImages, cutoutSens, cutoutFeather, cutoutBgMode)
+                            ProToolId.IMG_CROP_AVATAR -> SonifyProToolsEngine.runImageCropOrCircleAvatar(controller, pickedImages, imgCropMode)
+                            ProToolId.IMG_PRIVACY_BLUR -> SonifyProToolsEngine.runImagePrivacyOrStoryFrame(controller, pickedImages, imgPrivMode)
+                            ProToolId.IMG_POLAROID_CARD -> SonifyProToolsEngine.runImagePolaroidOrMeme(controller, pickedImages, isPolaroid = true, darkFrame = polaroidDark, topText = "", bottomText = memeBottomText)
+                            ProToolId.IMG_WATERMARK_BATCH -> SonifyProToolsEngine.runImageBatchWatermark(controller, pickedImages, wmText, pickedExtraUri, wmPos, wmOpacity)
+                            ProToolId.IMG_IG_GRID_SPLIT -> pickedExtraUri?.let { SonifyProToolsEngine.runImageInstagramGridSplit(controller, it, igGridCols, igGridRows) }
+                            ProToolId.IMG_MEME_CREATOR -> SonifyProToolsEngine.runImagePolaroidOrMeme(controller, pickedImages, isPolaroid = false, darkFrame = false, topText = memeTopText, bottomText = memeBottomText)
+                            ProToolId.PDF_MERGE_COMPRESS -> SonifyProToolsEngine.runPdfMergeAndCompress(controller, pickedPdfs, pdfTitle, imgQuality)
+
+                            // --- NEW ANDROID 17 & CREATOR EXEC (+6) ---
+                            ProToolId.A17_HEVC_AV1_ENC -> activeItem?.let { SonifyProToolsEngine.runAndroid17HevcOrVp9Encode(controller, it, a17CodecMode, a17Crf) }
+                            ProToolId.SOC_LIVE_WALLPAPER -> activeItem?.let {
+                                val vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=60"
+                                SonifyProToolsEngine.runVideoTransformTool(controller, it, "WALL60", vf, "volume=0")
+                            }
+                            ProToolId.SOC_YT_THUMBNAIL -> SonifyProToolsEngine.runYoutubeThumbnailGenerator(controller, activeItem, pickedExtraUri, thumbTimeSec, thumbHeadline, thumbBadge, android.graphics.Color.rgb(0, 229, 255))
+                            ProToolId.UTIL_CHAPTER_SPLIT -> activeItem?.let { SonifyProToolsEngine.runChapterListSplit(controller, it, chaptersInput, targetAudioFmt) }
+                            ProToolId.SOC_CREATOR_PACK_X4 -> activeItem?.let { SonifyProToolsEngine.runCreatorExportPackX4(controller, it, thumbHeadline) }
+
+                            ProToolId.UTIL_MEDIA_INFO, ProToolId.IMG_COLOR_PALETTE, ProToolId.UTIL_LOUDNESS_AUDIT -> Unit
                         }
                         onDismiss()
                     },
@@ -936,6 +1500,42 @@ private fun toolIcon(tool: ProToolId): ImageVector = when (tool) {
     ProToolId.UTIL_STRIP_META -> Icons.Rounded.Security
     ProToolId.UTIL_MEDIA_INFO -> Icons.Rounded.Info
     ProToolId.UTIL_MULTI_BUNDLE -> Icons.Rounded.LibraryAdd
+    ProToolId.AUDIO_NIGHTCORE_SLOWED -> Icons.Rounded.Bolt
+    ProToolId.AUDIO_SUB_BASS -> Icons.Rounded.Speaker
+    ProToolId.AUDIO_STEREO_TOOLS -> Icons.Rounded.SurroundSound
+    ProToolId.AUDIO_LUFS_MASTER -> Icons.Rounded.GraphicEq
+    ProToolId.AUDIO_VOICE_CHANGER -> Icons.Rounded.RecordVoiceOver
+    ProToolId.AUDIO_RINGTONE_STUDIO -> Icons.Rounded.NotificationsActive
+    ProToolId.AUDIO_ANALOG_WARMTH -> Icons.Rounded.Album
+    ProToolId.AUDIO_CROSSFADE_DJ -> Icons.Rounded.QueueMusic
+    ProToolId.AUDIO_CHANNEL_SPLIT -> Icons.Rounded.CompareArrows
+    ProToolId.AUDIO_WAVEFORM_VIDEO -> Icons.Rounded.Waves
+    ProToolId.VIDEO_STABILIZE -> Icons.Rounded.CenterFocusStrong
+    ProToolId.VIDEO_FPS_CONVERT -> Icons.Rounded.SlowMotionVideo
+    ProToolId.VIDEO_ASPECT_CROP -> Icons.Rounded.Crop
+    ProToolId.VIDEO_ROTATE_FLIP -> Icons.Rounded.Rotate90DegreesCw
+    ProToolId.VIDEO_KEN_BURNS -> Icons.Rounded.ZoomIn
+    ProToolId.VIDEO_CINEMA_BARS -> Icons.Rounded.Theaters
+    ProToolId.VIDEO_CREATIVE_FX -> Icons.Rounded.AutoAwesome
+    ProToolId.VIDEO_PRIVACY_BLUR -> Icons.Rounded.BlurCircular
+    ProToolId.VIDEO_REC_HUD -> Icons.Rounded.Videocam
+    ProToolId.VIDEO_FREEZE_FRAME -> Icons.Rounded.Pause
+    ProToolId.VIDEO_MUTE_MIX -> Icons.Rounded.VolumeOff
+    ProToolId.VIDEO_HDR_TO_SDR -> Icons.Rounded.HdrOn
+    ProToolId.IMG_REMOVE_BG -> Icons.Rounded.AutoFixNormal
+    ProToolId.IMG_CROP_AVATAR -> Icons.Rounded.AccountCircle
+    ProToolId.IMG_PRIVACY_BLUR -> Icons.Rounded.GridOn
+    ProToolId.IMG_POLAROID_CARD -> Icons.Rounded.Photo
+    ProToolId.IMG_WATERMARK_BATCH -> Icons.Rounded.Copyright
+    ProToolId.IMG_IG_GRID_SPLIT -> Icons.Rounded.ViewModule
+    ProToolId.IMG_MEME_CREATOR -> Icons.Rounded.TextFields
+    ProToolId.PDF_MERGE_COMPRESS -> Icons.Rounded.FileCopy
+    ProToolId.A17_HEVC_AV1_ENC -> Icons.Rounded.Memory
+    ProToolId.SOC_LIVE_WALLPAPER -> Icons.Rounded.Wallpaper
+    ProToolId.SOC_YT_THUMBNAIL -> Icons.Rounded.SmartDisplay
+    ProToolId.UTIL_CHAPTER_SPLIT -> Icons.Rounded.FormatListNumbered
+    ProToolId.SOC_CREATOR_PACK_X4 -> Icons.Rounded.RocketLaunch
+    ProToolId.UTIL_LOUDNESS_AUDIT -> Icons.Rounded.Analytics
 }
 
 private fun formatToolDuration(ms: Long): String {
