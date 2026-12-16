@@ -5652,11 +5652,15 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
     var plSeedLikedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var aiPrompt by remember { mutableStateOf("") }
+    var aiExclude by remember { mutableStateOf("") }
     var aiAutoCount by remember { mutableStateOf(true) }
     var aiCount by remember { mutableIntStateOf(25) }
     var aiLang by remember { mutableStateOf("משולב") }
     var aiEnergy by remember { mutableStateOf("מאוזן") }
     var aiEra by remember { mutableStateOf("הכל") }
+    var aiFreshDiscovery by remember { mutableStateOf(false) }
+    var aiStudioOnly by remember { mutableStateOf(true) }
+    var aiStrictVibe by remember { mutableStateOf(false) }
     var friendCodeOrName by remember { mutableStateOf("") }
     var friendManualArtists by remember { mutableStateOf("") }
     var jamJoinInput by remember { mutableStateOf("") }
@@ -5817,11 +5821,97 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     ) { Text(str.create, fontWeight = FontWeight.ExtraBold) }
                 }
                 2 -> {
-                    Text(str.aiStudioTitle, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = lgAccent())
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = aiPrompt, onValueChange = { aiPrompt = it }, label = { Text(str.t("תאר סגנון, אווירה, אמן או פעילות...", "Describe vibe, genre, artist or activity...")) }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    Spacer(Modifier.height(10.dp))
+                    val quickVibePresets = remember(isEn) {
+                        listOf(
+                            Triple(str.t("אימון חזק", "Gym Pump"), str.t("אימון כושר אינטנסיבי עם באס וקצב גבוה שמרים אנרגיה", "High-energy gym workout with driving beats and hype hooks"), Triple("משולב", "אנרגטי", "חדש (2024+)")),
+                            Triple(str.t("דרייב לילה", "Night Drive"), str.t("נסיעת לילה על כביש מהיר, אווירה קולנועית וביטים חלקים", "Late night highway drive, sleek atmospheric R&B and synth pop"), Triple("אנגלית", "מאוזן", "הכל")),
+                            Triple(str.t("ישראלי חדש", "New Israeli"), str.t("להיטי פופ ומוזיקה ישראלית עדכנית ואווירה כיפית", "Modern Israeli pop and fresh Hebrew chart hits"), Triple("עברית", "מאוזן", "חדש (2024+)")),
+                            Triple(str.t("לימודים וריכוז", "Deep Focus"), str.t("מוזיקה שקטה לריכוז ולימודים, ביטים רכים ללא הפרעות", "Calm lo-fi, ambient and soft acoustic tracks for deep focus"), Triple("אנגלית", "רגוע", "הכל")),
+                            Triple(str.t("מסיבה והיטים", "Party Hits"), str.t("שירי מסיבה קצביים ומוכרים שמרימים את האווירה מהשיר הראשון", "Upbeat party bangers and instant dancefloor hooks"), Triple("משולב", "אנרגטי", "חדש (2024+)")),
+                            Triple(str.t("רוק וגיטרות", "Alt Rock"), str.t("רוק אלטרנטיבי וגיטרות סוחפות עם פזמונים אדירים", "Driving alternative rock and iconic anthems with strong guitars"), Triple("אנגלית", "אנרגטי", "הכל")),
+                            Triple(str.t("צ'יל לילה", "Late Chill"), str.t("וייב לילה רגוע, אינדי רך ושירים חמים להירגעות", "Warm late-night chill, mellow indie and smooth vocals"), Triple("משולב", "רגוע", "הכל")),
+                            Triple(str.t("קלאסיקות", "Classics"), str.t("קלאסיקות נצחיות ושירים שכולם אוהבים מכל הזמנים", "Timeless evergreen classics and legendary songs"), Triple("משולב", "מאוזן", "קלאסיקות"))
+                        )
+                    }
+                    val surpriseIdeas = remember(isEn) {
+                        if (isEn) listOf(
+                            "Late night rooftop R&B and moody alt-pop with smooth basslines",
+                            "High-tempo running mix with punchy hip-hop and electronic drops",
+                            "Rainy afternoon indie acoustic and warm nostalgic melodies",
+                            "2010s throwback pop and dance hits everyone knows by heart",
+                            "Dark cinematic electronic and cyberpunk beats for gaming & coding"
+                        ) else listOf(
+                            "נסיעת ערב שקטה עם אינדי, פופ אלטרנטיבי ובאס עמוק",
+                            "אימון ריצה בקצב גבוה עם היפ הופ, רוק ואלקטרוני ממריץ",
+                            "שירים ישראליים מרגשים וכיפיים לשישי בצהריים עם חברים",
+                            "נוסטלגיה של שנות ה-2010 — להיטים שכולם מכירים בעל פה",
+                            "וייב סייברפאנק וגיימינג לילי עם ביטים חדים ואנרגיה בלתי פוסקת"
+                        )
+                    }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(str.aiStudioTitle, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, color = lgAccent())
+                        TextButton(
+                            onClick = {
+                                val nextIdea = surpriseIdeas.filter { it != aiPrompt }.randomOrNull() ?: surpriseIdeas.first()
+                                aiPrompt = nextIdea
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.Casino, null, tint = lgAccent(), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(str.t("הפתע אותי", "Surprise Me"), color = lgAccent(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    // 1-Tap Quick Vibe Templates
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(quickVibePresets) { (chipLabel, templatePrompt, defaults) ->
+                            AssistChip(
+                                onClick = {
+                                    aiPrompt = templatePrompt
+                                    aiLang = defaults.first
+                                    aiEnergy = defaults.second
+                                    aiEra = defaults.third
+                                },
+                                label = { Text(chipLabel, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = aiPrompt,
+                        onValueChange = { if (it.length <= 320) aiPrompt = it },
+                        label = { Text(str.t("תאר סגנון, אווירה, אמן או פעילות...", "Describe vibe, genre, artist or activity...")) },
+                        placeholder = { Text(str.t("למשל: דרייב לילה עם The Weeknd, או רק שירים של עומר אדם...", "e.g. Late night drive with The Weeknd, or energetic gym rap..."), fontSize = 12.sp) },
+                        trailingIcon = {
+                            if (aiPrompt.isNotBlank()) {
+                                IconButton(onClick = { aiPrompt = "" }) {
+                                    Icon(Icons.Rounded.Close, str.t("נקה", "Clear"), tint = SpotifySubtle, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = aiExclude,
+                        onValueChange = { if (it.length <= 120) aiExclude = it },
+                        label = { Text(str.t("החרגה (אופציונלי — אמן או סגנון שלא לשים)", "Exclude (optional — artists or genres to skip)"), fontSize = 12.sp) },
+                        placeholder = { Text(str.t("למשל: שירים איטיים, מטאל...", "e.g. slow ballads, metal..."), fontSize = 11.5.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(lgCardBg()).padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -5836,27 +5926,114 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
 
                     if (!aiAutoCount) {
                         Spacer(Modifier.height(8.dp))
-                        Text("${str.t("מספר שירים ידני:", "Manual track count:")} $aiCount", color = SpotifySubtle, fontSize = 12.sp)
+                        Text("${str.t("מספר שירים ידני:", "Manual track count:")} $aiCount", color = SpotifySubtle, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Slider(value = aiCount.toFloat(), onValueChange = { aiCount = it.toInt() }, valueRange = 10f..50f, colors = SliderDefaults.colors(thumbColor = lgAccent(), activeTrackColor = lgAccent()))
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text(str.t("שפה:", "Language:"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    val langOptions = listOf(
+                        "משולב" to str.t("משולב", "Mixed"),
+                        "עברית" to str.t("עברית", "Hebrew"),
+                        "אנגלית" to str.t("אנגלית", "English")
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("משולב", "עברית", "אנגלית")) { l -> FilterChip(selected = aiLang == l, onClick = { aiLang = l }, label = { Text(l) }) }
+                        items(langOptions) { (key, lbl) ->
+                            FilterChip(selected = aiLang == key, onClick = { aiLang = key }, label = { Text(lbl, fontSize = 12.sp) })
+                        }
                     }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(str.t("אנרגיה וקצב:", "Energy & Tempo:"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    val energyOptions = listOf(
+                        "מאוזן" to str.t("מאוזן", "Balanced"),
+                        "אנרגטי" to str.t("אנרגטי", "Energetic"),
+                        "רגוע" to str.t("רגוע", "Chill")
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("מאוזן", "אנרגטי", "רגוע")) { e -> FilterChip(selected = aiEnergy == e, onClick = { aiEnergy = e }, label = { Text(e) }) }
+                        items(energyOptions) { (key, lbl) ->
+                            FilterChip(selected = aiEnergy == key, onClick = { aiEnergy = key }, label = { Text(lbl, fontSize = 12.sp) })
+                        }
                     }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(str.t("תקופה:", "Era:"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    val eraOptions = listOf(
+                        "הכל" to str.t("הכל", "All Eras"),
+                        "חדש (2024+)" to str.t("חדש (2024+)", "New (2024+)"),
+                        "2010s" to "2010s",
+                        "קלאסיקות" to str.t("קלאסיקות", "Classics")
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("הכל", "חדש (2024+)", "2010s", "קלאסיקות")) { er -> FilterChip(selected = aiEra == er, onClick = { aiEra = er }, label = { Text(er) }) }
+                        items(eraOptions) { (key, lbl) ->
+                            FilterChip(selected = aiEra == key, onClick = { aiEra = key }, label = { Text(lbl, fontSize = 12.sp) })
+                        }
                     }
-                    Spacer(Modifier.height(12.dp))
+
+                    Spacer(Modifier.height(6.dp))
+                    Text(str.t("בקרת איכות:", "Quality Controls:"), color = SpotifySubtle, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = aiStudioOnly,
+                                onClick = { aiStudioOnly = !aiStudioOnly },
+                                label = { Text(str.t("אולפן בלבד (בלי רימיקסים)", "Studio Only"), fontSize = 11.5.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = aiFreshDiscovery,
+                                onClick = { aiFreshDiscovery = !aiFreshDiscovery },
+                                label = { Text(str.t("גילוי שירים חדשים", "Fresh Discovery"), fontSize = 11.5.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = aiStrictVibe,
+                                onClick = { aiStrictVibe = !aiStrictVibe },
+                                label = { Text(str.t("היצמדות קפדנית לסגנון", "Strict Vibe"), fontSize = 11.5.sp) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    val canGenerate = aiPrompt.isNotBlank() && !state.isBuildingAiPlaylist
                     Button(
-                        onClick = { vm.createAiPlaylist(AiPlaylistConfig(aiPrompt, aiCount, aiAutoCount, aiLang, aiEnergy, aiEra)) },
+                        onClick = {
+                            if (!canGenerate) return@Button
+                            val finalPrompt = buildString {
+                                append(aiPrompt.trim())
+                                val mods = buildList {
+                                    if (aiStudioOnly) add(if (isEn) "studio only, no remixes" else "אולפן בלבד, בלי רימיקסים")
+                                    if (aiFreshDiscovery) add(if (isEn) "fresh discovery" else "גילוי שירים חדשים לי")
+                                    if (aiStrictVibe) add(if (isEn) "strict vibe" else "היצמדות קפדנית לסגנון")
+                                }
+                                if (mods.isNotEmpty()) append(" • ").append(mods.joinToString(", "))
+                                val ex = aiExclude.trim()
+                                if (ex.isNotBlank()) append(" (").append(if (isEn) "exclude: " else "החרגות: ").append(ex).append(")")
+                            }
+                            vm.setShowCreateSheet(false)
+                            vm.createAiPlaylist(AiPlaylistConfig(finalPrompt, aiCount, aiAutoCount, aiLang, aiEnergy, aiEra))
+                        },
+                        enabled = canGenerate,
                         colors = ButtonDefaults.buttonColors(containerColor = lgAccent(), contentColor = lgOnAccent()),
                         shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(str.t("בנה פלייליסט עכשיו", "Generate Playlist"), fontWeight = FontWeight.ExtraBold) }
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        if (state.isBuildingAiPlaylist) {
+                            CircularProgressIndicator(color = lgOnAccent(), strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(str.t("ה-AI כבר בונה פלייליסט...", "AI is already building..."), fontWeight = FontWeight.ExtraBold)
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (aiPrompt.isBlank()) str.t("כתוב תיאור או בחר תבנית למעלה", "Describe a vibe or pick a preset")
+                                else str.t("בנה פלייליסט עכשיו", "Generate Playlist"),
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
                 }
                 3 -> {
                     val myTasteCode = remember { vm.buildMyBlendTasteCode() }
