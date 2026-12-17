@@ -72,9 +72,17 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 // =========================================================================
-// SONIFY CAPCUT PRO STUDIO v3 — CORE MODELS, FFMPEG ENGINE & STUDIO UI
+// SONIFY CAPCUT PRO STUDIO v4 — BULLETPROOF TRANSITIONS & ONLINE TRANSITION SITES
+// • Fixed ALL clip-transition bugs:
+//   1. Strict pre-xfade normalization (scale + setsar=1:1 + fps + settb=AVTB + exact trim/apad)
+//   2. Per-cut independent transitions + Apply-to-All + safe duration clamping per cut
+//   3. Fixed duplicated-clip & freeze-frame playback jumping bug (tracks playingClipIdx!)
+//   4. Live WYSIWYG transition visual animations in Preview Stage
+// • Added 36 native FFmpeg 8.1 xfade transitions + Live Online Transitions from:
+//   Mixkit Videos, Internet Archive VFX, Wikimedia Commons Video, GL-Transitions Shaders
 // =========================================================================
 
 enum class CapCutDockTool(val labelHe: String, val labelEn: String) {
@@ -92,21 +100,77 @@ enum class CapCutDockTool(val labelHe: String, val labelEn: String) {
     TEMPLATES("תבניות", "Templates")
 }
 
-enum class CapCutTransitionStyle(val labelHe: String, val labelEn: String, val ffmpegName: String?) {
-    NONE("ללא", "None", null),
-    FADE("Fade חלק", "Fade", "fade"),
-    DISSOLVE("מיזוג", "Dissolve", "dissolve"),
-    WIPE_LEFT("מחיקה שמאלה", "Wipe Left", "wipeleft"),
-    WIPE_RIGHT("מחיקה ימינה", "Wipe Right", "wiperight"),
-    SLIDE_UP("החלקה למעלה", "Slide Up", "slideup"),
-    SLIDE_DOWN("החלקה למטה", "Slide Down", "slidedown"),
-    SLIDE_LEFT("החלקה שמאלה", "Slide Left", "slideleft"),
-    SLIDE_RIGHT("החלקה ימינה", "Slide Right", "slideright"),
-    CIRCLE_OPEN("פתיחת עיגול", "Circle Open", "circleopen"),
-    CIRCLE_CLOSE("סגירת עיגול", "Circle Close", "circleclose"),
-    SMOOTH_LEFT("מעבר רך", "Smooth", "smoothleft"),
-    RADIAL("סיבוב רדיאלי", "Radial", "radial"),
-    PIXELIZE("פיקסול מעבר", "Pixelize", "pixelize")
+enum class CapCutTransitionGroup(val labelHe: String, val labelEn: String) {
+    DISSOLVE("מיזוג והבזק", "Fade & Flash"),
+    WIPE("מחיקות Wipe", "Wipes"),
+    SLIDE("החלקות Slide", "Slides"),
+    SHAPE("צורות וזום", "Shapes & Zoom"),
+    COVER("כיסוי וחשיפה", "Cover & Reveal"),
+    CINEMA("קולנוע ופסים", "Cinema & Slice")
+}
+
+enum class CapCutTransitionStyle(
+    val labelHe: String,
+    val labelEn: String,
+    val ffmpegName: String?,
+    val group: CapCutTransitionGroup = CapCutTransitionGroup.DISSOLVE
+) {
+    NONE("ללא", "None", null, CapCutTransitionGroup.DISSOLVE),
+    // Dissolve & Flash
+    FADE("Fade חלק", "Fade", "fade", CapCutTransitionGroup.DISSOLVE),
+    FADE_BLACK("שחור קולנועי", "Fade Black", "fadeblack", CapCutTransitionGroup.DISSOLVE),
+    FADE_WHITE("הבזק לבן", "Flash White", "fadewhite", CapCutTransitionGroup.DISSOLVE),
+    FADE_GRAYS("אפור רך", "Fade Grays", "fadegrays", CapCutTransitionGroup.DISSOLVE),
+    DISSOLVE("מיזוג חלק", "Dissolve", "dissolve", CapCutTransitionGroup.DISSOLVE),
+    PIXELIZE("פיקסול", "Pixelize", "pixelize", CapCutTransitionGroup.DISSOLVE),
+    // Wipes
+    WIPE_LEFT("מחיקה שמאלה", "Wipe Left", "wipeleft", CapCutTransitionGroup.WIPE),
+    WIPE_RIGHT("מחיקה ימינה", "Wipe Right", "wiperight", CapCutTransitionGroup.WIPE),
+    WIPE_UP("מחיקה למעלה", "Wipe Up", "wipeup", CapCutTransitionGroup.WIPE),
+    WIPE_DOWN("מחיקה למטה", "Wipe Down", "wipedown", CapCutTransitionGroup.WIPE),
+    WIPE_TL("אלכסון שמאל-עליון", "Wipe TL", "wipetl", CapCutTransitionGroup.WIPE),
+    WIPE_TR("אלכסון ימין-עליון", "Wipe TR", "wipetr", CapCutTransitionGroup.WIPE),
+    // Slides
+    SLIDE_LEFT("החלקה שמאלה", "Slide Left", "slideleft", CapCutTransitionGroup.SLIDE),
+    SLIDE_RIGHT("החלקה ימינה", "Slide Right", "slideright", CapCutTransitionGroup.SLIDE),
+    SLIDE_UP("החלקה למעלה", "Slide Up", "slideup", CapCutTransitionGroup.SLIDE),
+    SLIDE_DOWN("החלקה למטה", "Slide Down", "slidedown", CapCutTransitionGroup.SLIDE),
+    SMOOTH_LEFT("מעבר רך שמאלה", "Smooth Left", "smoothleft", CapCutTransitionGroup.SLIDE),
+    SMOOTH_RIGHT("מעבר רך ימינה", "Smooth Right", "smoothright", CapCutTransitionGroup.SLIDE),
+    // Shapes & Zoom
+    ZOOM_IN("זום פאנץ'", "Zoom In", "zoomin", CapCutTransitionGroup.SHAPE),
+    CIRCLE_OPEN("פתיחת עיגול", "Circle Open", "circleopen", CapCutTransitionGroup.SHAPE),
+    CIRCLE_CLOSE("סגירת עיגול", "Circle Close", "circleclose", CapCutTransitionGroup.SHAPE),
+    CIRCLE_CROP("עדשת עיגול", "Circle Crop", "circlecrop", CapCutTransitionGroup.SHAPE),
+    RECT_CROP("חלון מלבן", "Rect Crop", "rectcrop", CapCutTransitionGroup.SHAPE),
+    RADIAL("סיבוב שעון", "Radial Clock", "radial", CapCutTransitionGroup.SHAPE),
+    // Cover & Reveal
+    COVER_LEFT("כיסוי שמאלה", "Cover Left", "coverleft", CapCutTransitionGroup.COVER),
+    COVER_RIGHT("כיסוי ימינה", "Cover Right", "coverright", CapCutTransitionGroup.COVER),
+    REVEAL_LEFT("חשיפה שמאלה", "Reveal Left", "revealleft", CapCutTransitionGroup.COVER),
+    REVEAL_RIGHT("חשיפה ימינה", "Reveal Right", "revealright", CapCutTransitionGroup.COVER),
+    HORZ_OPEN("וילון אופקי", "Curtain Open", "horzopen", CapCutTransitionGroup.COVER),
+    VERT_OPEN("וילון אנכי", "Vert Open", "vertopen", CapCutTransitionGroup.COVER),
+    // Cinema & Slice
+    H_BLUR("טשטוש תנועה", "Motion Blur", "hblur", CapCutTransitionGroup.CINEMA),
+    SQUEEZE_H("מעיכה אופקית", "Squeeze H", "squeezeh", CapCutTransitionGroup.CINEMA),
+    SQUEEZE_V("מעיכה אנכית", "Squeeze V", "squeezev", CapCutTransitionGroup.CINEMA),
+    HL_SLICE("פסים אופקיים", "H-Slice", "hlslice", CapCutTransitionGroup.CINEMA),
+    VU_SLICE("פסים אנכיים", "V-Slice", "vuslice", CapCutTransitionGroup.CINEMA),
+    DIAG_TL("קריעה אלכסונית", "Diag Split", "diagtl", CapCutTransitionGroup.CINEMA)
+}
+
+data class CapCutCutTransition(
+    val style: CapCutTransitionStyle = CapCutTransitionStyle.NONE,
+    val durationSec: Float = 0.65f,
+    val onlineTitle: String? = null,
+    val onlineVideoPath: String? = null,
+    val onlineThumbUrl: String? = null,
+    val customXfadeExpr: String? = null,
+    val onlineMode: CapCutOnlineTransitionMode = CapCutOnlineTransitionMode.OVERLAY_SCREEN
+) {
+    val isActive: Boolean
+        get() = style != CapCutTransitionStyle.NONE || !onlineVideoPath.isNullOrBlank() || !customXfadeExpr.isNullOrBlank()
 }
 
 enum class CapCutTextStyle(val labelHe: String, val labelEn: String) {
@@ -295,7 +359,8 @@ data class CapCutProjectConfig(
     val privacyMosaic: Boolean = false,
     val cropFillCanvas: Boolean = false,
     val exportQuality: ConverterVideoQuality = ConverterVideoQuality.HIGH,
-    val exportAsGif: Boolean = false
+    val exportAsGif: Boolean = false,
+    val cutTransitions: Map<Int, CapCutCutTransition> = emptyMap()
 )
 
 private data class CapCutUndoSnap(
@@ -305,7 +370,8 @@ private data class CapCutUndoSnap(
     val sfx: List<CapCutSfxEvent>,
     val markers: List<Float>,
     val selectedClipIdx: Int,
-    val transition: CapCutTransitionStyle,
+    val selectedCutIdx: Int,
+    val cutTransitions: Map<Int, CapCutCutTransition>,
     val colorFilter: ConverterVideoColorFx,
     val adjust: CapCutColorAdjust,
     val videoVfx: CapCutVideoVfx,
@@ -324,11 +390,21 @@ private data class OverlayRenderEntry(
     val isLooped: Boolean = false
 )
 
+private data class TransitionBlendOverlayJob(
+    val inputIndex: Int,
+    val cutCenterSec: Float,
+    val durationSec: Float,
+    val mode: CapCutOnlineTransitionMode
+)
+
 @Stable
 private class CapCutStudioState(initDurSec: Float) {
     var sourceDurationSec by mutableFloatStateOf(initDurSec)
     var clips by mutableStateOf(listOf(CapCutClipSegment("c_0", 0f, initDurSec)))
     var selectedClipIdx by mutableIntStateOf(0)
+    var selectedCutIdx by mutableIntStateOf(0)
+    var cutTransitions by mutableStateOf<Map<Int, CapCutCutTransition>>(emptyMap())
+
     var textOverlays by mutableStateOf<List<CapCutTextOverlay>>(emptyList())
     var selectedTextId by mutableStateOf<String?>(null)
     var stickerOverlays by mutableStateOf<List<CapCutStickerOverlay>>(emptyList())
@@ -336,8 +412,6 @@ private class CapCutStudioState(initDurSec: Float) {
     var sfxEvents by mutableStateOf<List<CapCutSfxEvent>>(emptyList())
     var markers by mutableStateOf<List<Float>>(emptyList())
 
-    var transition by mutableStateOf(CapCutTransitionStyle.NONE)
-    var transitionSec by mutableFloatStateOf(0.5f)
     var colorFilter by mutableStateOf(ConverterVideoColorFx.NONE)
     var adjust by mutableStateOf(CapCutColorAdjust())
     var compareOriginal by mutableStateOf(false)
@@ -382,6 +456,7 @@ private class CapCutStudioState(initDurSec: Float) {
     var showVideoToAudioSheet by mutableStateOf(false)
     var showExportDialog by mutableStateOf(false)
     var playheadSec by mutableFloatStateOf(0f)
+    var playingClipIdx by mutableIntStateOf(0)
     var isPlaying by mutableStateOf(false)
     var previewingAudioUrl by mutableStateOf<String?>(null)
     var videoAspectRatio by mutableFloatStateOf(16f / 9f)
@@ -392,9 +467,43 @@ private class CapCutStudioState(initDurSec: Float) {
     val totalTimelineSec: Float
         get() = clips.sumOf { it.effectiveDurationSec.toDouble() }.toFloat().coerceAtLeast(0.5f)
 
+    fun cutTransitionAt(cutIdx: Int): CapCutCutTransition =
+        cutTransitions[cutIdx] ?: CapCutCutTransition()
+
+    fun setCutTransition(cutIdx: Int, tr: CapCutCutTransition) {
+        val next = cutTransitions.toMutableMap()
+        if (tr.isActive) next[cutIdx] = tr else next.remove(cutIdx)
+        cutTransitions = next
+    }
+
+    fun cutBoundarySec(cutIdx: Int): Float {
+        var acc = 0f
+        for (i in 0..cutIdx.coerceAtMost(clips.lastIndex)) {
+            acc += clips[i].effectiveDurationSec
+        }
+        return acc
+    }
+
+    fun activePreviewTransition(): Pair<CapCutCutTransition, Float>? {
+        if (clips.size < 2) return null
+        var acc = 0f
+        for (i in 0 until clips.lastIndex) {
+            acc += clips[i].effectiveDurationSec
+            val tr = cutTransitions[i] ?: continue
+            if (!tr.isActive) continue
+            val half = (tr.durationSec.coerceIn(0.25f, 2.2f) * 0.5f)
+            if (playheadSec in (acc - half)..(acc + half)) {
+                val prog = ((playheadSec - (acc - half)) / (half * 2f)).coerceIn(0f, 1f)
+                return tr to prog
+            }
+        }
+        return null
+    }
+
     fun captureSnap() = CapCutUndoSnap(
-        clips, textOverlays, stickerOverlays, sfxEvents, markers, selectedClipIdx,
-        transition, colorFilter, adjust, videoVfx, canvasRatio, rotateDeg, flipH, flipV
+        clips, textOverlays, stickerOverlays, sfxEvents, markers,
+        selectedClipIdx, selectedCutIdx, cutTransitions,
+        colorFilter, adjust, videoVfx, canvasRatio, rotateDeg, flipH, flipV
     )
 
     fun pushUndo() {
@@ -409,7 +518,9 @@ private class CapCutStudioState(initDurSec: Float) {
         clips = s.clips; textOverlays = s.texts; stickerOverlays = s.stickers
         sfxEvents = s.sfx; markers = s.markers
         selectedClipIdx = s.selectedClipIdx.coerceIn(0, (s.clips.size - 1).coerceAtLeast(0))
-        transition = s.transition; colorFilter = s.colorFilter; adjust = s.adjust
+        selectedCutIdx = s.selectedCutIdx.coerceIn(0, (s.clips.size - 2).coerceAtLeast(0))
+        cutTransitions = s.cutTransitions
+        colorFilter = s.colorFilter; adjust = s.adjust
         videoVfx = s.videoVfx; canvasRatio = s.canvasRatio
         rotateDeg = s.rotateDeg; flipH = s.flipH; flipV = s.flipV
         playheadSec = playheadSec.coerceIn(0f, totalTimelineSec)
@@ -431,7 +542,8 @@ private class CapCutStudioState(initDurSec: Float) {
 
     fun toProjectConfig() = CapCutProjectConfig(
         clips = clips, textOverlays = textOverlays, stickerOverlays = stickerOverlays,
-        transition = transition, transitionSec = transitionSec,
+        transition = cutTransitions[0]?.style ?: CapCutTransitionStyle.NONE,
+        transitionSec = cutTransitions[0]?.durationSec ?: 0.65f,
         colorFilter = colorFilter, adjust = adjust, canvasRatio = canvasRatio,
         blurBackgroundFill = blurBgFill, rotateDeg = rotateDeg, flipH = flipH, flipV = flipV,
         bgMusicUri = bgMusicUri, bgMusicName = bgMusicName, bgMusicVolume = bgMusicVol,
@@ -443,12 +555,13 @@ private class CapCutStudioState(initDurSec: Float) {
         denoiseAudio = denoiseAudio, chromaEnabled = chromaEnabled, chromaHex = chromaHex,
         chromaSim = chromaSim, chromaBlend = chromaBlend, privacyZone = privacyZone,
         privacyMosaic = privacyMosaic, cropFillCanvas = cropFillCanvas,
-        exportQuality = exportQuality, exportAsGif = exportAsGif
+        exportQuality = exportQuality, exportAsGif = exportAsGif,
+        cutTransitions = cutTransitions
     )
 }
 
 // =========================================================================
-// 1. FFMPEG 8.1 JNI FULL RENDER ENGINE (VFX, Chroma, Privacy, Freeze, Motion, SFX, GIF)
+// 1. BULLETPROOF FFMPEG 8.1 RENDER ENGINE (NORMALIZED PRE-XFADE + ONLINE TRANSITIONS)
 // =========================================================================
 
 object CapCutProjectRenderEngine {
@@ -461,6 +574,14 @@ object CapCutProjectRenderEngine {
         while (rem < 0.5) { out.add("atempo=0.5"); rem /= 0.5 }
         if (abs(rem - 1.0) > 0.02) out.add("atempo=${String.format(Locale.US, "%.3f", rem)}")
         return out
+    }
+
+    private fun resolveCutTransition(cfg: CapCutProjectConfig, cutIdx: Int): CapCutCutTransition {
+        cfg.cutTransitions[cutIdx]?.let { return it }
+        if (cfg.transition != CapCutTransitionStyle.NONE) {
+            return CapCutCutTransition(style = cfg.transition, durationSec = cfg.transitionSec)
+        }
+        return CapCutCutTransition()
     }
 
     fun renderFullProject(
@@ -482,7 +603,6 @@ object CapCutProjectRenderEngine {
             val inFile = ctrl.copyToolUri(item.uri, "cc_in_${System.currentTimeMillis()}.${ctrl.cleanFileExt(item.displayName)}")
                 ?: return@launchProToolTask Pair(false, "שגיאה בקריאת קובץ הווידאו")
 
-            // Safely resolve bgMusicUri (supports both content:// and cached file:// without deleting cache!)
             var bgMusicIsTempCopy = false
             val bgMusicFile: File? = cfg.bgMusicUri?.let { uri ->
                 if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
@@ -502,13 +622,13 @@ object CapCutProjectRenderEngine {
                 val hasBgMusic = !cfg.exportAsGif && bgMusicFile != null && bgMusicFile.exists()
                 val validSfx = if (cfg.exportAsGif) emptyList() else cfg.sfxEvents.filter { File(it.localFilePath).exists() }.take(8)
                 val clips = cfg.clips
-                val minClipDur = clips.minOfOrNull { it.effectiveDurationSec } ?: 1f
-                val useXfade = cfg.transition.ffmpegName != null && clips.size in 2..12 && minClipDur > 0.6f
-                val safeTransSec = if (useXfade) cfg.transitionSec.coerceIn(0.2f, (minClipDur * 0.36f).coerceAtMost(1.5f)) else 0f
-                val totalProjSec = (clips.sumOf { it.effectiveDurationSec.toDouble() }.toFloat() - safeTransSec * (clips.size - 1)).coerceAtLeast(0.4f)
-                val totalDurStr = String.format(Locale.US, "%.3f", totalProjSec)
-                val expectedMs = (totalProjSec * 1000f).toLong().coerceAtLeast(1000L)
                 val effFps = if (cfg.exportAsGif) 15 else cfg.exportFps.coerceIn(24, 60)
+                val hexCol = String.format(Locale.US, "0x%06X", 0xFFFFFF and cfg.canvasBgColorArgb)
+
+                // Pre-calculate exact clip durations & per-cut online video inputs
+                val clipDurs = clips.map { it.effectiveDurationSec.coerceAtLeast(0.20f) }
+                val estTotalSec = clipDurs.sum().coerceAtLeast(0.4f)
+                val estTotalStr = String.format(Locale.US, "%.3f", estTotalSec)
 
                 val args = mutableListOf("-y", "-i", inFile.absolutePath)
                 var nextInputIdx = 1
@@ -520,7 +640,7 @@ object CapCutProjectRenderEngine {
 
                 val bgImgFile = cfg.canvasBgImagePath?.let { File(it) }?.takeIf { it.exists() }
                 val bgImgInputIdx = if ((cfg.canvasRatio != ConverterAspectRatio.ORIGINAL || cfg.chromaEnabled) && bgImgFile != null) {
-                    args.addAll(listOf("-loop", "1", "-framerate", "15", "-t", totalDurStr, "-i", bgImgFile.absolutePath))
+                    args.addAll(listOf("-loop", "1", "-framerate", "15", "-t", estTotalStr, "-i", bgImgFile.absolutePath))
                     nextInputIdx++
                 } else -1
 
@@ -531,6 +651,19 @@ object CapCutProjectRenderEngine {
                     nextInputIdx++
                 }
 
+                // Register downloaded online transition video clips (Mixkit / Archive / Wikimedia) per cut!
+                val cutOnlineInputMap = mutableMapOf<Int, Int>()
+                for (cutIdx in 0 until (clips.size - 1)) {
+                    val tr = resolveCutTransition(cfg, cutIdx)
+                    val path = tr.onlineVideoPath
+                    if (!path.isNullOrBlank() && File(path).exists() && File(path).length() > 1024L) {
+                        args.addAll(listOf("-stream_loop", "-1", "-i", path))
+                        cutOnlineInputMap[cutIdx] = nextInputIdx
+                        nextInputIdx++
+                    }
+                }
+
+                // Register timed text & sticker PNG overlays
                 val overlayEntries = mutableListOf<OverlayRenderEntry>()
                 cfg.textOverlays.take(12).forEachIndexed { idx, txt ->
                     if (txt.text.isNotBlank() && txt.endSec > txt.startSec + 0.1f) {
@@ -538,47 +671,54 @@ object CapCutProjectRenderEngine {
                         if (renderTextLayerPng(png, outW, outH, txt)) {
                             tempPngs.add(png)
                             val needLoop = txt.animation == CapCutTextAnimation.FADE
-                            if (needLoop) {
-                                args.addAll(listOf("-loop", "1", "-framerate", "15", "-t", totalDurStr, "-i", png.absolutePath))
-                            } else {
-                                args.addAll(listOf("-i", png.absolutePath))
-                            }
+                            if (needLoop) args.addAll(listOf("-loop", "1", "-framerate", "15", "-t", estTotalStr, "-i", png.absolutePath))
+                            else args.addAll(listOf("-i", png.absolutePath))
                             overlayEntries.add(OverlayRenderEntry(nextInputIdx, txt.startSec, txt.endSec, textAnim = txt.animation, isLooped = needLoop))
                             nextInputIdx++
                         }
                     }
                 }
-
                 cfg.stickerOverlays.take(12).forEachIndexed { idx, st ->
                     if (st.endSec > st.startSec + 0.1f) {
                         val png = File(ctrl.tempWorkDir, "cc_stk_${idx}_${System.currentTimeMillis()}.png")
                         if (renderStickerLayerPng(ctrl.appContext, png, outW, outH, st)) {
                             tempPngs.add(png)
                             val needLoop = st.animation == CapCutStickerAnim.FADE
-                            if (needLoop) {
-                                args.addAll(listOf("-loop", "1", "-framerate", "15", "-t", totalDurStr, "-i", png.absolutePath))
-                            } else {
-                                args.addAll(listOf("-i", png.absolutePath))
-                            }
+                            if (needLoop) args.addAll(listOf("-loop", "1", "-framerate", "15", "-t", estTotalStr, "-i", png.absolutePath))
+                            else args.addAll(listOf("-i", png.absolutePath))
                             overlayEntries.add(OverlayRenderEntry(nextInputIdx, st.startSec, st.endSec, stickerAnim = st.animation, isLooped = needLoop))
                             nextInputIdx++
                         }
                     }
                 }
 
+                // Pre-transform string (rotate / flip applied per clip BEFORE normalization so dimensions match 100%!)
+                val rotFlipParts = mutableListOf<String>()
+                when (cfg.rotateDeg % 360) {
+                    90 -> rotFlipParts.add("transpose=1")
+                    180 -> rotFlipParts.add("hflip,vflip")
+                    270 -> rotFlipParts.add("transpose=2")
+                }
+                if (cfg.flipH) rotFlipParts.add("hflip")
+                if (cfg.flipV) rotFlipParts.add("vflip")
+                val rotFlipExpr = if (rotFlipParts.isNotEmpty()) "," + rotFlipParts.joinToString(",") else ""
+
+                var actualTotalSec = clipDurs.first()
                 var finalVPad: String
                 var finalAPad: String? = null
+                val blendOverlayJobs = mutableListOf<TransitionBlendOverlayJob>()
+
                 val fc = buildString {
-                    // 1. Per-clip trim, freeze-frame, speed, reverse, Ken Burns motion & audio
+                    // 1. Strictly normalize EVERY clip to identical outW x outH, SAR 1:1, FPS, AVTB timebase, exact duration!
+                    //    This completely eliminates ALL FFmpeg xfade & acrossfade crashes / black flashes / SAR mismatches!
                     clips.forEachIndexed { i, clip ->
+                        val exactDur = clipDurs[i]
+                        val durStr = String.format(Locale.US, "%.3f", exactDur)
                         val stS = String.format(Locale.US, "%.3f", clip.sourceStartSec)
+
                         if (clip.isFreezeFrame) {
-                            val holdStr = String.format(Locale.US, "%.2f", clip.freezeDurationSec.coerceIn(0.5f, 8.0f))
                             val endFreeze = String.format(Locale.US, "%.3f", clip.sourceStartSec + 0.08f)
-                            append("[0:v]trim=start=$stS:end=$endFreeze,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=$holdStr,trim=duration=$holdStr,fps=$effFps,format=yuv420p[vc$i];")
-                            if (hasOrigAudio) {
-                                append("anullsrc=r=44100:cl=stereo:d=$holdStr[ac$i];")
-                            }
+                            append("[0:v]trim=start=$stS:end=$endFreeze,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=$durStr$rotFlipExpr")
                         } else {
                             val enS = String.format(Locale.US, "%.3f", clip.sourceEndSec)
                             val spd = clip.speed.coerceIn(0.25f, 4.0f)
@@ -587,16 +727,35 @@ object CapCutProjectRenderEngine {
                                 append(",setpts=${String.format(Locale.US, "%.4f", 1.0 / spd.toDouble())}*PTS")
                             }
                             if (clip.reverse) append(",reverse")
+                            append(rotFlipExpr)
                             when (clip.motion) {
-                                CapCutClipMotion.ZOOM_IN -> append(",scale=iw*1.16:ih*1.16,crop=iw/1.16:ih/1.16:'(iw-ow)/2':'(ih-oh)/2'")
-                                CapCutClipMotion.ZOOM_OUT -> append(",scale=iw*1.10:ih*1.10,crop=iw/1.10:ih/1.10:'(iw-ow)/2':'(ih-oh)/2'")
-                                CapCutClipMotion.PAN_LEFT -> append(",scale=iw*1.14:ih*1.14,crop=iw/1.14:ih/1.14:'max(0,(iw-ow)*(1-t/${String.format(Locale.US, "%.2f", clip.effectiveDurationSec)}))':'(ih-oh)/2'")
-                                CapCutClipMotion.PAN_RIGHT -> append(",scale=iw*1.14:ih*1.14,crop=iw/1.14:ih/1.14:'min(iw-ow,(iw-ow)*(t/${String.format(Locale.US, "%.2f", clip.effectiveDurationSec)}))':'(ih-oh)/2'")
+                                CapCutClipMotion.ZOOM_IN -> append(",scale=trunc(iw*1.16/2)*2:trunc(ih*1.16/2)*2,crop=trunc(iw/1.16/2)*2:trunc(ih/1.16/2)*2:'(iw-ow)/2':'(ih-oh)/2'")
+                                CapCutClipMotion.ZOOM_OUT -> append(",scale=trunc(iw*1.10/2)*2:trunc(ih*1.10/2)*2,crop=trunc(iw/1.10/2)*2:trunc(ih/1.10/2)*2:'(iw-ow)/2':'(ih-oh)/2'")
+                                CapCutClipMotion.PAN_LEFT -> append(",scale=trunc(iw*1.14/2)*2:trunc(ih*1.14/2)*2,crop=trunc(iw/1.14/2)*2:trunc(ih/1.14/2)*2:'max(0,(iw-ow)*(1-t/$durStr))':'(ih-oh)/2'")
+                                CapCutClipMotion.PAN_RIGHT -> append(",scale=trunc(iw*1.14/2)*2:trunc(ih*1.14/2)*2,crop=trunc(iw/1.14/2)*2:trunc(ih/1.14/2)*2:'min(iw-ow,(iw-ow)*(t/$durStr))':'(ih-oh)/2'")
                                 CapCutClipMotion.NONE -> {}
                             }
-                            append(",fps=$effFps,format=yuv420p[vc$i];")
+                        }
 
-                            if (hasOrigAudio) {
+                        // Normalize frame size + SAR + FPS + AVTB timebase per clip right here!
+                        if (cfg.cropFillCanvas) {
+                            append(",scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,setsar=1:1,fps=$effFps,trim=duration=$durStr,setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[vc$i];")
+                        } else if (cfg.canvasRatio != ConverterAspectRatio.ORIGINAL && cfg.blurBackgroundFill && !cfg.chromaEnabled && bgImgInputIdx < 0) {
+                            append(",fps=$effFps,trim=duration=$durStr,setpts=PTS-STARTPTS,split[bg$i][fg$i];")
+                            append("[bg$i]scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,boxblur=20:5,setsar=1:1[bgb$i];")
+                            append("[fg$i]scale=$outW:$outH:force_original_aspect_ratio=decrease,setsar=1:1[fgs$i];")
+                            append("[bgb$i][fgs$i]overlay=(W-w)/2:(H-h)/2,setsar=1:1,settb=AVTB,format=yuv420p[vc$i];")
+                        } else {
+                            append(",scale=$outW:$outH:force_original_aspect_ratio=decrease,pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2:$hexCol,setsar=1:1,fps=$effFps,trim=duration=$durStr,setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[vc$i];")
+                        }
+
+                        // Strictly normalize clip audio duration with apad + atrim so acrossfade NEVER fails!
+                        if (hasOrigAudio) {
+                            if (clip.isFreezeFrame) {
+                                append("anullsrc=r=44100:cl=stereo:d=$durStr[ac$i];")
+                            } else {
+                                val enS = String.format(Locale.US, "%.3f", clip.sourceEndSec)
+                                val spd = clip.speed.coerceIn(0.25f, 4.0f)
                                 append("[0:a]atrim=start=$stS:end=$enS,asetpts=PTS-STARTPTS")
                                 buildAtempoChain(spd.toDouble()).forEach { append(",$it") }
                                 if (clip.reverse) append(",areverse")
@@ -604,86 +763,144 @@ object CapCutProjectRenderEngine {
                                 if (abs(effVol - 1f) > 0.03f) {
                                     append(",volume=${String.format(Locale.US, "%.2f", effVol)}")
                                 }
-                                append(",aformat=sample_rates=44100:channel_layouts=stereo[ac$i];")
+                                append(",apad=whole_dur=$durStr,atrim=0:$durStr,asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo[ac$i];")
                             }
                         }
                     }
 
-                    // 2. Stitch clips (xfade or concat)
+                    // 2. Per-Cut Transition Stitching Engine (Supports mixed cuts: Built-in Xfade, GL-Transitions, Stinger Clip, Overlay Blend, Hard Cut!)
+                    var curV = "[vc0]"
+                    var curA = "[ac0]"
+                    var accDur = clipDurs[0]
+
+                    for (cutIdx in 0 until (clips.size - 1)) {
+                        val nextClipIdx = cutIdx + 1
+                        val nextDur = clipDurs[nextClipIdx]
+                        val tr = resolveCutTransition(cfg, cutIdx)
+                        val onlineInIdx = cutOnlineInputMap[cutIdx]
+                        val nextV = if (nextClipIdx == clips.lastIndex) "[stV]" else "[jV$nextClipIdx]"
+                        val nextA = if (nextClipIdx == clips.lastIndex) "[stA]" else "[jA$nextClipIdx]"
+
+                        when {
+                            // Mode 1: Online Video Stinger Clip inserted right between Clip A and Clip B!
+                            onlineInIdx != null && tr.onlineMode == CapCutOnlineTransitionMode.STINGER_CLIP -> {
+                                val stingerDur = tr.durationSec.coerceIn(0.45f, 2.5f)
+                                val stDurStr = String.format(Locale.US, "%.3f", stingerDur)
+                                append("[$onlineInIdx:v]trim=duration=$stDurStr,setpts=PTS-STARTPTS,scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,setsar=1:1,fps=$effFps,settb=AVTB,format=yuv420p[stngV$cutIdx];")
+                                val fadeInD = min(0.18f, min(accDur * 0.35f, stingerDur * 0.30f))
+                                val fadeOutD = min(0.18f, min(nextDur * 0.35f, stingerDur * 0.30f))
+                                val off1 = (accDur - fadeInD).coerceAtLeast(0.05f)
+                                val midDur = off1 + stingerDur
+                                val off2 = (midDur - fadeOutD).coerceAtLeast(0.05f)
+                                append("${curV}[stngV$cutIdx]xfade=transition=fade:duration=${String.format(Locale.US, "%.3f", fadeInD)}:offset=${String.format(Locale.US, "%.3f", off1)},settb=AVTB[stMid$cutIdx];")
+                                append("[stMid$cutIdx][vc$nextClipIdx]xfade=transition=fade:duration=${String.format(Locale.US, "%.3f", fadeOutD)}:offset=${String.format(Locale.US, "%.3f", off2)},settb=AVTB$nextV;")
+                                accDur = off2 + nextDur
+
+                                if (hasOrigAudio) {
+                                    append("anullsrc=r=44100:cl=stereo:d=$stDurStr[stngA$cutIdx];")
+                                    append("${curA}[stngA$cutIdx]acrossfade=d=${String.format(Locale.US, "%.3f", fadeInD)}:c1=tri:c2=tri[stAMid$cutIdx];")
+                                    append("[stAMid$cutIdx][ac$nextClipIdx]acrossfade=d=${String.format(Locale.US, "%.3f", fadeOutD)}:c1=tri:c2=tri$nextA;")
+                                }
+                            }
+
+                            // Mode 2: Online Video Overlay (Light Leak / Film Burn / Glitch Screen or Add Blend over the cut!)
+                            onlineInIdx != null && (tr.onlineMode == CapCutOnlineTransitionMode.OVERLAY_SCREEN || tr.onlineMode == CapCutOnlineTransitionMode.OVERLAY_ADD) -> {
+                                val baseCross = min(0.25f, min(accDur, nextDur) * 0.35f).coerceAtLeast(0.08f)
+                                val off = (accDur - baseCross).coerceAtLeast(0.04f)
+                                val cutCenter = off + baseCross * 0.5f
+                                append("${curV}[vc$nextClipIdx]xfade=transition=fade:duration=${String.format(Locale.US, "%.3f", baseCross)}:offset=${String.format(Locale.US, "%.3f", off)},settb=AVTB$nextV;")
+                                if (hasOrigAudio) {
+                                    append("${curA}[ac$nextClipIdx]acrossfade=d=${String.format(Locale.US, "%.3f", baseCross)}:c1=tri:c2=tri$nextA;")
+                                }
+                                blendOverlayJobs.add(
+                                    TransitionBlendOverlayJob(
+                                        inputIndex = onlineInIdx,
+                                        cutCenterSec = cutCenter,
+                                        durationSec = tr.durationSec.coerceIn(0.35f, 2.2f),
+                                        mode = tr.onlineMode
+                                    )
+                                )
+                                accDur = off + nextDur
+                            }
+
+                            // Mode 3: GL-Transitions Custom FFmpeg Xfade Expression!
+                            !tr.customXfadeExpr.isNullOrBlank() -> {
+                                val cutDur = tr.durationSec.coerceIn(0.15f, min(accDur, nextDur) * 0.44f)
+                                val off = (accDur - cutDur).coerceAtLeast(0.04f)
+                                val safeExpr = tr.customXfadeExpr.replace("'", "").replace("\n", " ")
+                                append("${curV}[vc$nextClipIdx]xfade=transition=custom:expr='$safeExpr':duration=${String.format(Locale.US, "%.3f", cutDur)}:offset=${String.format(Locale.US, "%.3f", off)},settb=AVTB$nextV;")
+                                if (hasOrigAudio) {
+                                    append("${curA}[ac$nextClipIdx]acrossfade=d=${String.format(Locale.US, "%.3f", cutDur)}:c1=tri:c2=tri$nextA;")
+                                }
+                                accDur = off + nextDur
+                            }
+
+                            // Mode 4: Native FFmpeg 8.1 Xfade (36 transitions!)
+                            tr.style.ffmpegName != null -> {
+                                val cutDur = tr.durationSec.coerceIn(0.15f, min(accDur, nextDur) * 0.44f)
+                                val off = (accDur - cutDur).coerceAtLeast(0.04f)
+                                append("${curV}[vc$nextClipIdx]xfade=transition=${tr.style.ffmpegName}:duration=${String.format(Locale.US, "%.3f", cutDur)}:offset=${String.format(Locale.US, "%.3f", off)},settb=AVTB$nextV;")
+                                if (hasOrigAudio) {
+                                    append("${curA}[ac$nextClipIdx]acrossfade=d=${String.format(Locale.US, "%.3f", cutDur)}:c1=tri:c2=tri$nextA;")
+                                }
+                                accDur = off + nextDur
+                            }
+
+                            // Mode 5: Clean Hard Cut (concat)
+                            else -> {
+                                append("${curV}[vc$nextClipIdx]concat=n=2:v=1:a=0,setpts=PTS-STARTPTS,settb=AVTB$nextV;")
+                                if (hasOrigAudio) {
+                                    append("${curA}[ac$nextClipIdx]concat=n=2:v=0:a=1,asetpts=PTS-STARTPTS$nextA;")
+                                }
+                                accDur += nextDur
+                            }
+                        }
+                        curV = nextV
+                        curA = nextA
+                    }
+
                     if (clips.size == 1) {
                         append("[vc0]null[stV];")
                         if (hasOrigAudio) append("[ac0]anull[stA];")
-                    } else if (useXfade) {
-                        val trName = cfg.transition.ffmpegName ?: "fade"
-                        val dStr = String.format(Locale.US, "%.3f", safeTransSec)
-                        var curV = "[vc0]"
-                        var accDur = clips[0].effectiveDurationSec
-                        for (i in 1 until clips.size) {
-                            val off = (accDur - safeTransSec).coerceAtLeast(0.05f)
-                            val offStr = String.format(Locale.US, "%.3f", off)
-                            val nextV = if (i == clips.lastIndex) "[stV]" else "[xv$i]"
-                            append("${curV}[vc$i]xfade=transition=$trName:duration=$dStr:offset=$offStr$nextV;")
-                            curV = nextV
-                            accDur = off + clips[i].effectiveDurationSec
-                        }
-                        if (hasOrigAudio) {
-                            var curA = "[ac0]"
-                            for (i in 1 until clips.size) {
-                                val nextA = if (i == clips.lastIndex) "[stA]" else "[xa$i]"
-                                append("${curA}[ac$i]acrossfade=d=$dStr:c1=tri:c2=tri$nextA;")
-                                curA = nextA
-                            }
-                        }
-                    } else {
-                        if (hasOrigAudio) {
-                            clips.indices.forEach { i -> append("[vc$i][ac$i]") }
-                            append("concat=n=${clips.size}:v=1:a=1[stV][stA];")
-                        } else {
-                            clips.indices.forEach { i -> append("[vc$i]") }
-                            append("concat=n=${clips.size}:v=1:a=0[stV];")
-                        }
+                        curV = "[stV]"
+                        curA = "[stA]"
+                    }
+                    actualTotalSec = accDur.coerceAtLeast(0.3f)
+                    val totalDurStr = String.format(Locale.US, "%.3f", actualTotalSec)
+
+                    // 3. Apply Online Video Transition Overlays (Light Leaks / Film Burn / Glitch Screen/Add blends!)
+                    blendOverlayJobs.forEachIndexed { idx, job ->
+                        val ovDur = job.durationSec.coerceIn(0.3f, actualTotalSec)
+                        val startT = (job.cutCenterSec - ovDur * 0.5f).coerceIn(0f, (actualTotalSec - 0.1f).coerceAtLeast(0f))
+                        val endT = (startT + ovDur).coerceAtMost(actualTotalSec)
+                        val realDur = (endT - startT).coerceAtLeast(0.2f)
+                        val fd = min(0.18f, realDur * 0.30f)
+                        val foSt = (realDur - fd).coerceAtLeast(0.02f)
+                        val blendMode = if (job.mode == CapCutOnlineTransitionMode.OVERLAY_ADD) "addition" else "screen"
+                        val nextPad = "[trOv$idx]"
+                        append("[${job.inputIndex}:v]trim=duration=${String.format(Locale.US, "%.3f", realDur)},setpts=PTS-STARTPTS,scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,setsar=1:1,fps=$effFps,fade=t=in:st=0:d=${String.format(Locale.US, "%.2f", fd)},fade=t=out:st=${String.format(Locale.US, "%.2f", foSt)}:d=${String.format(Locale.US, "%.2f", fd)},setpts=PTS+${String.format(Locale.US, "%.3f", startT)}/TB,format=yuv420p[trClip$idx];")
+                        append("${curV}[trClip$idx]blend=all_mode=$blendMode:all_opacity=0.88:eof_action=pass:enable='between(t,${String.format(Locale.US, "%.3f", startT)},${String.format(Locale.US, "%.3f", endT)})'$nextPad;")
+                        curV = nextPad
                     }
 
-                    // 3. Rotate / Flip
-                    val preTransform = mutableListOf<String>()
-                    when (cfg.rotateDeg % 360) {
-                        90 -> preTransform.add("transpose=1")
-                        180 -> preTransform.add("hflip,vflip")
-                        270 -> preTransform.add("transpose=2")
-                    }
-                    if (cfg.flipH) preTransform.add("hflip")
-                    if (cfg.flipV) preTransform.add("vflip")
-
-                    var curV = "[stV]"
-                    if (preTransform.isNotEmpty()) {
-                        append("${curV}${preTransform.joinToString(",")}[trV];")
-                        curV = "[trV]"
-                    }
-
-                    // 4. Chroma Key + Canvas Framing (Stock BG / Blur Video / Solid Color / Fill Crop)
-                    val hexCol = String.format(Locale.US, "0x%06X", 0xFFFFFF and cfg.canvasBgColorArgb)
+                    // 4. Optional Chroma Key or Stock Background behind canvas
                     if (cfg.chromaEnabled) {
                         val simS = String.format(Locale.US, "%.2f", cfg.chromaSim.coerceIn(0.05f, 0.45f))
                         val bldS = String.format(Locale.US, "%.2f", cfg.chromaBlend.coerceIn(0.01f, 0.35f))
-                        append("${curV}scale=$outW:$outH:force_original_aspect_ratio=decrease,format=rgba,chromakey=${cfg.chromaHex}:$simS:$bldS[ckFg];")
+                        append("${curV}format=rgba,chromakey=${cfg.chromaHex}:$simS:$bldS[ckFg];")
                         if (bgImgInputIdx >= 0) {
                             append("[$bgImgInputIdx:v]scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,fps=$effFps,format=yuv420p[ckBg];")
                         } else {
                             append("color=c=$hexCol:s=${outW}x${outH}:r=$effFps:d=$totalDurStr[ckBg];")
                         }
-                        append("[ckBg][ckFg]overlay=(W-w)/2:(H-h)/2:shortest=1[canV];")
-                    } else if (cfg.cropFillCanvas) {
-                        append("${curV}scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH[canV];")
-                    } else if (bgImgInputIdx >= 0) {
+                        append("[ckBg][ckFg]overlay=(W-w)/2:(H-h)/2:shortest=1[ckOut];")
+                        curV = "[ckOut]"
+                    } else if (bgImgInputIdx >= 0 && cfg.canvasRatio != ConverterAspectRatio.ORIGINAL && !cfg.cropFillCanvas) {
                         append("[$bgImgInputIdx:v]scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,fps=$effFps,format=yuv420p[bgImg];")
-                        append("${curV}scale=$outW:$outH:force_original_aspect_ratio=decrease[fgs];")
-                        append("[bgImg][fgs]overlay=(W-w)/2:(H-h)/2:shortest=1[canV];")
-                    } else if (cfg.canvasRatio != ConverterAspectRatio.ORIGINAL && cfg.blurBackgroundFill) {
-                        append("${curV}split[bg][fg];[bg]scale=$outW:$outH:force_original_aspect_ratio=increase,crop=$outW:$outH,boxblur=20:5[bgb];[fg]scale=$outW:$outH:force_original_aspect_ratio=decrease[fgs];[bgb][fgs]overlay=(W-w)/2:(H-h)/2[canV];")
-                    } else {
-                        append("${curV}scale=$outW:$outH:force_original_aspect_ratio=decrease,pad=$outW:$outH:(ow-iw)/2:(oh-ih)/2:$hexCol[canV];")
+                        append("${curV}format=rgba,colorkey=$hexCol:0.05:0.02[fgKey];")
+                        append("[bgImg][fgKey]overlay=0:0:shortest=1,format=yuv420p[bgOut];")
+                        curV = "[bgOut]"
                     }
-                    curV = "[canV]"
 
                     // 5. Video VFX (12 effects) + Privacy Blur/Mosaic
                     cfg.videoVfx.vfExpr?.let { expr ->
@@ -710,7 +927,7 @@ object CapCutProjectRenderEngine {
                         }
                     }
 
-                    // 6. Color Filter + Pro Adjust (Brightness, Contrast, Saturation, Gamma, Warmth, Sharpness, Vignette) + Video Fades
+                    // 6. Color Filter + Pro Adjust + Video Fades
                     val gradeParts = mutableListOf<String>()
                     cfg.colorFilter.vfExpr?.let { gradeParts.add(it) }
                     if (cfg.adjust.isModified) {
@@ -724,11 +941,11 @@ object CapCutProjectRenderEngine {
                         }
                         if (cfg.adjust.vignette) gradeParts.add("vignette=PI/4")
                     }
-                    if (cfg.fadeInSec > 0.08f && totalProjSec > cfg.fadeInSec + 0.15f) {
+                    if (cfg.fadeInSec > 0.08f && actualTotalSec > cfg.fadeInSec + 0.15f) {
                         gradeParts.add("fade=t=in:st=0:d=${String.format(Locale.US, "%.2f", cfg.fadeInSec)}")
                     }
-                    if (cfg.fadeOutSec > 0.08f && totalProjSec > cfg.fadeOutSec + 0.15f) {
-                        val foSt = (totalProjSec - cfg.fadeOutSec).coerceAtLeast(0.05f)
+                    if (cfg.fadeOutSec > 0.08f && actualTotalSec > cfg.fadeOutSec + 0.15f) {
+                        val foSt = (actualTotalSec - cfg.fadeOutSec).coerceAtLeast(0.05f)
                         gradeParts.add("fade=t=out:st=${String.format(Locale.US, "%.2f", foSt)}:d=${String.format(Locale.US, "%.2f", cfg.fadeOutSec)}")
                     }
                     if (gradeParts.isNotEmpty()) {
@@ -739,8 +956,8 @@ object CapCutProjectRenderEngine {
                     // 7. Timed Text & Sticker PNG Overlays with Animations
                     overlayEntries.forEachIndexed { idx, entry ->
                         val nextPad = "[ov$idx]"
-                        val sVal = entry.startSec.coerceIn(0f, totalProjSec)
-                        val eVal = entry.endSec.coerceIn(sVal + 0.1f, totalProjSec + 0.2f)
+                        val sVal = entry.startSec.coerceIn(0f, actualTotalSec)
+                        val eVal = entry.endSec.coerceIn(sVal + 0.1f, actualTotalSec + 0.2f)
                         val sStr = String.format(Locale.US, "%.2f", sVal)
                         val eStr = String.format(Locale.US, "%.2f", eVal)
                         when {
@@ -786,10 +1003,10 @@ object CapCutProjectRenderEngine {
                             cfg.voiceFx.afExpr?.let { origFx.add(it) }
                             if (cfg.bassBoostDb > 0.5f) origFx.add("bass=g=${cfg.bassBoostDb.roundToInt()}:f=75:w=0.6")
                             if (origFx.isNotEmpty()) {
-                                append("[stA]${origFx.joinToString(",")},aformat=sample_rates=44100:channel_layouts=stereo[origFxA];")
+                                append("${curA}${origFx.joinToString(",")},aformat=sample_rates=44100:channel_layouts=stereo[origFxA];")
                                 mixInputs.add("[origFxA]")
                             } else {
-                                mixInputs.add("[stA]")
+                                mixInputs.add(curA)
                             }
                         }
                         if (hasBgMusic) {
@@ -803,7 +1020,7 @@ object CapCutProjectRenderEngine {
                         }
 
                         sfxInputIndices.forEachIndexed { k, (inIdx, sfx) ->
-                            val delayMs = (sfx.startSec.coerceIn(0f, totalProjSec) * 1000f).roundToInt()
+                            val delayMs = (sfx.startSec.coerceIn(0f, actualTotalSec) * 1000f).roundToInt()
                             val volStr = String.format(Locale.US, "%.2f", sfx.volume.coerceIn(0.1f, 2.0f))
                             append("[$inIdx:a]asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo,volume=$volStr,adelay=$delayMs|$delayMs[sfx$k];")
                             mixInputs.add("[sfx$k]")
@@ -818,11 +1035,11 @@ object CapCutProjectRenderEngine {
 
                         val postAudio = mutableListOf<String>()
                         if (cfg.normalizeLufs) postAudio.add("loudnorm=I=-14:TP=-1.5:LRA=11")
-                        if (cfg.fadeInSec > 0.08f && totalProjSec > cfg.fadeInSec + 0.15f) {
+                        if (cfg.fadeInSec > 0.08f && actualTotalSec > cfg.fadeInSec + 0.15f) {
                             postAudio.add("afade=t=in:st=0:d=${String.format(Locale.US, "%.2f", cfg.fadeInSec)}")
                         }
-                        if (cfg.fadeOutSec > 0.08f && totalProjSec > cfg.fadeOutSec + 0.15f) {
-                            val foSt = (totalProjSec - cfg.fadeOutSec).coerceAtLeast(0.05f)
+                        if (cfg.fadeOutSec > 0.08f && actualTotalSec > cfg.fadeOutSec + 0.15f) {
+                            val foSt = (actualTotalSec - cfg.fadeOutSec).coerceAtLeast(0.05f)
                             postAudio.add("afade=t=out:st=${String.format(Locale.US, "%.2f", foSt)}:d=${String.format(Locale.US, "%.2f", cfg.fadeOutSec)}")
                         }
                         if (postAudio.isNotEmpty()) {
@@ -834,6 +1051,7 @@ object CapCutProjectRenderEngine {
                     }
                 }.trimEnd(';')
 
+                val expectedMs = (actualTotalSec * 1000f).toLong().coerceAtLeast(1000L)
                 args.addAll(listOf("-filter_complex", fc, "-map", finalVPad))
                 if (cfg.exportAsGif) {
                     args.addAll(listOf("-loop", "0", outFile.absolutePath))
@@ -1043,7 +1261,7 @@ object CapCutProjectRenderEngine {
 }
 
 // =========================================================================
-// 2. MAIN CAPCUT STUDIO SCREEN (TextureView Preview + Synced Audio + Fixed Timeline)
+// 2. MAIN CAPCUT STUDIO SCREEN (Fixed Clip-Index Playback + WYSIWYG Transitions)
 // =========================================================================
 
 @Media3OptIn(UnstableApi::class)
@@ -1072,7 +1290,6 @@ fun CapCutStudioEditorTabContent(
     val initDurSec = (activeItem.durationMs / 1000f).coerceAtLeast(1f)
     val st = remember(activeItem.uri) { CapCutStudioState(initDurSec) }
 
-    // Primary Video Player + Synced BGM Player + Audition / SFX Player
     val exoPlayer = remember(activeItem.uri) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(activeItem.uri))
@@ -1087,7 +1304,6 @@ fun CapCutStudioEditorTabContent(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) { st.isPlaying = playing }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     st.videoAspectRatio = videoSize.width.toFloat() / videoSize.height.toFloat()
@@ -1104,16 +1320,13 @@ fun CapCutStudioEditorTabContent(
                         }
                     }
                 }
-                if (playbackState == Player.STATE_ENDED) st.isPlaying = false
             }
         }
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener); exoPlayer.release() }
     }
 
-    DisposableEffect(bgMusicPlayer) {
-        onDispose { bgMusicPlayer.release() }
-    }
+    DisposableEffect(bgMusicPlayer) { onDispose { bgMusicPlayer.release() } }
 
     DisposableEffect(audioAuditionPlayer) {
         val l = object : Player.Listener {
@@ -1125,88 +1338,29 @@ fun CapCutStudioEditorTabContent(
         onDispose { audioAuditionPlayer.removeListener(l); audioAuditionPlayer.release() }
     }
 
-    // Load BGM into synced background music player whenever bgMusicUri changes
     LaunchedEffect(st.bgMusicUri) {
         val u = st.bgMusicUri
         if (u != null) {
-            runCatching {
-                bgMusicPlayer.setMediaItem(MediaItem.fromUri(u))
-                bgMusicPlayer.prepare()
-            }
+            runCatching { bgMusicPlayer.setMediaItem(MediaItem.fromUri(u)); bgMusicPlayer.prepare() }
         } else {
-            bgMusicPlayer.stop()
-            bgMusicPlayer.clearMediaItems()
+            bgMusicPlayer.stop(); bgMusicPlayer.clearMediaItems()
         }
     }
 
-    // Keep BGM play/pause & volume synced with live preview!
     LaunchedEffect(st.isPlaying, st.bgMusicUri, st.bgMusicVol) {
         bgMusicPlayer.volume = st.bgMusicVol.coerceIn(0f, 1f)
         if (st.bgMusicUri != null && st.isPlaying) {
-            runCatching {
-                bgMusicPlayer.seekTo((st.playheadSec * 1000f).toLong())
-                bgMusicPlayer.play()
-            }
-        } else {
-            if (bgMusicPlayer.isPlaying) bgMusicPlayer.pause()
+            runCatching { bgMusicPlayer.seekTo((st.playheadSec * 1000f).toLong()); bgMusicPlayer.play() }
+        } else if (bgMusicPlayer.isPlaying) {
+            bgMusicPlayer.pause()
         }
     }
 
-    val activeClip = st.clips.getOrNull(st.selectedClipIdx) ?: st.clips.first()
-    LaunchedEffect(exoPlayer, st.muteOrigAudio, st.origAudioVol, activeClip.speed, activeClip.muted, activeClip.volume) {
-        val effVol = if (st.muteOrigAudio || activeClip.muted) 0f else (st.origAudioVol * activeClip.volume).coerceIn(0f, 1f)
+    val playingClip = st.clips.getOrNull(st.playingClipIdx) ?: st.clips.first()
+    LaunchedEffect(exoPlayer, st.muteOrigAudio, st.origAudioVol, playingClip.speed, playingClip.muted, playingClip.volume) {
+        val effVol = if (st.muteOrigAudio || playingClip.muted) 0f else (st.origAudioVol * playingClip.volume).coerceIn(0f, 1f)
         exoPlayer.volume = effVol
-        exoPlayer.playbackParameters = PlaybackParameters(activeClip.speed.coerceIn(0.5f, 2.0f))
-    }
-
-    // Real-time playback ticker + live SFX trigger!
-    LaunchedEffect(exoPlayer, st.isPlaying, st.clips, st.sfxEvents) {
-        var lastTickSec = st.playheadSec
-        while (st.isPlaying) {
-            val curSrc = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000f
-            var acc = 0f
-            var mapped = st.playheadSec
-            var foundIdx = -1
-            for (i in st.clips.indices) {
-                val c = st.clips[i]
-                if (!c.isFreezeFrame && curSrc in (c.sourceStartSec - 0.08f)..(c.sourceEndSec + 0.08f)) {
-                    foundIdx = i
-                    mapped = acc + ((curSrc - c.sourceStartSec).coerceAtLeast(0f) / c.speed.coerceIn(0.25f, 4f))
-                    break
-                }
-                acc += c.effectiveDurationSec
-            }
-            val nextPlay = mapped.coerceIn(0f, st.totalTimelineSec)
-            // Trigger SFX clip in live preview when playhead crosses its start timestamp!
-            if (nextPlay > lastTickSec) {
-                st.sfxEvents.firstOrNull { it.startSec in lastTickSec..nextPlay }?.let { sfx ->
-                    val f = File(sfx.localFilePath)
-                    if (f.exists()) {
-                        runCatching {
-                            audioAuditionPlayer.volume = sfx.volume.coerceIn(0.1f, 1f)
-                            audioAuditionPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
-                            audioAuditionPlayer.prepare()
-                            audioAuditionPlayer.play()
-                        }
-                    }
-                }
-            }
-            lastTickSec = nextPlay
-            st.playheadSec = nextPlay
-            if (foundIdx >= 0) {
-                val c = st.clips[foundIdx]
-                if (curSrc >= c.sourceEndSec - 0.05f) {
-                    if (foundIdx + 1 < st.clips.size) {
-                        exoPlayer.seekTo((st.clips[foundIdx + 1].sourceStartSec * 1000f).toLong())
-                    } else {
-                        exoPlayer.pause()
-                        exoPlayer.seekTo((st.clips.first().sourceStartSec * 1000f).toLong())
-                        st.playheadSec = 0f
-                    }
-                }
-            }
-            delay(33L)
-        }
+        exoPlayer.playbackParameters = PlaybackParameters(playingClip.speed.coerceIn(0.5f, 2.0f))
     }
 
     fun mapTimelineToSource(tSec: Float): Pair<Int, Float> {
@@ -1224,11 +1378,104 @@ fun CapCutStudioEditorTabContent(
         return 0 to tSec.coerceIn(0f, st.sourceDurationSec)
     }
 
+    fun clipStartOnTimeline(idx: Int): Float {
+        var acc = 0f
+        for (i in 0 until idx.coerceAtMost(st.clips.size)) acc += st.clips[i].effectiveDurationSec
+        return acc
+    }
+
+    // FIXED PLAYBACK LOOP: Explicitly tracks playingClipIdx so duplicated clips, split cuts, and freeze frames play seamlessly!
+    LaunchedEffect(st.isPlaying, st.clips, st.sfxEvents) {
+        if (!st.isPlaying) {
+            if (exoPlayer.isPlaying) exoPlayer.pause()
+            return@LaunchedEffect
+        }
+        var lastTickSec = st.playheadSec
+        var (curIdx, initSrc) = mapTimelineToSource(st.playheadSec)
+        st.playingClipIdx = curIdx
+        var clipObj = st.clips.getOrNull(curIdx) ?: st.clips.first()
+        var freezeElapsed = (st.playheadSec - clipStartOnTimeline(curIdx)).coerceAtLeast(0f)
+
+        exoPlayer.seekTo((initSrc * 1000f).toLong())
+        if (clipObj.isFreezeFrame) exoPlayer.pause() else exoPlayer.play()
+
+        while (st.isPlaying) {
+            val c = st.clips.getOrNull(curIdx) ?: break
+            val clipBase = clipStartOnTimeline(curIdx)
+            val nextPlay: Float
+
+            if (c.isFreezeFrame) {
+                if (exoPlayer.isPlaying) exoPlayer.pause()
+                freezeElapsed += 0.033f
+                nextPlay = (clipBase + freezeElapsed).coerceAtMost(clipBase + c.effectiveDurationSec)
+                if (freezeElapsed >= c.effectiveDurationSec - 0.02f) {
+                    if (curIdx + 1 < st.clips.size) {
+                        curIdx++
+                        st.playingClipIdx = curIdx
+                        st.selectedClipIdx = curIdx
+                        freezeElapsed = 0f
+                        val nxt = st.clips[curIdx]
+                        exoPlayer.seekTo((nxt.sourceStartSec * 1000f).toLong())
+                        if (nxt.isFreezeFrame) exoPlayer.pause() else exoPlayer.play()
+                    } else {
+                        st.isPlaying = false
+                        exoPlayer.pause()
+                        st.playheadSec = 0f
+                        break
+                    }
+                }
+            } else {
+                if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_BUFFERING) exoPlayer.play()
+                val curSrc = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000f
+                val localProgress = ((curSrc - c.sourceStartSec).coerceAtLeast(0f) / c.speed.coerceIn(0.25f, 4f))
+                    .coerceIn(0f, c.effectiveDurationSec)
+                nextPlay = (clipBase + localProgress).coerceIn(0f, st.totalTimelineSec)
+
+                if (curSrc >= c.sourceEndSec - 0.045f || exoPlayer.playbackState == Player.STATE_ENDED) {
+                    if (curIdx + 1 < st.clips.size) {
+                        curIdx++
+                        st.playingClipIdx = curIdx
+                        st.selectedClipIdx = curIdx
+                        freezeElapsed = 0f
+                        val nxt = st.clips[curIdx]
+                        exoPlayer.seekTo((nxt.sourceStartSec * 1000f).toLong())
+                        if (nxt.isFreezeFrame) exoPlayer.pause() else exoPlayer.play()
+                    } else {
+                        st.isPlaying = false
+                        exoPlayer.pause()
+                        exoPlayer.seekTo((st.clips.first().sourceStartSec * 1000f).toLong())
+                        st.playheadSec = 0f
+                        st.playingClipIdx = 0
+                        break
+                    }
+                }
+            }
+
+            if (nextPlay > lastTickSec) {
+                st.sfxEvents.firstOrNull { it.startSec in lastTickSec..nextPlay }?.let { sfx ->
+                    val f = File(sfx.localFilePath)
+                    if (f.exists()) {
+                        runCatching {
+                            audioAuditionPlayer.volume = sfx.volume.coerceIn(0.1f, 1f)
+                            audioAuditionPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
+                            audioAuditionPlayer.prepare()
+                            audioAuditionPlayer.play()
+                        }
+                    }
+                }
+            }
+            lastTickSec = nextPlay
+            st.playheadSec = nextPlay
+            delay(33L)
+        }
+    }
+
     fun scrubTimeline(targetTimelineSec: Float) {
         val clamped = targetTimelineSec.coerceIn(0f, st.totalTimelineSec)
         st.playheadSec = clamped
         val (ci, srcT) = mapTimelineToSource(clamped)
         st.selectedClipIdx = ci
+        st.playingClipIdx = ci
         exoPlayer.seekTo((srcT * 1000f).toLong())
         if (st.bgMusicUri != null && st.isPlaying) {
             runCatching { bgMusicPlayer.seekTo((clamped * 1000f).toLong()) }
@@ -1236,11 +1483,12 @@ fun CapCutStudioEditorTabContent(
     }
 
     fun togglePlay() {
-        if (exoPlayer.isPlaying) {
+        if (st.isPlaying) {
+            st.isPlaying = false
             exoPlayer.pause()
         } else {
             if (st.playheadSec >= st.totalTimelineSec - 0.08f) scrubTimeline(0f)
-            exoPlayer.play()
+            st.isPlaying = true
         }
     }
 
@@ -1269,8 +1517,13 @@ fun CapCutStudioEditorTabContent(
         val mutable = st.clips.toMutableList()
         mutable[ci] = firstHalf
         mutable.add(ci + 1, secondHalf)
+        // Shift existing per-cut transitions after ci by +1 so cuts stay aligned!
+        val shiftedCuts = mutableMapOf<Int, CapCutCutTransition>()
+        st.cutTransitions.forEach { (k, v) -> shiftedCuts[if (k >= ci) k + 1 else k] = v }
+        st.cutTransitions = shiftedCuts
         st.clips = mutable
         st.selectedClipIdx = ci + 1
+        st.selectedCutIdx = ci
         return true
     }
 
@@ -1299,6 +1552,7 @@ fun CapCutStudioEditorTabContent(
     }
 
     fun launchExportNow() {
+        st.isPlaying = false
         exoPlayer.pause()
         bgMusicPlayer.pause()
         audioAuditionPlayer.pause()
@@ -1339,7 +1593,6 @@ fun CapCutStudioEditorTabContent(
                 onTogglePlay = { togglePlay() }
             )
 
-            // Transport + Zoom + Marker + Split Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1351,7 +1604,7 @@ fun CapCutStudioEditorTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CcMiniPill("-1f") { exoPlayer.pause(); scrubTimeline(st.playheadSec - 0.04f) }
+                    CcMiniPill("-1f") { st.isPlaying = false; exoPlayer.pause(); scrubTimeline(st.playheadSec - 0.04f) }
                     Surface(
                         onClick = { togglePlay() },
                         shape = CircleShape,
@@ -1362,7 +1615,7 @@ fun CapCutStudioEditorTabContent(
                             Icon(if (st.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = if (st.isPlaying) Color.White else Color.Black, modifier = Modifier.size(20.dp))
                         }
                     }
-                    CcMiniPill("+1f") { exoPlayer.pause(); scrubTimeline(st.playheadSec + 0.04f) }
+                    CcMiniPill("+1f") { st.isPlaying = false; exoPlayer.pause(); scrubTimeline(st.playheadSec + 0.04f) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     CcMiniPill("${st.timelineZoom.toInt()}x") {
@@ -1395,13 +1648,13 @@ fun CapCutStudioEditorTabContent(
                         }
                     }
                     CcMiniPill(if (isEn) "Snap" else "צלם") {
+                        st.isPlaying = false
                         exoPlayer.pause()
                         controller.extractVideoSnapshot(mapTimelineToSource(st.playheadSec).second, asPng = true)
                     }
                 }
             }
 
-            // Fixed Multi-Track Timeline (Dedicated Scrub Ruler + Crisp Canvas Playhead + Markers + 5 Tracks)
             CapCutMultiTrackTimeline(
                 st = st,
                 thumbnails = preview?.videoThumbnails.orEmpty(),
@@ -1413,10 +1666,13 @@ fun CapCutStudioEditorTabContent(
                 onSelectSticker = { id -> st.selectedStickerId = id; st.activeDockTool = CapCutDockTool.OVERLAY },
                 onTapAddMusic = { st.activeDockTool = CapCutDockTool.AUDIO },
                 onTapSfx = { st.activeDockTool = CapCutDockTool.SFX },
-                onTapTransition = { st.activeDockTool = CapCutDockTool.TRANSITIONS }
+                onTapTransitionCut = { cutIdx ->
+                    st.selectedCutIdx = cutIdx
+                    st.activeDockTool = CapCutDockTool.TRANSITIONS
+                    scrubTimeline((st.cutBoundarySec(cutIdx) - 0.45f).coerceAtLeast(0f))
+                }
             )
 
-            // Active Workbench Panel
             CapCutWorkbenchHost(
                 st = st,
                 controller = controller,
@@ -1533,6 +1789,51 @@ fun CapCutStudioEditorTabContent(
                             controller.showToolBanner(if (isEn) "Background download failed" else "הורדת הרקע נכשלה")
                         }
                     }
+                },
+                onApplyOnlineTransition = { onlineClip, chosenMode ->
+                    if (st.clips.size < 2) {
+                        controller.showToolBanner(if (isEn) "Split the video first to attach a transition" else "פצל קודם את הסרטון ל-2 קטעים כדי לחבר מעבר")
+                    } else {
+                        val cutIdx = st.selectedCutIdx.coerceIn(0, st.clips.size - 2)
+                        if (!onlineClip.customXfadeExpr.isNullOrBlank()) {
+                            st.pushUndo()
+                            st.setCutTransition(
+                                cutIdx,
+                                CapCutCutTransition(
+                                    style = CapCutTransitionStyle.DISSOLVE,
+                                    durationSec = st.cutTransitionAt(cutIdx).durationSec.coerceIn(0.4f, 1.5f),
+                                    onlineTitle = onlineClip.title,
+                                    customXfadeExpr = onlineClip.customXfadeExpr,
+                                    onlineMode = CapCutOnlineTransitionMode.GL_XFADE
+                                )
+                            )
+                            scrubTimeline((st.cutBoundarySec(cutIdx) - 0.45f).coerceAtLeast(0f))
+                            controller.showToolBanner(if (isEn) "${onlineClip.title} applied to Cut #${cutIdx + 1} ✓" else "${onlineClip.title} הוחל על חיבור #${cutIdx + 1} ✓")
+                        } else {
+                            scope.launch {
+                                controller.showToolBanner(if (isEn) "Downloading transition clip (${onlineClip.sourceName})..." else "מוריד קטע מעבר מ-${onlineClip.sourceName}...")
+                                val f = CapCutOnlineAssetRepo.downloadAssetToCache(context, onlineClip.videoUrl, "transitions", "mp4")
+                                if (f != null) {
+                                    st.pushUndo()
+                                    st.setCutTransition(
+                                        cutIdx,
+                                        CapCutCutTransition(
+                                            style = CapCutTransitionStyle.FADE,
+                                            durationSec = if (chosenMode == CapCutOnlineTransitionMode.STINGER_CLIP) 1.2f else 0.9f,
+                                            onlineTitle = onlineClip.title,
+                                            onlineVideoPath = f.absolutePath,
+                                            onlineThumbUrl = onlineClip.thumbUrl.ifBlank { null },
+                                            onlineMode = chosenMode
+                                        )
+                                    )
+                                    scrubTimeline((st.cutBoundarySec(cutIdx) - 0.5f).coerceAtLeast(0f))
+                                    controller.showToolBanner(if (isEn) "Transition ready on Cut #${cutIdx + 1} ✓" else "קטע המעבר הוצמד לחיבור #${cutIdx + 1} ✓")
+                                } else {
+                                    controller.showToolBanner(if (isEn) "Clip download failed — try another clip" else "הורדת הקטע נכשלה — נסה קטע אחר")
+                                }
+                            }
+                        }
+                    }
                 }
             )
         }
@@ -1568,7 +1869,7 @@ fun CapCutStudioEditorTabContent(
 }
 
 // =========================================================================
-// 3. WORKBENCH ROUTER, TEXTUREVIEW PREVIEW STAGE & FIXED MULTI-TRACK TIMELINE
+// 3. WORKBENCH ROUTER, WYSIWYG TRANSITION PREVIEW & TIMELINE
 // =========================================================================
 
 @Composable
@@ -1589,7 +1890,8 @@ private fun CapCutWorkbenchHost(
     onDownloadOnlineSfx: (String, String) -> Unit,
     onDownloadFont: (String, String) -> Unit,
     onDownloadOnlineSticker: (CapCutOnlineSticker) -> Unit,
-    onDownloadOnlineBg: (CapCutOnlineBackground) -> Unit
+    onDownloadOnlineBg: (CapCutOnlineBackground) -> Unit,
+    onApplyOnlineTransition: (CapCutOnlineTransitionClip, CapCutOnlineTransitionMode) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1606,7 +1908,11 @@ private fun CapCutWorkbenchHost(
                 sourceDurationSec = st.sourceDurationSec,
                 rotateDeg = st.rotateDeg, flipH = st.flipH, flipV = st.flipV, isEn = isEn,
                 onPushUndo = { st.pushUndo() },
-                onUpdateClips = { c, idx -> st.clips = c; st.selectedClipIdx = idx },
+                onUpdateClips = { c, idx ->
+                    st.clips = c
+                    st.selectedClipIdx = idx
+                    st.selectedCutIdx = st.selectedCutIdx.coerceIn(0, (c.size - 2).coerceAtLeast(0))
+                },
                 onSplit = onSplit, onFreezeFrame = onFreezeFrame,
                 onTrimLeftAtPlayhead = onTrimLeftAtPlayhead, onTrimRightAtPlayhead = onTrimRightAtPlayhead,
                 onRotate = { st.pushUndo(); st.rotateDeg = (st.rotateDeg + 90) % 360 },
@@ -1713,20 +2019,50 @@ private fun CapCutWorkbenchHost(
             )
 
             CapCutDockTool.TRANSITIONS -> {
-                Text(
-                    text = if (st.clips.size >= 2) (if (isEn) "14 Clip Transitions (${st.clips.size - 1} cuts)" else "14 מעברים בין קטעים (${st.clips.size - 1} חיבורים)")
-                    else (if (isEn) "Split into 2+ clips first to apply transitions" else "פצל ל-2 קטעים או יותר כדי להפעיל מעברים"),
-                    color = CcAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold
-                )
-                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    CapCutTransitionStyle.entries.forEach { tr ->
-                        CcChip(if (isEn) tr.labelEn else tr.labelHe, st.transition == tr, CcAmber) { st.pushUndo(); st.transition = tr }
+                val safeCut = st.selectedCutIdx.coerceIn(0, (st.clips.size - 2).coerceAtLeast(0))
+                val curTr = st.cutTransitionAt(safeCut)
+                CapCutTransitionsStudioPanel(
+                    clipCount = st.clips.size,
+                    selectedCutIdx = safeCut,
+                    currentCutTransition = curTr,
+                    isEn = isEn,
+                    onSelectCutIdx = { c ->
+                        st.selectedCutIdx = c
+                        onJumpToSec((st.cutBoundarySec(c) - 0.45f).coerceAtLeast(0f))
+                    },
+                    onSelectBuiltinStyle = { style ->
+                        if (st.clips.size < 2) {
+                            controller.showToolBanner(if (isEn) "Split into 2+ clips first" else "פצל קודם את הסרטון ל-2 קטעים")
+                        } else {
+                            st.pushUndo()
+                            st.setCutTransition(safeCut, CapCutCutTransition(style = style, durationSec = curTr.durationSec.coerceIn(0.3f, 1.5f)))
+                            onJumpToSec((st.cutBoundarySec(safeCut) - 0.45f).coerceAtLeast(0f))
+                        }
+                    },
+                    onChangeDuration = { d ->
+                        st.setCutTransition(safeCut, curTr.copy(durationSec = d))
+                    },
+                    onChangeOnlineMode = { m ->
+                        st.pushUndo()
+                        st.setCutTransition(safeCut, curTr.copy(onlineMode = m))
+                    },
+                    onApplyOnlineTransition = onApplyOnlineTransition,
+                    onApplyToAllCuts = {
+                        if (st.clips.size >= 2) {
+                            st.pushUndo()
+                            val all = mutableMapOf<Int, CapCutCutTransition>()
+                            for (c in 0 until st.clips.lastIndex) {
+                                if (curTr.isActive) all[c] = curTr
+                            }
+                            st.cutTransitions = all
+                            controller.showToolBanner(if (isEn) "Applied to all ${st.clips.lastIndex} cuts ✓" else "הוחל על כל ${st.clips.lastIndex} החיבורים ✓")
+                        }
+                    },
+                    onClearCut = {
+                        st.pushUndo()
+                        st.setCutTransition(safeCut, CapCutCutTransition())
                     }
-                }
-                if (st.transition != CapCutTransitionStyle.NONE) {
-                    Text("${if (isEn) "Duration" else "משך מעבר"}: ${String.format(Locale.US, "%.1fs", st.transitionSec)}", color = Color.White, fontSize = 10.sp)
-                    Slider(value = st.transitionSec, onValueChange = { st.transitionSec = (it * 10).roundToInt() / 10f }, valueRange = 0.2f..1.5f, modifier = Modifier.height(22.dp))
-                }
+                )
             }
 
             CapCutDockTool.TEMPLATES -> CapCutTemplatesAndMarkersPanel(
@@ -1799,12 +2135,12 @@ private fun CapCutEmptyWelcome(onPickMedia: () -> Unit, isEn: Boolean) {
                     contentAlignment = Alignment.Center
                 ) { Icon(Icons.Rounded.Movie, null, tint = Color.White, modifier = Modifier.size(34.dp)) }
                 Text(
-                    text = if (isEn) "Sonify CapCut Pro Studio v3" else "עורך CapCut Pro מתקדם — גרסת האולפן",
+                    text = if (isEn) "Sonify CapCut Pro Studio v4" else "עורך CapCut Pro — אולפן מעברים מתקדם",
                     color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center
                 )
                 Text(
-                    text = if (isEn) "12 Pro Stations • 9 Live Sticker Sources • 18 Google Fonts • 12 VFX • Chroma Key • Freeze Frame • Synced BGM & SFX Preview"
-                    else "12 תחנות עריכה • 9 מקורות מדבקות מהרשת • 18 פונטים בעברית • 12 אפקטי VFX • מסך ירוק • הקפאת פריים • ניגון מסונכרן",
+                    text = if (isEn) "36 Native Xfade • Online Mixkit, Archive.org, Wikimedia & GL-Transitions • 9 Sticker Sites • 18 Google Fonts • 12 VFX"
+                    else "36 מעברי Xfade • קטעי מעבר מ-Mixkit, Archive.org, Wikimedia ו-GL-Transitions • מדבקות ופונטים מהרשת",
                     color = Color(0xFFB4C4D8), fontSize = 11.sp, textAlign = TextAlign.Center
                 )
                 Button(
@@ -1894,6 +2230,10 @@ private fun CapCutPreviewStage(
         ConverterAspectRatio.ORIGINAL -> st.videoAspectRatio.coerceIn(0.45f, 2.35f)
     }
 
+    // Live WYSIWYG Transition Envelope (peaks at 1.0 right on the cut boundary!)
+    val activeTrPair = st.activePreviewTransition()
+    val trPeak = activeTrPair?.let { sin(it.second * Math.PI).toFloat().coerceIn(0f, 1f) } ?: 0f
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1915,32 +2255,61 @@ private fun CapCutPreviewStage(
             val boxH = maxHeight
 
             if (st.canvasBgThumbUrl != null && (st.canvasRatio != ConverterAspectRatio.ORIGINAL || st.chromaEnabled)) {
-                CapCutOnlineImage(
-                    primaryUrl = st.canvasBgThumbUrl!!,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                CapCutOnlineImage(primaryUrl = st.canvasBgThumbUrl!!, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
 
-            // TextureView prevents SurfaceView white flashes & supports real Compose rotation/flip/clipping!
+            // Compute live transition video transform (slide, zoom, fade, squeeze)
+            var trTx = 0f
+            var trTy = 0f
+            var trScale = 1f
+            var trAlpha = 1f
+            if (activeTrPair != null) {
+                val (tr, prog) = activeTrPair
+                val dirSign = if (prog < 0.5f) -1f else 1f
+                when (tr.style) {
+                    CapCutTransitionStyle.SLIDE_LEFT, CapCutTransitionStyle.WIPE_LEFT, CapCutTransitionStyle.SMOOTH_LEFT, CapCutTransitionStyle.COVER_LEFT -> trTx = dirSign * trPeak * 90f
+                    CapCutTransitionStyle.SLIDE_RIGHT, CapCutTransitionStyle.WIPE_RIGHT, CapCutTransitionStyle.SMOOTH_RIGHT, CapCutTransitionStyle.COVER_RIGHT -> trTx = -dirSign * trPeak * 90f
+                    CapCutTransitionStyle.SLIDE_UP, CapCutTransitionStyle.WIPE_UP -> trTy = dirSign * trPeak * 70f
+                    CapCutTransitionStyle.SLIDE_DOWN, CapCutTransitionStyle.WIPE_DOWN -> trTy = -dirSign * trPeak * 70f
+                    CapCutTransitionStyle.ZOOM_IN, CapCutTransitionStyle.CIRCLE_OPEN, CapCutTransitionStyle.CIRCLE_CLOSE -> trScale = 1f + trPeak * 0.25f
+                    CapCutTransitionStyle.FADE, CapCutTransitionStyle.DISSOLVE -> trAlpha = (1f - trPeak * 0.55f).coerceIn(0.35f, 1f)
+                    else -> {}
+                }
+            }
+
             AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        exoPlayer.setVideoTextureView(this)
-                    }
-                },
+                factory = { ctx -> TextureView(ctx).apply { exoPlayer.setVideoTextureView(this) } },
                 update = { tv -> exoPlayer.setVideoTextureView(tv) },
                 onRelease = { tv -> exoPlayer.clearVideoTextureView(tv) },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         rotationZ = st.rotateDeg.toFloat()
-                        scaleX = if (st.flipH) -1f else 1f
-                        scaleY = if (st.flipV) -1f else 1f
+                        scaleX = (if (st.flipH) -1f else 1f) * trScale
+                        scaleY = (if (st.flipV) -1f else 1f) * trScale
+                        translationX = trTx
+                        translationY = trTy
+                        alpha = trAlpha
                     }
             )
 
-            // Live WYSIWYG Color Grading / Filter / Vignette / Cinema 21:9 Visual Preview (skipped when comparing original)
+            // Live Transition Visual Flash / Iris / Online Overlay Preview
+            if (activeTrPair != null && trPeak > 0.02f) {
+                val (tr, _) = activeTrPair
+                when {
+                    !tr.onlineThumbUrl.isNullOrBlank() -> {
+                        Box(modifier = Modifier.fillMaxSize().graphicsLayer { alpha = (trPeak * 0.78f).coerceIn(0f, 0.85f) }) {
+                            CapCutOnlineImage(primaryUrl = tr.onlineThumbUrl, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                    tr.style == CapCutTransitionStyle.FADE_WHITE -> Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = trPeak * 0.85f)))
+                    tr.style == CapCutTransitionStyle.FADE_BLACK -> Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = trPeak * 0.90f)))
+                    !tr.customXfadeExpr.isNullOrBlank() -> Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(CcCyan.copy(alpha = trPeak * 0.45f), CcPink.copy(alpha = trPeak * 0.35f)))))
+                    else -> Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = trPeak * 0.22f)))
+                }
+            }
+
+            // Live Color Grading / Filter / Vignette / Cinema Bars
             if (!st.compareOriginal) {
                 val tintOverlay: Color? = when {
                     st.adjust.warmth > 0.05f -> Color(0xFFFF9800).copy(alpha = (st.adjust.warmth * 0.35f).coerceIn(0f, 0.22f))
@@ -1957,22 +2326,16 @@ private fun CapCutPreviewStage(
                     else Color.Black.copy(alpha = (-st.adjust.brightness * 0.85f).coerceIn(0f, 0.55f))
                     Box(Modifier.fillMaxSize().background(bCol))
                 }
-
                 if (st.adjust.vignette) {
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.radialGradient(listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.65f)))
-                        )
-                    )
+                    Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.65f)))))
                 }
-
                 if (st.videoVfx == CapCutVideoVfx.CINEMA_21_9) {
                     Box(Modifier.fillMaxWidth().height(boxH * 0.12f).align(Alignment.TopCenter).background(Color.Black))
                     Box(Modifier.fillMaxWidth().height(boxH * 0.12f).align(Alignment.BottomCenter).background(Color.Black))
                 }
             }
 
-            // Live WYSIWYG Timed Multi-Line Text Layers (proportional X/Y & rotation matching FFmpeg!)
+            // Live Timed Multi-Line Text Layers
             st.textOverlays.filter { st.playheadSec in it.startSec..it.endSec }.forEach { txt ->
                 key(txt.id) {
                     val align = when (txt.position) {
@@ -2005,20 +2368,12 @@ private fun CapCutPreviewStage(
                             .then(bgMod)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
-                        Text(
-                            text = txt.text,
-                            color = txtCol,
-                            fontFamily = fontFam,
-                            fontSize = (13f * txt.sizeScale).coerceIn(10f, 24f).sp,
-                            fontWeight = FontWeight.Black,
-                            textAlign = TextAlign.Center,
-                            maxLines = 4
-                        )
+                        Text(txt.text, color = txtCol, fontFamily = fontFam, fontSize = (13f * txt.sizeScale).coerceIn(10f, 24f).sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center, maxLines = 4)
                     }
                 }
             }
 
-            // Live WYSIWYG Timed Stickers (proportional X/Y, rotation & opacity matching FFmpeg!)
+            // Live Timed Stickers
             st.stickerOverlays.filter { st.playheadSec in it.startSec..it.endSec }.forEach { sk ->
                 key(sk.id) {
                     val align = when (sk.corner) {
@@ -2035,19 +2390,10 @@ private fun CapCutPreviewStage(
                             .align(align)
                             .offset(x = boxW * (sk.xOffsetFrac * 0.45f), y = boxH * (sk.yOffsetFrac * 0.45f))
                             .padding(8.dp)
-                            .graphicsLayer {
-                                alpha = sk.opacity.coerceIn(0.15f, 1f)
-                                rotationZ = sk.rotationDeg
-                            }
+                            .graphicsLayer { alpha = sk.opacity.coerceIn(0.15f, 1f); rotationZ = sk.rotationDeg }
                     ) {
                         if (modelData != null) {
-                            CapCutOnlineImage(
-                                primaryUrl = modelData,
-                                fallbackUrl = sk.sourceUrl,
-                                contentDescription = sk.label,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(szDp)
-                            )
+                            CapCutOnlineImage(primaryUrl = modelData, fallbackUrl = sk.sourceUrl, contentDescription = sk.label, contentScale = ContentScale.Fit, modifier = Modifier.size(szDp))
                         } else {
                             Surface(color = Color.Black.copy(alpha = 0.55f), shape = RoundedCornerShape(8.dp)) {
                                 Text(sk.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
@@ -2067,7 +2413,15 @@ private fun CapCutPreviewStage(
             )
         }
 
-        // Top-Right Active FX / Ratio Badge
+        // Live Transition Active Indicator Badge
+        if (activeTrPair != null) {
+            val tr = activeTrPair.first
+            val trLbl = tr.onlineTitle ?: tr.style.labelEn
+            Surface(color = CcAmber.copy(alpha = 0.90f), shape = RoundedCornerShape(7.dp), modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp)) {
+                Text("◆ $trLbl", color = Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+            }
+        }
+
         val badges = listOfNotNull(
             st.canvasRatio.takeIf { it != ConverterAspectRatio.ORIGINAL }?.labelEn?.substringBefore(" "),
             st.colorFilter.takeIf { it != ConverterVideoColorFx.NONE }?.labelEn,
@@ -2101,7 +2455,7 @@ private fun CapCutMultiTrackTimeline(
     onSelectSticker: (String) -> Unit,
     onTapAddMusic: () -> Unit,
     onTapSfx: () -> Unit,
-    onTapTransition: () -> Unit
+    onTapTransitionCut: (Int) -> Unit
 ) {
     val safeDur = st.totalTimelineSec.coerceAtLeast(0.5f)
     val safeSrcDur = st.sourceDurationSec.coerceAtLeast(0.5f)
@@ -2131,7 +2485,7 @@ private fun CapCutMultiTrackTimeline(
                         .onSizeChanged { if (it.width > 0) trackWidthPx = it.width }
                 ) {
                     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        // Dedicated Interactive Time Ruler Scrub Strip (always scrubs cleanly even at 4x zoom!)
+                        // Dedicated Scrub Ruler + Beat Markers
                         val ticks = (4 * st.timelineZoom.toInt()).coerceIn(4, 16)
                         Box(
                             modifier = Modifier
@@ -2160,14 +2514,12 @@ private fun CapCutMultiTrackTimeline(
                                     Text(formatCapCutTime((safeDur * i) / ticks.toFloat()), color = Color(0xFF8EA3BC), fontSize = 8.5.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
-                            // Gold Beat / Cut Marker Diamonds on the Ruler
                             st.markers.forEach { mSec ->
                                 val frac = (mSec / safeDur).coerceIn(0f, 0.98f)
-                                val xDp = with(density) { (frac * (trackWidthPx - 12).coerceAtLeast(1)).toDp() }
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
-                                        .offset(x = xDp)
+                                        .offset(x = with(density) { (frac * (trackWidthPx - 12).coerceAtLeast(1)).toDp() })
                                         .size(6.dp)
                                         .clip(CircleShape)
                                         .background(CcAmber)
@@ -2175,7 +2527,7 @@ private fun CapCutMultiTrackTimeline(
                             }
                         }
 
-                        // TRACK 1: Video Clips + Tiled Filmstrip + Transitions (tap to select / scrub when 1x)
+                        // TRACK 1: Video Clips + Per-Cut Interactive Transition Diamonds (◆)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2236,13 +2588,30 @@ private fun CapCutMultiTrackTimeline(
                                     }
                                 }
                                 if (idx < st.clips.lastIndex) {
+                                    val cutTr = st.cutTransitionAt(idx)
+                                    val isCutSel = st.activeDockTool == CapCutDockTool.TRANSITIONS && st.selectedCutIdx == idx
+                                    val diamondColor = when {
+                                        !cutTr.onlineVideoPath.isNullOrBlank() -> CcCyan
+                                        !cutTr.customXfadeExpr.isNullOrBlank() -> CcViolet
+                                        cutTr.isActive -> CcAmber
+                                        else -> CcCard
+                                    }
                                     Box(
-                                        modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp))
-                                            .background(if (st.transition != CapCutTransitionStyle.NONE) CcAmber else CcCard)
-                                            .border(1.dp, CcAmber, RoundedCornerShape(4.dp))
-                                            .clickable(onClick = onTapTransition),
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(diamondColor)
+                                            .border(if (isCutSel) 2.dp else 1.dp, if (isCutSel) Color.White else CcAmber, RoundedCornerShape(5.dp))
+                                            .clickable { onTapTransitionCut(idx) },
                                         contentAlignment = Alignment.Center
-                                    ) { Text("◆", color = if (st.transition != CapCutTransitionStyle.NONE) Color.Black else CcAmber, fontSize = 9.sp) }
+                                    ) {
+                                        Text(
+                                            text = if (!cutTr.onlineVideoPath.isNullOrBlank()) "★" else "◆",
+                                            color = if (cutTr.isActive) Color.Black else CcAmber,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Black
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2262,9 +2631,7 @@ private fun CapCutMultiTrackTimeline(
                                             .border(1.dp, CcPink, RoundedCornerShape(5.dp))
                                             .clickable { onSelectText(txt.id) }.padding(horizontal = 4.dp),
                                         contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        Text("T ${txt.text}", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
+                                    ) { Text("T ${txt.text}", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 }
                             }
                         }
@@ -2287,9 +2654,7 @@ private fun CapCutMultiTrackTimeline(
                                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         val data: Any? = sk.localFilePath?.let { File(it) } ?: sk.sourceUrl ?: sk.imageUri
-                                        if (data != null) {
-                                            CapCutOnlineImage(primaryUrl = data, fallbackUrl = sk.sourceUrl, contentScale = ContentScale.Fit, modifier = Modifier.size(16.dp))
-                                        }
+                                        if (data != null) CapCutOnlineImage(primaryUrl = data, fallbackUrl = sk.sourceUrl, contentScale = ContentScale.Fit, modifier = Modifier.size(16.dp))
                                         Text(sk.label, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
@@ -2361,4 +2726,3 @@ private fun CapCutMultiTrackTimeline(
         }
     }
 }
-
