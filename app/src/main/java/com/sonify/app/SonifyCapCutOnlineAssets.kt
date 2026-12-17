@@ -2,6 +2,23 @@ package com.sonify.app
 
 import android.content.Context
 import android.graphics.Typeface
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -16,10 +33,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 // =========================================================================
-// SONIFY CAPCUT ONLINE ASSET HUB
-// Fetches live stickers, characters, memes, clipart, CC0 SFX, royalty-free
-// music, HD stock backgrounds, and real Hebrew/English Google Fonts (TTF/OTF)
-// without requiring any API keys.
+// SONIFY CAPCUT PRO — ONLINE ASSET ENGINE v2
+// • 9 Live Sticker & Overlay Providers (Keyless, Transparent PNGs + Auto-Fallback)
+// • Live CC0 SFX & Background Music (Openverse + Internet Archive Failover)
+// • 18 Live Downloadable Google Fonts (Full Hebrew RTL + English Display)
+// • 3 Live HD Stock Background Galleries with Pagination
+// • In-Memory Caching + Resilient Auto-Fallback Image Composable
 // =========================================================================
 
 enum class CapCutStickerSource(
@@ -33,8 +52,9 @@ enum class CapCutStickerSource(
     TWEMOJI("Twemoji", "Twemoji", "twemoji"),
     OPENMOJI("OpenMoji", "OpenMoji", "openmoji"),
     CHARACTERS("דמויות", "Characters", null),
+    ROBOTS_MONSTERS("רובוטים ומפלצות", "Robots & Monsters", null),
     MEMES("ממים", "Memes", null),
-    CLIPART("קליפארט", "Clipart", null)
+    CLIPART("קליפארט PNG", "Clipart PNG", null)
 }
 
 enum class CapCutStickerGroupChip(
@@ -46,12 +66,15 @@ enum class CapCutStickerGroupChip(
     SMILEYS("פרצופים", "Smileys", "smileys-emotion", null),
     PEOPLE("ידיים ואנשים", "People", "people-body", null),
     ANIMALS("חיות וטבע", "Nature", "animals-nature", null),
+    FOOD("אוכל ושתייה", "Food", "food-drink", null),
     ACTIVITIES("מסיבה וספורט", "Activities", "activities", null),
     PLACES("מקומות ורכב", "Places", "travel-places", null),
+    OBJECTS("חפצים", "Objects", "objects", null),
     FIRE_FX("אש ואפקטים", "Fire & FX", null, "fire"),
     HEART("לבבות", "Hearts", null, "heart"),
     MUSIC("מוזיקה", "Music", null, "music"),
-    CAMERA("צילום", "Camera", null, "camera")
+    CAMERA("צילום", "Camera", null, "camera"),
+    GAMING("גיימינג", "Gaming", null, "game")
 }
 
 enum class CapCutAudioLibMode(val labelHe: String, val labelEn: String) {
@@ -98,9 +121,47 @@ data class CapCutGoogleFont(
     val isHebrew: Boolean
 )
 
+@Composable
+fun CapCutOnlineImage(
+    primaryUrl: Any,
+    fallbackUrl: Any? = null,
+    contentDescription: String? = null,
+    contentScale: ContentScale = ContentScale.Fit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var useFallback by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+    val activeModel = if (useFallback && fallbackUrl != null) fallbackUrl else primaryUrl
+
+    SubcomposeAsyncImage(
+        model = ImageRequest.Builder(context)
+            .data(activeModel)
+            .crossfade(true)
+            .build(),
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        modifier = modifier,
+        loading = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF1A2438), RoundedCornerShape(6.dp))
+            )
+        },
+        error = {
+            if (!useFallback && fallbackUrl != null) {
+                LaunchedEffect(fallbackUrl) { useFallback = true }
+            }
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Image, null, tint = Color(0xFF475569), modifier = Modifier.size(22.dp))
+            }
+        }
+    )
+}
+
 object CapCutOnlineAssetRepo {
 
-    private const val APP_USER_AGENT = "SonifyMediaEditor/2.0 (Android; contact@sonify.app)"
+    private const val APP_USER_AGENT = "SonifyMediaEditor/3.0 (Android; contact@sonify.app)"
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -121,6 +182,11 @@ object CapCutOnlineAssetRepo {
     }
 
     private val loadedTypefaces = ConcurrentHashMap<String, Typeface>()
+    private val stickerCache = ConcurrentHashMap<String, List<CapCutOnlineSticker>>()
+    private val audioCache = ConcurrentHashMap<String, List<CapCutOnlineAudio>>()
+    private val bgCache = ConcurrentHashMap<String, List<CapCutOnlineBackground>>()
+    @Volatile
+    private var imgflipRawCache: List<CapCutOnlineSticker>? = null
 
     val googleFontCatalog: List<CapCutGoogleFont> = listOf(
         CapCutGoogleFont("Heebo", "Heebo (נקי)", true),
@@ -131,7 +197,16 @@ object CapCutOnlineAssetRepo {
         CapCutGoogleFont("Suez One", "Suez One (כותרות)", true),
         CapCutGoogleFont("Karantina", "Karantina (דרמטי)", true),
         CapCutGoogleFont("Amatic SC", "Amatic SC (ידני)", true),
-        CapCutGoogleFont("Frank Ruhl Libre", "Frank Ruhl (קלאסי)", true)
+        CapCutGoogleFont("Frank Ruhl Libre", "Frank Ruhl (קלאסי)", true),
+        CapCutGoogleFont("Varela Round", "Varela Round (רך)", true),
+        CapCutGoogleFont("Fredoka", "Fredoka (שמח)", true),
+        CapCutGoogleFont("Bona Nova", "Bona Nova (יוקרתי)", true),
+        CapCutGoogleFont("Miriam Libre", "Miriam Libre", true),
+        CapCutGoogleFont("David Libre", "David Libre (ספר)", true),
+        CapCutGoogleFont("Oswald", "Oswald (Bold EN)", false),
+        CapCutGoogleFont("Bebas Neue", "Bebas Neue (Cinema)", false),
+        CapCutGoogleFont("Montserrat", "Montserrat (Pro)", false),
+        CapCutGoogleFont("Pacifico", "Pacifico (Script)", false)
     )
 
     private val diceBearStyles = listOf(
@@ -141,7 +216,12 @@ object CapCutOnlineAssetRepo {
         "lorelei",
         "avataaars",
         "thumbs",
-        "shapes"
+        "shapes",
+        "pixel-art",
+        "big-smile",
+        "micah",
+        "notionists",
+        "open-peeps"
     )
 
     private fun encodeQuery(raw: String): String =
@@ -171,17 +251,21 @@ object CapCutOnlineAssetRepo {
     }
 
     // ---------------------------------------------------------------------
-    // 1. Stickers: Emoji Family (3D Fluent / Flat / Noto / Twemoji / OpenMoji),
-    //    DiceBear 9.x Characters, Imgflip Memes & Wikimedia Clipart
+    // 1. Stickers: 9 Live Providers with Caching & Fallback URLs
     // ---------------------------------------------------------------------
 
     suspend fun fetchStickers(
         source: CapCutStickerSource,
         query: String = "",
-        groupChip: CapCutStickerGroupChip = CapCutStickerGroupChip.SMILEYS
+        groupChip: CapCutStickerGroupChip = CapCutStickerGroupChip.SMILEYS,
+        forceRefresh: Boolean = false
     ): List<CapCutOnlineSticker> = withContext(Dispatchers.IO) {
         val q = query.trim()
-        when (source) {
+        val cacheKey = "${source.name}|${groupChip.name}|${q.lowercase(Locale.US)}"
+        if (!forceRefresh) {
+            stickerCache[cacheKey]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
+        val fetched = when (source) {
             CapCutStickerSource.FLUENT_3D,
             CapCutStickerSource.FLUENT_FLAT,
             CapCutStickerSource.NOTO,
@@ -192,9 +276,15 @@ object CapCutOnlineAssetRepo {
                 groupChip = groupChip
             )
             CapCutStickerSource.CHARACTERS -> fetchDiceBearCharacters(q)
-            CapCutStickerSource.MEMES -> fetchImgflipMemes(q)
-            CapCutStickerSource.CLIPART -> fetchWikimediaClipart(q.ifBlank { "sticker icon" })
+            CapCutStickerSource.ROBOTS_MONSTERS -> fetchRobohashStickers(q)
+            CapCutStickerSource.MEMES -> fetchImgflipMemes(q, forceRefresh)
+            CapCutStickerSource.CLIPART -> fetchWikimediaAndOpenverseClipart(q.ifBlank { "sticker icon badge" })
         }
+        if (fetched.isNotEmpty()) {
+            if (stickerCache.size > 40) stickerCache.clear()
+            stickerCache[cacheKey] = fetched
+        }
+        fetched
     }
 
     private fun fetchEmojiFamilyStickers(
@@ -266,52 +356,96 @@ object CapCutOnlineAssetRepo {
         return out
     }
 
-    private fun fetchImgflipMemes(query: String): List<CapCutOnlineSticker> {
-        val body = httpGetString("https://api.imgflip.com/get_memes") ?: return emptyList()
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
-        if (!root.optBoolean("success", false)) return emptyList()
-        val memes = root.optJSONObject("data")?.optJSONArray("memes") ?: return emptyList()
-        val qLower = query.lowercase(Locale.US)
+    private fun fetchRobohashStickers(query: String): List<CapCutOnlineSticker> {
+        val seedBase = query.ifBlank { "sonify" }
+        val sets = listOf("set1" to "Robot", "set2" to "Monster", "set3" to "Droid", "set4" to "Cat")
+        val names = listOf("alpha", "nova", "turbo", "spark", "pixel", "volt", "hyper", "cyber", "echo", "blaze", "zen", "rex", "flux", "orbit", "neon", "pulse", "vibe", "storm", "astro", "titan")
         val out = mutableListOf<CapCutOnlineSticker>()
-        for (i in 0 until memes.length()) {
-            val m = memes.optJSONObject(i) ?: continue
-            val name = m.optString("name")
-            val url = m.optString("url")
-            if (url.isBlank()) continue
-            if (qLower.isNotBlank() && !name.lowercase(Locale.US).contains(qLower)) continue
+        for (i in names.indices) {
+            val (setId, setLabel) = sets[i % sets.size]
+            val seed = "${seedBase}_${names[i]}_${i + 1}"
+            val url = "https://robohash.org/${encodePathSegment(seed)}.png?set=$setId&size=256x256"
             out.add(
                 CapCutOnlineSticker(
-                    id = "meme_${m.optString("id", i.toString())}",
-                    title = name.ifBlank { "Meme" },
+                    id = "rh_${setId}_$seed",
+                    title = "$setLabel ${names[i]}",
                     previewUrl = url,
                     downloadUrl = url,
-                    sourceName = "Imgflip"
+                    sourceName = "Robohash"
                 )
             )
-            if (out.size >= 36) break
         }
         return out
     }
 
-    private fun fetchWikimediaClipart(query: String): List<CapCutOnlineSticker> {
+    private fun fetchImgflipMemes(query: String, forceRefresh: Boolean): List<CapCutOnlineSticker> {
+        val allMemes = if (!forceRefresh && !imgflipRawCache.isNullOrEmpty()) {
+            imgflipRawCache!!
+        } else {
+            val body = httpGetString("https://api.imgflip.com/get_memes") ?: return emptyList()
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+            if (!root.optBoolean("success", false)) return emptyList()
+            val memes = root.optJSONObject("data")?.optJSONArray("memes") ?: return emptyList()
+            val parsed = mutableListOf<CapCutOnlineSticker>()
+            for (i in 0 until memes.length()) {
+                val m = memes.optJSONObject(i) ?: continue
+                val name = m.optString("name")
+                val url = m.optString("url")
+                if (url.isBlank()) continue
+                parsed.add(
+                    CapCutOnlineSticker(
+                        id = "meme_${m.optString("id", i.toString())}",
+                        title = name.ifBlank { "Meme" },
+                        previewUrl = url,
+                        downloadUrl = url,
+                        sourceName = "Imgflip"
+                    )
+                )
+            }
+            if (parsed.isNotEmpty()) imgflipRawCache = parsed
+            parsed
+        }
+        val qLower = query.lowercase(Locale.US)
+        return if (qLower.isBlank()) allMemes.take(40)
+        else allMemes.filter { it.title.lowercase(Locale.US).contains(qLower) }.take(40)
+    }
+
+    private fun fetchWikimediaAndOpenverseClipart(query: String): List<CapCutOnlineSticker> {
         val q = "$query filetype:bitmap"
-        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search" +
+        val wmUrl = "https://commons.wikimedia.org/w/api.php?action=query&generator=search" +
             "&gsrnamespace=6&gsrlimit=24&gsrsearch=${encodeQuery(q)}" +
             "&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=320&format=json"
-        return parseWikimediaImagePages(url, asSticker = true)
+        val wm = parseWikimediaImagePages(wmUrl, asSticker = true)
+        if (wm.size >= 8) return wm
+        val ov = fetchOpenverseBackgrounds("$query png transparent").map {
+            CapCutOnlineSticker(
+                id = "ovc_${it.id}",
+                title = it.title,
+                previewUrl = it.thumbUrl,
+                downloadUrl = it.fullUrl,
+                fallbackUrl = it.thumbUrl,
+                sourceName = "Openverse"
+            )
+        }
+        return (wm + ov).distinctBy { it.previewUrl }.take(32)
     }
 
     // ---------------------------------------------------------------------
-    // 2. Audio Library: SFX (Openverse Freesound CC0 + Internet Archive fallback)
+    // 2. Audio Library: SFX (Openverse Freesound CC0 + Internet Archive)
     //    & Background Music (Openverse + Internet Archive direct MP3)
     // ---------------------------------------------------------------------
 
     suspend fun fetchAudioLibrary(
         mode: CapCutAudioLibMode,
-        query: String
+        query: String,
+        forceRefresh: Boolean = false
     ): List<CapCutOnlineAudio> = withContext(Dispatchers.IO) {
         val cleanQ = query.trim().ifBlank {
             if (mode == CapCutAudioLibMode.SFX) "whoosh" else "lofi chill beat"
+        }
+        val cacheKey = "${mode.name}|${cleanQ.lowercase(Locale.US)}"
+        if (!forceRefresh) {
+            audioCache[cacheKey]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
         }
         val results = mutableListOf<CapCutOnlineAudio>()
 
@@ -328,7 +462,12 @@ object CapCutOnlineAssetRepo {
             val needed = 12 - results.size
             results.addAll(fetchInternetArchiveAudio(archiveQ, maxItems = needed.coerceAtLeast(6)))
         }
-        results.distinctBy { it.streamUrl }
+        val distinct = results.distinctBy { it.streamUrl }
+        if (distinct.isNotEmpty()) {
+            if (audioCache.size > 30) audioCache.clear()
+            audioCache[cacheKey] = distinct
+        }
+        distinct
     }
 
     private fun fetchOpenverseAudio(url: String): List<CapCutOnlineAudio> {
@@ -417,17 +556,27 @@ object CapCutOnlineAssetRepo {
     suspend fun fetchStockBackgrounds(
         source: CapCutBgSource,
         query: String,
-        page: Int = 1
+        page: Int = 1,
+        forceRefresh: Boolean = false
     ): List<CapCutOnlineBackground> = withContext(Dispatchers.IO) {
-        when (source) {
+        val key = "${source.name}|${query.trim().lowercase(Locale.US)}|$page"
+        if (!forceRefresh) {
+            bgCache[key]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
+        val fetched = when (source) {
             CapCutBgSource.PICSUM -> fetchPicsumBackgrounds(page)
             CapCutBgSource.WIKIMEDIA -> fetchWikimediaBackgrounds(query.ifBlank { "neon city night" })
             CapCutBgSource.OPENVERSE -> fetchOpenverseBackgrounds(query.ifBlank { "abstract gradient background" })
         }
+        if (fetched.isNotEmpty()) {
+            if (bgCache.size > 30) bgCache.clear()
+            bgCache[key] = fetched
+        }
+        fetched
     }
 
     private fun fetchPicsumBackgrounds(page: Int): List<CapCutOnlineBackground> {
-        val url = "https://picsum.photos/v2/list?page=${page.coerceIn(1, 20)}&limit=18"
+        val url = "https://picsum.photos/v2/list?page=${page.coerceIn(1, 30)}&limit=18"
         val body = httpGetString(url) ?: return emptyList()
         val arr = runCatching { JSONArray(body) }.getOrNull() ?: return emptyList()
         val out = mutableListOf<CapCutOnlineBackground>()
@@ -505,7 +654,8 @@ object CapCutOnlineAssetRepo {
         }
         sortedList.sortBy { it.first }
 
-        val out = mutableListOf<CapCutOnlineSticker>()
+        val pngFirst = mutableListOf<CapCutOnlineSticker>()
+        val others = mutableListOf<CapCutOnlineSticker>()
         for ((idx, page) in sortedList) {
             val infos = page.optJSONArray("imageinfo") ?: continue
             val info = infos.optJSONObject(0) ?: continue
@@ -519,18 +669,17 @@ object CapCutOnlineAssetRepo {
             val full = if (asSticker) thumb.ifBlank { info.optString("url") } else info.optString("url").ifBlank { thumb }
             if (thumb.isBlank()) continue
             val rawTitle = page.optString("title").removePrefix("File:").substringBeforeLast(".")
-            out.add(
-                CapCutOnlineSticker(
-                    id = "wm_${page.optLong("pageid", idx.toLong())}",
-                    title = rawTitle.take(28),
-                    previewUrl = thumb,
-                    downloadUrl = full,
-                    fallbackUrl = thumb,
-                    sourceName = "Wikimedia"
-                )
+            val item = CapCutOnlineSticker(
+                id = "wm_${page.optLong("pageid", idx.toLong())}",
+                title = rawTitle.take(28),
+                previewUrl = thumb,
+                downloadUrl = full,
+                fallbackUrl = thumb,
+                sourceName = "Wikimedia"
             )
+            if (asSticker && (mime == "image/png" || mime == "image/webp")) pngFirst.add(item) else others.add(item)
         }
-        return out
+        return if (asSticker) (pngFirst + others) else others
     }
 
     // ---------------------------------------------------------------------
