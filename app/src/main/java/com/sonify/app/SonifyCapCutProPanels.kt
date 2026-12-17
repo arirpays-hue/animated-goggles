@@ -1054,6 +1054,275 @@ internal fun CapCutTemplatesAndMarkersPanel(
     )
 }
 
+
+// -------------------------------------------------------------------------
+// 9B. PRO TRANSITIONS STUDIO PANEL
+//     • Per-Cut Selector + Apply-To-All + Duration Slider
+//     • 36 Built-In FFmpeg 8.1 Xfade Presets (6 Categories)
+//     • Live Online Transition Clips & Shaders:
+//       Mixkit Videos, Archive.org VFX, Wikimedia Video, GL-Transitions
+// -------------------------------------------------------------------------
+
+@Composable
+internal fun CapCutTransitionsStudioPanel(
+    clipCount: Int,
+    selectedCutIdx: Int,
+    currentCutTransition: CapCutCutTransition,
+    isEn: Boolean,
+    onSelectCutIdx: (Int) -> Unit,
+    onSelectBuiltinStyle: (CapCutTransitionStyle) -> Unit,
+    onChangeDuration: (Float) -> Unit,
+    onChangeOnlineMode: (CapCutOnlineTransitionMode) -> Unit,
+    onApplyOnlineTransition: (CapCutOnlineTransitionClip, CapCutOnlineTransitionMode) -> Unit,
+    onApplyToAllCuts: () -> Unit,
+    onClearCut: () -> Unit
+) {
+    var tabMode by remember { mutableStateOf("ONLINE") } // "BUILTIN" | "ONLINE"
+    var builtinGroup by remember { mutableStateOf(CapCutTransitionGroup.DISSOLVE) }
+    var webSource by remember { mutableStateOf(CapCutTransitionWebSource.MIXKIT) }
+    var preferredMode by remember { mutableStateOf(CapCutOnlineTransitionMode.OVERLAY_SCREEN) }
+    var searchQ by remember { mutableStateOf("transition") }
+    var activeQ by remember { mutableStateOf("transition") }
+    var refreshNonce by remember { mutableIntStateOf(0) }
+    var onlineItems by remember { mutableStateOf<List<CapCutOnlineTransitionClip>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(tabMode, webSource, activeQ, refreshNonce) {
+        if (tabMode == "ONLINE") {
+            isLoading = true
+            onlineItems = CapCutOnlineAssetRepo.fetchOnlineTransitions(webSource, activeQ, forceRefresh = refreshNonce > 0)
+            isLoading = false
+        }
+    }
+
+    val cutsCount = (clipCount - 1).coerceAtLeast(0)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = if (cutsCount > 0) {
+                if (isEn) "Transitions (Cut #${selectedCutIdx + 1}/$cutsCount)" else "מעברים בין קטעים (חיבור #${selectedCutIdx + 1}/$cutsCount)"
+            } else {
+                if (isEn) "Split into 2+ clips first to add transitions" else "פצל ל-2 קטעים או יותר (כפתור 'פצל') להוספת מעברים"
+            },
+            color = CcAmber, fontSize = 11.sp, fontWeight = FontWeight.Black
+        )
+        if (cutsCount > 0) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (cutsCount > 1) {
+                    CcChip(if (isEn) "All Cuts" else "החל על הכל", true, CcCyan, onApplyToAllCuts)
+                }
+                if (currentCutTransition.isActive) {
+                    CcChip(if (isEn) "Clear" else "נקה", false, CcRed, onClearCut)
+                }
+            }
+        }
+    }
+
+    // Cut Selector Chips (when multiple cuts exist)
+    if (cutsCount > 1) {
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (c in 0 until cutsCount) {
+                CcChip("◆ #${c + 1}→#${c + 2}", selectedCutIdx == c, CcAmber) { onSelectCutIdx(c) }
+            }
+        }
+    }
+
+    // Active Cut Status Badge + Duration Slider
+    if (currentCutTransition.isActive) {
+        val activeDesc = when {
+            !currentCutTransition.onlineTitle.isNullOrBlank() -> "🌐 ${currentCutTransition.onlineTitle} (${if (isEn) currentCutTransition.onlineMode.labelEn else currentCutTransition.onlineMode.labelHe})"
+            else -> "✨ ${if (isEn) currentCutTransition.style.labelEn else currentCutTransition.style.labelHe}"
+        }
+        Text(activeDesc, color = CcEmerald, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("${if (isEn) "Duration" else "משך"}: ${String.format(Locale.US, "%.2fs", currentCutTransition.durationSec)}", color = Color.White, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+            Slider(
+                value = currentCutTransition.durationSec,
+                onValueChange = { onChangeDuration((it * 20).roundToInt() / 20f) },
+                valueRange = 0.25f..2.2f,
+                modifier = Modifier.weight(1f).height(20.dp)
+            )
+        }
+        if (!currentCutTransition.onlineVideoPath.isNullOrBlank()) {
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    CapCutOnlineTransitionMode.OVERLAY_SCREEN,
+                    CapCutOnlineTransitionMode.OVERLAY_ADD,
+                    CapCutOnlineTransitionMode.STINGER_CLIP
+                ).forEach { m ->
+                    CcChip(if (isEn) m.labelEn else m.labelHe, currentCutTransition.onlineMode == m, CcPink) { onChangeOnlineMode(m) }
+                }
+            }
+        }
+    }
+
+    // Switch between Built-in 36 Xfade Presets vs Online Transition Sites
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        CcChip(if (isEn) "🌐 Online Transition Sites" else "🌐 מאתרי מעברים (Mixkit / GL / Archive)", tabMode == "ONLINE", CcCyan) { tabMode = "ONLINE" }
+        CcChip(if (isEn) "⚡ 36 Built-in Xfade" else "⚡ 36 מעברים מובנים", tabMode == "BUILTIN", CcAmber) { tabMode = "BUILTIN" }
+    }
+
+    if (tabMode == "BUILTIN") {
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            CapCutTransitionGroup.entries.forEach { grp ->
+                CcChip(if (isEn) grp.labelEn else grp.labelHe, builtinGroup == grp, CcViolet) { builtinGroup = grp }
+            }
+        }
+        val groupItems = CapCutTransitionStyle.entries.filter { it == CapCutTransitionStyle.NONE || it.group == builtinGroup }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            groupItems.chunked(3).forEach { row ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    row.forEach { tr ->
+                        val sel = currentCutTransition.style == tr && currentCutTransition.onlineVideoPath == null && currentCutTransition.customXfadeExpr == null
+                        Surface(
+                            onClick = { onSelectBuiltinStyle(tr) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (sel) CcAmber.copy(alpha = 0.28f) else Color(0xFF0E1522),
+                            border = BorderStroke(1.dp, if (sel) CcAmber else CcBorder)
+                        ) {
+                            Text(
+                                text = if (isEn) tr.labelEn else tr.labelHe,
+                                color = if (sel) Color.White else Color(0xFFCBD5E1),
+                                fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    } else {
+        // Online Sites Selector (Mixkit / Archive.org / Wikimedia / GL-Transitions)
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            CapCutTransitionWebSource.entries.forEach { src ->
+                CcChip(if (isEn) src.labelEn else src.labelHe, webSource == src, CcCyan) { webSource = src }
+            }
+        }
+
+        // How to apply online video clips
+        if (webSource != CapCutTransitionWebSource.GL_TRANSITIONS) {
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    CapCutOnlineTransitionMode.OVERLAY_SCREEN,
+                    CapCutOnlineTransitionMode.OVERLAY_ADD,
+                    CapCutOnlineTransitionMode.STINGER_CLIP
+                ).forEach { m ->
+                    CcChip(if (isEn) m.labelEn else m.labelHe, preferredMode == m, CcPink) { preferredMode = m }
+                }
+            }
+        }
+
+        // Search Row
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            OutlinedTextField(
+                value = searchQ,
+                onValueChange = { searchQ = it },
+                placeholder = { Text(if (isEn) "Search transitions (glitch, light leak, fire)..." else "חפש מעבר באנגלית (glitch, light leak, fire)...", fontSize = 10.sp) },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(onClick = { activeQ = searchQ.trim().ifBlank { "transition" }; refreshNonce++ }, shape = RoundedCornerShape(9.dp), color = CcCyan) {
+                Icon(Icons.Rounded.Search, null, tint = Color.Black, modifier = Modifier.padding(10.dp).size(18.dp))
+            }
+        }
+
+        // Quick Preset Categories for Transition Sites
+        val quickCats = if (webSource == CapCutTransitionWebSource.GL_TRANSITIONS) {
+            listOf("transition" to "הכל", "cube" to "Cube 3D", "swirl" to "Swirl", "flash" to "Flash", "blinds" to "Blinds", "burn" to "Film Burn", "diamond" to "Diamond", "curl" to "Page Curl")
+        } else {
+            listOf(
+                "transition" to "מעברים",
+                "glitch" to "Glitch",
+                "light leak" to "Light Leak",
+                "fire" to "אש / Film Burn",
+                "smoke" to "עשן",
+                "neon" to "ניאון",
+                "abstract" to "אבסטרקט",
+                "sparkles" to "ניצוצות"
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            quickCats.forEach { (q, lbl) ->
+                CcChip(lbl, activeQ.equals(q, true), CcAmber) { searchQ = q; activeQ = q }
+            }
+        }
+
+        when {
+            isLoading -> Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = CcCyan)
+                Spacer(Modifier.width(8.dp))
+                Text(if (isEn) "Fetching live transitions from ${webSource.labelEn}..." else "מושך קטעי מעברים חיים מ-${webSource.labelHe}...", color = Color(0xFF94A3B8), fontSize = 10.sp)
+            }
+            onlineItems.isEmpty() -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isEn) "No transitions returned — retry" else "לא התקבלו מעברים — נסה שוב", color = CcAmber, fontSize = 10.sp)
+                CcChip(if (isEn) "Retry" else "רענן", false, CcCyan) { refreshNonce++ }
+            }
+            webSource == CapCutTransitionWebSource.GL_TRANSITIONS -> {
+                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 175.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    onlineItems.chunked(2).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            row.forEach { gl ->
+                                val sel = currentCutTransition.onlineTitle == gl.title
+                                Surface(
+                                    onClick = { onApplyOnlineTransition(gl, CapCutOnlineTransitionMode.GL_XFADE) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (sel) CcViolet.copy(alpha = 0.28f) else Color(0xFF0E1522),
+                                    border = BorderStroke(1.dp, if (sel) CcViolet else CcBorder)
+                                ) {
+                                    Column(modifier = Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(gl.title, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("GL-Transitions Shader", color = CcCyan, fontSize = 8.sp)
+                                    }
+                                }
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            else -> {
+                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 185.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    onlineItems.chunked(3).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { clipItem ->
+                                val sel = currentCutTransition.onlineTitle == clipItem.title
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(Color(0xFF0E1522))
+                                        .border(if (sel) 2.dp else 1.dp, if (sel) CcCyan else CcBorder, RoundedCornerShape(9.dp))
+                                        .clickable { onApplyOnlineTransition(clipItem, preferredMode) }
+                                        .padding(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Box(modifier = Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF152033)), contentAlignment = Alignment.Center) {
+                                        if (clipItem.thumbUrl.isNotBlank()) {
+                                            CapCutOnlineImage(
+                                                primaryUrl = clipItem.thumbUrl,
+                                                contentDescription = clipItem.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Surface(color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)) {
+                                            Text(clipItem.sourceName, color = CcCyan, fontSize = 7.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                    Text(clipItem.title, color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // -------------------------------------------------------------------------
 // 10. BOTTOM 12-STATION DOCK + EXPORT SETTINGS DIALOG + EXTRACT AUDIO DIALOG
 // -------------------------------------------------------------------------
