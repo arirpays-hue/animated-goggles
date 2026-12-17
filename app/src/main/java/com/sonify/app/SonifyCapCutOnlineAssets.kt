@@ -121,6 +121,32 @@ data class CapCutGoogleFont(
     val isHebrew: Boolean
 )
 
+
+enum class CapCutTransitionWebSource(val labelHe: String, val labelEn: String) {
+    MIXKIT("Mixkit מעברים", "Mixkit Videos"),
+    ARCHIVE("Archive.org VFX", "Archive.org VFX"),
+    WIKIMEDIA("Wikimedia וידאו", "Wikimedia Video"),
+    GL_TRANSITIONS("GL-Transitions", "GL-Transitions")
+}
+
+enum class CapCutOnlineTransitionMode(val labelHe: String, val labelEn: String) {
+    OVERLAY_SCREEN("שכבת אור (Screen)", "Light Overlay (Screen)"),
+    OVERLAY_ADD("הבזק זוהר (Add)", "Glow Flash (Add)"),
+    STINGER_CLIP("הכנס כקטע מעבר", "Insert as Clip"),
+    GL_XFADE("אפקט GL-Xfade", "GL-Xfade Shader")
+}
+
+data class CapCutOnlineTransitionClip(
+    val id: String,
+    val title: String,
+    val thumbUrl: String,
+    val videoUrl: String,
+    val sourceName: String,
+    val categoryTag: String = "",
+    val customXfadeExpr: String? = null,
+    val recommendedMode: CapCutOnlineTransitionMode = CapCutOnlineTransitionMode.OVERLAY_SCREEN
+)
+
 @Composable
 fun CapCutOnlineImage(
     primaryUrl: Any,
@@ -779,7 +805,7 @@ object CapCutOnlineAssetRepo {
         val cleanHash = url.hashCode().toUInt().toString(16)
         val guessedExt = url.substringBefore("?").substringAfterLast(".", defaultExt)
             .lowercase(Locale.US)
-            .takeIf { it in setOf("png", "jpg", "jpeg", "webp", "mp3", "m4a", "wav", "ogg") }
+            .takeIf { it in setOf("png", "jpg", "jpeg", "webp", "gif", "mp3", "m4a", "wav", "ogg", "mp4", "webm", "mov") }
             ?: defaultExt
         val dest = File(dir, "cc_${cleanHash}.$guessedExt")
         if (dest.exists() && dest.length() > 256L) return@withContext dest
@@ -810,4 +836,278 @@ object CapCutOnlineAssetRepo {
         if (!fallbackUrl.isNullOrBlank() && tryDownload(fallbackUrl)) return@withContext dest
         null
     }
+
+    // ---------------------------------------------------------------------
+    // 6. Online Video Transitions Hub:
+    //    Mixkit Free Videos + Internet Archive VFX + Wikimedia Video + GL-Transitions
+    // ---------------------------------------------------------------------
+
+    private val transitionCache = ConcurrentHashMap<String, List<CapCutOnlineTransitionClip>>()
+
+    suspend fun fetchOnlineTransitions(
+        source: CapCutTransitionWebSource,
+        query: String,
+        forceRefresh: Boolean = false
+    ): List<CapCutOnlineTransitionClip> = withContext(Dispatchers.IO) {
+        val cleanQ = query.trim().ifBlank { "transition" }
+        val key = "${source.name}|${cleanQ.lowercase(Locale.US)}"
+        if (!forceRefresh) {
+            transitionCache[key]?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
+        val fetched = when (source) {
+            CapCutTransitionWebSource.MIXKIT -> {
+                val mk = fetchMixkitTransitionClips(cleanQ)
+                if (mk.size >= 4) mk else (mk + fetchArchiveTransitionClips(cleanQ, maxItems = 10)).distinctBy { it.videoUrl }
+            }
+            CapCutTransitionWebSource.ARCHIVE -> fetchArchiveTransitionClips(cleanQ, maxItems = 14)
+            CapCutTransitionWebSource.WIKIMEDIA -> {
+                val wm = fetchWikimediaVideoTransitions(cleanQ)
+                if (wm.size >= 4) wm else (wm + fetchArchiveTransitionClips(cleanQ, maxItems = 8)).distinctBy { it.videoUrl }
+            }
+            CapCutTransitionWebSource.GL_TRANSITIONS -> fetchGlTransitionsCatalog(cleanQ)
+        }
+        if (fetched.isNotEmpty()) {
+            if (transitionCache.size > 30) transitionCache.clear()
+            transitionCache[key] = fetched
+        }
+        fetched
+    }
+
+    private fun fetchMixkitTransitionClips(query: String): List<CapCutOnlineTransitionClip> {
+        val slug = query.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "transition" }
+        val candidateUrls = listOf(
+            "https://mixkit.co/free-stock-video/$slug/",
+            "https://mixkit.co/free-stock-video/discover/$slug/",
+            "https://mixkit.co/free-stock-video/transition/"
+        )
+        val browserUa = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        val out = mutableListOf<CapCutOnlineTransitionClip>()
+        val seenIds = mutableSetOf<String>()
+
+        for (pageUrl in candidateUrls) {
+            val html = httpGetString(pageUrl, useFastClient = true, userAgent = browserUa) ?: continue
+            // Match modern Mixkit CDN video URLs: https://assets.mixkit.co/videos/{id}/{id}-720.mp4 or -360.mp4
+            val numericRegex = Regex("""https://assets\.mixkit\.co/videos/(\d+)/\1-(720|360|1080)\.mp4""")
+            for (m in numericRegex.findAll(html)) {
+                val vidId = m.groupValues[1]
+                if (!seenIds.add(vidId)) continue
+                val mp4Url = "https://assets.mixkit.co/videos/$vidId/$vidId-720.mp4"
+                val thumbUrl = "https://assets.mixkit.co/videos/$vidId/$vidId-thumb-720-0.jpg"
+                out.add(
+                    CapCutOnlineTransitionClip(
+                        id = "mk_$vidId",
+                        title = "${query.replaceFirstChar { it.uppercase() }} #$vidId",
+                        thumbUrl = thumbUrl,
+                        videoUrl = mp4Url,
+                        sourceName = "Mixkit",
+                        categoryTag = slug,
+                        recommendedMode = if (slug.contains("leak") || slug.contains("fire") || slug.contains("glitch") || slug.contains("spark"))
+                            CapCutOnlineTransitionMode.OVERLAY_SCREEN else CapCutOnlineTransitionMode.STINGER_CLIP
+                    )
+                )
+                if (out.size >= 18) break
+            }
+            // Also match preview slug format: https://assets.mixkit.co/videos/preview/mixkit-xxx-1234-large.mp4
+            val previewRegex = Regex("""https://assets\.mixkit\.co/videos/preview/(mixkit-[a-z0-9-]+?-\d+)-(?:large|medium|small)\.mp4""")
+            for (m in previewRegex.findAll(html)) {
+                val baseSlug = m.groupValues[1]
+                if (!seenIds.add(baseSlug)) continue
+                val cleanTitle = baseSlug.removePrefix("mixkit-").replace(Regex("-\\d+$"), "").replace("-", " ")
+                    .split(" ").joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }.take(26)
+                val mp4Url = "https://assets.mixkit.co/videos/preview/${baseSlug}-large.mp4"
+                val thumbUrl = "https://assets.mixkit.co/videos/preview/${baseSlug}-small.jpg"
+                out.add(
+                    CapCutOnlineTransitionClip(
+                        id = "mkp_$baseSlug",
+                        title = cleanTitle.ifBlank { "Mixkit Clip" },
+                        thumbUrl = thumbUrl,
+                        videoUrl = mp4Url,
+                        sourceName = "Mixkit",
+                        categoryTag = slug,
+                        recommendedMode = CapCutOnlineTransitionMode.OVERLAY_SCREEN
+                    )
+                )
+                if (out.size >= 20) break
+            }
+            if (out.size >= 6) break
+        }
+        return out
+    }
+
+    private fun fetchArchiveTransitionClips(query: String, maxItems: Int): List<CapCutOnlineTransitionClip> {
+        val lucene = "mediatype:movies AND ($query OR transition OR glitch OR \"light leak\" OR \"film burn\" OR overlay)"
+        val searchUrl = "https://archive.org/advancedsearch.php?q=${encodeQuery(lucene)}" +
+            "&fl[]=identifier&fl[]=title&rows=$maxItems&page=1&output=json"
+        val body = httpGetString(searchUrl, useFastClient = true) ?: return emptyList()
+        val docs = runCatching { JSONObject(body) }.getOrNull()
+            ?.optJSONObject("response")
+            ?.optJSONArray("docs") ?: return emptyList()
+
+        val out = mutableListOf<CapCutOnlineTransitionClip>()
+        for (i in 0 until minOf(docs.length(), maxItems)) {
+            val doc = docs.optJSONObject(i) ?: continue
+            val identifier = doc.optString("identifier").trim()
+            if (identifier.isBlank()) continue
+            val metaBody = httpGetString("https://archive.org/metadata/${encodePathSegment(identifier)}", useFastClient = true)
+                ?: continue
+            val files = runCatching { JSONObject(metaBody) }.getOrNull()?.optJSONArray("files") ?: continue
+            var pickedFile = ""
+            var bestSize = Long.MAX_VALUE
+            for (j in 0 until files.length()) {
+                val f = files.optJSONObject(j) ?: continue
+                val name = f.optString("name")
+                val low = name.lowercase(Locale.US)
+                if (!low.endsWith(".mp4") && !low.endsWith(".webm")) continue
+                val sz = f.optString("size").toLongOrNull() ?: 5_000_000L
+                // Prefer compact transition clips under 35 MB so mobile download & FFmpeg blend stay fast!
+                if (sz in 20_000L..35_000_000L && sz < bestSize) {
+                    bestSize = sz
+                    pickedFile = name
+                }
+            }
+            if (pickedFile.isBlank()) continue
+            val encodedPath = pickedFile.split("/").joinToString("/") { encodePathSegment(it) }
+            val dlUrl = "https://archive.org/download/${encodePathSegment(identifier)}/$encodedPath"
+            val title = doc.optString("title").trim().ifBlank { identifier }.take(28)
+            out.add(
+                CapCutOnlineTransitionClip(
+                    id = "arc_$identifier",
+                    title = title,
+                    thumbUrl = "https://archive.org/services/img/${encodePathSegment(identifier)}",
+                    videoUrl = dlUrl,
+                    sourceName = "Archive.org",
+                    categoryTag = query,
+                    recommendedMode = CapCutOnlineTransitionMode.OVERLAY_SCREEN
+                )
+            )
+            if (out.size >= 10) break
+        }
+        return out
+    }
+
+    private fun fetchWikimediaVideoTransitions(query: String): List<CapCutOnlineTransitionClip> {
+        val q = "$query filetype:video"
+        val url = "https://commons.wikimedia.org/w/api.php?action=query&generator=search" +
+            "&gsrnamespace=6&gsrlimit=20&gsrsearch=${encodeQuery(q)}" +
+            "&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=360&format=json"
+        val body = httpGetString(url, useFastClient = true) ?: return emptyList()
+        val pagesObj = runCatching { JSONObject(body) }.getOrNull()
+            ?.optJSONObject("query")
+            ?.optJSONObject("pages") ?: return emptyList()
+
+        val out = mutableListOf<CapCutOnlineTransitionClip>()
+        val keys = pagesObj.keys()
+        while (keys.hasNext()) {
+            val p = pagesObj.optJSONObject(keys.next()) ?: continue
+            val info = p.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val mime = info.optString("mime").lowercase(Locale.US)
+            if (!mime.startsWith("video/")) continue
+            val sz = info.optLong("size", 0L)
+            if (sz > 35_000_000L) continue
+            val vidUrl = info.optString("url").trim()
+            if (vidUrl.isBlank()) continue
+            val thumb = info.optString("thumburl").ifBlank { "" }
+            val title = p.optString("title").removePrefix("File:").substringBeforeLast(".").take(26)
+            out.add(
+                CapCutOnlineTransitionClip(
+                    id = "wmv_${p.optLong("pageid", out.size.toLong())}",
+                    title = title,
+                    thumbUrl = thumb,
+                    videoUrl = vidUrl,
+                    sourceName = "Wikimedia",
+                    categoryTag = query,
+                    recommendedMode = CapCutOnlineTransitionMode.STINGER_CLIP
+                )
+            )
+            if (out.size >= 12) break
+        }
+        return out
+    }
+
+    private fun fetchGlTransitionsCatalog(query: String): List<CapCutOnlineTransitionClip> {
+        val urls = listOf(
+            "https://raw.githubusercontent.com/scriptituk/xfade-easing/main/expr/transitions-yuv420p-inline.txt",
+            "https://cdn.jsdelivr.net/gh/scriptituk/xfade-easing@main/expr/transitions-yuv420p-inline.txt"
+        )
+        var rawText: String? = null
+        for (u in urls) {
+            rawText = httpGetString(u, useFastClient = true)
+            if (!rawText.isNullOrBlank()) break
+        }
+
+        val parsed = mutableListOf<CapCutOnlineTransitionClip>()
+        if (!rawText.isNullOrBlank()) {
+            // Lines in scriptituk/xfade-easing format: "# gl_name ..." or "name: expr" or "gl_name=expr"
+            var pendingName = ""
+            for (line in rawText.lines()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed.startsWith("#")) {
+                    val m = Regex("""(gl_[A-Za-z0-9_]+)""").find(trimmed)
+                    if (m != null) pendingName = m.groupValues[1]
+                    continue
+                }
+                val eqIdx = trimmed.indexOf('=')
+                val colonIdx = trimmed.indexOf(':')
+                var name = pendingName
+                var expr = ""
+                if (trimmed.startsWith("gl_") && (eqIdx in 3..40 || colonIdx in 3..40)) {
+                    val sep = if (eqIdx in 3..40 && (colonIdx !in 3..40 || eqIdx < colonIdx)) eqIdx else colonIdx
+                    name = trimmed.substring(0, sep).trim()
+                    expr = trimmed.substring(sep + 1).trim().trim('\'', '"')
+                } else if (pendingName.isNotBlank() && (trimmed.contains("A") || trimmed.contains("B")) && trimmed.contains("P")) {
+                    expr = trimmed.trim('\'', '"')
+                }
+                if (name.isNotBlank() && expr.length in 10..1800 && !expr.contains('\n')) {
+                    val niceTitle = name.removePrefix("gl_").replace("_", " ")
+                    parsed.add(
+                        CapCutOnlineTransitionClip(
+                            id = "gl_$name",
+                            title = "GL: $niceTitle",
+                            thumbUrl = "",
+                            videoUrl = "",
+                            sourceName = "GL-Transitions",
+                            categoryTag = "shader",
+                            customXfadeExpr = expr,
+                            recommendedMode = CapCutOnlineTransitionMode.GL_XFADE
+                        )
+                    )
+                    pendingName = ""
+                }
+            }
+        }
+
+        // Curated built-in GL-style FFmpeg custom expressions if offline or text format differs
+        val curated = listOf(
+            Triple("gl_flash_zoom", "GL: Flash Punch", "if(lt(P,0.5),A*(1+P*1.2),B*(1+(1-P)*1.2))"),
+            Triple("gl_blinds_h", "GL: Venetian Blinds", "if(lt(mod(Y,H/8),(H/8)*P),B,A)"),
+            Triple("gl_blinds_v", "GL: Vertical Shutters", "if(lt(mod(X,W/10),(W/10)*P),B,A)"),
+            Triple("gl_checker", "GL: Checkerboard", "if(lt(mod(floor(X/(W/8))+floor(Y/(H/6)),2)*0.5+P,1),A,B)"),
+            Triple("gl_diamond_iris", "GL: Diamond Iris", "if(lt(abs(X-W/2)/(W/2)+abs(Y-H/2)/(H/2),P*2),B,A)"),
+            Triple("gl_cross_wipe", "GL: Cross Split", "if(gt(abs(X-W/2),W*0.5*(1-P))*gt(abs(Y-H/2),H*0.5*(1-P)),A,B)"),
+            Triple("gl_burn_flash", "GL: Film Burn Flash", "A*(1-P)+B*P+sin(P*PI)*110"),
+            Triple("gl_curtain_open", "GL: Curtain Reveal", "if(lt(abs(X-W/2),W*0.5*P),B,A)"),
+            Triple("gl_door_close", "GL: Door Slam", "if(gt(abs(X-W/2),W*0.5*(1-P)),B,A)"),
+            Triple("gl_scanline", "GL: Glitch Scanlines", "if(lt(mod(Y+P*H,24),24*P),B,A)"),
+            Triple("gl_diagonal_wave", "GL: Diagonal Wave", "if(lt((X/W+Y/H)/2+sin(Y/30+P*6)*0.06,P),B,A)"),
+            Triple("gl_spiral_iris", "GL: Spiral Reveal", "if(lt(hypot(X-W/2,Y-H/2)/hypot(W/2,H/2),P),B,A)")
+        ).map { (id, title, expr) ->
+            CapCutOnlineTransitionClip(
+                id = id,
+                title = title,
+                thumbUrl = "",
+                videoUrl = "",
+                sourceName = "GL-Transitions",
+                categoryTag = "shader",
+                customXfadeExpr = expr,
+                recommendedMode = CapCutOnlineTransitionMode.GL_XFADE
+            )
+        }
+
+        val combined = (parsed + curated).distinctBy { it.id }
+        val qLow = query.lowercase(Locale.US)
+        return if (qLow.isBlank() || qLow == "transition") combined.take(32)
+        else combined.filter { it.title.lowercase(Locale.US).contains(qLow) }.ifEmpty { combined.take(24) }
+    }
+
 }
