@@ -62,6 +62,9 @@ internal fun CapCutEditPanel(
     isEn: Boolean,
     onPushUndo: () -> Unit,
     onUpdateClips: (List<CapCutClipSegment>, Int) -> Unit,
+    onDuplicateClip: (Int) -> Unit,
+    onDeleteClip: (Int) -> Unit,
+    onMoveClip: (Int, Int) -> Unit,
     onSplit: () -> Unit,
     onFreezeFrame: (Float) -> Unit,
     onTrimLeftAtPlayhead: () -> Unit,
@@ -89,35 +92,11 @@ internal fun CapCutEditPanel(
         CcChip(if (isEn) "Cut Left" else "חתוך משמאל", false, CcPink, onTrimLeftAtPlayhead)
         CcChip(if (isEn) "Cut Right" else "חתוך מימין", false, CcPink, onTrimRightAtPlayhead)
         CcChip(if (isEn) "Freeze 2.5s" else "הקפא פריים 2.5s", false, CcViolet) { onFreezeFrame(2.5f) }
-        CcChip(if (isEn) "Duplicate" else "שכפל", false, CcCyan) {
-            onPushUndo()
-            val m = clips.toMutableList()
-            m.add(selectedClipIdx + 1, cur.copy(id = "dup_${System.nanoTime()}"))
-            onUpdateClips(m, selectedClipIdx + 1)
-        }
+        CcChip(if (isEn) "Duplicate" else "שכפל", false, CcCyan) { onDuplicateClip(selectedClipIdx) }
         if (clips.size > 1) {
-            CcChip(if (isEn) "Delete" else "מחק", false, CcRed) {
-                onPushUndo()
-                val m = clips.toMutableList()
-                m.removeAt(selectedClipIdx)
-                onUpdateClips(m, selectedClipIdx.coerceAtMost(m.lastIndex))
-            }
-            if (selectedClipIdx > 0) {
-                CcChip("◀", false, CcViolet) {
-                    onPushUndo()
-                    val m = clips.toMutableList()
-                    val tmp = m[selectedClipIdx - 1]; m[selectedClipIdx - 1] = m[selectedClipIdx]; m[selectedClipIdx] = tmp
-                    onUpdateClips(m, selectedClipIdx - 1)
-                }
-            }
-            if (selectedClipIdx < clips.lastIndex) {
-                CcChip("▶", false, CcViolet) {
-                    onPushUndo()
-                    val m = clips.toMutableList()
-                    val tmp = m[selectedClipIdx + 1]; m[selectedClipIdx + 1] = m[selectedClipIdx]; m[selectedClipIdx] = tmp
-                    onUpdateClips(m, selectedClipIdx + 1)
-                }
-            }
+            CcChip(if (isEn) "Delete" else "מחק", false, CcRed) { onDeleteClip(selectedClipIdx) }
+            if (selectedClipIdx > 0) CcChip("◀", false, CcViolet) { onMoveClip(selectedClipIdx, selectedClipIdx - 1) }
+            if (selectedClipIdx < clips.lastIndex) CcChip("▶", false, CcViolet) { onMoveClip(selectedClipIdx, selectedClipIdx + 1) }
         }
     }
 
@@ -1074,12 +1053,13 @@ internal fun CapCutTransitionsStudioPanel(
     onChangeDuration: (Float) -> Unit,
     onChangeOnlineMode: (CapCutOnlineTransitionMode) -> Unit,
     onApplyOnlineTransition: (CapCutOnlineTransitionClip, CapCutOnlineTransitionMode) -> Unit,
+    onPreviewCut: () -> Unit,
     onApplyToAllCuts: () -> Unit,
     onClearCut: () -> Unit
 ) {
-    var tabMode by remember { mutableStateOf("ONLINE") } // "BUILTIN" | "ONLINE"
+    var tabMode by remember { mutableStateOf("BUILTIN") } // "BUILTIN" | "ONLINE"
     var builtinGroup by remember { mutableStateOf(CapCutTransitionGroup.DISSOLVE) }
-    var webSource by remember { mutableStateOf(CapCutTransitionWebSource.MIXKIT) }
+    var webSource by remember { mutableStateOf(CapCutTransitionWebSource.GL_TRANSITIONS) }
     var preferredMode by remember { mutableStateOf(CapCutOnlineTransitionMode.OVERLAY_SCREEN) }
     var searchQ by remember { mutableStateOf("transition") }
     var activeQ by remember { mutableStateOf("transition") }
@@ -1107,8 +1087,9 @@ internal fun CapCutTransitionsStudioPanel(
         )
         if (cutsCount > 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (cutsCount > 1) {
-                    CcChip(if (isEn) "All Cuts" else "החל על הכל", true, CcCyan, onApplyToAllCuts)
+                CcChip(if (isEn) "▶ Test" else "▶ נגן מעבר", true, CcEmerald, onPreviewCut)
+                if (cutsCount > 1 && currentCutTransition.isActive) {
+                    CcChip(if (isEn) "All" else "להכל", true, CcCyan, onApplyToAllCuts)
                 }
                 if (currentCutTransition.isActive) {
                     CcChip(if (isEn) "Clear" else "נקה", false, CcRed, onClearCut)
@@ -1307,8 +1288,9 @@ internal fun CapCutTransitionsStudioPanel(
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }
-                                        Surface(color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)) {
-                                            Text(clipItem.sourceName, color = CcCyan, fontSize = 7.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
+                                        Surface(color = Color.Black.copy(alpha = 0.70f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)) {
+                                            val durLabel = if (clipItem.durationSecHint > 0.5f) " • ${clipItem.durationSecHint.roundToInt()}s" else ""
+                                            Text("${clipItem.sourceName}$durLabel", color = CcCyan, fontSize = 7.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp))
                                         }
                                     }
                                     Text(clipItem.title, color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
