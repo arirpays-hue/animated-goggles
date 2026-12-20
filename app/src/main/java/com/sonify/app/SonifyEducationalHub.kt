@@ -1,10 +1,21 @@
 package com.sonify.app
 
+import android.content.Context
 import android.util.Xml
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -39,6 +50,235 @@ data class EduEpisodeDetails(
     val directAudioUrl: String = ""
 )
 
+data class PodcastDownloadProgress(
+    val trackId: String,
+    val percent: Int = 0,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val isActive: Boolean = true,
+    val statusText: String = "",
+    val errorMessage: String? = null
+)
+
+object DirectPodcastDownloadManager {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    private val _progressMap = MutableStateFlow<Map<String, PodcastDownloadProgress>>(emptyMap())
+    val progressMap: StateFlow<Map<String, PodcastDownloadProgress>> = _progressMap.asStateFlow()
+
+    fun isDownloading(trackId: String): Boolean = _progressMap.value[trackId]?.isActive == true
+
+    fun cancelDownload(trackId: String) {
+        activeJobs.remove(trackId)?.cancel()
+        _progressMap.update { it - trackId }
+    }
+
+    fun clearError(trackId: String) {
+        _progressMap.update { cur ->
+            val entry = cur[trackId] ?: return@update cur
+            if (entry.isActive) cur else cur - trackId
+        }
+    }
+
+    fun deleteDownloadedEpisode(context: Context, track: Track, vm: AppViewModel) {
+        cancelDownload(track.id)
+        scope.launch {
+            runCatching {
+                vm.repo.deleteOfflineTrack(track.id)
+                vm.offlineCatalog.remove(track.id)
+                vm.prefs.edit()
+                    .putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(vm.offlineCatalog.values.toList()))
+                    .apply()
+            }
+            SavedPodcastsStore.removeDownloadedMetadata(context, track.id)
+            withContext(Dispatchers.Main) {
+                vm.refreshOfflineStorageState()
+                val isEn = vm.uiState.value.strings.isEn
+                vm.notifyStatus(
+                    if (isEn) "Removed offline episode: ${track.title}"
+                    else "הורדת הפרק הוסרה מהמכשיר: ${track.title}"
+                )
+            }
+        }
+    }
+
+    fun startOrCancelDownload(
+        context: Context,
+        track: Track,
+        vm: AppViewModel,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        val isEn = vm.uiState.value.strings.isEn
+        if (isDownloading(track.id)) {
+            cancelDownload(track.id)
+            val msg = if (isEn) "Download cancelled" else "ההורדה בוטלה"
+            onResult?.invoke(false, msg)
+            vm.notifyStatus(msg)
+            return
+        }
+
+        val targetFile = vm.repo.getOfflineFile(track.id)
+        if (targetFile.exists() && targetFile.length() > 8_192L) {
+            SavedPodcastsStore.recordDownloadedMetadata(appCtx, track)
+            vm.refreshOfflineStorageState()
+            val msg = if (isEn) "Already downloaded offline" else "הפרק כבר שמור באופליין"
+            onResult?.invoke(true, msg)
+            return
+        }
+
+        if (vm.uiState.value.settings.offlineMode) {
+            val msg = if (isEn) "Turn off Offline Mode to download" else "כבה מצב אופליין כדי להוריד פרקים"
+            _progressMap.update {
+                it + (track.id to PodcastDownloadProgress(track.id, isActive = false, errorMessage = msg))
+            }
+            onResult?.invoke(false, msg)
+            return
+        }
+
+        _progressMap.update {
+            it + (track.id to PodcastDownloadProgress(
+                trackId = track.id,
+                percent = 1,
+                isActive = true,
+                statusText = if (isEn) "Connecting..." else "מתחבר לשרת..."
+            ))
+        }
+
+        val job = scope.launch {
+            try {
+                SonifyEducationalHub.registerDirectStreamIfMissing(track)
+                var result: Pair<Boolean, String> = if (SonifyEducationalHub.isDirectEducationalTrack(track)) {
+                    SonifyEducationalHub.downloadDirectEducationalAudioDetailed(
+                        track = track,
+                        targetFile = targetFile,
+                        onProgressBytes = { pct, dlBytes, totalBytes ->
+                            _progressMap.update { cur ->
+                                cur + (track.id to PodcastDownloadProgress(
+                                    trackId = track.id,
+                                    percent = pct.coerceIn(1, 99),
+                                    downloadedBytes = dlBytes,
+                                    totalBytes = totalBytes,
+                                    isActive = true,
+                                    statusText = if (isEn) "Downloading..." else "מוריד פרק..."
+                                ))
+                            }
+                        }
+                    )
+                } else {
+                    vm.repo.downloadTrackOffline(
+                        track = track,
+                        settings = vm.uiState.value.settings,
+                        onProgress = { pct ->
+                            _progressMap.update { cur ->
+                                cur + (track.id to PodcastDownloadProgress(
+                                    trackId = track.id,
+                                    percent = pct.coerceIn(1, 99),
+                                    isActive = true,
+                                    statusText = if (isEn) "Downloading..." else "מוריד פרק..."
+                                ))
+                            }
+                        }
+                    )
+                }
+
+                // Fallback: if direct RSS CDN failed, automatically download episode audio from YouTube!
+                if (!result.first && isActive && SonifyEducationalHub.isDirectEducationalTrack(track)) {
+                    _progressMap.update { cur ->
+                        cur + (track.id to PodcastDownloadProgress(
+                            trackId = track.id,
+                            percent = 5,
+                            isActive = true,
+                            statusText = if (isEn) "Switching to backup source..." else "עובר למקור גיבוי..."
+                        ))
+                    }
+                    val fallbackStream = runCatching {
+                        vm.repo.resolveStreams(track, vm.uiState.value.settings, attemptIndex = 1, forDownload = true)
+                    }.getOrNull()
+                    if (fallbackStream != null && fallbackStream.audioUrl.startsWith("http")) {
+                        result = SonifyEducationalHub.downloadUrlToFile(
+                            audioUrl = fallbackStream.audioUrl,
+                            userAgent = fallbackStream.userAgent,
+                            cookie = fallbackStream.cookie,
+                            codecLabel = fallbackStream.codecLabel,
+                            targetFile = targetFile,
+                            onProgressBytes = { pct, dlBytes, totalBytes ->
+                                _progressMap.update { cur ->
+                                    cur + (track.id to PodcastDownloadProgress(
+                                        trackId = track.id,
+                                        percent = pct.coerceIn(1, 99),
+                                        downloadedBytes = dlBytes,
+                                        totalBytes = totalBytes,
+                                        isActive = true,
+                                        statusText = if (isEn) "Downloading backup..." else "מוריד ממקור גיבוי..."
+                                    ))
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (result.first && targetFile.exists() && targetFile.length() > 8_192L) {
+                    runCatching { OfflineArtworkStore.downloadArtworkForTrack(appCtx, track) }
+                    vm.offlineCatalog[track.id] = track
+                    runCatching {
+                        vm.prefs.edit()
+                            .putString("offline_tracks_catalog", AppStatePersistence.encodeTracks(vm.offlineCatalog.values.toList()))
+                            .apply()
+                    }
+                    SavedPodcastsStore.recordDownloadedMetadata(appCtx, track)
+                    _progressMap.update { it - track.id }
+                    val sizeMb = String.format(Locale.US, "%.1f", targetFile.length() / (1024f * 1024f))
+                    val okMsg = if (isEn) "Downloaded offline ($sizeMb MB) ✓" else "הפרק הורד לאופליין ($sizeMb MB) ✓"
+                    withContext(Dispatchers.Main) {
+                        vm.refreshOfflineStorageState()
+                        vm.notifyStatus(okMsg)
+                        onResult?.invoke(true, okMsg)
+                    }
+                } else {
+                    val errText = result.second.ifBlank {
+                        if (isEn) "Download failed" else "ההורדה נכשלה"
+                    }
+                    _progressMap.update { cur ->
+                        cur + (track.id to PodcastDownloadProgress(
+                            trackId = track.id,
+                            percent = 0,
+                            isActive = false,
+                            errorMessage = errText
+                        ))
+                    }
+                    withContext(Dispatchers.Main) {
+                        vm.notifyStatus(errText)
+                        onResult?.invoke(false, errText)
+                    }
+                }
+            } catch (_: CancellationException) {
+                runCatching { File(targetFile.parentFile, "${targetFile.name}.part").delete() }
+                _progressMap.update { it - track.id }
+            } catch (ex: Throwable) {
+                runCatching { File(targetFile.parentFile, "${targetFile.name}.part").delete() }
+                val errText = ex.message?.take(60) ?: if (isEn) "Download error" else "שגיאה בהורדה"
+                _progressMap.update { cur ->
+                    cur + (track.id to PodcastDownloadProgress(
+                        trackId = track.id,
+                        percent = 0,
+                        isActive = false,
+                        errorMessage = errText
+                    ))
+                }
+                withContext(Dispatchers.Main) {
+                    vm.notifyStatus(errText)
+                    onResult?.invoke(false, errText)
+                }
+            } finally {
+                activeJobs.remove(track.id)
+            }
+        }
+        activeJobs[track.id] = job
+    }
+}
+
 object SonifyEducationalHub {
 
     // Standard Android Chrome UA — never blocked with 403 by Podbean / Omny / Megaphone / Cloudflare!
@@ -57,6 +297,20 @@ object SonifyEducationalHub {
             .readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(16, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    // Dedicated Download Client with ZERO callTimeout so large 30-120 minute podcast MP3s NEVER abort at 16s!
+    private val downloadHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -219,6 +473,38 @@ object SonifyEducationalHub {
         return track.id.startsWith(PREFIX_EDU_TRACK) || directTrackStreamUrls.containsKey(track.id)
     }
 
+    fun registerDirectStreamIfMissing(
+        track: Track,
+        description: String = "",
+        publishDate: String = "",
+        sourceBadge: String = ""
+    ) {
+        val url = track.localUri?.trim().orEmpty()
+        val label = sourceBadge.ifBlank {
+            when {
+                track.id.startsWith("edu_rss_") -> "RSS Direct • MP3"
+                track.id.startsWith("edu_ia_") -> "Archive.org • MP3"
+                track.id.startsWith("edu_lv_") -> "LibriVox • MP3"
+                else -> "Educational Audio"
+            }
+        }
+        if (url.startsWith("http") && !directTrackStreamUrls.containsKey(track.id)) {
+            directTrackStreamUrls[track.id] = url to label
+        }
+        if (!episodeDetailsCache.containsKey(track.id) && (description.isNotBlank() || publishDate.isNotBlank() || url.startsWith("http"))) {
+            episodeDetailsCache[track.id] = EduEpisodeDetails(
+                trackId = track.id,
+                showTitle = track.artist,
+                author = track.album,
+                sourceBadge = label,
+                description = description,
+                publishDate = publishDate,
+                chapters = extractChaptersFromDescription(description),
+                directAudioUrl = url
+            )
+        }
+    }
+
     fun getEpisodeDetails(track: Track): EduEpisodeDetails {
         episodeDetailsCache[track.id]?.let { return it }
         val badge = when {
@@ -333,6 +619,7 @@ object SonifyEducationalHub {
                     .url(candidate)
                     .header("User-Agent", EDU_UA)
                     .header("Accept", "audio/*, */*;q=0.8")
+                    .header("Accept-Encoding", "identity")
                     .header("Range", "bytes=0-1023")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -390,7 +677,6 @@ object SonifyEducationalHub {
             }
         }
         if (out.isEmpty()) {
-            // Plain text transcript fallback
             lines.map { stripHtmlTags(it) }.filter { it.length >= 6 }.take(200).forEachIndexed { idx, txt ->
                 out.add((idx * 8_000L) to txt)
             }
@@ -402,40 +688,89 @@ object SonifyEducationalHub {
         track: Track,
         targetFile: File,
         onProgress: (Int) -> Unit = {}
+    ): Pair<Boolean, String> = downloadDirectEducationalAudioDetailed(
+        track = track,
+        targetFile = targetFile,
+        onProgressBytes = { pct, _, _ -> onProgress(pct) }
+    )
+
+    suspend fun downloadDirectEducationalAudioDetailed(
+        track: Track,
+        targetFile: File,
+        onProgressBytes: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> }
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val stream = resolveDirectEducationalStreamSuspend(track, attemptIndex = 0)
-            ?: return@withContext false to "לא נמצא קישור אודיו ישיר לתוכן הלימודי"
+            ?: return@withContext false to "לא נמצא קישור אודיו ישיר לפרק"
+        downloadUrlToFile(
+            audioUrl = stream.audioUrl,
+            userAgent = stream.userAgent.ifBlank { EDU_UA },
+            cookie = stream.cookie,
+            codecLabel = stream.codecLabel,
+            targetFile = targetFile,
+            onProgressBytes = onProgressBytes
+        )
+    }
+
+    internal suspend fun downloadUrlToFile(
+        audioUrl: String,
+        userAgent: String,
+        cookie: String?,
+        codecLabel: String,
+        targetFile: File,
+        onProgressBytes: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _, _ -> }
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val rb = Request.Builder()
-            .url(stream.audioUrl)
-            .header("User-Agent", EDU_UA)
+            .url(audioUrl)
+            .header("User-Agent", userAgent.ifBlank { EDU_UA })
             .header("Accept", "audio/*, */*;q=0.8")
-        if (!stream.cookie.isNullOrBlank()) rb.header("Cookie", stream.cookie)
-        runCatching {
-            targetFile.parentFile?.mkdirs()
-            val tmp = File(targetFile.parentFile, "${targetFile.name}.part")
-            httpClient.newCall(rb.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false to "HTTP ${resp.code}"
-                val body = resp.body ?: return@use false to "Empty response"
+            .header("Accept-Encoding", "identity")
+            .header("Connection", "keep-alive")
+        if (!cookie.isNullOrBlank()) rb.header("Cookie", cookie)
+
+        targetFile.parentFile?.mkdirs()
+        val tmp = File(targetFile.parentFile, "${targetFile.name}.part")
+        try {
+            downloadHttpClient.newCall(rb.build()).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) {
+                    return@withContext false to "שגיאת שרת (HTTP ${resp.code})"
+                }
+                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                if (ct.contains("text/html") || ct.contains("application/xml")) {
+                    return@withContext false to "השרת החזיר דף שגיאה במקום קובץ שמע"
+                }
+                val body = resp.body ?: return@withContext false to "תגובה ריקה מהשרת"
                 val total = body.contentLength()
                 var copied = 0L
                 var lastPct = -1
+                var lastNotifyMs = 0L
                 body.byteStream().use { inp ->
                     FileOutputStream(tmp).use { out ->
-                        val buf = ByteArray(16_384)
-                        while (true) {
+                        val buf = ByteArray(32_768)
+                        while (isActive) {
                             val r = inp.read(buf)
                             if (r < 0) break
                             out.write(buf, 0, r)
                             copied += r
+                            val now = System.currentTimeMillis()
                             if (total > 0L) {
                                 val pct = ((copied * 100L) / total).toInt().coerceIn(1, 99)
-                                if (pct != lastPct) {
+                                if (pct != lastPct || (now - lastNotifyMs) >= 350L) {
                                     lastPct = pct
-                                    onProgress(pct)
+                                    lastNotifyMs = now
+                                    onProgressBytes(pct, copied, total)
                                 }
+                            } else if ((now - lastNotifyMs) >= 400L) {
+                                lastNotifyMs = now
+                                val estPct = ((copied / (1024L * 1024L)).toInt() * 3).coerceIn(5, 92)
+                                onProgressBytes(estPct, copied, -1L)
                             }
                         }
+                        out.flush()
                     }
+                }
+                if (!isActive) {
+                    tmp.delete()
+                    return@withContext false to "ההורדה בוטלה"
                 }
                 if (tmp.exists() && tmp.length() > 8_192L) {
                     if (targetFile.exists()) targetFile.delete()
@@ -443,15 +778,19 @@ object SonifyEducationalHub {
                         tmp.copyTo(targetFile, overwrite = true)
                         tmp.delete()
                     }
-                    onProgress(100)
-                    true to stream.codecLabel
+                    onProgressBytes(100, targetFile.length(), targetFile.length())
+                    true to codecLabel
                 } else {
                     tmp.delete()
                     false to "קובץ האודיו שהורד ריק"
                 }
             }
-        }.getOrElse { ex ->
-            false to (ex.message ?: "שגיאה בהורדת תוכן לימודי")
+        } catch (ce: CancellationException) {
+            runCatching { tmp.delete() }
+            throw ce
+        } catch (ex: Throwable) {
+            runCatching { tmp.delete() }
+            false to (ex.message?.take(60) ?: "שגיאה בהורדת הפרק")
         }
     }
 
