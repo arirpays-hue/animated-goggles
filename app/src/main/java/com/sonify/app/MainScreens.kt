@@ -5797,14 +5797,6 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                         }
                     )
                     Spacer(Modifier.height(10.dp))
-                    SonifyCreateHubCoolLabCard(
-                        isEn = isEn,
-                        onClick = {
-                            vm.setShowCreateSheet(false)
-                            SonifyCoolLabController.openHub(null, state.currentTrack)
-                        }
-                    )
-                    Spacer(Modifier.height(10.dp))
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("פלייליסט חדש", "New Playlist"), tint = SpotifyWhite) { tab = 1 }
                     OptionSheetRow(Icons.Rounded.AutoAwesome, "${str.aiStudioTitle} • ${str.t("בניית פלייליסט חכם", "Smart AI Builder")}", tint = SpotifyWhite) { tab = 2 }
                     OptionSheetRow(Icons.Rounded.GraphicEq, str.t("AI DJ אישי — בחירת סגנון וקול", "Personal AI DJ — Style & Voice"), tint = SpotifyWhite) { vm.startAiDj() }
@@ -5850,6 +5842,10 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.Headphones, str.t("בודק אוזניות, באס וניקוי רמקול (165Hz)", "Headphone, Bass & Water-Eject Lab"), tint = SpotifyWhite) {
                         vm.setShowCreateSheet(false)
                         SonifyCoolLabController.openHub(CoolLabTool.AUDIO_TEST_LAB)
+                    }
+                    OptionSheetRow(Icons.Rounded.Palette, str.t("יוצר כרטיסיות ציטוט ומילים (PNG)", "Lyric & Song Quote Card Studio (PNG)"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.QUOTE_CARDS, seedTrack = state.currentTrack)
                     }
                     OptionSheetRow(Icons.Rounded.AutoAwesome, str.t("מנתח ספרייה, אחסון ומיקסים חכמים", "Library Insights, Storage & Smart Mixes"), tint = SpotifyWhite) {
                         vm.setShowCreateSheet(false)
