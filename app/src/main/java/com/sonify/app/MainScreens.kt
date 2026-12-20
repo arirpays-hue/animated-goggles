@@ -4717,15 +4717,37 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     }
 
     val playedEpisodeIdsLib by PlayedEpisodesStore.playedIds.collectAsState()
-    LaunchedEffect(Unit) { PlayedEpisodesStore.ensureLoaded(context) }
-    var filterUnplayedPodcastsOnly by remember { mutableStateOf(false) }
-
-    val libraryPodcasts = remember(state.likedTracks, state.recentTracks) {
-        (state.likedTracks + state.recentTracks).distinctBy { it.id }.filter { it.isPodcast || it.isAudiobook }
+    val savedLovedPodcastsLib by SavedPodcastsStore.lovedPodcasts.collectAsState()
+    val savedDownloadedPodMetaLib by SavedPodcastsStore.downloadedMeta.collectAsState()
+    val podcastsCategoryUnlocked by SavedPodcastsStore.categoryUnlocked.collectAsState()
+    LaunchedEffect(Unit) {
+        PlayedEpisodesStore.ensureLoaded(context)
+        SavedPodcastsStore.ensureLoaded(context)
     }
-    val displayedLibraryPodcasts = remember(libraryPodcasts, filterUnplayedPodcastsOnly, playedEpisodeIdsLib) {
-        if (!filterUnplayedPodcastsOnly) libraryPodcasts
-        else libraryPodcasts.filter { it.id !in playedEpisodeIdsLib }
+    var filterUnplayedPodcastsOnly by remember { mutableStateOf(false) }
+    var filterDownloadedPodcastsOnly by remember { mutableStateOf(false) }
+
+    val lovedPodcastsCombined = remember(savedLovedPodcastsLib, state.likedTracks) {
+        (savedLovedPodcastsLib + state.likedTracks.filter { it.isPodcast || it.isAudiobook }).distinctBy { it.id }
+    }
+    val downloadedPodcastsCount = remember(lovedPodcastsCombined, savedDownloadedPodMetaLib, state.recentTracks, state.offlineTrackIds) {
+        (lovedPodcastsCombined + savedDownloadedPodMetaLib + state.recentTracks.filter { it.isPodcast || it.isAudiobook })
+            .distinctBy { it.id }
+            .count { it.id in state.offlineTrackIds || vm.repo.getOfflineFile(it.id).let { f -> f.exists() && f.length() > 8_192L } }
+    }
+    val libraryPodcasts = remember(savedLovedPodcastsLib, savedDownloadedPodMetaLib, state.likedTracks, state.recentTracks) {
+        (savedLovedPodcastsLib + savedDownloadedPodMetaLib + state.likedTracks + state.recentTracks)
+            .distinctBy { it.id }
+            .filter { it.isPodcast || it.isAudiobook }
+    }
+    val displayedLibraryPodcasts = remember(libraryPodcasts, filterUnplayedPodcastsOnly, filterDownloadedPodcastsOnly, playedEpisodeIdsLib, state.offlineTrackIds) {
+        libraryPodcasts.filter { ep ->
+            val unplayedOk = !filterUnplayedPodcastsOnly || ep.id !in playedEpisodeIdsLib
+            val downloadedOk = !filterDownloadedPodcastsOnly ||
+                ep.id in state.offlineTrackIds ||
+                vm.repo.getOfflineFile(ep.id).let { f -> f.exists() && f.length() > 8_192L }
+            unplayedOk && downloadedOk
+        }
     }
 
     val libListState = rememberLazyListState()
@@ -4962,6 +4984,18 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (state.libraryFilter != LibraryFilter.OFFLINE) {
                         LibrarySpecialRow(str.likedSongs, "${state.likedTracks.size} ${str.songs}", 0xFF503750, Icons.Rounded.Favorite) { vm.openLikedSongsPlaylist() }
+                    }
+                    if (podcastsCategoryUnlocked || lovedPodcastsCombined.isNotEmpty() || downloadedPodcastsCount > 0) {
+                        val podCardSub = str.t(
+                            "${lovedPodcastsCombined.size} פרקים אהובים • $downloadedPodcastsCount הורדו",
+                            "${lovedPodcastsCombined.size} loved • $downloadedPodcastsCount downloaded"
+                        )
+                        LibrarySpecialRow(
+                            title = str.t("פודקאסטים", "Podcasts"),
+                            subtitle = podCardSub,
+                            bgHex = 0xFF006450,
+                            icon = Icons.Rounded.Podcasts
+                        ) { LovedPodcastsLibraryController.open() }
                     }
                     LibrarySpecialRow(str.offlineDownloads, "${state.offlineTrackIds.size} ${str.songs} • ${String.format("%.1f", vm.repo.getOfflineSizeMb())} MB", 0xFF007A5E, Icons.Rounded.DownloadDone) { vm.openOfflineDownloadsPlaylist() }
                     LibrarySpecialRow(
@@ -5204,10 +5238,24 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         item {
+                            AssistChip(
+                                onClick = { LovedPodcastsLibraryController.open() },
+                                leadingIcon = { Icon(Icons.Rounded.Podcasts, null, tint = lgAccent(), modifier = Modifier.size(15.dp)) },
+                                label = { Text(str.t("מסך פודקאסטים אהובים (${lovedPodcastsCombined.size})", "Loved Podcasts (${lovedPodcastsCombined.size})"), fontSize = 11.5.sp, color = SpotifyWhite) }
+                            )
+                        }
+                        item {
                             FilterChip(
-                                selected = !filterUnplayedPodcastsOnly,
-                                onClick = { filterUnplayedPodcastsOnly = false },
+                                selected = !filterUnplayedPodcastsOnly && !filterDownloadedPodcastsOnly,
+                                onClick = { filterUnplayedPodcastsOnly = false; filterDownloadedPodcastsOnly = false },
                                 label = { Text("${str.t("הכל", "All")} (${libraryPodcasts.size})", fontSize = 11.5.sp) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = filterDownloadedPodcastsOnly,
+                                onClick = { filterDownloadedPodcastsOnly = !filterDownloadedPodcastsOnly },
+                                label = { Text(str.t("הורדו בלבד ($downloadedPodcastsCount)", "Downloaded ($downloadedPodcastsCount)"), fontSize = 11.5.sp) }
                             )
                         }
                         item {
@@ -5246,8 +5294,17 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                 downloadPct = state.downloadProgress[trk.id],
                                 isPlayingCurrent = state.currentTrack?.id == trk.id,
                                 isAudioPlaying = state.isPlaying,
-                                onClick = { vm.playTrack(trk, displayedLibraryPodcasts) },
-                                onDownloadClick = { vm.downloadOffline(trk) },
+                                onClick = {
+                                    vm.playTrack(trk, displayedLibraryPodcasts)
+                                    if (SonifyEducationalHub.isDirectEducationalTrack(trk)) StreamedPodcastPlayerController.open()
+                                },
+                                onDownloadClick = {
+                                    if (SonifyEducationalHub.isDirectEducationalTrack(trk)) {
+                                        DirectPodcastDownloadManager.startOrCancelDownload(context, trk, vm)
+                                    } else {
+                                        vm.downloadOffline(trk)
+                                    }
+                                },
                                 onMoreClick = { vm.openTrackOptions(trk) },
                                 isLiked = state.likedTracks.any { it.id == trk.id },
                                 onLikeClick = { vm.toggleLike(trk) },
@@ -5468,6 +5525,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     }
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "library")
+    LovedPodcastsLibraryHost(vm = vm, state = state)
 }
 
 @Composable
