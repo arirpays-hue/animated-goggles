@@ -161,8 +161,8 @@ fun AppViewModel.openCategoryHub(category: BrowseCategory) {
             openedLiveEvent = null,
             openedCategoryHub = cached ?: CategoryHubState(
                 category = category,
-                layout = spec.layout,
-                subFilters = spec.subFilters,
+                layout = if (SonifyEducationalHub.isEducationalCategory(category)) CategoryHubLayout.GRID_SHOWS else spec.layout,
+                subFilters = if (SonifyEducationalHub.isEducationalCategory(category)) SonifyEducationalHub.buildEducationalSubFilters(category) else spec.subFilters,
                 selectedSubFilterIndex = -1,
                 isLoading = !isSelfManagedHub
             )
