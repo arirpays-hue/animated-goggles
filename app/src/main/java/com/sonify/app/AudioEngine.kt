@@ -59,6 +59,7 @@ import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -333,6 +334,155 @@ private class YouTubeOkHttpVideoDataSource(
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
             YouTubeOkHttpVideoDataSource(httpClient, userAgent, cookie, firstChunkBytes, chunkSizeBytes, maxRetries)
+    }
+}
+
+/**
+ * Dedicated Resilient OkHttp DataSource for Direct RSS Podcasts, Archive.org Lectures & LibriVox MP3s:
+ * - Zero callTimeout so 1-3 hour episodes never cut off mid-stream.
+ * - Full cross-protocol redirect support (http <-> https) for Podtrac / Omny / Megaphone / Podbean / Spreaker.
+ * - Sends Accept-Encoding: identity so CDNs return exact Content-Length and crisp byte-range seeking.
+ * - Safely handles servers that return HTTP 200 instead of 206 on seek by skipping to the requested byte offset.
+ */
+private class DirectPodcastOkHttpDataSource(
+    private val httpClient: OkHttpClient,
+    private val userAgent: String,
+    private val cookie: String?
+) : DataSource {
+
+    private val transferListeners = ArrayList<TransferListener>(2)
+    private var activeSpec: DataSpec? = null
+    private var response: Response? = null
+    private var inputStream: InputStream? = null
+    private var responseHeadersMap: Map<String, List<String>> = emptyMap()
+    private var opened: Boolean = false
+    private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        if (!transferListeners.contains(transferListener)) {
+            transferListeners.add(transferListener)
+        }
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        close()
+        activeSpec = dataSpec
+        transferListeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
+
+        val rawUrl = dataSpec.uri.toString()
+        val requestedPos = dataSpec.position.coerceAtLeast(0L)
+        val requestedLen = dataSpec.length
+
+        val rb = Request.Builder()
+            .url(rawUrl)
+            .header("User-Agent", userAgent)
+            .header("Accept", "audio/*, */*;q=0.8")
+            .header("Accept-Encoding", "identity")
+            .header("Connection", "keep-alive")
+        if (!cookie.isNullOrBlank()) rb.header("Cookie", cookie)
+        dataSpec.httpRequestHeaders.forEach { (k, v) ->
+            if (!k.equals("Range", true) && !k.equals("Accept-Encoding", true)) {
+                rb.header(k, v)
+            }
+        }
+        if (requestedPos > 0L || requestedLen != C.LENGTH_UNSET.toLong()) {
+            val rangeVal = if (requestedLen != C.LENGTH_UNSET.toLong()) {
+                "bytes=$requestedPos-${requestedPos + requestedLen - 1L}"
+            } else {
+                "bytes=$requestedPos-"
+            }
+            rb.header("Range", rangeVal)
+        }
+
+        val resp = httpClient.newCall(rb.build()).execute()
+        if (!resp.isSuccessful && resp.code != 206) {
+            val code = resp.code
+            runCatching { resp.close() }
+            throw IOException("Podcast HTTP $code")
+        }
+        val ct = resp.header("Content-Type").orEmpty().lowercase()
+        if (ct.contains("text/html") || ct.contains("application/xml") || ct.contains("text/xml")) {
+            runCatching { resp.close() }
+            throw IOException("Unexpected podcast Content-Type: $ct")
+        }
+
+        val body = resp.body ?: run {
+            runCatching { resp.close() }
+            throw IOException("Empty podcast response body")
+        }
+        val stream = body.byteStream()
+
+        // If we asked for a seek offset > 0 but the server ignored Range and returned 200 OK from byte 0, skip cleanly
+        if (requestedPos > 0L && resp.code == 200) {
+            var toSkip = requestedPos
+            val skipBuf = ByteArray(16_384)
+            while (toSkip > 0L) {
+                val read = stream.read(skipBuf, 0, minOf(toSkip, skipBuf.size.toLong()).toInt())
+                if (read < 0) break
+                toSkip -= read
+            }
+        }
+
+        response = resp
+        responseHeadersMap = resp.headers.toMultimap()
+        inputStream = stream
+
+        val bodyLen = body.contentLength()
+        bytesRemaining = when {
+            requestedLen != C.LENGTH_UNSET.toLong() -> requestedLen
+            bodyLen >= 0L && resp.code == 200 && requestedPos > 0L -> (bodyLen - requestedPos).coerceAtLeast(0L)
+            bodyLen >= 0L -> bodyLen
+            else -> C.LENGTH_UNSET.toLong()
+        }
+        opened = true
+        transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
+        return bytesRemaining
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        val stream = inputStream ?: return C.RESULT_END_OF_INPUT
+        val toRead = if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            minOf(length.toLong(), bytesRemaining).toInt()
+        } else length
+        val read = stream.read(buffer, offset, toRead)
+        if (read == -1) return C.RESULT_END_OF_INPUT
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            bytesRemaining = (bytesRemaining - read).coerceAtLeast(0L)
+        }
+        activeSpec?.let { spec ->
+            transferListeners.forEach { it.onBytesTransferred(this, spec, true, read) }
+        }
+        return read
+    }
+
+    override fun getUri(): Uri? = response?.request?.url?.toString()?.let { Uri.parse(it) } ?: activeSpec?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = responseHeadersMap
+
+    override fun close() {
+        runCatching { inputStream?.close() }
+        inputStream = null
+        runCatching { response?.close() }
+        response = null
+        if (opened) {
+            opened = false
+            activeSpec?.let { spec ->
+                transferListeners.forEach { it.onTransferEnd(this, spec, true) }
+            }
+        }
+        activeSpec = null
+        bytesRemaining = C.LENGTH_UNSET.toLong()
+    }
+
+    class Factory(
+        private val httpClient: OkHttpClient,
+        private val userAgent: String,
+        private val cookie: String?
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            DirectPodcastOkHttpDataSource(httpClient, userAgent, cookie)
     }
 }
 
@@ -965,6 +1115,17 @@ class AudioEngine(private val context: Context) {
             .callTimeout(11, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+    private val podcastStreamHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
     private val videoHttpClient: OkHttpClient by lazy {
@@ -974,10 +1135,13 @@ class AudioEngine(private val context: Context) {
             .readTimeout(11, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
     @Volatile private var cachedDirectAudioFactoryKey: String = ""
     @Volatile private var cachedDirectAudioMediaSourceFactory: DefaultMediaSourceFactory? = null
+    @Volatile private var cachedDirectPodcastFactoryKey: String = ""
+    @Volatile private var cachedDirectPodcastMediaSourceFactory: DefaultMediaSourceFactory? = null
     @Volatile private var cachedDirectVideoFactoryKey: String = ""
     @Volatile private var cachedDirectVideoMediaSourceFactory: DefaultMediaSourceFactory? = null
     @Volatile private var lastWasVideoMode: Boolean = false
@@ -1837,6 +2001,25 @@ class AudioEngine(private val context: Context) {
         return created
     }
 
+    private fun getOrCreateDirectPodcastMediaSourceFactory(userAgent: String, cookie: String?): DefaultMediaSourceFactory {
+        val key = "$userAgent|${cookie.orEmpty()}"
+        val existing = cachedDirectPodcastMediaSourceFactory
+        if (existing != null && cachedDirectPodcastFactoryKey == key) return existing
+        val extractors = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+        val created = DefaultMediaSourceFactory(
+            DirectPodcastOkHttpDataSource.Factory(
+                httpClient = podcastStreamHttpClient,
+                userAgent = userAgent,
+                cookie = cookie
+            ),
+            extractors
+        ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))
+        cachedDirectPodcastFactoryKey = key
+        cachedDirectPodcastMediaSourceFactory = created
+        return created
+    }
+
     private fun getOrCreateDirectVideoMediaSourceFactory(userAgent: String, cookie: String?): DefaultMediaSourceFactory {
         val key = "$userAgent|${cookie.orEmpty()}"
         val existing = cachedDirectVideoMediaSourceFactory
@@ -1985,7 +2168,13 @@ class AudioEngine(private val context: Context) {
             if (!isLocalUri) {
                 InnerTubeTurboStreamEngine.cancelAllBackgroundWork()
             }
-            val isDirectFastAudio = !isLocalUri && (
+            val isDirectPodcastAudio = !isLocalUri && !resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) && (
+                SonifyEducationalHub.isDirectEducationalTrack(track) ||
+                resolved.codecLabel.contains("RSS", ignoreCase = true) ||
+                resolved.codecLabel.contains("Archive.org", ignoreCase = true) ||
+                resolved.codecLabel.contains("LibriVox", ignoreCase = true)
+            )
+            val isDirectFastAudio = !isLocalUri && !isDirectPodcastAudio && (
                 (resolved.audioUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
                     !resolved.audioUrl.contains(".m3u8", ignoreCase = true)) ||
                 resolved.audioUrl.contains("dzcdn.net", ignoreCase = true) ||
@@ -1998,6 +2187,7 @@ class AudioEngine(private val context: Context) {
             )
             val mediaSourceFactory = when {
                 isLocalUri -> localMediaSourceFactory
+                isDirectPodcastAudio -> getOrCreateDirectPodcastMediaSourceFactory(resolved.userAgent, resolved.cookie)
                 isDirectFastAudio -> getOrCreateDirectAudioMediaSourceFactory(resolved.userAgent, resolved.cookie)
                 else -> getOrCreateRemoteMediaSourceFactory(resolved.userAgent, resolved.cookie)
             }
@@ -2005,7 +2195,7 @@ class AudioEngine(private val context: Context) {
                 .setUri(resolved.audioUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(meta)
-            if (!isLocalUri && !isDirectFastAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
+            if (!isLocalUri && !isDirectFastAudio && !isDirectPodcastAudio) audioItemBuilder.setCustomCacheKey(baseCacheKey)
             mediaSourceFactory.createMediaSource(audioItemBuilder.build())
         }
 
