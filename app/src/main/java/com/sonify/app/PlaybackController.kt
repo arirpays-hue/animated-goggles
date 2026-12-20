@@ -863,7 +863,9 @@ fun AppViewModel.playTrack(
     }
 
 
+    val isEduDirectTrack = SonifyEducationalHub.isDirectEducationalTrack(track)
     val useWebDirect = track.source == StreamSource.YOUTUBE &&
+        !isEduDirectTrack &&
         cachedStream == null &&
         !isOfflineReady &&
         !isDiskWarmed &&
@@ -887,7 +889,7 @@ fun AppViewModel.playTrack(
     val shouldFetchLyrics = !isSamplePreview && !skipLocalLyrics && !hasRestoredLyrics
 
     val preferredTrackMode = if (!isSamplePreview) SonifyPowerPrefsStore.preferredModeFor(getApplication(), track) else TrackPreferredPlaybackMode.AUTO
-    val shouldAutoVideo = !isSamplePreview && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
+    val shouldAutoVideo = !isSamplePreview && !isEduDirectTrack && !settings.offlineMode && track.source == StreamSource.YOUTUBE && (
         openVideoImmediately || when (preferredTrackMode) {
             TrackPreferredPlaybackMode.ALWAYS_VIDEO -> true
             TrackPreferredPlaybackMode.ALWAYS_AUDIO -> false
@@ -957,7 +959,7 @@ fun AppViewModel.playTrack(
         if (autoPlay && track.source == StreamSource.YOUTUBE && !cachedStream.isOffline && !settings.offlineMode) {
             val expectedPos = effectiveStartMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(2_800L)
+                delay(if (isEduDirectTrack) 10_000L else 2_800L)
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     audioEngine.isPlaybackDesired() &&
@@ -1098,6 +1100,17 @@ internal fun AppViewModel.activateWebFallback(
 ) {
     if (_uiState.value.settings.offlineMode) return
     val targetVideoId = videoIdOverride?.takeIf { it.length == 11 } ?: track.id
+    if (SonifyEducationalHub.isDirectEducationalTrack(track) || targetVideoId.length != 11) {
+        _uiState.update {
+            it.copy(
+                isUsingWebEngine = false,
+                isResolvingStream = false,
+                isPlayerBuffering = false,
+                statusMessage = it.strings.t("לא ניתן להזרים את הפרק כרגע — נסה לטעון מחדש", "Could not stream this episode right now — try reloading")
+            )
+        }
+        return
+    }
     webFallbackTrackIds.add(track.id)
     _uiState.update {
         it.copy(
@@ -1170,13 +1183,13 @@ internal fun AppViewModel.resolveAndStartTrack(
             )
         }
 
-        // 3.8s Startup Stall Watchdog: if an online stream hangs at 0:00 buffering,
-        // automatically evict that client and switch to the next fast engine!
+        // Startup Stall Watchdog: 10s for external RSS/Archive podcast servers, 3s for YouTube music streams
         activeStartupStallWatchdogJob?.cancel()
+        val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track)
         if (autoPlay && track.source == StreamSource.YOUTUBE && !resolved.isOffline && !settings.offlineMode && !allowVideo) {
             val expectedPos = startAtMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
-                delay(3_000L)
+                delay(if (isEduDirect) 10_000L else 3_000L)
                 val st = _uiState.value
                 val stillStuck = st.currentTrack?.id == track.id &&
                     audioEngine.isPlaybackDesired() &&
@@ -1189,7 +1202,14 @@ internal fun AppViewModel.resolveAndStartTrack(
                 if (stillStuck) {
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, resolved.codecLabel)
                     resolvedStreamCache.remove(track.id)
-                    if (attempt < 3) {
+                    if (isEduDirect) {
+                        SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+                        if (attempt < 2) {
+                            handleStreamStutterRecovery()
+                        } else {
+                            handleFinalUnplayableTrack(track, "PODCAST_STREAM_TIMEOUT")
+                        }
+                    } else if (attempt < 3) {
                         handleStreamStutterRecovery()
                     } else if (st.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
                         activateWebFallback(track, startAtMs = expectedPos, autoPlay = true)
@@ -1268,7 +1288,13 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
         val isNetworkErr = code.contains("NETWORK", true) || code.contains("TIMEOUT", true) || code.contains("IO_", true)
         if (isNetworkErr) hadNetworkPlaybackFailure = true
         // In Video Mode, if native ExoPlayer clip stream fails after 2 tries, immediately hand off BOTH video+audio to WebView clip!
-        val maxRetries = if (state.isVideoMode) 2 else 5
+        val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track)
+        if (isEduDirect) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+        val maxRetries = when {
+            isEduDirect -> 2
+            state.isVideoMode -> 2
+            else -> 5
+        }
         if (retryAttemptForCurrent < maxRetries) {
             retryAttemptForCurrent++
             val resumePos = state.positionMs
@@ -1288,7 +1314,7 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
                     )
                 }
             }
-        } else if (state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+        } else if (!isEduDirect && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
             SonifyStabilityEventLog.record("WEB_FALLBACK", "Switched ${track.title} to WebView fallback", countsAsHeal = true)
             activateWebFallback(track, startAtMs = state.positionMs, videoIdOverride = if (state.isVideoMode) clipId else null)
         } else {
@@ -1529,7 +1555,7 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
         onNeedRetry = {
             if (current != null) {
                 val clipId = if (state.isVideoMode) (state.activeVideoClipId ?: current.id) else null
-                if (current.source == StreamSource.YOUTUBE && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                if (current.source == StreamSource.YOUTUBE && !SonifyEducationalHub.isDirectEducationalTrack(current) && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
                     activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = clipId)
                 } else {
                     retryAttemptForCurrent = 0
@@ -1864,21 +1890,31 @@ fun AppViewModel.forceReloadCurrentStreamAtPosition(silent: Boolean = false) {
     val st = _uiState.value
     val track = st.currentTrack ?: return
     val pos = st.positionMs.coerceAtLeast(0L)
+    val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track)
+    val eduStuckOnRss = isEduDirect && (!st.isPlaying || st.isPlayerBuffering) &&
+        !(st.resolvedStreams?.codecLabel.orEmpty().contains("YouTube", ignoreCase = true))
+    val targetAttempt = if (eduStuckOnRss) 1 else 0
+    if (isEduDirect) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
     resolvedStreamCache.remove(track.id)
     resolvedVideoCache.remove(track.id)
     st.activeVideoClipId?.let { resolvedVideoCache.remove(it) }
     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, st.resolvedStreams?.codecLabel)
-    retryAttemptForCurrent = 0
+    retryAttemptForCurrent = targetAttempt
     hadNetworkPlaybackFailure = false
     if (!silent) {
         SonifyStabilityEventLog.record("RELOAD", "Manual fresh reload for ${track.title}")
-        _uiState.update { it.copy(isResolvingStream = true, statusMessage = it.strings.t("מרענן זרם שמע מחדש...", "Reloading fresh stream...")) }
+        val msg = if (eduStuckOnRss) {
+            st.strings.t("מחליף למקור גיבוי YouTube לפרק...", "Switching episode to YouTube audio fallback...")
+        } else {
+            st.strings.t("מרענן זרם שמע מחדש...", "Reloading fresh stream...")
+        }
+        _uiState.update { it.copy(isResolvingStream = true, statusMessage = msg) }
     } else {
         _uiState.update { it.copy(isResolvingStream = true) }
     }
     resolveAndStartTrack(
         track = track,
-        attempt = 0,
+        attempt = targetAttempt,
         forceVideo = st.isVideoMode,
         startAtMs = pos,
         autoPlay = true,
