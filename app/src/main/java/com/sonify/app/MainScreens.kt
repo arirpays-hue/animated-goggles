@@ -5835,6 +5835,26 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                         vm.setShowCreateSheet(false)
                         SonifyCoolLabController.openHub(CoolLabTool.BPM_MATCHER)
                     }
+                    OptionSheetRow(Icons.Rounded.DirectionsCar, str.t("מצב נהיגה (מסך כפתורי ענק)", "Drive Mode HUD (Big Buttons)"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.DRIVE_MODE)
+                    }
+                    OptionSheetRow(Icons.Rounded.AccessTime, str.t("טיימר לימודים פומודורו + מוזיקת ריכוז", "Study Pomodoro + Auto Focus Audio"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.STUDY_POMODORO)
+                    }
+                    OptionSheetRow(Icons.Rounded.BookmarkAdded, str.t("סימניות והערות לפי חותמת זמן", "Timestamp Bookmarks & Study Notes"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.TIMESTAMP_NOTES)
+                    }
+                    OptionSheetRow(Icons.Rounded.Headphones, str.t("בודק אוזניות, באס וניקוי רמקול (165Hz)", "Headphone, Bass & Water-Eject Lab"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.AUDIO_TEST_LAB)
+                    }
+                    OptionSheetRow(Icons.Rounded.AutoAwesome, str.t("מנתח ספרייה, אחסון ומיקסים חכמים", "Library Insights, Storage & Smart Mixes"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.LIBRARY_ANALYZER)
+                    }
                 }
                 1 -> {
                     Text(str.t("פלייליסט חדש", "New Playlist"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -6716,6 +6736,10 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                         OptionSheetRow(Icons.Rounded.Palette, str.t("צור כרטיסיית ציטוט / מילים לשיתוף (PNG)", "Create Lyric Quote Card (PNG)"), tint = lgAccent()) {
                             vm.openTrackOptions(null)
                             SonifyCoolLabController.openHub(CoolLabTool.QUOTE_CARDS, seedTrack = track)
+                        }
+                        OptionSheetRow(Icons.Rounded.BookmarkAdded, str.t("שמור סימניית זמן / הערה לרגע זה", "Save Timestamp Bookmark / Note"), tint = SpotifyWhite) {
+                            vm.openTrackOptions(null)
+                            SonifyCoolLabController.openHub(CoolLabTool.TIMESTAMP_NOTES)
                         }
                         OptionSheetRow(Icons.Rounded.QrCode2, str.t("קוד QR לשיר", "Track QR Code")) { vm.openTrackOptions(null); vm.setShowCodeFor(track.title to SonifyShareLinks.trackUrl(track, 0L)) }
                         OptionSheetRow(Icons.Rounded.Send, str.t("שלח לחבר בצ'אט", "Send to Friend")) { subMode = 2 }
