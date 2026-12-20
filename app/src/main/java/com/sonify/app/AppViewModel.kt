@@ -717,6 +717,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            // Automatic In-Stream Ad & Sponsor Auto-Skip (blocks mid-roll/pre-roll sponsor ads in playlists)
+            if (track != null && playing && !buffering && prevState.samplesFeed == null && hasTrackPlaybackBegun && track.source == StreamSource.YOUTUBE) {
+                PlaylistAdSkipShield.checkAdSkipTargetMs(track.id, pos, effectiveDur)?.let { skipTargetMs ->
+                    seekTo(skipTargetMs)
+                    notifyStatus(
+                        prevState.strings.t(
+                            "דולגה פרסומת / חסות מובנית",
+                            "Skipped embedded ad / sponsor"
+                        )
+                    )
+                }
+            }
+
             // Per-Track Custom Outro Auto-Trim: smoothly advance when reaching custom endMs
             if (track != null && playing && !buffering && prevState.samplesFeed == null && hasTrackPlaybackBegun) {
                 val trimEnd = TrackTrimStore.getTrim(track.id)?.endMs ?: 0L
