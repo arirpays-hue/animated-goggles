@@ -20,22 +20,30 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-// =========================================================================
-// SONIFY EDUCATIONAL HUB (Dedicated Standalone Engine for "לימודי / Educational")
-// • Fixes unrelated music/kids/news/low-view clutter via strict educational gatekeeping
-// • Streams directly from verified professional educational sources (ZERO API keys!):
-//   1. Apple Podcasts / iTunes Educational Directory + Live RSS XML MP3/M4A Feeds
-//      (עושים היסטוריה, התשובה, חיות כיס, המעבדה, מדע גדול בקטנה, גיקונומי,
-//       TED Talks Daily, Science Vs, Stuff You Should Know, Ologies, BBC 6-Min English, Radiolab)
-//   2. Internet Archive Academic Lectures & University OpenCourseWare
-//      (MIT OpenCourseWare, Stanford, Yale, Physics, CS, History, Philosophy — direct MP3)
-//   3. LibriVox Educational Non-Fiction & Science/History/Philosophy Audiobooks (direct RSS MP3)
-//   4. Strictly filtered YouTube Educational Lectures (OpenU, Davidson, Khan, Veritasium, Kurzgesagt)
-// =========================================================================
+data class EduChapterMarker(
+    val timeMs: Long,
+    val label: String
+)
+
+data class EduEpisodeDetails(
+    val trackId: String,
+    val showTitle: String,
+    val author: String,
+    val sourceBadge: String,
+    val description: String = "",
+    val publishDate: String = "",
+    val episodeNumber: String = "",
+    val seasonNumber: String = "",
+    val transcriptUrl: String = "",
+    val chapters: List<EduChapterMarker> = emptyList(),
+    val directAudioUrl: String = ""
+)
 
 object SonifyEducationalHub {
 
-    private const val EDU_UA = "SonifyEducationalPlayer/1.0 (Android; Educational Audio)"
+    // Standard Android Chrome UA — never blocked with 403 by Podbean / Omny / Megaphone / Cloudflare!
+    private const val EDU_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private const val PREFIX_RSS_PLAYLIST = "EDU_RSS_"
     private const val PREFIX_IA_PLAYLIST = "EDU_IA_"
@@ -45,11 +53,12 @@ object SonifyEducationalHub {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(11, TimeUnit.SECONDS)
-            .callTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(16, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
@@ -80,7 +89,10 @@ object SonifyEducationalHub {
 
     private val showRegistry = ConcurrentHashMap<String, EduShowMeta>()
     private val directTrackStreamUrls = ConcurrentHashMap<String, Pair<String, String>>()
+    private val resolvedFinalUrlCache = ConcurrentHashMap<String, Triple<String, String?, Long>>() // trackId -> (finalUrl, cookie, ts)
+    private val episodeDetailsCache = ConcurrentHashMap<String, EduEpisodeDetails>()
     private val rssEpisodesCache = ConcurrentHashMap<String, Pair<List<Track>, Long>>()
+    private val transcriptCache = ConcurrentHashMap<String, List<Pair<Long, String>>>()
 
     private val subCategories: List<EduSubCategorySpec> = listOf(
         EduSubCategorySpec(
@@ -207,30 +219,183 @@ object SonifyEducationalHub {
         return track.id.startsWith(PREFIX_EDU_TRACK) || directTrackStreamUrls.containsKey(track.id)
     }
 
-    fun resolveDirectEducationalStream(track: Track): ResolvedStreams? {
+    fun getEpisodeDetails(track: Track): EduEpisodeDetails {
+        episodeDetailsCache[track.id]?.let { return it }
+        val badge = when {
+            track.id.startsWith("edu_rss_") -> "RSS Direct • MP3"
+            track.id.startsWith("edu_ia_") -> "Archive.org Academic"
+            track.id.startsWith("edu_lv_") -> "LibriVox Audiobook"
+            else -> "Educational Audio"
+        }
+        return EduEpisodeDetails(
+            trackId = track.id,
+            showTitle = track.artist,
+            author = track.album,
+            sourceBadge = badge,
+            directAudioUrl = directTrackStreamUrls[track.id]?.first ?: track.localUri.orEmpty()
+        )
+    }
+
+    fun clearCachedStreamForTrack(trackId: String) {
+        resolvedFinalUrlCache.remove(trackId)
+    }
+
+    private fun rawDirectUrlAndLabel(track: Track): Pair<String, String>? {
         directTrackStreamUrls[track.id]?.let { (url, label) ->
-            if (url.startsWith("http")) {
-                return ResolvedStreams(
-                    audioUrl = url,
-                    userAgent = EDU_UA,
-                    codecLabel = label
-                )
-            }
+            if (url.startsWith("http")) return url to label
         }
         if (track.id.startsWith(PREFIX_EDU_TRACK) && !track.localUri.isNullOrBlank() && track.localUri.startsWith("http")) {
             val label = when {
-                track.id.startsWith("edu_rss_") -> "Podcast RSS Audio"
+                track.id.startsWith("edu_rss_") -> "RSS Podcast Audio"
                 track.id.startsWith("edu_ia_") -> "Academic Lecture MP3"
                 track.id.startsWith("edu_lv_") -> "LibriVox Audiobook MP3"
                 else -> "Educational Audio"
             }
-            return ResolvedStreams(
-                audioUrl = track.localUri,
-                userAgent = EDU_UA,
-                codecLabel = label
-            )
+            return track.localUri to label
         }
         return null
+    }
+
+    fun resolveDirectEducationalStream(track: Track): ResolvedStreams? {
+        val (rawUrl, label) = rawDirectUrlAndLabel(track) ?: return null
+        val cached = resolvedFinalUrlCache[track.id]
+        val finalUrl = if (cached != null && (System.currentTimeMillis() - cached.third) < 20L * 60_000L) cached.first else rawUrl
+        return ResolvedStreams(
+            audioUrl = finalUrl,
+            userAgent = EDU_UA,
+            cookie = cached?.second,
+            codecLabel = label
+        )
+    }
+
+    /**
+     * Bulletproof 2-Layer Stream Resolver for RSS / Archive / LibriVox episodes:
+     * - Attempt 0: Follows ALL HTTP/HTTPS tracking redirects (Podtrac, Megaphone, Omny, Podbean, Spreaker)
+     *   via OkHttp with standard Chrome UA + Range probe, returning the verified final direct CDN MP3/M4A URL!
+     * - Attempt >= 1 (or if RSS CDN is unreachable/403): Automatically searches & resolves the same episode
+     *   from YouTube audio so playback NEVER hangs forever at 0:00!
+     */
+    suspend fun resolveDirectEducationalStreamSuspend(
+        track: Track,
+        attemptIndex: Int = 0,
+        ytAudioFallback: (suspend (String) -> ResolvedStreams?)? = null
+    ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        val pair = rawDirectUrlAndLabel(track)
+        if (pair != null && attemptIndex == 0) {
+            val (rawUrl, label) = pair
+            val cached = resolvedFinalUrlCache[track.id]
+            if (cached != null && (System.currentTimeMillis() - cached.third) < 20L * 60_000L) {
+                return@withContext ResolvedStreams(
+                    audioUrl = cached.first,
+                    userAgent = EDU_UA,
+                    cookie = cached.second,
+                    codecLabel = label
+                )
+            }
+            val probed = probeAndResolveRedirectedAudioUrl(rawUrl)
+            if (probed != null) {
+                resolvedFinalUrlCache[track.id] = Triple(probed.first, probed.second, System.currentTimeMillis())
+                return@withContext ResolvedStreams(
+                    audioUrl = probed.first,
+                    userAgent = EDU_UA,
+                    cookie = probed.second,
+                    codecLabel = label
+                )
+            }
+        }
+
+        // Layer 2: Automatic fallback to YouTube episode audio if RSS CDN failed or ExoPlayer retried!
+        if (ytAudioFallback != null) {
+            val cleanTitle = track.title.replace(Regex("\\[[^\\]]*\\]"), "").trim()
+            val query = "${track.artist} $cleanTitle".trim()
+            val ytStream = runCatching { ytAudioFallback(query) }.getOrNull()
+            if (ytStream != null) {
+                return@withContext ytStream.copy(codecLabel = "YouTube Fallback • ${ytStream.codecLabel}")
+            }
+        }
+
+        // Last resort: return normalized HTTPS direct URL with Chrome UA
+        pair?.let { (rawUrl, label) ->
+            val safeUrl = if (rawUrl.startsWith("http://")) rawUrl.replaceFirst("http://", "https://") else rawUrl
+            ResolvedStreams(audioUrl = safeUrl, userAgent = EDU_UA, codecLabel = label)
+        }
+    }
+
+    private fun probeAndResolveRedirectedAudioUrl(rawUrl: String): Pair<String, String?>? {
+        val candidates = buildList {
+            if (rawUrl.startsWith("http://")) add(rawUrl.replaceFirst("http://", "https://"))
+            add(rawUrl)
+        }.distinct()
+
+        for (candidate in candidates) {
+            val res = runCatching {
+                val req = Request.Builder()
+                    .url(candidate)
+                    .header("User-Agent", EDU_UA)
+                    .header("Accept", "audio/*, */*;q=0.8")
+                    .header("Range", "bytes=0-1023")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code !in listOf(200, 206)) return@use null
+                    val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    if (ct.contains("text/html") || ct.contains("application/xml")) return@use null
+                    val finalUrl = resp.request.url.toString()
+                    val cookies = resp.headers("Set-Cookie")
+                        .map { it.substringBefore(";").trim() }
+                        .filter { it.isNotBlank() }
+                        .joinToString("; ")
+                        .takeIf { it.isNotBlank() }
+                    finalUrl to cookies
+                }
+            }.getOrNull()
+            if (res != null) return res
+        }
+        return null
+    }
+
+    suspend fun fetchRssTranscriptLines(track: Track): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        transcriptCache[track.id]?.let { return@withContext it }
+        val url = episodeDetailsCache[track.id]?.transcriptUrl.orEmpty()
+        if (!url.startsWith("http")) return@withContext emptyList()
+        val raw = httpGetString(url) ?: return@withContext emptyList()
+        val parsed = parseTranscriptText(raw)
+        if (parsed.isNotEmpty()) transcriptCache[track.id] = parsed
+        parsed
+    }
+
+    private fun parseTranscriptText(raw: String): List<Pair<Long, String>> {
+        val out = mutableListOf<Pair<Long, String>>()
+        val timeRegex = Regex("""(\d{1,2}:)?(\d{2}):(\d{2})[.,]\d{3}\s*-->""")
+        val lines = raw.replace("\r\n", "\n").lines()
+        var i = 0
+        while (i < lines.size) {
+            val ln = lines[i].trim()
+            val m = timeRegex.find(ln)
+            if (m != null) {
+                val hrs = m.groupValues[1].removeSuffix(":").toLongOrNull() ?: 0L
+                val min = m.groupValues[2].toLongOrNull() ?: 0L
+                val sec = m.groupValues[3].toLongOrNull() ?: 0L
+                val tsMs = (hrs * 3600L + min * 60L + sec) * 1000L
+                val sb = StringBuilder()
+                i++
+                while (i < lines.size && lines[i].isNotBlank()) {
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(stripHtmlTags(lines[i]))
+                    i++
+                }
+                val text = sb.toString().trim()
+                if (text.isNotBlank()) out.add(tsMs to text)
+            } else {
+                i++
+            }
+        }
+        if (out.isEmpty()) {
+            // Plain text transcript fallback
+            lines.map { stripHtmlTags(it) }.filter { it.length >= 6 }.take(200).forEachIndexed { idx, txt ->
+                out.add((idx * 8_000L) to txt)
+            }
+        }
+        return out
     }
 
     suspend fun downloadDirectEducationalAudio(
@@ -238,16 +403,17 @@ object SonifyEducationalHub {
         targetFile: File,
         onProgress: (Int) -> Unit = {}
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val stream = resolveDirectEducationalStream(track)
+        val stream = resolveDirectEducationalStreamSuspend(track, attemptIndex = 0)
             ?: return@withContext false to "לא נמצא קישור אודיו ישיר לתוכן הלימודי"
-        val req = Request.Builder()
+        val rb = Request.Builder()
             .url(stream.audioUrl)
             .header("User-Agent", EDU_UA)
-            .build()
+            .header("Accept", "audio/*, */*;q=0.8")
+        if (!stream.cookie.isNullOrBlank()) rb.header("Cookie", stream.cookie)
         runCatching {
             targetFile.parentFile?.mkdirs()
             val tmp = File(targetFile.parentFile, "${targetFile.name}.part")
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(rb.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use false to "HTTP ${resp.code}"
                 val body = resp.body ?: return@use false to "Empty response"
                 val total = body.contentLength()
@@ -293,11 +459,7 @@ object SonifyEducationalHub {
         CategoryHubBlueprints.specFor(category).subFilters.let { existing ->
             val template = existing.firstOrNull() ?: return@let existing
             subCategories.map { sub ->
-                template.copy(
-                    labelHe = sub.labelHe,
-                    labelEn = sub.labelEn,
-                    query = sub.key
-                )
+                template.copy(labelHe = sub.labelHe, labelEn = sub.labelEn, query = sub.key)
             }
         }
 
@@ -305,16 +467,6 @@ object SonifyEducationalHub {
         val combined = "${track.title} ${track.artist} ${track.album}".lowercase(Locale.ROOT)
         if (bannedJunkTerms.any { combined.contains(it) }) return false
         if (track.durationMs in 1L..210_000L && !combined.contains("ted") && !combined.contains("khan") && !combined.contains("הסבר")) {
-            return false
-        }
-        return verifiedEduSignals.any { combined.contains(it) }
-    }
-
-    fun isStrictlyEducationalPlaylist(rp: RemotePlaylist): Boolean {
-        val combined = "${rp.title} ${rp.subtitle}".lowercase(Locale.ROOT)
-        if (bannedJunkTerms.any { combined.contains(it) }) return false
-        val lowViewMatch = Regex("""\b(\d{1,3})\s*(?:צפיות|views)\b""").find(combined)
-        if (lowViewMatch != null && !combined.contains("k") && !combined.contains("m") && !combined.contains("אלף")) {
             return false
         }
         return verifiedEduSignals.any { combined.contains(it) }
@@ -344,66 +496,36 @@ object SonifyEducationalHub {
         val bundle = coroutineScope {
             val hePodJob = async {
                 val seeds = activeSub?.hebrewPodcastSeeds ?: listOf(
-                    "עושים היסטוריה",
-                    "התשובה דורון פישלר",
-                    "חיות כיס",
-                    "המעבדה כאן",
-                    "מדע גדול בקטנה",
-                    "גיקונומי",
-                    "עושים טכנולוגיה",
-                    "עושים פסיכולוגיה",
-                    "קטעים בהיסטוריה"
+                    "עושים היסטוריה", "התשובה דורון פישלר", "חיות כיס", "המעבדה כאן",
+                    "מדע גדול בקטנה", "גיקונומי", "עושים טכנולוגיה", "עושים פסיכולוגיה", "קטעים בהיסטוריה"
                 )
-                val extraTerm = activeSub?.itunesTermHe ?: "מדע היסטוריה"
-                fetchItunesEducationalShows(seeds, extraTerm, country = "IL", requireHebrew = true, limitTotal = 12)
+                fetchItunesEducationalShows(seeds, activeSub?.itunesTermHe ?: "מדע היסטוריה", country = "IL", requireHebrew = true, limitTotal = 12)
             }
-
             val globalPodJob = async {
                 val seeds = activeSub?.globalPodcastSeeds ?: listOf(
-                    "TED Talks Daily",
-                    "Stuff You Should Know",
-                    "Science Vs",
-                    "Ologies with Alie Ward",
-                    "Radiolab",
-                    "6 Minute English BBC",
-                    "Huberman Lab",
-                    "Freakonomics Radio"
+                    "TED Talks Daily", "Stuff You Should Know", "Science Vs", "Ologies with Alie Ward",
+                    "Radiolab", "6 Minute English BBC", "Huberman Lab", "Freakonomics Radio"
                 )
-                val extraTerm = activeSub?.itunesTermEn ?: "science history education"
-                fetchItunesEducationalShows(seeds, extraTerm, country = "US", requireHebrew = false, limitTotal = 10)
+                fetchItunesEducationalShows(seeds, activeSub?.itunesTermEn ?: "science history education", country = "US", requireHebrew = false, limitTotal = 10)
             }
-
             val archiveJob = async {
                 val lucene = activeSub?.archiveLucene
                     ?: "mediatype:audio AND (MIT OpenCourseWare OR Stanford lecture OR Yale lecture OR physics lecture OR history lecture)"
                 fetchInternetArchiveCourses(lucene, maxShows = 8)
             }
-
             val librivoxJob = async {
-                val genre = activeSub?.librivoxGenre ?: "Science"
-                fetchLibriVoxEducationalBooks(genre, maxBooks = 8)
+                fetchLibriVoxEducationalBooks(activeSub?.librivoxGenre ?: "Science", maxBooks = 8)
             }
-
             val ytJob = async {
-                val q = if (isEn) {
-                    activeSub?.ytLectureQueryEn ?: "MIT OpenCourseWare TED-Ed Veritasium Kurzgesagt science lecture"
-                } else {
-                    activeSub?.ytLectureQueryHe ?: "האוניברסיטה הפתוחה מכון דוידסון עושים היסטוריה הרצאה"
-                }
+                val q = if (isEn) activeSub?.ytLectureQueryEn ?: "MIT OpenCourseWare TED-Ed Veritasium Kurzgesagt science lecture"
+                else activeSub?.ytLectureQueryHe ?: "האוניברסיטה הפתוחה מכון דוידסון עושים היסטוריה הרצאה"
                 runCatching { ytSearchFallback(q, 14) }
                     .getOrDefault(emptyList())
                     .filter { isStrictlyEducationalTrack(it) }
                     .map { it.copy(isPodcast = true) }
                     .take(8)
             }
-
-            EduFetchBundle(
-                hePodcasts = hePodJob.await(),
-                globalPodcasts = globalPodJob.await(),
-                archiveCourses = archiveJob.await(),
-                librivoxBooks = librivoxJob.await(),
-                ytLectures = ytJob.await()
-            )
+            EduFetchBundle(hePodJob.await(), globalPodJob.await(), archiveJob.await(), librivoxJob.await(), ytJob.await())
         }
 
         val featuredEpisodes = coroutineScope {
@@ -463,10 +585,7 @@ object SonifyEducationalHub {
             )
         }
 
-        val topTracks = (featuredEpisodes + bundle.ytLectures)
-            .distinctBy { it.id }
-            .take(20)
-
+        val topTracks = (featuredEpisodes + bundle.ytLectures).distinctBy { it.id }.take(20)
         val heroArt = primaryGrid.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
             ?: shelves.firstOrNull()?.remotePlaylists?.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
             ?: topTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
@@ -505,7 +624,6 @@ object SonifyEducationalHub {
                 }
                 emptyList()
             }
-
             playlistId.startsWith(PREFIX_IA_PLAYLIST) -> {
                 val identifier = playlistId.removePrefix(PREFIX_IA_PLAYLIST)
                 val effMeta = meta ?: EduShowMeta(
@@ -518,15 +636,9 @@ object SonifyEducationalHub {
                 )
                 fetchInternetArchiveCourseTracks(effMeta, maxTracks = 45)
             }
-
             playlistId.startsWith(PREFIX_LV_PLAYLIST) -> {
-                if (meta != null) {
-                    val chapters = fetchRssFeedEpisodes(meta, maxEpisodes = 50)
-                    if (chapters.isNotEmpty()) return@withContext chapters
-                }
-                emptyList()
+                if (meta != null) fetchRssFeedEpisodes(meta, maxEpisodes = 50) else emptyList()
             }
-
             playlistId.startsWith(PREFIX_YT_PLAYLIST) -> {
                 val q = meta?.ytQuery?.takeIf { it.isNotBlank() } ?: fallbackArtist.ifBlank { "הרצאה מדעית" }
                 runCatching { ytSearchFallback(q, 24) }
@@ -534,7 +646,6 @@ object SonifyEducationalHub {
                     .filter { isStrictlyEducationalTrack(it) }
                     .map { it.copy(isPodcast = true) }
             }
-
             else -> emptyList()
         }
     }
@@ -607,16 +718,7 @@ object SonifyEducationalHub {
             val idHash = feedUrl.hashCode().toUInt().toString(16)
             val pid = "${PREFIX_RSS_PLAYLIST}$idHash"
             val badge = obj.optString("primaryGenreName").ifBlank { "Podcast" }
-            out.add(
-                EduShowMeta(
-                    playlistId = pid,
-                    title = title,
-                    author = author,
-                    artworkUrl = art,
-                    feedOrResourceUrl = feedUrl,
-                    sourceBadge = badge
-                )
-            )
+            out.add(EduShowMeta(pid, title, author, art, feedUrl, badge))
         }
         return out
     }
@@ -628,9 +730,7 @@ object SonifyEducationalHub {
         }
         val xml = httpGetString(show.feedOrResourceUrl) ?: return emptyList()
         val parsed = parseRssXmlEpisodes(xml, show, maxEpisodes)
-        if (parsed.isNotEmpty()) {
-            rssEpisodesCache[cacheKey] = parsed to System.currentTimeMillis()
-        }
+        if (parsed.isNotEmpty()) rssEpisodesCache[cacheKey] = parsed to System.currentTimeMillis()
         return parsed
     }
 
@@ -646,6 +746,11 @@ object SonifyEducationalHub {
             var epAudioUrl = ""
             var epDurationMs = 0L
             var epImage = ""
+            var epDesc = ""
+            var epPubDate = ""
+            var epNum = ""
+            var epSeason = ""
+            var epTranscriptUrl = ""
             var eventType = parser.eventType
 
             while (eventType != XmlPullParser.END_DOCUMENT && out.size < maxEpisodes) {
@@ -655,13 +760,28 @@ object SonifyEducationalHub {
                         when {
                             tag == "item" -> {
                                 inItem = true
-                                epTitle = ""
-                                epAudioUrl = ""
-                                epDurationMs = 0L
-                                epImage = ""
+                                epTitle = ""; epAudioUrl = ""; epDurationMs = 0L; epImage = ""
+                                epDesc = ""; epPubDate = ""; epNum = ""; epSeason = ""; epTranscriptUrl = ""
                             }
                             inItem && tag == "title" -> {
                                 epTitle = runCatching { parser.nextText() }.getOrDefault("").trim()
+                            }
+                            inItem && (tag == "description" || tag == "itunes:summary" || tag == "content:encoded") -> {
+                                val candidate = stripHtmlTags(runCatching { parser.nextText() }.getOrDefault(""))
+                                if (candidate.length > epDesc.length) epDesc = candidate
+                            }
+                            inItem && tag == "pubdate" -> {
+                                epPubDate = runCatching { parser.nextText() }.getOrDefault("").trim().take(16)
+                            }
+                            inItem && tag == "itunes:episode" -> {
+                                epNum = runCatching { parser.nextText() }.getOrDefault("").trim()
+                            }
+                            inItem && tag == "itunes:season" -> {
+                                epSeason = runCatching { parser.nextText() }.getOrDefault("").trim()
+                            }
+                            inItem && tag == "podcast:transcript" -> {
+                                val u = parser.getAttributeValue(null, "url").orEmpty().trim()
+                                if (u.startsWith("http") && epTranscriptUrl.isBlank()) epTranscriptUrl = u
                             }
                             inItem && (tag == "enclosure" || tag == "media:content") -> {
                                 val u = parser.getAttributeValue(null, "url").orEmpty().trim()
@@ -671,12 +791,10 @@ object SonifyEducationalHub {
                                 }
                             }
                             inItem && (tag == "itunes:duration" || tag == "duration") -> {
-                                val rawDur = runCatching { parser.nextText() }.getOrDefault("").trim()
-                                epDurationMs = parseRssDurationMs(rawDur)
+                                epDurationMs = parseRssDurationMs(runCatching { parser.nextText() }.getOrDefault("").trim())
                             }
                             inItem && (tag == "itunes:image" || tag == "media:thumbnail") -> {
-                                val href = parser.getAttributeValue(null, "href")
-                                    ?: parser.getAttributeValue(null, "url")
+                                val href = parser.getAttributeValue(null, "href") ?: parser.getAttributeValue(null, "url")
                                 if (!href.isNullOrBlank() && href.startsWith("http")) epImage = href.trim()
                             }
                         }
@@ -687,8 +805,21 @@ object SonifyEducationalHub {
                             if (epTitle.isNotBlank() && epAudioUrl.startsWith("http")) {
                                 val prefix = if (show.isAudiobook) "edu_lv_" else "edu_rss_"
                                 val id = "${prefix}${epAudioUrl.hashCode().toUInt().toString(16)}"
-                                val codecLbl = if (show.isAudiobook) "LibriVox MP3" else "RSS Podcast Audio"
+                                val codecLbl = if (show.isAudiobook) "LibriVox MP3" else "RSS Direct • MP3"
                                 directTrackStreamUrls[id] = epAudioUrl to codecLbl
+                                episodeDetailsCache[id] = EduEpisodeDetails(
+                                    trackId = id,
+                                    showTitle = show.title,
+                                    author = show.author,
+                                    sourceBadge = codecLbl,
+                                    description = epDesc.take(3500),
+                                    publishDate = epPubDate,
+                                    episodeNumber = epNum,
+                                    seasonNumber = epSeason,
+                                    transcriptUrl = epTranscriptUrl,
+                                    chapters = extractChaptersFromDescription(epDesc),
+                                    directAudioUrl = epAudioUrl
+                                )
                                 out.add(
                                     Track(
                                         id = id,
@@ -712,6 +843,20 @@ object SonifyEducationalHub {
             }
         }
         return out.distinctBy { it.id }
+    }
+
+    private fun extractChaptersFromDescription(desc: String): List<EduChapterMarker> {
+        if (desc.isBlank()) return emptyList()
+        val rx = Regex("""(?:^|\n)\s*[\[(]?(\d{1,2}:\d{2}(?::\d{2})?)[\])]?\s*[-–—:]*\s*([^\n]{3,90})""")
+        return rx.findAll(desc)
+            .mapNotNull { m ->
+                val ms = parseRssDurationMs(m.groupValues[1])
+                val lbl = m.groupValues[2].trim()
+                if (lbl.isNotBlank()) EduChapterMarker(ms, lbl) else null
+            }
+            .distinctBy { it.timeMs }
+            .take(25)
+            .toList()
     }
 
     private fun fetchInternetArchiveCourses(luceneQuery: String, maxShows: Int): List<EduShowMeta> {
@@ -760,7 +905,9 @@ object SonifyEducationalHub {
         }
 
         val body = httpGetString("https://archive.org/metadata/${encodePathSeg(identifier)}") ?: return emptyList()
-        val files = runCatching { JSONObject(body).optJSONArray("files") }.getOrNull() ?: return emptyList()
+        val rootObj = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val courseDesc = stripHtmlTags(rootObj.optJSONObject("metadata")?.optString("description").orEmpty())
+        val files = rootObj.optJSONArray("files") ?: return emptyList()
         val out = mutableListOf<Track>()
 
         for (i in 0 until files.length()) {
@@ -777,7 +924,15 @@ object SonifyEducationalHub {
             val encodedPath = name.split("/").joinToString("/") { encodePathSeg(it) }
             val dlUrl = "https://archive.org/download/${encodePathSeg(identifier)}/$encodedPath"
             val tid = "edu_ia_${dlUrl.hashCode().toUInt().toString(16)}"
-            directTrackStreamUrls[tid] = dlUrl to "Academic Lecture MP3"
+            directTrackStreamUrls[tid] = dlUrl to "Archive.org • MP3"
+            episodeDetailsCache[tid] = EduEpisodeDetails(
+                trackId = tid,
+                showTitle = show.title,
+                author = show.author,
+                sourceBadge = "Archive.org • MP3",
+                description = courseDesc.take(2500),
+                directAudioUrl = dlUrl
+            )
             out.add(
                 Track(
                     id = tid,
@@ -797,9 +952,7 @@ object SonifyEducationalHub {
         }
 
         val distinct = out.distinctBy { it.id }
-        if (distinct.isNotEmpty()) {
-            rssEpisodesCache[cacheKey] = distinct to System.currentTimeMillis()
-        }
+        if (distinct.isNotEmpty()) rssEpisodesCache[cacheKey] = distinct to System.currentTimeMillis()
         return distinct
     }
 
@@ -851,12 +1004,7 @@ object SonifyEducationalHub {
 
     private fun EduShowMeta.toRemotePlaylist(): RemotePlaylist {
         val sub = listOf(author, sourceBadge).filter { it.isNotBlank() }.distinct().joinToString(" • ")
-        return RemotePlaylist(
-            id = playlistId,
-            title = title,
-            subtitle = sub.ifBlank { "לימודי" },
-            artworkUrl = artworkUrl
-        )
+        return RemotePlaylist(id = playlistId, title = title, subtitle = sub.ifBlank { "לימודי" }, artworkUrl = artworkUrl)
     }
 
     private fun encodePathSeg(raw: String): String =
@@ -889,12 +1037,15 @@ object SonifyEducationalHub {
     }
 
     private fun stripHtmlTags(raw: String): String {
-        return raw.replace(Regex("<[^>]+>"), "")
+        return raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<[^>]+>"), "")
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&apos;", "'")
             .replace("&nbsp;", " ")
+            .replace(Regex("\n{3,}"), "\n\n")
             .trim()
     }
 }
