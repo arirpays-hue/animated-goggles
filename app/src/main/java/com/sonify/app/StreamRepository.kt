@@ -3375,8 +3375,20 @@ class StreamRepository(private val context: Context) {
         }
         if (settings.offlineMode) return@withContext null
 
-        SonifyEducationalHub.resolveDirectEducationalStream(track)?.let { directEdu ->
-            return@withContext directEdu
+        if (SonifyEducationalHub.isDirectEducationalTrack(track)) {
+            val qualityForFallback = effectiveQuality(settings, forDownload)
+            val resolvedEdu = SonifyEducationalHub.resolveDirectEducationalStreamSuspend(
+                track = track,
+                attemptIndex = attemptIndex,
+                ytAudioFallback = { q ->
+                    val hit = runCatching { searchYouTubeWeb(q, isPodcast = true, isAudiobook = false, maxLimit = 4) }
+                        .getOrDefault(emptyList())
+                        .firstOrNull { it.id.length == 11 }
+                    if (hit != null) resolveYouTubeNonWrapping(hit.id, qualityForFallback, 0, strictAudioOnly = true)
+                    else null
+                }
+            )
+            if (resolvedEdu != null) return@withContext resolvedEdu
         }
 
         val quality = effectiveQuality(settings, forDownload)
