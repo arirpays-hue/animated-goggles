@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -155,6 +156,15 @@ fun StreamedPodcastPlayerScreen(
     onDismiss: () -> Unit
 ) {
     val isEn = state.strings.isEn
+    val adaptiveAudio by vm.audioEngine.adaptiveAudioState.collectAsState()
+    LaunchedEffect(Unit) { vm.audioEngine.refreshAdaptiveAudioOutput() }
+    val outputVisual = remember(adaptiveAudio.detectedType, adaptiveAudio.deviceName, isEn) {
+        resolveOutputDeviceVisual(
+            typeName = adaptiveAudio.detectedType.name,
+            deviceName = adaptiveAudio.deviceName,
+            isEn = isEn
+        )
+    }
     val accent = Color(state.dynamicAccentColor).takeIf { state.dynamicAccentColor != 0L } ?: Color(0xFF3E7B8C)
     val details = remember(track.id) { SonifyEducationalHub.getEpisodeDetails(track) }
     var selectedTab by remember(track.id) { mutableIntStateOf(0) } // 0=Notes & Chapters, 1=Up Next, 2=Transcript
@@ -448,8 +458,28 @@ fun StreamedPodcastPlayerScreen(
                         }
                     }
 
-                    IconButton(onClick = { vm.setShowDevicesSheet(true) }) {
-                        Icon(Icons.Rounded.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .widthIn(min = 48.dp, max = 66.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { vm.setShowDevicesSheet(true) }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = outputVisual.icon,
+                            contentDescription = outputVisual.shortLabel,
+                            tint = if (outputVisual.isExternal) Color(0xFF4ADE80) else Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = outputVisual.shortLabel,
+                            color = if (outputVisual.isExternal) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.7f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -671,4 +701,94 @@ private fun formatPodcastClock(ms: Long): String {
     val mins = (totalSec % 3600L) / 60L
     val secs = totalSec % 60L
     return if (hrs > 0L) "%d:%02d:%02d".format(hrs, mins, secs) else "%d:%02d".format(mins, secs)
+}
+
+private data class PodcastOutputVisual(
+    val icon: ImageVector,
+    val shortLabel: String,
+    val isExternal: Boolean
+)
+
+private fun resolveOutputDeviceVisual(
+    typeName: String,
+    deviceName: String,
+    isEn: Boolean
+): PodcastOutputVisual {
+    val t = typeName.uppercase()
+    val nameTrim = deviceName.trim()
+    val n = nameTrim.lowercase()
+
+    val isPhoneSpeaker = t.contains("PHONE_SPEAKER") || t == "SPEAKER" || t == "BUILTIN" || t == "INTERNAL"
+    if (isPhoneSpeaker) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.PhoneAndroid,
+            shortLabel = if (isEn) "Phone" else "טלפון",
+            isExternal = false
+        )
+    }
+
+    val isCar = t.contains("CAR") || t.contains("AUTO") ||
+        listOf("car", "auto", "handsfree", "hands-free", "toyota", "hyundai", "kia", "mazda", "skoda", "seat", "honda", "ford", "bmw", "audi", "mercedes", "volkswagen", "tesla", "byd", "chevrolet", "subaru", "suzuki", "peugeot", "renault", "nissan", "mitsubishi", "רכב")
+            .any { n.contains(it) }
+    if (isCar) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.DirectionsCar,
+            shortLabel = nameTrim.ifBlank { if (isEn) "Car" else "רכב" },
+            isExternal = true
+        )
+    }
+
+    val isTv = t.contains("TV") || t.contains("HDMI") || t.contains("CAST") ||
+        listOf("tv", "chromecast", "bravia", "webos", "firetv", "apple tv").any { n.contains(it) }
+    if (isTv) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.Tv,
+            shortLabel = nameTrim.ifBlank { "TV" },
+            isExternal = true
+        )
+    }
+
+    val isUsb = t.contains("USB") || t.contains("DAC") || n.contains("dac") || n.contains("usb")
+    if (isUsb) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.Usb,
+            shortLabel = nameTrim.ifBlank { "USB" },
+            isExternal = true
+        )
+    }
+
+    val isExternalSpeaker = t.contains("SPEAKER") || t.contains("BOOMBOX") || t.contains("SOUNDBAR") ||
+        listOf("jbl", "flip", "charge", "xtreme", "boombox", "partybox", "marshall", "sonos", "soundlink", "soundcore", "harman", "bose", "speaker", "soundbar", "echo", "homepod", "nest audio", "רמקול")
+            .any { n.contains(it) }
+    if (isExternalSpeaker) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.Speaker,
+            shortLabel = nameTrim.ifBlank { if (isEn) "Speaker" else "רמקול" },
+            isExternal = true
+        )
+    }
+
+    val isWired = t.contains("WIRED") || t.contains("AUX") || t.contains("LINE")
+    if (isWired) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.Headphones,
+            shortLabel = nameTrim.ifBlank { if (isEn) "Wired" else "חוטי" },
+            isExternal = true
+        )
+    }
+
+    val isBt = t.contains("BLUETOOTH") || t.contains("BT") || t.contains("BLE") || t.contains("A2DP") || t.contains("EARBUD") || t.contains("TWS")
+    if (isBt) {
+        return PodcastOutputVisual(
+            icon = Icons.Rounded.BluetoothAudio,
+            shortLabel = nameTrim.ifBlank { "BT" },
+            isExternal = true
+        )
+    }
+
+    return PodcastOutputVisual(
+        icon = Icons.Rounded.Headphones,
+        shortLabel = nameTrim.ifBlank { if (isEn) "Audio" else "שמע" },
+        isExternal = true
+    )
 }
