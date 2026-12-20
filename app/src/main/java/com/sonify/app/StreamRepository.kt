@@ -445,6 +445,50 @@ class StreamRepository(private val context: Context) {
 
     private fun hasHebrewChars(text: String): Boolean = text.any { it in '\u0590'..'\u05FF' }
 
+    private fun isAdJsonKey(key: String): Boolean {
+        val k = key.lowercase()
+        return k.contains("adslot") ||
+            k.contains("promoted") ||
+            k.contains("adlayout") ||
+            k.contains("displayad") ||
+            k.contains("bannerpromo") ||
+            k.contains("mealbarpromo") ||
+            k.contains("statementbanner") ||
+            k.contains("adplacement") ||
+            k == "playerads" ||
+            k == "adslots" ||
+            k.contains("mastheadad") ||
+            k.contains("sparkle")
+    }
+
+    private fun isSponsoredOrAdRenderer(obj: JSONObject?): Boolean {
+        if (obj == null) return false
+        if (obj.has("adSlotRenderer") || obj.has("promotedSparklesWebRenderer") || obj.has("inFeedAdLayoutRenderer")) return true
+        val badgesStr = obj.optJSONArray("badges")?.toString().orEmpty()
+        if (badgesStr.contains("BADGE_STYLE_TYPE_AD", true) ||
+            badgesStr.contains(""AD"", true) ||
+            badgesStr.contains("SPONSORED", true) ||
+            badgesStr.contains("מודעה") ||
+            badgesStr.contains("ממומן")
+        ) return true
+        val ownerBadgesStr = obj.optJSONArray("ownerBadges")?.toString().orEmpty()
+        if (ownerBadgesStr.contains("BADGE_STYLE_TYPE_AD", true)) return true
+        return false
+    }
+
+    private fun isAdStreamUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("doubleclick.net") ||
+            u.contains("googlesyndication.com") ||
+            u.contains("googleadservices.com") ||
+            u.contains("dai.google.com") ||
+            u.contains("/pagead/") ||
+            u.contains("adformat=") ||
+            u.contains("&oad=") ||
+            u.contains("?oad=") ||
+            u.contains("ctier=l")
+    }
+
     private fun normalizeThumbUrl(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return ""
@@ -1421,6 +1465,7 @@ class StreamRepository(private val context: Context) {
             is JSONObject -> {
                 if (node.has("playlistPanelVideoRenderer")) {
                     val v = node.optJSONObject("playlistPanelVideoRenderer") ?: return
+                    if (isSponsoredOrAdRenderer(v)) return
                     val vid = v.optString("videoId")
                     if (vid.length == 11 && vid != skipVideoId) {
                         val title = extractRunsText(v.optJSONObject("title"))
@@ -1446,7 +1491,7 @@ class StreamRepository(private val context: Context) {
                     return
                 }
                 val keys = node.keys()
-                while (keys.hasNext()) extractPlaylistPanelVideos(node.opt(keys.next()), out, maxLimit, skipVideoId)
+                while (keys.hasNext()) { val k = keys.next(); if (!isAdJsonKey(k)) extractPlaylistPanelVideos(node.opt(k), out, maxLimit, skipVideoId) }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) extractPlaylistPanelVideos(node.opt(i), out, maxLimit, skipVideoId)
@@ -2845,6 +2890,7 @@ class StreamRepository(private val context: Context) {
             is JSONObject -> {
                 if (node.has("playlistVideoRenderer")) {
                     val v = node.optJSONObject("playlistVideoRenderer") ?: return
+                    if (isSponsoredOrAdRenderer(v)) return
                     val vid = v.optString("videoId")
                     if (vid.length == 11) {
                         val title = extractRunsText(v.optJSONObject("title"))
@@ -2863,7 +2909,7 @@ class StreamRepository(private val context: Context) {
                     return
                 }
                 val keys = node.keys()
-                while (keys.hasNext()) extractPlaylistVideoRenderers(node.opt(keys.next()), out, maxLimit, fallbackCover, fallbackArtist)
+                while (keys.hasNext()) { val k = keys.next(); if (!isAdJsonKey(k)) extractPlaylistVideoRenderers(node.opt(k), out, maxLimit, fallbackCover, fallbackArtist) }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) extractPlaylistVideoRenderers(node.opt(i), out, maxLimit, fallbackCover, fallbackArtist)
@@ -3133,6 +3179,7 @@ class StreamRepository(private val context: Context) {
             is JSONObject -> {
                 if (node.has("musicResponsiveListItemRenderer")) {
                     val item = node.optJSONObject("musicResponsiveListItemRenderer") ?: return
+                    if (isSponsoredOrAdRenderer(item)) return
                     val videoId = item.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
                         .ifBlank {
                             item.optJSONObject("overlay")
@@ -3210,7 +3257,7 @@ class StreamRepository(private val context: Context) {
                     }
                 } else {
                     val keys = node.keys()
-                    while (keys.hasNext()) extractYtMusicSongs(node.opt(keys.next()), out, maxLimit, fallbackCover, fallbackArtist)
+                    while (keys.hasNext()) { val k = keys.next(); if (!isAdJsonKey(k)) extractYtMusicSongs(node.opt(k), out, maxLimit, fallbackCover, fallbackArtist) }
                 }
             }
             is JSONArray -> { for (i in 0 until node.length()) extractYtMusicSongs(node.opt(i), out, maxLimit, fallbackCover, fallbackArtist) }
@@ -3242,7 +3289,7 @@ class StreamRepository(private val context: Context) {
                     }
                 } else {
                     val keys = node.keys()
-                    while (keys.hasNext()) extractYtMusicPlaylists(node.opt(keys.next()), out)
+                    while (keys.hasNext()) { val k = keys.next(); if (!isAdJsonKey(k)) extractYtMusicPlaylists(node.opt(k), out) }
                 }
             }
             is JSONArray -> { for (i in 0 until node.length()) extractYtMusicPlaylists(node.opt(i), out) }
@@ -3323,6 +3370,7 @@ class StreamRepository(private val context: Context) {
             is JSONObject -> {
                 if (node.has("videoRenderer")) {
                     val v = node.optJSONObject("videoRenderer")
+                    if (isSponsoredOrAdRenderer(v)) return
                     val id = v?.optString("videoId").orEmpty()
                     if (id.length == 11) {
                         val title = extractRunsText(v?.optJSONObject("title"))
@@ -3334,7 +3382,7 @@ class StreamRepository(private val context: Context) {
                     }
                 } else {
                     val keys = node.keys()
-                    while (keys.hasNext()) extractVideoRenderers(node.opt(keys.next()), out, isPodcast, isAudiobook, maxLimit)
+                    while (keys.hasNext()) { val k = keys.next(); if (!isAdJsonKey(k)) extractVideoRenderers(node.opt(k), out, isPodcast, isAudiobook, maxLimit) }
                 }
             }
             is JSONArray -> { for (i in 0 until node.length()) extractVideoRenderers(node.opt(i), out, isPodcast, isAudiobook, maxLimit) }
@@ -3588,7 +3636,7 @@ class StreamRepository(private val context: Context) {
         depth: Int = 0,
         strictAudioOnly: Boolean = false
     ): Boolean {
-        if (depth > 2) return false
+        if (depth > 2 || isAdStreamUrl(url)) return false
         return runCatching {
             if (url.contains(".m3u8", true) || url.contains("manifest/hls", true)) {
                 val rb = Request.Builder().url(url).header("User-Agent", userAgent)
@@ -3658,7 +3706,7 @@ class StreamRepository(private val context: Context) {
                 )
             }.getOrNull()
 
-            if (turboStream != null) {
+            if (turboStream != null && !isAdStreamUrl(turboStream.audioUrl)) {
                 return ResolvedStreams(
                     audioUrl = turboStream.audioUrl,
                     videoUrl = if (strictAudioOnly) null else turboStream.videoUrl,
@@ -3901,7 +3949,7 @@ class StreamRepository(private val context: Context) {
                     val f = adaptive.optJSONObject(i) ?: continue
                     val mime = f.optString("mimeType").lowercase()
                     val u = f.optString("url")
-                    if (!u.startsWith("http")) continue
+                    if (!u.startsWith("http") || isAdStreamUrl(u)) continue
                     if (mime.startsWith("audio/")) {
                         val rawBitrate = f.optInt("averageBitrate", 0).takeIf { it > 0 } ?: f.optInt("bitrate", 128000)
                         val kbps = (rawBitrate / 1000).coerceAtLeast(16)
