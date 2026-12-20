@@ -15,13 +15,90 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 private var activeResolveTrackJob: Job? = null
 private var activeVideoToggleJob: Job? = null
 private var activeStartupStallWatchdogJob: Job? = null
 private var activeArtworkHeadStartJob: Job? = null
 private var activeSponsorBlockJob: Job? = null
+
+internal data class AdSkipSegment(
+    val startMs: Long,
+    val endMs: Long,
+    val category: String
+)
+
+/**
+ * Automatic In-Stream Ad & Sponsor Skip Shield for Playlist & Podcast Streaming:
+ * - Fetches verified `sponsor` & `selfpromo` segments from SponsorBlock asynchronously (cached per videoId).
+ * - Never delays playback startup and skips each ad segment at most once per track session.
+ */
+internal object PlaylistAdSkipShield {
+    private val segmentCache = ConcurrentHashMap<String, List<AdSkipSegment>>()
+    private val skippedKeysForSession = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var activeTrackId: String = ""
+
+    fun onTrackSessionChanged(trackId: String) {
+        if (activeTrackId != trackId) {
+            activeTrackId = trackId
+            skippedKeysForSession.clear()
+        }
+    }
+
+    fun fetchSegmentsSync(http: okhttp3.OkHttpClient, videoId: String): List<AdSkipSegment> {
+        if (videoId.length != 11) return emptyList()
+        segmentCache[videoId]?.let { return it }
+        val parsed = runCatching {
+            val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=%5B%22sponsor%22%2C%22selfpromo%22%5D"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Sonify/12.4 (Android)")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val arr = JSONArray(resp.body?.string() ?: return@use emptyList())
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val seg = obj.optJSONArray("segment") ?: continue
+                        if (seg.length() < 2) continue
+                        val startMs = (seg.optDouble(0, -1.0) * 1000.0).toLong()
+                        val endMs = (seg.optDouble(1, -1.0) * 1000.0).toLong()
+                        val cat = obj.optString("category", "sponsor")
+                        if (startMs >= 0L && (endMs - startMs) >= 3_000L) {
+                            add(AdSkipSegment(startMs, endMs, cat))
+                        }
+                    }
+                }.sortedBy { it.startMs }
+            }
+        }.getOrDefault(emptyList())
+        if (segmentCache.size > 160) segmentCache.clear()
+        segmentCache[videoId] = parsed
+        return parsed
+    }
+
+    fun checkAdSkipTargetMs(trackId: String, posMs: Long, durationMs: Long): Long? {
+        if (trackId.length != 11 || trackId != activeTrackId) return null
+        val segs = segmentCache[trackId] ?: return null
+        if (segs.isEmpty()) return null
+        for (seg in segs) {
+            if (posMs in (seg.startMs - 250L)..(seg.endMs - 1_200L)) {
+                val key = "${trackId}_${seg.startMs}_${seg.endMs}"
+                if (skippedKeysForSession.add(key)) {
+                    val safeEnd = if (durationMs > 3_000L) seg.endMs.coerceAtMost(durationMs - 1_000L) else seg.endMs
+                    if (safeEnd > posMs + 1_500L) return safeEnd
+                }
+            }
+        }
+        return null
+    }
+}
+
+private var activeAdSkipFetchJob: Job? = null
+
 private var activeErrorRetryJob: Job? = null
 
 /**
@@ -508,7 +585,7 @@ internal suspend fun AppViewModel.resolveOnlineVideoStreams(
                         val f = adaptive.optJSONObject(i) ?: continue
                         val mime = f.optString("mimeType").lowercase()
                         val u = f.optString("url")
-                        if (!u.startsWith("http")) continue
+                        if (!u.startsWith("http") || u.contains("adformat=", true) || u.contains("oad=", true) || u.contains("dai.google.com", true)) continue
                         if (mime.startsWith("audio/")) {
                             val kbps = f.optInt("bitrate", 128000) / 1000
                             if (kbps >= bestAudioKbps) { bestAudioKbps = kbps; bestAudio = u }
@@ -751,6 +828,8 @@ fun AppViewModel.playTrack(
     activeStartupStallWatchdogJob?.cancel()
     activeArtworkHeadStartJob?.cancel()
     activeSponsorBlockJob?.cancel()
+    activeAdSkipFetchJob?.cancel()
+    PlaylistAdSkipShield.onTrackSessionChanged(track.id)
     activeErrorRetryJob?.cancel()
     prefetchJob?.cancel()
     lyricsJob?.cancel()
@@ -987,6 +1066,11 @@ fun AppViewModel.playTrack(
     val legacyNetPlay = NetworkUsageModeStore.isLegacyEnabled(getApplication())
     if (!isSamplePreview) {
         prefetchNextTracksInQueue(finalQueue, idx)
+        if (!settings.offlineMode && track.source == StreamSource.YOUTUBE && track.id.length == 11) {
+            activeAdSkipFetchJob = viewModelScope.launch(Dispatchers.IO) {
+                PlaylistAdSkipShield.fetchSegmentsSync(videoStreamHttp, track.id)
+            }
+        }
         if (audioLabPrefs.sponsorBlockAutoSkipEnabled &&
             (legacyNetPlay || !settings.dataSaver) &&
             !track.isPodcastOrAudiobook &&
