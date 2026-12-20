@@ -72,7 +72,7 @@ object SavedPodcastsStore {
             val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             val loved = decodePodcastTracks(prefs.getString(KEY_LOVED, "[]") ?: "[]")
             val dlMeta = decodePodcastTracks(prefs.getString(KEY_DOWNLOADED_META, "[]") ?: "[]")
-            val unlocked = prefs.getBoolean(KEY_UNLOCKED, false) || loved.isNotEmpty() || dlMeta.isNotEmpty()
+            val unlocked = loved.isNotEmpty() || dlMeta.isNotEmpty()
             _lovedPodcasts.value = loved
             _downloadedMeta.value = dlMeta
             _categoryUnlocked.value = unlocked
@@ -94,7 +94,7 @@ object SavedPodcastsStore {
         }
         val nowLoved = !exists
         _lovedPodcasts.value = updated
-        if (nowLoved) _categoryUnlocked.value = true
+        _categoryUnlocked.value = updated.isNotEmpty() || _downloadedMeta.value.isNotEmpty()
         val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_LOVED, encodePodcastTracks(updated))
@@ -123,10 +123,12 @@ object SavedPodcastsStore {
         if (cur.none { it.id == trackId }) return
         val updated = cur.filterNot { it.id == trackId }
         _downloadedMeta.value = updated
+        _categoryUnlocked.value = _lovedPodcasts.value.isNotEmpty() || updated.isNotEmpty()
         context.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_DOWNLOADED_META, encodePodcastTracks(updated))
+            .putBoolean(KEY_UNLOCKED, _categoryUnlocked.value)
             .apply()
     }
 
@@ -360,8 +362,8 @@ fun LovedPodcastsLibraryScreen(
     val bgBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF0A3A30),
-                Color(0xFF0E1418),
+                Color(0xFF42210B),
+                Color(0xFF141114),
                 Color(0xFF0A0C10)
             )
         )
@@ -418,7 +420,7 @@ fun LovedPodcastsLibraryScreen(
                                 .size(64.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
-                                    Brush.linearGradient(listOf(Color(0xFF1DB954), Color(0xFF006450)))
+                                    Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFC2410C)))
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -602,7 +604,7 @@ fun LovedPodcastsLibraryScreen(
                             ) {
                                 PodcastSquareCover(
                                     url = ep.artworkUrl,
-                                    accentColor = Color(0xFF006450),
+                                    accentColor = Color(0xFFD97706),
                                     trackId = ep.id,
                                     cornerRadiusDp = 12,
                                     modifier = Modifier.size(58.dp)
