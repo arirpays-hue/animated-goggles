@@ -117,7 +117,7 @@ private fun PodcastSquareCover(
 @Composable
 fun StreamedPodcastPlayerHost(
     vm: AppViewModel,
-    state: AppUiState,
+    state: UiState,
     hostTag: String = "main"
 ) {
     val isOpen by StreamedPodcastPlayerController.isOpen.collectAsState()
@@ -150,7 +150,7 @@ fun StreamedPodcastPlayerHost(
 @Composable
 fun StreamedPodcastPlayerScreen(
     vm: AppViewModel,
-    state: AppUiState,
+    state: UiState,
     track: Track,
     onDismiss: () -> Unit
 ) {
@@ -177,7 +177,7 @@ fun StreamedPodcastPlayerScreen(
 
     val speeds = remember { listOf(0.8f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f) }
     val curSpeed = state.settings.playbackSpeed
-    val upcomingEpisodes = remember(state.queue, track.id) {
+    val upcomingEpisodes: List<Track> = remember(state.queue, track.id) {
         val idx = state.queue.indexOfFirst { it.id == track.id }
         if (idx >= 0) state.queue.drop(idx + 1).take(12) else state.queue.filterNot { it.id == track.id }.take(12)
     }
@@ -255,7 +255,6 @@ fun StreamedPodcastPlayerScreen(
                             .fillMaxWidth(0.76f)
                             .aspectRatio(1f)
                     )
-                    // Stream Source & Recovery Strip
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -387,7 +386,6 @@ fun StreamedPodcastPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Speed Cyclers
                     Surface(
                         color = Color.White.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(12.dp),
@@ -406,7 +404,6 @@ fun StreamedPodcastPlayerScreen(
                         )
                     }
 
-                    // -15s
                     IconButton(
                         onClick = { vm.seekTo((livePosMs - 15_000L).coerceAtLeast(0L)) },
                         modifier = Modifier.size(48.dp)
@@ -417,7 +414,6 @@ fun StreamedPodcastPlayerScreen(
                         }
                     }
 
-                    // Main Play/Pause/Buffering Button
                     Box(
                         modifier = Modifier
                             .size(70.dp)
@@ -442,7 +438,6 @@ fun StreamedPodcastPlayerScreen(
                         }
                     }
 
-                    // +30s
                     IconButton(
                         onClick = { vm.seekTo((livePosMs + 30_000L).coerceAtMost(totalDurationMs)) },
                         modifier = Modifier.size(48.dp)
@@ -453,7 +448,6 @@ fun StreamedPodcastPlayerScreen(
                         }
                     }
 
-                    // Output / Bluetooth / Mark Played
                     IconButton(onClick = { vm.setShowDevicesSheet(true) }) {
                         Icon(Icons.Rounded.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                     }
