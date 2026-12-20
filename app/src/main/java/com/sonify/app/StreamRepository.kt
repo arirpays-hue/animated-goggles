@@ -466,7 +466,7 @@ class StreamRepository(private val context: Context) {
         if (obj.has("adSlotRenderer") || obj.has("promotedSparklesWebRenderer") || obj.has("inFeedAdLayoutRenderer")) return true
         val badgesStr = obj.optJSONArray("badges")?.toString().orEmpty()
         if (badgesStr.contains("BADGE_STYLE_TYPE_AD", true) ||
-            badgesStr.contains(""AD"", true) ||
+            badgesStr.contains("\"AD\"", true) ||
             badgesStr.contains("SPONSORED", true) ||
             badgesStr.contains("מודעה") ||
             badgesStr.contains("ממומן")
