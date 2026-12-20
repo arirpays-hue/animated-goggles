@@ -139,6 +139,51 @@ enum class CoolLabTool(
         icon = Icons.Rounded.Palette,
         gradStart = 0xFFEC4899,
         gradEnd = 0xFFBE185D
+    ),
+    DRIVE_MODE(
+        titleHe = "מצב נהיגה (כפתורי ענק)",
+        titleEn = "Drive Mode HUD",
+        subtitleHe = "כפתורי שליטה ענקיים, שעון חי והשארת מסך דולק ללא הסחות",
+        subtitleEn = "Giant distraction-free controls, live clock & keep-awake screen",
+        icon = Icons.Rounded.DirectionsCar,
+        gradStart = 0xFF0EA5E9,
+        gradEnd = 0xFF0369A1
+    ),
+    STUDY_POMODORO(
+        titleHe = "טיימר לימודים פומודורו",
+        titleEn = "Study Pomodoro + Audio",
+        subtitleHe = "25/5 או 45/10 עם הפעלה אוטומטית של רעש חום / פלייליסט ריכוז",
+        subtitleEn = "25/5 or 45/10 study blocks with automatic focus audio & breaks",
+        icon = Icons.Rounded.AccessTime,
+        gradStart = 0xFF14B8A6,
+        gradEnd = 0xFF0F766E
+    ),
+    TIMESTAMP_NOTES(
+        titleHe = "סימניות והערות זמן",
+        titleEn = "Timestamp Bookmarks",
+        subtitleHe = "שמירת רגעים מדויקים + הערות בשירים ופודקאסטים וקפיצה מיידית",
+        subtitleEn = "Save exact moments & study notes in songs or podcasts",
+        icon = Icons.Rounded.BookmarkAdded,
+        gradStart = 0xFF6366F1,
+        gradEnd = 0xFF4338CA
+    ),
+    AUDIO_TEST_LAB(
+        titleHe = "בודק אוזניות וניקוי רמקול",
+        titleEn = "Headphone & Speaker Lab",
+        subtitleHe = "בדיקת שמאל/ימין, סריקת באס ותדרים + פולס 165Hz להוצאת מים",
+        subtitleEn = "L/R stereo balance, sub-bass sweep & 165Hz speaker water eject",
+        icon = Icons.Rounded.Headphones,
+        gradStart = 0xFFF59E0B,
+        gradEnd = 0xFFB45309
+    ),
+    LIBRARY_ANALYZER(
+        titleHe = "מנתח ספרייה ומיקסים חכמים",
+        titleEn = "Library Insights & Mixes",
+        subtitleHe = "סטטיסטיקות, ניקוי הורדות כבדות + מיקס שירים ששכחת ואופליין",
+        subtitleEn = "Top artists, storage cleaner & 1-tap Forgotten Gems / Offline mixes",
+        icon = Icons.Rounded.AutoAwesome,
+        gradStart = 0xFF22C55E,
+        gradEnd = 0xFF15803D
     )
 }
 
@@ -273,8 +318,8 @@ fun SonifyCreateHubCoolLabCard(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (isEn) "Workout Coach • Focus Mixer • Song Trivia • BPM • Quote Cards"
-                    else "מאמן אימון • מיקסר ריכוז • טריוויה • מד BPM • כרטיסיות ציטוט",
+                    text = if (isEn) "10 tools: Drive HUD • Pomodoro • Bookmarks • Speaker Test • Workout & more"
+                    else "10 כלים: מצב נהיגה • פומודורו • סימניות • ניקוי רמקול • אימון • מיקסר ועוד",
                     color = Color.White.copy(alpha = 0.86f),
                     fontSize = 11.5.sp,
                     maxLines = 2,
@@ -534,7 +579,7 @@ private fun SonifyCoolLabDialogScreen(
                     )
                     if (selectedTool == null) {
                         Text(
-                            text = if (isEn) "5 interactive tools built for your music" else "5 כלים אינטראקטיביים חכמים למוזיקה שלך",
+                            text = if (isEn) "10 practical tools built for your music & daily routine" else "10 כלים שימושיים למוזיקה, לימודים, אימון ונהיגה",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 11.5.sp
                         )
@@ -574,6 +619,11 @@ private fun SonifyCoolLabDialogScreen(
                     CoolLabTool.GUESS_SONG -> GuessTheSongPanel(vm = vm, state = state, isEn = isEn)
                     CoolLabTool.BPM_MATCHER -> TapBpmMatcherPanel(vm = vm, state = state, isEn = isEn)
                     CoolLabTool.QUOTE_CARDS -> QuoteCardStudioPanel(vm = vm, state = state, isEn = isEn)
+                    CoolLabTool.DRIVE_MODE -> DriveModeBigScreenPanel(vm = vm, state = state, isEn = isEn)
+                    CoolLabTool.STUDY_POMODORO -> StudyPomodoroMusicPanel(vm = vm, state = state, isEn = isEn)
+                    CoolLabTool.TIMESTAMP_NOTES -> TimestampNotesBookmarksPanel(vm = vm, state = state, isEn = isEn)
+                    CoolLabTool.AUDIO_TEST_LAB -> AudioHardwareTestLabPanel(isEn = isEn)
+                    CoolLabTool.LIBRARY_ANALYZER -> LibrarySmartAnalyzerPanel(vm = vm, state = state, isEn = isEn)
                 }
             }
         }
