@@ -1757,13 +1757,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setShowSettings(show: Boolean) = _uiState.update {
-        it.copy(showSettings = show, settingsSection = SettingsSection.ROOT, showNowPlaying = if (show) false else it.showNowPlaying)
+    fun setShowSettings(show: Boolean) {
+        if (show) StreamedPodcastPlayerController.close()
+        _uiState.update {
+            it.copy(showSettings = show, settingsSection = SettingsSection.ROOT, showNowPlaying = if (show) false else it.showNowPlaying)
+        }
     }
 
     fun setSettingsSection(section: SettingsSection) = _uiState.update { it.copy(settingsSection = section) }
-    fun openAiApiSettings() = _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
-    fun setShowNowPlaying(show: Boolean) = _uiState.update { it.copy(showNowPlaying = show) }
+    fun openAiApiSettings() {
+        StreamedPodcastPlayerController.close()
+        _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
+    }
+    fun setShowNowPlaying(show: Boolean) {
+        val cur = _uiState.value.currentTrack
+        if (show && cur != null && SonifyEducationalHub.isDirectEducationalTrack(cur)) {
+            StreamedPodcastPlayerController.open()
+            _uiState.update { it.copy(showNowPlaying = false) }
+            return
+        }
+        if (!show) StreamedPodcastPlayerController.close()
+        _uiState.update { it.copy(showNowPlaying = show) }
+    }
     fun setShowCreateSheet(show: Boolean) = _uiState.update { it.copy(showCreateSheet = show) }
     fun setShowDjStudioSheet(show: Boolean) = _uiState.update { it.copy(showDjStudioSheet = show, showCreateSheet = if (show) false else it.showCreateSheet) }
     fun setShowDevicesSheet(show: Boolean) = _uiState.update { it.copy(showDevicesSheet = show) }
@@ -1920,6 +1935,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (cur != null && cur.isPodcastOrAudiobook && st.positionMs > 0L) {
             savePodcastProgress(cur.id, st.positionMs, forceDisk = true)
         }
+        StreamedPodcastPlayerController.close()
         audioEngine.stopImmediately()
         MediaPillBridge.stop(getApplication())
         AbLoopManager.clear()
