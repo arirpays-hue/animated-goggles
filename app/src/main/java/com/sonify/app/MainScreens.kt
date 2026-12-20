@@ -4719,7 +4719,6 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     val playedEpisodeIdsLib by PlayedEpisodesStore.playedIds.collectAsState()
     val savedLovedPodcastsLib by SavedPodcastsStore.lovedPodcasts.collectAsState()
     val savedDownloadedPodMetaLib by SavedPodcastsStore.downloadedMeta.collectAsState()
-    val podcastsCategoryUnlocked by SavedPodcastsStore.categoryUnlocked.collectAsState()
     LaunchedEffect(Unit) {
         PlayedEpisodesStore.ensureLoaded(context)
         SavedPodcastsStore.ensureLoaded(context)
@@ -4985,7 +4984,12 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                     if (state.libraryFilter != LibraryFilter.OFFLINE) {
                         LibrarySpecialRow(str.likedSongs, "${state.likedTracks.size} ${str.songs}", 0xFF503750, Icons.Rounded.Favorite) { vm.openLikedSongsPlaylist() }
                     }
-                    if (podcastsCategoryUnlocked || lovedPodcastsCombined.isNotEmpty() || downloadedPodcastsCount > 0) {
+                    val showPodcastsCategoryRow = if (state.libraryFilter == LibraryFilter.OFFLINE) {
+                        downloadedPodcastsCount > 0
+                    } else {
+                        lovedPodcastsCombined.isNotEmpty() || downloadedPodcastsCount > 0
+                    }
+                    if (showPodcastsCategoryRow) {
                         val podCardSub = str.t(
                             "${lovedPodcastsCombined.size} פרקים אהובים • $downloadedPodcastsCount הורדו",
                             "${lovedPodcastsCombined.size} loved • $downloadedPodcastsCount downloaded"
@@ -4993,8 +4997,9 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                         LibrarySpecialRow(
                             title = str.t("פודקאסטים", "Podcasts"),
                             subtitle = podCardSub,
-                            bgHex = 0xFF006450,
-                            icon = Icons.Rounded.Podcasts
+                            bgHex = 0xFFF59E0B,
+                            icon = Icons.Rounded.Podcasts,
+                            bgEndHex = 0xFFC2410C
                         ) { LovedPodcastsLibraryController.open() }
                     }
                     LibrarySpecialRow(str.offlineDownloads, "${state.offlineTrackIds.size} ${str.songs} • ${String.format("%.1f", vm.repo.getOfflineSizeMb())} MB", 0xFF007A5E, Icons.Rounded.DownloadDone) { vm.openOfflineDownloadsPlaylist() }
@@ -5529,7 +5534,14 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
-private fun LibrarySpecialRow(title: String, subtitle: String, bgHex: Long, icon: ImageVector, onClick: () -> Unit) {
+private fun LibrarySpecialRow(
+    title: String,
+    subtitle: String,
+    bgHex: Long,
+    icon: ImageVector,
+    bgEndHex: Long? = null,
+    onClick: () -> Unit
+) {
     val lg = LocalLiquidGlass.current
     Row(
         modifier = Modifier
@@ -5549,7 +5561,12 @@ private fun LibrarySpecialRow(title: String, subtitle: String, bgHex: Long, icon
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(Color(bgHex)), contentAlignment = Alignment.Center) {
+        val iconBoxBg = if (bgEndHex != null) {
+            Modifier.background(Brush.linearGradient(listOf(Color(bgHex), Color(bgEndHex))))
+        } else {
+            Modifier.background(Color(bgHex))
+        }
+        Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).then(iconBoxBg), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = SpotifyWhite, modifier = Modifier.size(26.dp))
         }
         Spacer(Modifier.width(12.dp))
