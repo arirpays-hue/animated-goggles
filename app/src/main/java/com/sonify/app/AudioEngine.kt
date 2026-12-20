@@ -172,12 +172,76 @@ private class YouTubeOkHttpVideoDataSource(
         throw lastError ?: IOException("Failed to open stream")
     }
 
+    private fun isAdVideoPlaybackUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("doubleclick.net") ||
+            u.contains("googlesyndication.com") ||
+            u.contains("googleadservices.com") ||
+            u.contains("dai.google.com") ||
+            u.contains("/pagead/") ||
+            u.contains("adformat=") ||
+            u.contains("&oad=") ||
+            u.contains("?oad=") ||
+            u.contains("ctier=l")
+    }
+
+    private fun stripHlsSsaiAds(manifestText: String): String {
+        val lines = manifestText.lines()
+        val out = StringBuilder(manifestText.length)
+        var inAdBreak = false
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx]
+            val trimmed = line.trim()
+            val up = trimmed.uppercase()
+            if (up.startsWith("#EXT-X-CUE-OUT") ||
+                (up.startsWith("#EXT-X-DATERANGE") && (up.contains("SCTE35-OUT") || up.contains("CLASS=\"AD") || up.contains("AD_BREAK")))
+            ) {
+                inAdBreak = true
+                idx++
+                continue
+            }
+            if (up.startsWith("#EXT-X-CUE-IN") ||
+                (up.startsWith("#EXT-X-DATERANGE") && up.contains("SCTE35-IN"))
+            ) {
+                inAdBreak = false
+                idx++
+                continue
+            }
+            if (inAdBreak) {
+                if (up.startsWith("#EXT-X-ENDLIST")) {
+                    inAdBreak = false
+                    out.append(line).append('\n')
+                }
+                idx++
+                continue
+            }
+            if (up.startsWith("#EXTINF")) {
+                val nextLine = lines.getOrNull(idx + 1)?.trim().orEmpty()
+                if (nextLine.startsWith("http", ignoreCase = true) && isAdVideoPlaybackUrl(nextLine)) {
+                    idx += 2
+                    continue
+                }
+            }
+            if (trimmed.startsWith("http", ignoreCase = true) && isAdVideoPlaybackUrl(trimmed)) {
+                idx++
+                continue
+            }
+            out.append(line).append('\n')
+            idx++
+        }
+        return out.toString()
+    }
+
     override fun open(dataSpec: DataSpec): Long {
         close()
         activeOriginalSpec = dataSpec
         transferListeners.forEach { it.onTransferInitializing(this, dataSpec, true) }
 
         val rawUrl = dataSpec.uri.toString()
+        if (isAdVideoPlaybackUrl(rawUrl)) {
+            throw IOException("Blocked YouTube ad stream URL")
+        }
         val isGvsProgressive = rawUrl.contains("googlevideo.com/videoplayback", ignoreCase = true) &&
             !rawUrl.contains(".m3u8", ignoreCase = true) &&
             !rawUrl.contains("manifest/hls", ignoreCase = true) &&
@@ -230,6 +294,21 @@ private class YouTubeOkHttpVideoDataSource(
         response = resp
         responseHeadersMap = resp.headers.toMultimap()
         val body = resp.body ?: throw IOException("Empty video response body")
+        val respCt = resp.header("Content-Type").orEmpty().lowercase()
+        val isHlsManifest = rawUrl.contains(".m3u8", true) ||
+            rawUrl.contains("manifest/hls", true) ||
+            respCt.contains("mpegurl")
+        if (isHlsManifest) {
+            val rawManifest = body.string()
+            runCatching { resp.close() }
+            response = null
+            val cleanedBytes = stripHlsSsaiAds(rawManifest).toByteArray(Charsets.UTF_8)
+            inputStream = ByteArrayInputStream(cleanedBytes)
+            remainingTotalBytes = cleanedBytes.size.toLong()
+            opened = true
+            transferListeners.forEach { it.onTransferStart(this, dataSpec, true) }
+            return remainingTotalBytes
+        }
         inputStream = body.byteStream()
         val contentLen = body.contentLength()
         remainingTotalBytes = when {
@@ -579,8 +658,33 @@ class WebYouTubeEngine(private val context: Context) {
                     return !(u.startsWith("https://m.youtube.com") || u.startsWith("https://www.youtube") || u.startsWith("https://com.sonify.app"))
                 }
 
+                private fun isExplicitAdRequest(rawUrl: String): Boolean {
+                    val u = rawUrl.lowercase()
+                    return u.contains("doubleclick.net") ||
+                        u.contains("googlesyndication.com") ||
+                        u.contains("googleadservices.com") ||
+                        u.contains("imasdk.googleapis.com") ||
+                        u.contains("dai.google.com") ||
+                        u.contains("/pagead/") ||
+                        u.contains("/api/stats/ads") ||
+                        u.contains("/get_midroll_info") ||
+                        u.contains("/youtubei/v1/player/ad_break") ||
+                        u.contains("/ptracking") ||
+                        u.contains("adunit=") ||
+                        u.contains("ad_tag=") ||
+                        (u.contains("googlevideo.com/videoplayback") && (
+                            u.contains("adformat=") ||
+                                u.contains("&oad=") ||
+                                u.contains("?oad=") ||
+                                u.contains("ctier=l")
+                            ))
+                }
+
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val url = request?.url?.toString().orEmpty()
+                    if (isExplicitAdRequest(url)) {
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
                     if (YouTubeChromeShield.shouldBlockRequest(url)) {
                         return if (url.contains("/youtubei/v1/next", true)) {
                             WebResourceResponse("application/json", "utf-8", ByteArrayInputStream("{}".toByteArray()))
@@ -588,7 +692,7 @@ class WebYouTubeEngine(private val context: Context) {
                             YouTubeChromeShield.emptyBlockedResponse()
                         }
                     }
-                    if (url.contains("googlevideo.com/videoplayback", true) && activeVideoId.isNotBlank()) {
+                    if (url.contains("googlevideo.com/videoplayback", true) && activeVideoId.isNotBlank() && !isExplicitAdRequest(url)) {
                         val isAudio = url.contains("mime=audio", true) || url.contains("mime%3Daudio", true)
                         if (isAudio) {
                             val ua = request?.requestHeaders?.get("User-Agent") ?: settings.userAgentString
@@ -608,6 +712,7 @@ class WebYouTubeEngine(private val context: Context) {
                 override fun onPageCommitVisible(view: WebView?, url: String?) {
                     super.onPageCommitVisible(view, url)
                     if (usingMobileFallback || url.orEmpty().contains("m.youtube.com")) {
+                        injectMobileAdShieldJs()
                         injectMobileCleanChromeCss()
                     }
                 }
@@ -744,6 +849,60 @@ class WebYouTubeEngine(private val context: Context) {
         }
     }
 
+    private fun injectMobileAdShieldJs() {
+        val shield = """
+            (function() {
+              if (window.__sonifyAdShieldInstalled) return;
+              window.__sonifyAdShieldInstalled = true;
+              function stripAdKeys(obj) {
+                if (!obj || typeof obj !== 'object') return obj;
+                try {
+                  delete obj.adPlacements;
+                  delete obj.playerAds;
+                  delete obj.adSlots;
+                  delete obj.adBreakHeartbeatParams;
+                  if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+                    delete obj.playerResponse.adPlacements;
+                    delete obj.playerResponse.playerAds;
+                    delete obj.playerResponse.adSlots;
+                  }
+                } catch(e) {}
+                return obj;
+              }
+              try {
+                if (window.ytInitialPlayerResponse) stripAdKeys(window.ytInitialPlayerResponse);
+              } catch(e) {}
+              try {
+                var origFetch = window.fetch;
+                if (origFetch) {
+                  window.fetch = function(input, init) {
+                    var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                    if (u && (u.indexOf('/ad_break') !== -1 || u.indexOf('/pagead/') !== -1 || u.indexOf('doubleclick.net') !== -1 || u.indexOf('get_midroll_info') !== -1)) {
+                      return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                    }
+                    return origFetch.apply(this, arguments).then(function(resp) {
+                      if (u && (u.indexOf('/youtubei/v1/player') !== -1 || u.indexOf('/youtubei/v1/next') !== -1)) {
+                        try {
+                          var cloned = resp.clone();
+                          return cloned.text().then(function(txt) {
+                            try {
+                              var j = JSON.parse(txt);
+                              stripAdKeys(j);
+                              return new Response(JSON.stringify(j), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+                            } catch(e2) { return resp; }
+                          });
+                        } catch(e1) { return resp; }
+                      }
+                      return resp;
+                    });
+                  };
+                }
+              } catch(e) {}
+            })();
+        """.trimIndent()
+        evalJs(shield)
+    }
+
     private fun injectMobileCleanChromeCss() {
         evalJs(YouTubeChromeShield.buildCleanChromeCssAndObserverJs(objectFitCover))
     }
@@ -821,11 +980,42 @@ class WebYouTubeEngine(private val context: Context) {
                 if (v) { try { v.volume = vol; v.muted = (vol <= 0.001); } catch(e){} }
               };
 
+              function detectAndNukeAd(v) {
+                try {
+                  var skipBtns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-slot button, button[class*="skip-ad"]');
+                  for (var i = 0; i < skipBtns.length; i++) { try { skipBtns[i].click(); } catch(e){} }
+                  var isAd = !!document.querySelector('.ad-showing, .ad-interrupting, .ytp-ad-player-overlay, .ytp-ad-preview-container, .ytp-ad-survey, .ytp-ad-module .ytp-ad-text');
+                  if (!isAd && v && v.src && (v.src.indexOf('adformat=') !== -1 || v.src.indexOf('oad=') !== -1)) isAd = true;
+                  if (isAd && v) {
+                    window.__sonifyWasInAd = true;
+                    v.muted = true;
+                    v.volume = 0;
+                    try { v.playbackRate = 16; } catch(e){}
+                    if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.15) {
+                      v.currentTime = v.duration;
+                    }
+                    return true;
+                  }
+                  if (window.__sonifyWasInAd && v) {
+                    window.__sonifyWasInAd = false;
+                    try { v.playbackRate = window.__sonifyRate; } catch(e){}
+                    if (window.userWantsPlay && window.__sonifyVol > 0.01) {
+                      v.muted = false;
+                      v.volume = window.__sonifyVol;
+                    }
+                  }
+                } catch(e){}
+                return false;
+              }
+              try {
+                if (window.__sonifyAdObs) window.__sonifyAdObs.disconnect();
+                window.__sonifyAdObs = new MutationObserver(function() { detectAndNukeAd(getVid()); });
+                if (document.body) window.__sonifyAdObs.observe(document.body, { attributes: true, childList: true, subtree: true, attributeFilter: ['class'] });
+              } catch(e){}
+
               if (window.__sonifyMobileTimer) clearInterval(window.__sonifyMobileTimer);
               window.__sonifyMobileTimer = setInterval(function() {
                 try {
-                  var skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
-                  if (skipBtn) skipBtn.click();
                   var v = getVid();
                   if (!v) return;
                   v.controls = false;
@@ -834,12 +1024,7 @@ class WebYouTubeEngine(private val context: Context) {
                     window.__sonifyLastH = v.videoHeight;
                     SonifyBridge.onVideoSize(v.videoWidth, v.videoHeight);
                   }
-                  var isAd = !!document.querySelector('.ad-showing');
-                  if (isAd) {
-                    v.muted = true;
-                    if (isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
-                    return;
-                  }
+                  if (detectAndNukeAd(v)) return;
                   if (!window.__sonifyAppliedStart && window.__sonifyStartSec > 1 && v.readyState >= 1) {
                     window.__sonifyAppliedStart = true;
                     v.currentTime = window.__sonifyStartSec;
