@@ -551,14 +551,9 @@ private fun SonifyCoolLabDialogScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = {
-                    if (selectedTool != null) SonifyCoolLabController.selectTool(null)
-                    else onDismiss()
-                }) {
+                IconButton(onClick = { onDismiss() }) {
                     Icon(
-                        imageVector = if (selectedTool != null) {
-                            if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward
-                        } else Icons.Rounded.Close,
+                        imageVector = Icons.Rounded.Close,
                         contentDescription = null,
                         tint = Color.White
                     )
@@ -1372,7 +1367,12 @@ private fun GuessTheSongPanel(
 
     val pool = remember(state.likedTracks, state.recentTracks, state.playlists, state.settings.offlineMode, state.offlineTrackIds) {
         val raw = (state.likedTracks + state.recentTracks + state.playlists.flatMap { it.tracks })
-            .filterNot { it.isPodcastOrAudiobook }
+            .filterNot { it.isPodcastOrAudiobook || SonifyEducationalHub.isDirectEducationalTrack(it) }
+            .filter { trk ->
+                trk.source == StreamSource.LOCAL ||
+                    trk.source == StreamSource.OPENSUBSONIC ||
+                    trk.id.length == 11
+            }
             .distinctBy { it.id }
         if (state.settings.offlineMode) {
             raw.filter { it.id in state.offlineTrackIds || it.source == StreamSource.LOCAL }
@@ -1407,43 +1407,155 @@ private fun GuessTheSongPanel(
     var streak by remember { mutableIntStateOf(0) }
     var highScore by remember { mutableIntStateOf(triviaPrefs.getInt("high_score", 0)) }
     var roundNum by remember { mutableIntStateOf(0) }
+    var replayNonce by remember { mutableIntStateOf(0) }
     var targetTrack by remember { mutableStateOf<Track?>(null) }
     var options by remember { mutableStateOf<List<Track>>(emptyList()) }
     var selectedOptionId by remember { mutableStateOf<String?>(null) }
     var eliminatedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var recentTargetIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var snippetStartMs by remember { mutableLongStateOf(0L) }
-    var snippetSecondsLeft by remember { mutableIntStateOf(0) }
+    var snippetSecondsLeft by remember { mutableIntStateOf(10) }
+    var clipAudioStarted by remember { mutableStateOf(false) }
+    var clipLoadError by remember { mutableStateOf(false) }
+    var clipRetrying by remember { mutableStateOf(false) }
 
-    fun startNewRound() {
+    // Pre-warm a batch of upcoming trivia songs in background so rounds start almost instantly
+    var upcomingDeck by remember(pool) {
+        val shuffled = pool.shuffled()
+        mutableStateOf(shuffled)
+    }
+
+    LaunchedEffect(upcomingDeck, state.settings.offlineMode, state.settings.dataSaver) {
+        if (!state.settings.offlineMode && !state.settings.dataSaver && state.settings.streamSource == StreamSource.YOUTUBE) {
+            val ytIds = upcomingDeck
+                .filter { it.source == StreamSource.YOUTUBE && it.id.length == 11 }
+                .take(6)
+                .map { it.id }
+            if (ytIds.isNotEmpty()) {
+                val prefKbps = vm.repo.effectiveQuality(state.settings, forDownload = false).kbps.coerceIn(48, 320)
+                InnerTubeTurboStreamEngine.prewarmBrowseTracks(
+                    context = context,
+                    videoIds = ytIds,
+                    preferredKbps = prefKbps,
+                    offlineIds = state.offlineTrackIds,
+                    maxTracks = 5,
+                    dataSaver = state.settings.dataSaver
+                )
+            }
+        }
+    }
+
+    fun computeSafeClipStartMs(track: Track): Long {
+        val d = track.durationMs
+        return when {
+            d > 55_000L -> {
+                val minStart = (d * 22L / 100L).coerceAtLeast(12_000L)
+                val maxStart = (d * 52L / 100L).coerceAtMost(d - 18_000L).coerceAtLeast(minStart + 1_000L)
+                minStart + Random.nextLong((maxStart - minStart).coerceAtLeast(1L))
+            }
+            d in 22_000L..55_000L -> 5_000L
+            else -> 16_000L + Random.nextLong(14_000L) // Safe 16s..30s window when duration metadata is missing
+        }
+    }
+
+    fun startClipPlayback(track: Track, startMs: Long) {
+        // Silence previous track immediately without breaking desired play state, then launch audio-only preview
+        vm.audioEngine.pauseForTrackSwitch()
+        vm.playTrack(
+            track = track,
+            list = listOf(track),
+            startAtMs = startMs,
+            isSamplePreview = true,
+            autoPlay = true
+        )
+    }
+
+    fun startNewRound(countRound: Boolean = true) {
         if (pool.size < 4) return
-        val picked = pool.random()
+        val candidates = upcomingDeck.filterNot { it.id in recentTargetIds }
+            .ifEmpty { pool.filterNot { it.id == targetTrack?.id }.shuffled() }
+            .ifEmpty { pool }
+        val picked = candidates.first()
+        upcomingDeck = (upcomingDeck.filterNot { it.id == picked.id } + picked)
+
         val distractors = pool.filterNot { it.id == picked.id }.shuffled().take(3)
         val allOpts = (listOf(picked) + distractors).shuffled()
-        val dur = picked.durationMs.takeIf { it > 45_000L } ?: 160_000L
-        val start = (dur * (25 + Random.nextInt(36)) / 100L).coerceAtLeast(15_000L)
+        val start = computeSafeClipStartMs(picked)
 
-        roundNum++
+        if (countRound) roundNum++ else roundNum++
+        recentTargetIds = (recentTargetIds + picked.id).takeLast(pool.size.coerceAtMost(12))
         targetTrack = picked
         options = allOpts
         selectedOptionId = null
         eliminatedIds = emptySet()
         snippetStartMs = start
         snippetSecondsLeft = 10
+        clipAudioStarted = false
+        clipLoadError = false
+        clipRetrying = false
         triviaStartedAnyTrack = true
-        vm.playTrack(track = picked, list = listOf(picked), startAtMs = start, autoPlay = true)
+        startClipPlayback(picked, start)
     }
 
-    // Auto-pause snippet after 10 seconds of playback while waiting for user answer
-    LaunchedEffect(roundNum, selectedOptionId) {
-        if (targetTrack == null || selectedOptionId != null) return@LaunchedEffect
-        while (snippetSecondsLeft > 0 && selectedOptionId == null) {
-            delay(1_000L)
-            if (state.isPlaying) {
-                snippetSecondsLeft--
+    // Live playback monitor + accurate 10s countdown + automatic stall recovery watchdog
+    // Always reads vm.uiState.value (NEVER stale composable state!)
+    LaunchedEffect(roundNum, replayNonce, selectedOptionId) {
+        val active = targetTrack ?: return@LaunchedEffect
+        if (selectedOptionId != null) return@LaunchedEffect
+
+        var playingTicksMs = 0L
+        var waitingMs = 0L
+        var autoRetried = false
+        var lastPosMs = -1L
+
+        while (isActive && selectedOptionId == null && targetTrack?.id == active.id) {
+            delay(250L)
+            val live = vm.uiState.value
+            val isSameTrack = live.currentTrack?.id == active.id
+            val enginePlaying = vm.audioEngine.isCurrentlyPlaying()
+            val posNow = live.positionMs
+            val posAdvanced = lastPosMs >= 0L && posNow > lastPosMs + 60L
+            if (isSameTrack) lastPosMs = posNow
+
+            val audioFlowing = isSameTrack &&
+                !live.isResolvingStream &&
+                !live.isPlayerBuffering &&
+                !live.isFindingVideoClip &&
+                (live.isPlaying || enginePlaying) &&
+                (posAdvanced || clipAudioStarted)
+
+            if (audioFlowing) {
+                if (!clipAudioStarted) {
+                    clipAudioStarted = true
+                    clipRetrying = false
+                    clipLoadError = false
+                }
+                playingTicksMs += 250L
+                val remaining = (10 - (playingTicksMs / 1000L).toInt()).coerceAtLeast(0)
+                if (remaining != snippetSecondsLeft) {
+                    snippetSecondsLeft = remaining
+                }
+                if (playingTicksMs >= 10_000L) {
+                    vm.setPlayingExplicit(false)
+                    break
+                }
+            } else if (!clipAudioStarted) {
+                waitingMs += 250L
+                // If stream failed immediately or stalled for 5.5s, auto-evict slow client & reload fresh ONCE!
+                val hardStopped = isSameTrack && !live.isResolvingStream && !live.isPlayerBuffering && !live.isPlaying && !enginePlaying && waitingMs >= 1_500L
+                if (!autoRetried && (waitingMs >= 5_500L || hardStopped)) {
+                    autoRetried = true
+                    clipRetrying = true
+                    waitingMs = 0L
+                    lastPosMs = -1L
+                    InnerTubeTurboStreamEngine.markStreamSlowAndEvict(active.id, live.resolvedStreams?.codecLabel)
+                    vm.forceReloadCurrentStreamAtPosition(silent = true)
+                } else if (autoRetried && (waitingMs >= 6_500L || hardStopped)) {
+                    clipRetrying = false
+                    clipLoadError = true
+                    break
+                }
             }
-        }
-        if (selectedOptionId == null && snippetSecondsLeft == 0) {
-            vm.setPlayingExplicit(false)
         }
     }
 
@@ -1546,6 +1658,7 @@ private fun GuessTheSongPanel(
         } else {
             val activeTarget = targetTrack!!
             val revealed = selectedOptionId != null
+            val isLoadingClip = !revealed && !clipAudioStarted && !clipLoadError
 
             // Mystery Vinyl / Reveal Card
             item {
@@ -1572,52 +1685,93 @@ private fun GuessTheSongPanel(
                             Box(
                                 modifier = Modifier
                                     .size(116.dp)
-                                    .scale(if (state.isPlaying) pulseAnim.value else 1f)
+                                    .scale(if (clipAudioStarted && state.isPlaying) pulseAnim.value else 1f)
                                     .clip(CircleShape)
-                                    .background(Brush.linearGradient(listOf(Color(0xFF10B981), Color(0xFF065F46)))),
+                                    .background(
+                                        Brush.linearGradient(
+                                            if (clipLoadError) listOf(Color(0xFFEF4444), Color(0xFF991B1B))
+                                            else listOf(Color(0xFF10B981), Color(0xFF065F46))
+                                        )
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (state.isResolvingStream || state.isPlayerBuffering) {
+                                if (isLoadingClip) {
                                     CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(34.dp))
                                 } else {
                                     Icon(Icons.Rounded.Headphones, null, tint = Color.White, modifier = Modifier.size(50.dp))
                                 }
                             }
                             Text(
-                                text = if (isEn) "Round #$roundNum • ${snippetSecondsLeft}s left" else "סיבוב #$roundNum • נותרו ${snippetSecondsLeft} שניות",
-                                color = Color.White.copy(alpha = 0.85f),
+                                text = when {
+                                    clipLoadError -> if (isEn) "Couldn't stream this clip — tap Retry or Skip" else "בעיה בהזרמת הקטע — לחץ נסה שוב או החלף שיר"
+                                    clipRetrying -> if (isEn) "Switching to backup audio stream..." else "עובר לזרם גיבוי מהיר..."
+                                    isLoadingClip -> if (isEn) "Loading audio clip..." else "טוען קטע שמע..."
+                                    snippetSecondsLeft == 0 -> if (isEn) "Clip ended • Pick your answer or Replay" else "הקטע הסתיים • בחר תשובה או נגן שוב"
+                                    else -> if (isEn) "Round #$roundNum • ${snippetSecondsLeft}s left" else "סיבוב #$roundNum • נותרו ${snippetSecondsLeft} שניות"
+                                },
+                                color = if (clipLoadError) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.85f),
                                 fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
                             )
                         }
 
-                        // Controls: Replay Snippet + 50/50 Hint
+                        // Controls: Replay / Retry + 50/50 Hint + Skip on Error
                         if (!revealed) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         snippetSecondsLeft = 10
-                                        vm.seekTo(snippetStartMs)
-                                        vm.setPlayingExplicit(true)
+                                        clipAudioStarted = false
+                                        clipLoadError = false
+                                        clipRetrying = false
+                                        val live = vm.uiState.value
+                                        if (live.currentTrack?.id == activeTarget.id && live.resolvedStreams != null && !clipLoadError) {
+                                            vm.seekTo(snippetStartMs)
+                                            vm.setPlayingExplicit(true)
+                                        } else {
+                                            InnerTubeTurboStreamEngine.markStreamSlowAndEvict(activeTarget.id)
+                                            startClipPlayback(activeTarget, snippetStartMs)
+                                        }
+                                        replayNonce++
                                     },
                                     shape = RoundedCornerShape(50),
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
                                 ) {
                                     Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(5.dp))
-                                    Text(if (isEn) "Replay Clip" else "נגן שוב", color = Color.White, fontSize = 12.sp)
+                                    Text(
+                                        text = if (clipLoadError) (if (isEn) "Retry" else "נסה שוב") else (if (isEn) "Replay Clip" else "נגן שוב"),
+                                        color = Color.White,
+                                        fontSize = 12.sp
+                                    )
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (eliminatedIds.isEmpty()) {
-                                            eliminatedIds = options.filter { it.id != activeTarget.id }.shuffled().take(2).map { it.id }.toSet()
-                                        }
-                                    },
-                                    enabled = eliminatedIds.isEmpty(),
-                                    shape = RoundedCornerShape(50),
-                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f))
-                                ) {
-                                    Text("50 / 50", color = Color(0xFFF59E0B), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                if (clipLoadError) {
+                                    OutlinedButton(
+                                        onClick = { startNewRound(countRound = false) },
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, Color(0xFF4ADE80).copy(alpha = 0.6f))
+                                    ) {
+                                        Icon(Icons.Rounded.SkipNext, null, tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (isEn) "Other Song" else "שיר אחר", color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (eliminatedIds.isEmpty()) {
+                                                eliminatedIds = options.filter { it.id != activeTarget.id }.shuffled().take(2).map { it.id }.toSet()
+                                            }
+                                        },
+                                        enabled = eliminatedIds.isEmpty(),
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f))
+                                    ) {
+                                        Text("50 / 50", color = Color(0xFFF59E0B), fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
