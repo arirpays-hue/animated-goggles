@@ -1387,7 +1387,7 @@ fun AudioHardwareTestLabPanel(isEn: Boolean) {
                     )
                     // Quick Bass / Vocal Hz Presets
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(40f to "40Hz Sub", 60f to "60Hz Bass", 100f to "100Hz Punch", 440f to "440Hz A4", 1000f to "1kHz Mid").forEach { (hz, lbl) ->
+                        items(listOf(40f to "40Hz Sub", 60f to "60Hz Bass", 100f to "100Hz Punch", 440f to "440Hz A4", 1000f to "1kHz Mid")) { (hz, lbl) ->
                             FilterChip(
                                 selected = abs(sliderHz - hz) < 5f,
                                 onClick = {
