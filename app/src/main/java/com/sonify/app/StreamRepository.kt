@@ -231,7 +231,7 @@ class StreamRepository(private val context: Context) {
     }
 
     suspend fun precacheTrackAudio(track: Track, settings: AppSettings): Boolean {
-        if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE) return false
+        if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE || SonifyEducationalHub.isDirectEducationalTrack(track)) return false
         if (getOfflineFile(track.id).let { it.exists() && it.length() > 4096L }) return true
         val targetFile = getPrecachedAudioFile(track.id)
         if (targetFile.exists() && targetFile.length() > 48_000L) {
@@ -312,6 +312,13 @@ class StreamRepository(private val context: Context) {
                 )
                 return@coroutineScope true to "Instant Disk Cache"
             }
+        }
+
+        // Direct Educational Stream Path (RSS Podcasts, Archive.org University Lectures, LibriVox MP3)
+        if (SonifyEducationalHub.isDirectEducationalTrack(track)) {
+            val eduDl = SonifyEducationalHub.downloadDirectEducationalAudio(track, targetFile, onProgress)
+            if (eduDl.first) launchArtworkNonBlocking()
+            return@coroutineScope eduDl
         }
 
         // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (with 2nd-client retry before ever touching yt-dlp!)
@@ -651,6 +658,14 @@ class StreamRepository(private val context: Context) {
         settings: AppSettings
     ): CategoryHubState = withContext(Dispatchers.IO) {
         val spec = CategoryHubBlueprints.specFor(category)
+        if (SonifyEducationalHub.isEducationalCategory(category)) {
+            return@withContext SonifyEducationalHub.loadEducationalHub(
+                category = category,
+                subFilterIndex = subFilterIndex,
+                settings = settings,
+                ytSearchFallback = { q, lim -> searchYouTubeWeb(q, isPodcast = true, isAudiobook = false, maxLimit = lim) }
+            )
+        }
         val isEn = settings.language == AppLanguage.ENGLISH
         val chosenSub = spec.subFilters.getOrNull(subFilterIndex)
 
@@ -2717,6 +2732,14 @@ class StreamRepository(private val context: Context) {
         fallbackCoverUrl: String = "",
         fallbackArtist: String = ""
     ): List<Track> = withContext(Dispatchers.IO) {
+        if (SonifyEducationalHub.isEducationalPlaylistId(playlistId)) {
+            return@withContext SonifyEducationalHub.fetchEducationalPlaylistTracks(
+                playlistId = playlistId,
+                fallbackCoverUrl = fallbackCoverUrl,
+                fallbackArtist = fallbackArtist,
+                ytSearchFallback = { q, lim -> searchYouTubeWeb(q, isPodcast = true, isAudiobook = false, maxLimit = lim) }
+            )
+        }
         if (playlistId.startsWith("VL_") && playlistId.length == 14) {
             val single = fetchTrackMetadataById(playlistId.removePrefix("VL_"))
             return@withContext listOf(single)
@@ -3351,6 +3374,10 @@ class StreamRepository(private val context: Context) {
             return@withContext ResolvedStreams(audioUrl = track.localUri, isLossless = isFlac, codecLabel = if (isFlac) "FLAC Lossless" else "LOCAL")
         }
         if (settings.offlineMode) return@withContext null
+
+        SonifyEducationalHub.resolveDirectEducationalStream(track)?.let { directEdu ->
+            return@withContext directEdu
+        }
 
         val quality = effectiveQuality(settings, forDownload)
         if (track.source == StreamSource.OPENSUBSONIC && settings.subsonicUrl.isNotBlank()) {
