@@ -1611,6 +1611,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
     }
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "home")
+    SonifyCoolLabHost(vm = vm, state = state, hostTag = "home")
 }
 
 // =====================================================================
@@ -2411,6 +2412,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
     }
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "search")
+    SonifyCoolLabHost(vm = vm, state = state, hostTag = "search")
 }
 
 @Composable
@@ -2934,6 +2936,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
     }
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "artist")
+    SonifyCoolLabHost(vm = vm, state = state, hostTag = "artist")
 }
 
 // =====================================================================
@@ -4609,6 +4612,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
     }
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "playlist")
+    SonifyCoolLabHost(vm = vm, state = state, hostTag = "playlist")
 }
 
 @Composable
@@ -5530,6 +5534,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
     }
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "library")
+    SonifyCoolLabHost(vm = vm, state = state, hostTag = "library")
     LovedPodcastsLibraryHost(vm = vm, state = state)
 }
 
@@ -5792,6 +5797,14 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                         }
                     )
                     Spacer(Modifier.height(10.dp))
+                    SonifyCreateHubCoolLabCard(
+                        isEn = isEn,
+                        onClick = {
+                            vm.setShowCreateSheet(false)
+                            SonifyCoolLabController.openHub(null, state.currentTrack)
+                        }
+                    )
+                    Spacer(Modifier.height(10.dp))
                     OptionSheetRow(Icons.Rounded.QueueMusic, str.t("פלייליסט חדש", "New Playlist"), tint = SpotifyWhite) { tab = 1 }
                     OptionSheetRow(Icons.Rounded.AutoAwesome, "${str.aiStudioTitle} • ${str.t("בניית פלייליסט חכם", "Smart AI Builder")}", tint = SpotifyWhite) { tab = 2 }
                     OptionSheetRow(Icons.Rounded.GraphicEq, str.t("AI DJ אישי — בחירת סגנון וקול", "Personal AI DJ — Style & Voice"), tint = SpotifyWhite) { vm.startAiDj() }
@@ -5806,6 +5819,22 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     OptionSheetRow(Icons.Rounded.Timer, str.t("בונה פלייליסט לפי זמן מדויק (נסיעה / אימון)", "Exact-Duration Playlist (Commute / Workout)"), tint = SpotifyWhite) { showCommuteBuilderFromCreate = true }
                     OptionSheetRow(Icons.Rounded.AlarmOn, str.t("טיימר הפעלה עם מוזיקה (Power Nap / תזכורת)", "Music Start Timer (Power Nap Fade-In)"), tint = SpotifyWhite) { showCountdownAlarmFromCreate = true }
                     OptionSheetRow(Icons.Rounded.CleaningServices, str.t("מנקה כפילויות חכם לספרייה", "Smart Library Duplicate Cleaner"), tint = SpotifyWhite) { showLibraryCleanerFromCreate = true }
+                    OptionSheetRow(Icons.Rounded.Timer, str.t("מאמן אימון מוזיקלי (HIIT / שכיבות סמיכה)", "Workout Beat Coach (HIIT & Reps)"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.WORKOUT_COACH)
+                    }
+                    OptionSheetRow(Icons.Rounded.GraphicEq, str.t("מיקסר אווירה וריכוז חי (גשם / רעש חום / 40Hz)", "Live Focus Soundscape & Binaural Mixer"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.FOCUS_MIXER)
+                    }
+                    OptionSheetRow(Icons.Rounded.SportsEsports, str.t("זהה את השיר מהספרייה שלך (טריוויה)", "Guess Your Song (Library Trivia)"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.GUESS_SONG)
+                    }
+                    OptionSheetRow(Icons.Rounded.Bolt, str.t("מד BPM והתאמת מהירות / Nightcore", "Live Tap-BPM & Tempo Matcher"), tint = SpotifyWhite) {
+                        vm.setShowCreateSheet(false)
+                        SonifyCoolLabController.openHub(CoolLabTool.BPM_MATCHER)
+                    }
                 }
                 1 -> {
                     Text(str.t("פלייליסט חדש", "New Playlist"), fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -6683,6 +6712,10 @@ fun TrackOptionsBottomSheet(track: Track, state: UiState, vm: AppViewModel) {
                                     type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "${track.title} - ${track.artist} ($stampFormatted)\n$link")
                                 }, str.t("שתף מהרגע הנוכחי", "Share at Timestamp")))
                             }
+                        }
+                        OptionSheetRow(Icons.Rounded.Palette, str.t("צור כרטיסיית ציטוט / מילים לשיתוף (PNG)", "Create Lyric Quote Card (PNG)"), tint = lgAccent()) {
+                            vm.openTrackOptions(null)
+                            SonifyCoolLabController.openHub(CoolLabTool.QUOTE_CARDS, seedTrack = track)
                         }
                         OptionSheetRow(Icons.Rounded.QrCode2, str.t("קוד QR לשיר", "Track QR Code")) { vm.openTrackOptions(null); vm.setShowCodeFor(track.title to SonifyShareLinks.trackUrl(track, 0L)) }
                         OptionSheetRow(Icons.Rounded.Send, str.t("שלח לחבר בצ'אט", "Send to Friend")) { subMode = 2 }
