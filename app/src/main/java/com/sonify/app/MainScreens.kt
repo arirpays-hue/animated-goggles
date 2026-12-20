@@ -1610,6 +1610,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
         )
     }
 
+    StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "home")
 }
 
 // =====================================================================
@@ -2408,6 +2409,8 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             onDismiss = { showCreateCustomCategory = false }
         )
     }
+
+    StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "search")
 }
 
 @Composable
@@ -2929,6 +2932,8 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
         }
     }
     }
+
+    StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "artist")
 }
 
 // =====================================================================
@@ -4602,6 +4607,8 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
             onDismiss = { showM3uExportSheet = false }
         )
     }
+
+    StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "playlist")
 }
 
 @Composable
@@ -5459,6 +5466,8 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
             onDismiss = { showDownloadsManager = false }
         )
     }
+
+    StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "library")
 }
 
 @Composable
