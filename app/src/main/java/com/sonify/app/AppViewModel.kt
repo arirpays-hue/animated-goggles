@@ -1562,7 +1562,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.onAppForegrounded()
         AppAutoUpdaterEngine.onAppForegrounded(getApplication())
         SonifyNotificationsEngine.onAppForegrounded(getApplication(), this)
-        triggerNewReleasesCheckIfEligible(forceNow = false)
         checkPrivateSessionAutoExpiry()
         checkAutoRefreshHomeIfDue()
         connectActiveChatFriendIfRoom()
@@ -1575,18 +1574,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     internal fun triggerNewReleasesCheckIfEligible(forceNow: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val app = getApplication<Application>()
-                val ux = SonifySmartPrefsStore.ensureLoaded(app)
-                val st = _uiState.value
-                val legacyNet = NetworkUsageModeStore.isLegacyEnabled(app)
-                if (!st.settings.notifyNewReleases) return@runCatching
-                if (st.followedArtists.isEmpty() || st.settings.offlineMode) return@runCatching
-                if (!legacyNet && st.settings.dataSaver) return@runCatching
-                if (!forceNow && (!ux.autoCheckNewReleasesWifi || !repo.isOnWifi())) return@runCatching
-                NewReleasesAutoChecker.checkIfDueOnWifi(app, st.followedArtists, st.settings, repo, forceNow = forceNow)
-            }
+        // Unified strictly through SonifyNotificationsEngine (eliminates dual-engine duplicate alerts)
+        val app = getApplication<Application>()
+        val st = _uiState.value
+        if (!st.settings.notifyNewReleases || st.settings.offlineMode) return
+        if (forceNow) {
+            SonifyNotificationsEngine.checkSelectedNotificationsNow(app, this, manualTrigger = false)
+        } else {
+            SonifyNotificationsEngine.onAppForegrounded(app, this)
         }
     }
 
@@ -2262,9 +2257,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
         }
         SonifyNotificationsEngine.onSettingsChanged(getApplication(), this, prev, newSettings)
-        if (newSettings.notifyNewReleases && !prev.notifyNewReleases) {
-            triggerNewReleasesCheckIfEligible(forceNow = false)
-        }
         if (sourceChanged) {
             categoryHubCache.clear()
             liveEventsCache.clear()
