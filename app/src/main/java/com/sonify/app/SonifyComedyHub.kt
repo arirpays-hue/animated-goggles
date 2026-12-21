@@ -1,0 +1,881 @@
+package com.sonify.app
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+data class ComedyTrackMeta(
+    val trackId: String,
+    val sourceBadge: String = "Comedy",
+    val comedyStyleHe: String = "סטנדאפ",
+    val comedyStyleEn: String = "Stand-Up",
+    val directAudioUrl: String = "",
+    val fallbackSearchQuery: String = ""
+)
+
+data class ComedyComedianSpotlight(
+    val id: String,
+    val nameHe: String,
+    val nameEn: String,
+    val searchQuery: String,
+    val tagHe: String,
+    val tagEn: String,
+    val accentHex: Long,
+    val avatarUrl: String = ""
+)
+
+data class ComedyShowCard(
+    val playlistId: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String,
+    val sourceTag: String,
+    val isDirectRss: Boolean = false
+)
+
+data class ComedyHubData(
+    val subFilterIndex: Int = -1,
+    val heroArtworkUrl: String = "",
+    val spotlights: List<ComedyComedianSpotlight> = emptyList(),
+    val israeliStandupShows: List<ComedyShowCard> = emptyList(),
+    val comedyPodcastsRss: List<ComedyShowCard> = emptyList(),
+    val globalClubShows: List<ComedyShowCard> = emptyList(),
+    val archiveClassics: List<ComedyShowCard> = emptyList(),
+    val featuredClips: List<Track> = emptyList()
+)
+
+data class ComedyStageJoke(
+    val setupHe: String,
+    val punchlineHe: String,
+    val setupEn: String,
+    val punchlineEn: String
+)
+
+/**
+ * Multi-Source Famous Comedy Hub for Sonify:
+ * Pulls genuine Stand-Up, Satire, Sketches & Comedy Podcasts from well-known sources:
+ * 1) Apple Podcasts Official Comedy Chart & Shows (genreId=1303, Israel & Global — Direct RSS MP3!)
+ * 2) Famous Global Comedy Clubs (Comedy Central, Dry Bar Comedy, Laugh Factory, Don't Tell Comedy)
+ * 3) Top Israeli Stand-Up & Satire (שחר חסון, אדיר מילר, אורי חזקיה, קטורזה, ארץ נהדרת, היהודים באים)
+ * 4) Internet Archive Classic Comedy Radio & Stand-Up Collections (Direct Audio!)
+ */
+object SonifyComedyHub {
+
+    const val PREFIX_RSS_PL = "CMD_RSS_"
+    const val PREFIX_ARCHIVE_PL = "CMD_ARC_"
+    const val PREFIX_CURATED_PL = "CMD_CUR_"
+    const val PREFIX_COMEDIAN_PL = "CMD_ART_"
+    const val PREFIX_DIRECT_TRACK = "cmd_dir_"
+
+    private const val CHROME_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    data class ComedySubTab(
+        val key: String,
+        val labelHe: String,
+        val labelEn: String
+    )
+
+    val subTabs: List<ComedySubTab> = listOf(
+        ComedySubTab("cmd_all", "הכל", "All"),
+        ComedySubTab("cmd_il_standup", "סטנדאפ ישראלי", "Israeli Stand-Up"),
+        ComedySubTab("cmd_sketches", "מערכונים וסאטירה", "Sketches & Satire"),
+        ComedySubTab("cmd_podcasts", "פודקאסטים מצחיקים", "Comedy Podcasts"),
+        ComedySubTab("cmd_global_standup", "סטנדאפ בינלאומי", "Global Stand-Up"),
+        ComedySubTab("cmd_classics", "קלאסיקות ורדיו", "Classics & Radio")
+    )
+
+    val stageJokes: List<ComedyStageJoke> = listOf(
+        ComedyStageJoke(
+            setupHe = "למה סטנדאפיסטים תמיד בודקים אם המיקרופון עובד לפני ההופעה?",
+            punchlineHe = "כי אם אף אחד לא צוחק, חשוב לדעת מראש שאין את מי להאשים חוץ מעצמם.",
+            setupEn = "Why do stand-up comedians always tap the mic first?",
+            punchlineEn = "Because if nobody laughs, they want to be 100% sure it's not a technical issue."
+        ),
+        ComedyStageJoke(
+            setupHe = "הלכתי לחדר כושר ושאלתי את המאמן על איזה מכשיר הכי כדאי לי להתאמן כדי להרשים.",
+            punchlineHe = "הוא הצביע החוצה ואמר: על הכספומט שממול.",
+            setupEn = "I told my friend I'm starting a comedy podcast.",
+            punchlineEn = "He laughed — so technically episode one is already a hit."
+        ),
+        ComedyStageJoke(
+            setupHe = "הדבר הכי מפחיד בשורה הראשונה בהופעת סטנדאפ?",
+            punchlineHe = "כשהסטנדאפיסט שואל 'מאיפה אתם?' ואתה קולט שהשם של העיר שלך הולך להיות בדיחה ל-10 דקות.",
+            setupEn = "What's the scariest thing about sitting in the front row at a comedy club?",
+            punchlineEn = "Realizing your job title is about to become a 10-minute crowd-work routine."
+        ),
+        ComedyStageJoke(
+            setupHe = "הטלפון שלי אמר לי שזמן המסך ירד ב-15% השבוע.",
+            punchlineHe = "זה לא כי השתפרתי — פשוט שכחתי להטעין אותו בערב.",
+            setupEn = "My phone congratulated me on 15% less screen time this week.",
+            punchlineEn = "I didn't grow as a person — I just forgot my charger."
+        ),
+        ComedyStageJoke(
+            setupHe = "אומרים שצחוק מאריך חיים.",
+            punchlineHe = "אז טכנית לפתוח את קטגוריית קומדיה זה סוג של אימון כושר לבטן.",
+            setupEn = "They say laughter adds years to your life.",
+            punchlineEn = "So listening to stand-up basically counts as an ab workout."
+        ),
+        ComedyStageJoke(
+            setupHe = "למה פודקאסטים של קומדיה תמיד נשמעים הכי מצחיקים באוטובוס?",
+            punchlineHe = "כי לנסות לא לצחוק בקול רם מול זרים הופך כל בדיחה לפי שלוש יותר מצחיקה.",
+            setupEn = "Why are comedy podcasts twice as funny on public transit?",
+            punchlineEn = "Because trying not to laugh out loud in silence makes everything hilarious."
+        )
+    )
+
+    private val defaultComedians: List<ComedyComedianSpotlight> = listOf(
+        ComedyComedianSpotlight("shahar", "שחר חסון", "Shahar Hason", "שחר חסון סטנדאפ מלא", "סטנדאפ ישראלי", "Israeli Stand-Up", 0xFFF59E0BL),
+        ComedyComedianSpotlight("adir", "אדיר מילר", "Adir Miller", "אדיר מילר סטנדאפ אילתורים", "אילתורים", "Crowd Work", 0xFFEC4899L),
+        ComedyComedianSpotlight("uri", "אורי חזקיה", "Uri Hizkia", "אורי חזקיה סטנדאפ", "אבחנות", "Observational", 0xFF8B5CF6L),
+        ComedyComedianSpotlight("katorza", "ישראל קטורזה", "Israel Katorza", "ישראל קטורזה סטנדאפ", "משפחה", "Family Comedy", 0xFF10B981L),
+        ComedyComedianSpotlight("eretz", "ארץ נהדרת", "Eretz Nehederet", "ארץ נהדרת מערכון מצחיק", "סאטירה", "Satire", 0xFFEF4444L),
+        ComedyComedianSpotlight("yehudim", "היהודים באים", "HaYehudim Baim", "היהודים באים מערכון", "מערכונים", "Sketches", 0xFF3B82F6L),
+        ComedyComedianSpotlight("khart", "קווין הארט", "Kevin Hart", "Kevin Hart stand up comedy", "Global Star", "Stand-Up", 0xFFF97316L),
+        ComedyComedianSpotlight("chappelle", "דייב שאפל", "Dave Chappelle", "Dave Chappelle stand up comedy", "Legend", "Stand-Up", 0xFFEAB308L),
+        ComedyComedianSpotlight("conan", "קונאן אובריאן", "Conan O'Brien", "Conan O'Brien Needs a Friend funny", "Late Night", "Talk & Comedy", 0xFF06B6D4L)
+    )
+
+    private data class CuratedComedyDef(
+        val id: String,
+        val titleHe: String,
+        val titleEn: String,
+        val subtitleHe: String,
+        val subtitleEn: String,
+        val queries: List<String>,
+        val styleHe: String,
+        val styleEn: String,
+        val sourceTag: String
+    )
+
+    private val israeliCuratedDefs: List<CuratedComedyDef> = listOf(
+        CuratedComedyDef(
+            id = "${PREFIX_CURATED_PL}il_standup_gold",
+            titleHe = "ערב סטנדאפ ישראלי • הקטעים החזקים",
+            titleEn = "Israeli Stand-Up Night • Best Sets",
+            subtitleHe = "שחר חסון • אדיר מילר • אורי חזקיה • קטורזה",
+            subtitleEn = "Shahar Hason • Adir Miller • Uri Hizkia • Katorza",
+            queries = listOf("שחר חסון סטנדאפ", "אדיר מילר סטנדאפ קהל", "אורי חזקיה סטנדאפ", "ישראל קטורזה סטנדאפ", "מתן פרץ סטנדאפ", "תם אהרון סטנדאפ", "רשף לוי סטנדאפ", "גיא הוכמן סטנדאפ"),
+            styleHe = "סטנדאפ ישראלי",
+            styleEn = "Israeli Stand-Up",
+            sourceTag = "Comedy Club IL"
+        ),
+        CuratedComedyDef(
+            id = "${PREFIX_CURATED_PL}il_sketches_icons",
+            titleHe = "מערכונים ישראליים אייקוניים",
+            titleEn = "Iconic Israeli Sketches & Satire",
+            subtitleHe = "ארץ נהדרת • היהודים באים • קופה ראשית • אסי וגורי",
+            subtitleEn = "Eretz Nehederet • HaYehudim Baim • Kupa Rashit",
+            queries = listOf("ארץ נהדרת מערכון", "היהודים באים מערכון", "קופה ראשית קטע מצחיק", "אסי וגורי מערכון", "זהו זה מערכון", "הגשש החיוור מערכון"),
+            styleHe = "מערכונים וסאטירה",
+            styleEn = "Sketches",
+            sourceTag = "Israeli Satire"
+        ),
+        CuratedComedyDef(
+            id = "${PREFIX_CURATED_PL}il_crowdwork",
+            titleHe = "אילתורים עם הקהל (Crowd Work)",
+            titleEn = "Live Crowd Work & Improv",
+            subtitleHe = "רגעי אילתור ספונטניים מהבמה",
+            subtitleEn = "Spontaneous live audience riffs",
+            queries = listOf("אדיר מילר מאלתר עם הקהל", "שחר חסון קהל סטנדאפ", "דניאל חן סטנדאפ קהל", "ליטל שוורץ סטנדאפ", "קובי מימון סטנדאפ"),
+            styleHe = "אילתורים",
+            styleEn = "Crowd Work",
+            sourceTag = "Live Stage IL"
+        )
+    )
+
+    private val globalClubDefs: List<CuratedComedyDef> = listOf(
+        CuratedComedyDef(
+            id = "${PREFIX_CURATED_PL}comedy_central_club",
+            titleHe = "Comedy Central • סטנדאפ עולמי",
+            titleEn = "Comedy Central • Stand-Up Spotlight",
+            subtitleHe = "Comedy Central • Kevin Hart • Trevor Noah • John Mulaney",
+            subtitleEn = "Comedy Central • Kevin Hart • Trevor Noah • John Mulaney",
+            queries = listOf("Comedy Central Stand Up Kevin Hart", "Comedy Central Trevor Noah stand up", "John Mulaney stand up comedy", "Gabriel Iglesias stand up comedy", "Nate Bargatze stand up", "Jim Gaffigan stand up"),
+            styleHe = "Comedy Central",
+            styleEn = "Comedy Central",
+            sourceTag = "Comedy Central"
+        ),
+        CuratedComedyDef(
+            id = "${PREFIX_CURATED_PL}drybar_laugh_factory",
+            titleHe = "Dry Bar & Laugh Factory • קומדיה נקייה וחדה",
+            titleEn = "Dry Bar & Laugh Factory • Sharp Stand-Up",
+            subtitleHe = "Dry Bar Comedy • Laugh Factory • Don't Tell Comedy",
+            subtitleEn = "Dry Bar Comedy • Laugh Factory • Don't Tell Comedy",
+            queries = listOf("Dry Bar Comedy full set", "Laugh Factory stand up comedy", "Don't Tell Comedy stand up", "Jerry Seinfeld stand up", "Brian Regan stand up comedy", "Ricky Gervais stand up"),
+            styleHe = "מועדוני סטנדאפ",
+            styleEn = "Comedy Clubs",
+            sourceTag = "Dry Bar / Laugh Factory"
+        )
+    )
+
+    // Strictly blocks irrelevant junk visible in generic YouTube comedy searches!
+    private val blockedJunkTerms = listOf(
+        "יידיש", "yiddish", "סיפורי ילדים", "סיפורי הילדים", "לילדים", "שירים לילדים",
+        "קווין רובין", "מתיחות", "נקמו בי", "טראנס", "רמיקס", "remix", "trance",
+        "אלכס חולה אהבה טראנס", "ילדים שרים", "גן ילדים", "הפעלה לילדים",
+        "prank", "pranks", "slime", "fortnite", "roblox", "minecraft", "asmr",
+        "kids songs", "nursery", "baby shark", "lullaby", "karaoke", "קריוקי"
+    )
+
+    private data class RssComedyShow(
+        val playlistId: String,
+        val title: String,
+        val artist: String,
+        val feedUrl: String,
+        val artworkUrl: String,
+        val isIsraeli: Boolean
+    )
+
+    private data class ArchiveComedyCollection(
+        val playlistId: String,
+        val identifier: String,
+        val title: String,
+        val creator: String,
+        val artworkUrl: String
+    )
+
+    private val trackMetaMap = ConcurrentHashMap<String, ComedyTrackMeta>()
+    private val comedyPlaylistIds = ConcurrentHashMap.newKeySet<String>()
+    private val rssShowRegistry = ConcurrentHashMap<String, RssComedyShow>()
+    private val archiveRegistry = ConcurrentHashMap<String, ArchiveComedyCollection>()
+    private val comedianPlaylistQueries = ConcurrentHashMap<String, ComedyComedianSpotlight>()
+    private val resolvedDirectCache = ConcurrentHashMap<String, Pair<ResolvedStreams, Long>>()
+    private val hubCache = ConcurrentHashMap<String, ComedyHubData>()
+
+    fun isComedyCategory(category: BrowseCategory): Boolean {
+        val en = category.titleEn.trim().lowercase(Locale.ROOT)
+        val he = category.title.trim()
+        return en == "comedy" ||
+            en.contains("comedy") ||
+            en.contains("stand-up") ||
+            en.contains("standup") ||
+            he.contains("קומדיה") ||
+            he.contains("סטנדאפ")
+    }
+
+    fun isComedyPlaylistId(playlistId: String): Boolean {
+        return playlistId.startsWith(PREFIX_RSS_PL) ||
+            playlistId.startsWith(PREFIX_ARCHIVE_PL) ||
+            playlistId.startsWith(PREFIX_CURATED_PL) ||
+            playlistId.startsWith(PREFIX_COMEDIAN_PL)
+    }
+
+    fun isRegisteredComedyPlaylist(playlistId: String): Boolean =
+        isComedyPlaylistId(playlistId) || playlistId in comedyPlaylistIds
+
+    fun markPlaylistAsComedy(playlistId: String) {
+        if (playlistId.isNotBlank()) comedyPlaylistIds.add(playlistId)
+    }
+
+    fun isDirectComedyTrack(track: Track): Boolean =
+        track.id.startsWith(PREFIX_DIRECT_TRACK)
+
+    fun isComedyTrack(trackId: String): Boolean =
+        trackId.startsWith(PREFIX_DIRECT_TRACK) || trackMetaMap.containsKey(trackId)
+
+    fun getTrackMeta(trackId: String): ComedyTrackMeta? = trackMetaMap[trackId]
+
+    fun clearCachedStreamForTrack(trackId: String) {
+        resolvedDirectCache.remove(trackId)
+    }
+
+    fun clearHubCache() {
+        hubCache.clear()
+    }
+
+    fun isCleanComedyContent(title: String, subtitle: String = ""): Boolean {
+        val low = "$title $subtitle".lowercase(Locale.ROOT)
+        if (blockedJunkTerms.any { low.contains(it) }) return false
+        return true
+    }
+
+    fun registerComedyTrack(
+        track: Track,
+        sourceBadge: String = "Comedy Club",
+        comedyStyleHe: String = "סטנדאפ וקומדיה",
+        comedyStyleEn: String = "Stand-Up & Comedy",
+        directAudioUrl: String = "",
+        fallbackSearchQuery: String = ""
+    ) {
+        val existing = trackMetaMap[track.id]
+        trackMetaMap[track.id] = ComedyTrackMeta(
+            trackId = track.id,
+            sourceBadge = sourceBadge.ifBlank { existing?.sourceBadge ?: "Comedy Club" },
+            comedyStyleHe = comedyStyleHe.ifBlank { existing?.comedyStyleHe ?: "סטנדאפ וקומדיה" },
+            comedyStyleEn = comedyStyleEn.ifBlank { existing?.comedyStyleEn ?: "Stand-Up & Comedy" },
+            directAudioUrl = directAudioUrl.ifBlank { existing?.directAudioUrl.orEmpty() },
+            fallbackSearchQuery = fallbackSearchQuery.ifBlank { existing?.fallbackSearchQuery ?: "${track.artist} ${track.title}".trim() }
+        )
+    }
+
+    fun getComedianPlaylistId(comedian: ComedyComedianSpotlight): String {
+        val id = "$PREFIX_COMEDIAN_PL${comedian.id}"
+        comedianPlaylistQueries[id] = comedian
+        markPlaylistAsComedy(id)
+        return id
+    }
+
+    // =========================================================================
+    // MAIN COMEDY CLUB HUB LOADER (APPLE COMEDY RSS + COMEDY CLUBS + ARCHIVE.ORG)
+    // =========================================================================
+    suspend fun loadComedyClubHub(
+        subFilterIndex: Int,
+        settings: AppSettings,
+        repo: StreamRepository,
+        forceRefresh: Boolean = false
+    ): ComedyHubData = withContext(Dispatchers.IO) {
+        val isEn = settings.language == AppLanguage.ENGLISH
+        val cacheKey = "${subFilterIndex}_${isEn}"
+        if (!forceRefresh) {
+            hubCache[cacheKey]?.let { return@withContext it }
+        }
+        if (settings.offlineMode) {
+            return@withContext ComedyHubData(subFilterIndex = subFilterIndex, spotlights = defaultComedians)
+        }
+
+        val activeKey = subTabs.getOrNull(subFilterIndex)?.key ?: "cmd_all"
+
+        val data = coroutineScope {
+            val spotlightsJob = async {
+                defaultComedians.map { c ->
+                    async {
+                        val photo = runCatching { repo.fetchArtistPhotoUrl(if (isEn) c.nameEn else c.nameHe) }
+                            .getOrDefault("")
+                            .ifBlank { runCatching { repo.fetchArtistPhotoUrl(c.nameEn) }.getOrDefault("") }
+                        c.copy(avatarUrl = photo)
+                    }
+                }.awaitAll()
+            }
+
+            val ilCuratedJob = async {
+                if (activeKey in setOf("cmd_all", "cmd_il_standup", "cmd_sketches")) {
+                    val defs = when (activeKey) {
+                        "cmd_sketches" -> israeliCuratedDefs.filter { it.id.contains("sketches") } + israeliCuratedDefs.filterNot { it.id.contains("sketches") }
+                        else -> israeliCuratedDefs
+                    }
+                    buildCuratedShowCards(defs, isEn, repo)
+                } else emptyList()
+            }
+
+            val rssPodcastsJob = async {
+                if (activeKey in setOf("cmd_all", "cmd_podcasts", "cmd_il_standup", "cmd_global_standup")) {
+                    val ilPods = if (activeKey != "cmd_global_standup") {
+                        fetchItunesComedyPodcasts(
+                            seeds = listOf("טייכר וזרחוביץ", "סטנדאפ", "קומדיה", "צחוקים", "חוויה"),
+                            country = "IL",
+                            isIsraeli = true,
+                            maxShows = 6
+                        )
+                    } else emptyList()
+                    val globalPods = if (activeKey != "cmd_il_standup") {
+                        fetchItunesComedyPodcasts(
+                            seeds = listOf("Conan O'Brien Needs A Friend", "SmartLess", "Bad Friends", "Comedy Bang Bang", "Wait Wait Don't Tell Me", "The Dollop"),
+                            country = "US",
+                            isIsraeli = false,
+                            maxShows = 6
+                        )
+                    } else emptyList()
+                    (if (isEn) globalPods + ilPods else ilPods + globalPods).distinctBy { it.playlistId }
+                } else emptyList()
+            }
+
+            val globalClubsJob = async {
+                if (activeKey in setOf("cmd_all", "cmd_global_standup", "cmd_sketches")) {
+                    buildCuratedShowCards(globalClubDefs, isEn, repo)
+                } else emptyList()
+            }
+
+            val archiveJob = async {
+                if (activeKey in setOf("cmd_all", "cmd_classics")) {
+                    fetchArchiveOrgComedyClassics(isEn, maxItems = 8)
+                } else emptyList()
+            }
+
+            val clipsJob = async {
+                val clipQueries = when (activeKey) {
+                    "cmd_il_standup" -> listOf("שחר חסון סטנדאפ", "אדיר מילר סטנדאפ", "אורי חזקיה סטנדאפ", "ישראל קטורזה סטנדאפ")
+                    "cmd_sketches" -> listOf("ארץ נהדרת מערכון", "היהודים באים מערכון", "קופה ראשית קטע מצחיק")
+                    "cmd_global_standup" -> listOf("Comedy Central stand up", "Dry Bar Comedy stand up", "Laugh Factory stand up")
+                    "cmd_classics" -> listOf("הגשש החיוור מערכון", "החמישייה הקאמרית מערכון", "Jerry Seinfeld stand up")
+                    "cmd_podcasts" -> listOf(if (isEn) "Conan O'Brien funny clip" else "פודקאסט קומדיה ישראלי מצחיק")
+                    else -> if (isEn) listOf("Comedy Central stand up", "Dry Bar Comedy", "Conan O'Brien funny")
+                    else listOf("שחר חסון סטנדאפ", "אדיר מילר סטנדאפ", "ארץ נהדרת מערכון", "Comedy Central stand up")
+                }
+                val fetched = clipQueries.map { q ->
+                    async {
+                        runCatching {
+                            repo.searchTracks(q, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = 6)
+                        }.getOrDefault(emptyList())
+                            .filter { isCleanComedyContent(it.title, it.artist) }
+                    }
+                }.awaitAll().flatten().distinctBy { it.id }.take(16)
+
+                fetched.forEach { t ->
+                    registerComedyTrack(
+                        track = t,
+                        sourceBadge = if (t.title.any { it in '\u0590'..'\u05FF' }) "קומדיה ישראלית" else "Comedy Club",
+                        comedyStyleHe = when (activeKey) {
+                            "cmd_sketches" -> "מערכון וסאטירה"
+                            "cmd_global_standup" -> "סטנדאפ בינלאומי"
+                            "cmd_classics" -> "קלאסיקה"
+                            else -> "סטנדאפ"
+                        },
+                        comedyStyleEn = when (activeKey) {
+                            "cmd_sketches" -> "Sketch & Satire"
+                            "cmd_global_standup" -> "Global Stand-Up"
+                            "cmd_classics" -> "Comedy Classic"
+                            else -> "Stand-Up"
+                        }
+                    )
+                }
+                fetched
+            }
+
+            val sp = spotlightsJob.await()
+            val ilShows = ilCuratedJob.await()
+            val rssPods = rssPodcastsJob.await()
+            val glShows = globalClubsJob.await()
+            val arcShows = archiveJob.await()
+            val clips = clipsJob.await()
+
+            val heroArt = ilShows.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+                ?: rssPods.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+                ?: clips.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl
+                ?: ""
+
+            ComedyHubData(
+                subFilterIndex = subFilterIndex,
+                heroArtworkUrl = heroArt,
+                spotlights = sp,
+                israeliStandupShows = ilShows,
+                comedyPodcastsRss = rssPods,
+                globalClubShows = glShows,
+                archiveClassics = arcShows,
+                featuredClips = clips
+            )
+        }
+
+        hubCache[cacheKey] = data
+        data
+    }
+
+    private suspend fun buildCuratedShowCards(
+        defs: List<CuratedComedyDef>,
+        isEn: Boolean,
+        repo: StreamRepository
+    ): List<ComedyShowCard> = coroutineScope {
+        defs.map { def ->
+            async {
+                markPlaylistAsComedy(def.id)
+                val cover = runCatching {
+                    val firstHit = repo.searchTracks(def.queries.first(), AppSettings(), maxResults = 2).firstOrNull()
+                    firstHit?.artworkUrl.orEmpty()
+                }.getOrDefault("")
+                ComedyShowCard(
+                    playlistId = def.id,
+                    title = if (isEn) def.titleEn else def.titleHe,
+                    subtitle = if (isEn) def.subtitleEn else def.subtitleHe,
+                    artworkUrl = cover,
+                    sourceTag = def.sourceTag,
+                    isDirectRss = false
+                )
+            }
+        }.awaitAll()
+    }
+
+    private fun fetchItunesComedyPodcasts(
+        seeds: List<String>,
+        country: String,
+        isIsraeli: Boolean,
+        maxShows: Int
+    ): List<ComedyShowCard> {
+        val out = mutableListOf<ComedyShowCard>()
+        val seenFeeds = HashSet<String>()
+
+        for (seed in seeds) {
+            if (out.size >= maxShows) break
+            runCatching {
+                val enc = URLEncoder.encode(seed, "UTF-8")
+                // genreId=1303 is Apple's official Comedy podcast genre!
+                val url = "https://itunes.apple.com/search?term=$enc&media=podcast&entity=podcast&genreId=1303&country=$country&limit=6"
+                val req = Request.Builder().url(url).header("User-Agent", CHROME_UA).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val arr = JSONObject(resp.body?.string() ?: return@use).optJSONArray("results") ?: return@use
+                    for (i in 0 until arr.length()) {
+                        if (out.size >= maxShows) break
+                        val o = arr.optJSONObject(i) ?: continue
+                        val feedUrl = o.optString("feedUrl").trim()
+                        val name = o.optString("collectionName").trim()
+                        val artist = o.optString("artistName").trim().ifBlank { "Comedy Podcast" }
+                        val art = o.optString("artworkUrl600").ifBlank { o.optString("artworkUrl100").replace("100x100bb", "600x600bb") }
+                        if (feedUrl.isBlank() || name.isBlank() || art.isBlank()) continue
+                        if (!isCleanComedyContent(name, artist)) continue
+                        if (isIsraeli && !name.any { it in '\u0590'..'\u05FF' } && !artist.any { it in '\u0590'..'\u05FF' }) continue
+                        if (!seenFeeds.add(feedUrl)) continue
+
+                        val plId = "$PREFIX_RSS_PL${kotlin.math.abs(feedUrl.hashCode())}"
+                        rssShowRegistry[plId] = RssComedyShow(plId, name, artist, feedUrl, art, isIsraeli)
+                        markPlaylistAsComedy(plId)
+                        out.add(
+                            ComedyShowCard(
+                                playlistId = plId,
+                                title = name,
+                                subtitle = "$artist • Apple Comedy RSS",
+                                artworkUrl = art,
+                                sourceTag = if (isIsraeli) "פודקאסט קומדיה IL" else "Apple Comedy RSS",
+                                isDirectRss = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun fetchArchiveOrgComedyClassics(isEn: Boolean, maxItems: Int): List<ComedyShowCard> {
+        return runCatching {
+            val q = URLEncoder.encode("mediatype:audio AND (subject:comedy OR subject:\"stand-up\" OR collection:oldtimeradio) AND (comedy OR humor OR laugh)", "UTF-8")
+            val url = "https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=creator&sort[]=downloads+desc&rows=12&output=json"
+            val req = Request.Builder().url(url).header("User-Agent", CHROME_UA).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val docs = JSONObject(resp.body?.string() ?: return@use emptyList())
+                    .optJSONObject("response")?.optJSONArray("docs") ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until docs.length()) {
+                        if (size >= maxItems) break
+                        val d = docs.optJSONObject(i) ?: continue
+                        val id = d.optString("identifier").trim()
+                        val title = d.optString("title").trim()
+                        val creator = d.optString("creator").trim().ifBlank { "Archive.org Comedy" }
+                        if (id.isBlank() || title.isBlank() || !isCleanComedyContent(title, creator)) continue
+                        val plId = "$PREFIX_ARCHIVE_PL$id"
+                        val thumb = "https://archive.org/services/img/$id"
+                        archiveRegistry[plId] = ArchiveComedyCollection(plId, id, title, creator, thumb)
+                        markPlaylistAsComedy(plId)
+                        add(
+                            ComedyShowCard(
+                                playlistId = plId,
+                                title = title,
+                                subtitle = if (isEn) "$creator • Archive.org Classic" else "$creator • קלאסיקת רדיו (Archive.org)",
+                                artworkUrl = thumb,
+                                sourceTag = "Archive.org Comedy",
+                                isDirectRss = true
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    // =========================================================================
+    // TRACK LOADER FOR COMEDY SHOWS, RSS PODCASTS, ARCHIVE CLASSICS & COMEDIANS
+    // =========================================================================
+    suspend fun fetchComedyPlaylistTracks(
+        playlistId: String,
+        fallbackCoverUrl: String = "",
+        fallbackArtist: String = "",
+        ytSearchTrack: suspend (String, Int) -> List<Track>
+    ): List<Track> = withContext(Dispatchers.IO) {
+        when {
+            playlistId.startsWith(PREFIX_RSS_PL) -> {
+                val show = rssShowRegistry[playlistId] ?: return@withContext emptyList()
+                fetchRssComedyEpisodes(show, fallbackCoverUrl, fallbackArtist, maxEpisodes = 22)
+            }
+
+            playlistId.startsWith(PREFIX_ARCHIVE_PL) -> {
+                val colId = playlistId.removePrefix(PREFIX_ARCHIVE_PL)
+                val meta = archiveRegistry[playlistId]
+                fetchArchiveOrgComedyTracks(
+                    identifier = colId,
+                    showTitle = meta?.title ?: "Comedy Classic",
+                    creator = meta?.creator ?: fallbackArtist.ifBlank { "Archive.org" },
+                    coverUrl = meta?.artworkUrl?.ifBlank { fallbackCoverUrl } ?: "https://archive.org/services/img/$colId",
+                    maxTracks = 18
+                )
+            }
+
+            playlistId.startsWith(PREFIX_COMEDIAN_PL) -> {
+                val com = comedianPlaylistQueries[playlistId]
+                    ?: defaultComedians.firstOrNull { "$PREFIX_COMEDIAN_PL${it.id}" == playlistId }
+                    ?: return@withContext emptyList()
+                val raw = runCatching { ytSearchTrack(com.searchQuery, 16) }.getOrDefault(emptyList())
+                    .filter { isCleanComedyContent(it.title, it.artist) }
+                    .distinctBy { it.id }
+                raw.forEach { trk ->
+                    registerComedyTrack(
+                        track = trk,
+                        sourceBadge = com.nameHe,
+                        comedyStyleHe = com.tagHe,
+                        comedyStyleEn = com.tagEn
+                    )
+                }
+                raw
+            }
+
+            playlistId.startsWith(PREFIX_CURATED_PL) -> {
+                val def = (israeliCuratedDefs + globalClubDefs).firstOrNull { it.id == playlistId }
+                    ?: return@withContext emptyList()
+                val resolved = coroutineScope {
+                    def.queries.map { q ->
+                        async {
+                            runCatching { ytSearchTrack(q, 3) }.getOrDefault(emptyList())
+                                .filter { isCleanComedyContent(it.title, it.artist) }
+                                .take(2)
+                        }
+                    }.awaitAll().flatten().distinctBy { it.id }.take(18)
+                }
+                resolved.forEach { trk ->
+                    registerComedyTrack(
+                        track = trk,
+                        sourceBadge = def.sourceTag,
+                        comedyStyleHe = def.styleHe,
+                        comedyStyleEn = def.styleEn
+                    )
+                }
+                resolved
+            }
+
+            else -> emptyList()
+        }
+    }
+
+    private fun fetchRssComedyEpisodes(
+        show: RssComedyShow,
+        fallbackCoverUrl: String,
+        fallbackArtist: String,
+        maxEpisodes: Int
+    ): List<Track> {
+        return runCatching {
+            val req = Request.Builder().url(show.feedUrl).header("User-Agent", CHROME_UA).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val xml = resp.body?.string().orEmpty()
+                val itemRegex = Regex("<item\\b[^>]*>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                val matches = itemRegex.findAll(xml).take(maxEpisodes).toList()
+                buildList {
+                    for (m in matches) {
+                        val body = m.groupValues[1]
+                        val audioUrl = Regex("<enclosure[^>]+url=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                            .find(body)?.groupValues?.get(1)?.replace("&amp;", "&")?.trim().orEmpty()
+                        if (audioUrl.isBlank()) continue
+
+                        val rawTitle = Regex("<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?<\\/title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                            .find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                            .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+                            .replace(Regex("<[^>]+>"), "").trim()
+                        if (rawTitle.isBlank()) continue
+
+                        val durRaw = Regex("<itunes:duration>(.*?)</itunes:duration>", RegexOption.IGNORE_CASE)
+                            .find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                        val durMs = parseDurationMs(durRaw)
+                        val epImg = Regex("<itunes:image[^>]+href=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                            .find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                            .ifBlank { show.artworkUrl.ifBlank { fallbackCoverUrl } }
+
+                        val id = "$PREFIX_DIRECT_TRACK${kotlin.math.abs(audioUrl.hashCode())}_${kotlin.math.abs(rawTitle.hashCode())}"
+                        val trk = Track(
+                            id = id,
+                            title = rawTitle,
+                            artist = show.artist.ifBlank { fallbackArtist.ifBlank { show.title } },
+                            album = show.title,
+                            durationMs = durMs,
+                            artworkUrl = epImg,
+                            source = StreamSource.YOUTUBE,
+                            isPodcast = true
+                        )
+                        registerComedyTrack(
+                            track = trk,
+                            sourceBadge = if (show.isIsraeli) "פודקאסט קומדיה" else "Comedy RSS",
+                            comedyStyleHe = "פודקאסט מצחיק",
+                            comedyStyleEn = "Comedy Podcast",
+                            directAudioUrl = audioUrl,
+                            fallbackSearchQuery = "${show.title} $rawTitle"
+                        )
+                        add(trk)
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchArchiveOrgComedyTracks(
+        identifier: String,
+        showTitle: String,
+        creator: String,
+        coverUrl: String,
+        maxTracks: Int
+    ): List<Track> {
+        return runCatching {
+            val req = Request.Builder().url("https://archive.org/metadata/$identifier").header("User-Agent", CHROME_UA).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val files = JSONObject(resp.body?.string() ?: return@use emptyList()).optJSONArray("files") ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until files.length()) {
+                        if (size >= maxTracks) break
+                        val f = files.optJSONObject(i) ?: continue
+                        val name = f.optString("name").trim()
+                        val low = name.lowercase(Locale.ROOT)
+                        if (!low.endsWith(".mp3") && !low.endsWith(".ogg") && !low.endsWith(".m4a")) continue
+                        val title = f.optString("title").trim()
+                            .ifBlank { name.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ') }
+                        val lenSec = f.optString("length").toDoubleOrNull() ?: 0.0
+                        val durMs = (lenSec * 1000.0).toLong().coerceAtLeast(0L)
+                        val encName = URLEncoder.encode(name, "UTF-8").replace("+", "%20").replace("%2F", "/")
+                        val directUrl = "https://archive.org/download/$identifier/$encName"
+                        val id = "${PREFIX_DIRECT_TRACK}arc_${kotlin.math.abs(directUrl.hashCode())}"
+                        val trk = Track(
+                            id = id,
+                            title = title,
+                            artist = creator,
+                            album = showTitle,
+                            durationMs = durMs,
+                            artworkUrl = coverUrl,
+                            source = StreamSource.YOUTUBE,
+                            isPodcast = true
+                        )
+                        registerComedyTrack(
+                            track = trk,
+                            sourceBadge = "Archive.org Comedy",
+                            comedyStyleHe = "קלאסיקת קומדיה",
+                            comedyStyleEn = "Classic Comedy",
+                            directAudioUrl = directUrl,
+                            fallbackSearchQuery = "$creator $title comedy"
+                        )
+                        add(trk)
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseDurationMs(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        raw.toLongOrNull()?.let { return it * 1000L }
+        val parts = raw.split(":").mapNotNull { it.trim().toLongOrNull() }
+        return when (parts.size) {
+            3 -> ((parts[0] * 3600L) + (parts[1] * 60L) + parts[2]) * 1000L
+            2 -> ((parts[0] * 60L) + parts[1]) * 1000L
+            else -> 0L
+        }
+    }
+
+    // =========================================================================
+    // DIRECT COMEDY RSS / ARCHIVE STREAM RESOLVER + OFFLINE DOWNLOADER
+    // =========================================================================
+    suspend fun resolveDirectComedyStreamSuspend(
+        track: Track,
+        attemptIndex: Int,
+        ytAudioFallback: suspend (String) -> ResolvedStreams?
+    ): ResolvedStreams? = withContext(Dispatchers.IO) {
+        if (attemptIndex == 0) {
+            resolvedDirectCache[track.id]
+                ?.takeIf { (System.currentTimeMillis() - it.second) < 25L * 60_000L }
+                ?.first
+                ?.let { return@withContext it }
+        }
+        val meta = trackMetaMap[track.id]
+        val rawUrl = meta?.directAudioUrl.orEmpty()
+        if (attemptIndex <= 1 && rawUrl.startsWith("http")) {
+            val unwrapped = runCatching {
+                val req = Request.Builder()
+                    .url(rawUrl)
+                    .header("User-Agent", CHROME_UA)
+                    .header("Range", "bytes=0-1")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful || resp.code == 206) resp.request.url.toString() else rawUrl
+                }
+            }.getOrDefault(rawUrl)
+            val resolved = ResolvedStreams(
+                audioUrl = unwrapped,
+                isLossless = false,
+                isOffline = false,
+                codecLabel = "COMEDY RSS"
+            )
+            resolvedDirectCache[track.id] = resolved to System.currentTimeMillis()
+            return@withContext resolved
+        }
+
+        val fbQuery = meta?.fallbackSearchQuery?.ifBlank { "${track.artist} ${track.title}" } ?: track.title
+        runCatching { ytAudioFallback(fbQuery) }.getOrNull()
+    }
+
+    suspend fun downloadDirectComedyAudio(
+        track: Track,
+        targetFile: File,
+        onProgress: (Int) -> Unit
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val rawUrl = trackMetaMap[track.id]?.directAudioUrl.orEmpty()
+        if (!rawUrl.startsWith("http")) return@withContext false to "לא נמצא קישור ישיר להורדה"
+        val tmp = File(targetFile.parentFile, "${targetFile.name}.part")
+        try {
+            onProgress(2)
+            val req = Request.Builder().url(rawUrl).header("User-Agent", CHROME_UA).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext false to "שגיאת שרת (${resp.code})"
+                val body = resp.body ?: return@withContext false to "תגובה ריקה"
+                val total = body.contentLength()
+                var downloaded = 0L
+                var lastPct = 2
+                body.byteStream().use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            downloaded += r
+                            if (total > 0L) {
+                                val pct = ((downloaded * 98L) / total).toInt().coerceIn(2, 99)
+                                if (pct >= lastPct + 2) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (downloaded < 16_384L) {
+                    tmp.delete()
+                    return@withContext false to "קובץ השמע קטן מדי"
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmp.renameTo(targetFile)) {
+                    tmp.copyTo(targetFile, overwrite = true)
+                    tmp.delete()
+                }
+                onProgress(100)
+                true to "הפרק נשמר לאופליין!"
+            }
+        } catch (ex: Throwable) {
+            runCatching { tmp.delete() }
+            false to (ex.message?.take(60) ?: "שגיאה בהורדה")
+        }
+    }
+}
