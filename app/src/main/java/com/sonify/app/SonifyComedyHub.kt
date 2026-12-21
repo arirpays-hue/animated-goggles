@@ -72,6 +72,13 @@ data class ComedyLiveJoke(
     val categoryLabel: String = ""
 )
 
+data class ComedySearchResult(
+    val query: String,
+    val matchingComedians: List<ComedyComedianSpotlight> = emptyList(),
+    val shows: List<ComedyShowCard> = emptyList(),
+    val clips: List<Track> = emptyList()
+)
+
 /**
  * Multi-Source Famous Comedy Hub for Sonify:
  * Pulls genuine Stand-Up, Satire, Sketches & Comedy Podcasts from well-known sources:
@@ -785,6 +792,168 @@ object SonifyComedyHub {
         }.getOrDefault(emptyList())
     }
 
+    val quickSearchChipsHe: List<String> = listOf(
+        "שחר חסון", "אדיר מילר", "אורי חזקיה", "ארץ נהדרת",
+        "קופה ראשית", "היהודים באים", "הגשש החיוור", "Comedy Central"
+    )
+
+    val quickSearchChipsEn: List<String> = listOf(
+        "Kevin Hart", "Dave Chappelle", "Conan O'Brien", "Comedy Central",
+        "Dry Bar Comedy", "Jerry Seinfeld", "Trevor Noah", "John Mulaney"
+    )
+
+    /**
+     * Multi-Source Comedy Search:
+     * Searches Apple Comedy Podcasts (genreId=1303, Direct RSS), YouTube Stand-Up & Sketches,
+     * YouTube Comedy Playlists, Archive.org Comedy Classics, and Headliners in parallel.
+     */
+    suspend fun searchComedyContent(
+        rawQuery: String,
+        settings: AppSettings,
+        repo: StreamRepository
+    ): ComedySearchResult = withContext(Dispatchers.IO) {
+        val q = rawQuery.trim()
+        val isEn = settings.language == AppLanguage.ENGLISH
+        if (q.isBlank() || settings.offlineMode) {
+            return@withContext ComedySearchResult(query = q)
+        }
+
+        val hasHeb = q.any { it in '\u0590'..'\u05FF' }
+        val qLow = q.lowercase(Locale.ROOT)
+        val hasComedyKeyword = listOf("סטנדאפ", "קומדיה", "מערכון", "מצחיק", "פודקאסט", "stand up", "standup", "comedy", "funny", "sketch", "roast")
+            .any { qLow.contains(it) }
+        val ytClipQuery = when {
+            hasComedyKeyword -> q
+            hasHeb -> "$q סטנדאפ מערכון"
+            else -> "$q stand up comedy"
+        }
+        val ytPlQuery = when {
+            hasComedyKeyword -> q
+            hasHeb -> "$q סטנדאפ קומדיה"
+            else -> "$q stand up comedy"
+        }
+
+        val matchingComedians = defaultComedians.filter { c ->
+            c.nameHe.contains(q, ignoreCase = true) ||
+                c.nameEn.contains(q, ignoreCase = true) ||
+                c.tagHe.contains(q, ignoreCase = true) ||
+                c.tagEn.contains(q, ignoreCase = true)
+        }
+
+        coroutineScope {
+            val comediansWithPhotosJob = async {
+                matchingComedians.map { c ->
+                    async {
+                        val photo = runCatching { repo.fetchArtistPhotoUrl(if (isEn) c.nameEn else c.nameHe) }
+                            .getOrDefault("")
+                            .ifBlank { runCatching { repo.fetchArtistPhotoUrl(c.nameEn) }.getOrDefault("") }
+                        c.copy(avatarUrl = photo)
+                    }
+                }.awaitAll()
+            }
+
+            val rssPodsJob = async {
+                val il = if (hasHeb || !isEn) {
+                    fetchItunesComedyPodcasts(listOf(q), country = "IL", isIsraeli = hasHeb, maxShows = 6)
+                } else emptyList()
+                val us = if (!hasHeb) {
+                    fetchItunesComedyPodcasts(listOf(q), country = "US", isIsraeli = false, maxShows = 6)
+                } else emptyList()
+                (il + us).distinctBy { it.playlistId }
+            }
+
+            val ytPlsJob = async {
+                runCatching { repo.searchPlaylists(ytPlQuery) }
+                    .getOrDefault(emptyList())
+                    .filter { it.artworkUrl.isNotBlank() && isCleanComedyContent(it.title, it.subtitle) }
+                    .take(8)
+                    .map { rp ->
+                        markPlaylistAsComedy(rp.id)
+                        ComedyShowCard(
+                            playlistId = rp.id,
+                            title = rp.title,
+                            subtitle = rp.subtitle.ifBlank { if (isEn) "Comedy Playlist" else "מופע / פלייליסט קומדיה" },
+                            artworkUrl = rp.artworkUrl,
+                            sourceTag = "YouTube Comedy",
+                            isDirectRss = false
+                        )
+                    }
+            }
+
+            val archiveJob = async {
+                if (!hasHeb) {
+                    runCatching {
+                        val aq = URLEncoder.encode("mediatype:audio AND (subject:comedy OR subject:\"stand-up\") AND ($q)", "UTF-8")
+                        val url = "https://archive.org/advancedsearch.php?q=$aq&fl[]=identifier&fl[]=title&fl[]=creator&sort[]=downloads+desc&rows=5&output=json"
+                        val req = Request.Builder().url(url).header("User-Agent", CHROME_UA).build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val docs = JSONObject(resp.body?.string() ?: return@use emptyList())
+                                .optJSONObject("response")?.optJSONArray("docs") ?: return@use emptyList()
+                            buildList<ComedyShowCard> {
+                                for (i in 0 until docs.length()) {
+                                    val d = docs.optJSONObject(i) ?: continue
+                                    val id = d.optString("identifier").trim()
+                                    val title = d.optString("title").trim()
+                                    val creator = d.optString("creator").trim().ifBlank { "Archive.org Comedy" }
+                                    if (id.isBlank() || title.isBlank() || !isCleanComedyContent(title, creator)) continue
+                                    val plId = "$PREFIX_ARCHIVE_PL$id"
+                                    val thumb = "https://archive.org/services/img/$id"
+                                    archiveRegistry[plId] = ArchiveComedyCollection(plId, id, title, creator, thumb)
+                                    markPlaylistAsComedy(plId)
+                                    add(
+                                        ComedyShowCard(
+                                            playlistId = plId,
+                                            title = title,
+                                            subtitle = "$creator • Archive.org",
+                                            artworkUrl = thumb,
+                                            sourceTag = "Archive.org",
+                                            isDirectRss = true
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+
+            val clipsJob = async {
+                val primary = runCatching {
+                    repo.searchTracks(ytClipQuery, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = 16)
+                }.getOrDefault(emptyList())
+                val secondary = if (primary.size < 8 && ytClipQuery != q) {
+                    runCatching {
+                        repo.searchTracks(q, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = 10)
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+
+                val clean = (primary + secondary)
+                    .filter { isCleanComedyContent(it.title, it.artist) }
+                    .distinctBy { it.id }
+                    .take(20)
+
+                clean.forEach { t ->
+                    registerComedyTrack(
+                        track = t,
+                        sourceBadge = if (hasHeb) "קומדיה • $q".take(22) else "Comedy • $q".take(22),
+                        comedyStyleHe = "חיפוש קומדיה",
+                        comedyStyleEn = "Comedy Search"
+                    )
+                }
+                clean
+            }
+
+            val allShows = (rssPodsJob.await() + ytPlsJob.await() + archiveJob.await()).distinctBy { it.playlistId }
+            ComedySearchResult(
+                query = q,
+                matchingComedians = comediansWithPhotosJob.await(),
+                shows = allShows,
+                clips = clipsJob.await()
+            )
+        }
+    }
+
     private fun parseDurationMs(raw: String): Long {
         if (raw.isBlank()) return 0L
         raw.toLongOrNull()?.let { return it * 1000L }
@@ -1026,17 +1195,79 @@ object ComedyLiveJokeEngine {
         val d: List<ComedyLiveJoke>
     )
 
+    private val hebrewQuestionStarters = listOf(
+        "מתי ", "למה ", "איך ", "מה ", "מי ", "איפה ", "כמה ", "מדוע ", "איזה ", "לאן ", "האם ", "כיצד "
+    )
+
+    private fun looksLikeHebrewQuestion(text: String): Boolean {
+        val t = text.trim()
+        if (t.isBlank()) return false
+        return t.endsWith("?") || hebrewQuestionStarters.any { t.startsWith(it) }
+    }
+
+    private fun isUnansweredQuestionOnly(setup: String, punchline: String): Boolean {
+        if (punchline.isNotBlank()) return false
+        val t = setup.trim()
+        if (t.contains('\n')) return false
+        if (t.endsWith("?")) return true
+        return t.length <= 75 && hebrewQuestionStarters.any { t.startsWith(it) }
+    }
+
     private fun isCleanHebrewJoke(text: String): Boolean {
         val clean = text.trim()
-        if (clean.length !in 16..380) return false
+        if (clean.length !in 14..420) return false
         val heChars = clean.count { it in '\u0590'..'\u05FF' }
-        if (heChars < 10) return false
+        if (heChars < 8) return false
         val low = clean.lowercase(Locale.ROOT)
         if (blockedHeTerms.any { low.contains(it) }) return false
         return true
     }
 
-    // Smart byte decoder: auto-detects UTF-8 vs Windows-1255 so Israeli sites never turn into gibberish!
+    private fun isCleanHebrewJokePair(setup: String, punchline: String): Boolean {
+        val combined = "$setup $punchline".trim()
+        if (!isCleanHebrewJoke(combined)) return false
+        if (isUnansweredQuestionOnly(setup, punchline)) return false
+        return setup.length >= 6
+    }
+
+    private fun composeHebrewTitleAndBody(rawTitle: String, rawBody: String): Pair<String, String>? {
+        val title = cleanJokeText(rawTitle)
+        val body = cleanJokeText(rawBody)
+        if (body.isBlank() && title.isBlank()) return null
+
+        val cleanTitleNorm = title.trimEnd('?', '!', '.', ':', '-', ' ').trim()
+        val bodyNorm = body.trim()
+
+        if (cleanTitleNorm.length in 6..140 && bodyNorm.length >= 3 &&
+            looksLikeHebrewQuestion(title) &&
+            !bodyNorm.startsWith(cleanTitleNorm, ignoreCase = true) &&
+            !bodyNorm.equals(title, ignoreCase = true)
+        ) {
+            val formattedSetup = if (title.endsWith("?")) title else "$title?"
+            if (isCleanHebrewJokePair(formattedSetup, bodyNorm)) {
+                return formattedSetup to bodyNorm
+            }
+        }
+
+        if (cleanTitleNorm.length in 6..140 && bodyNorm.startsWith(cleanTitleNorm, ignoreCase = true)) {
+            val rest = bodyNorm.substring(cleanTitleNorm.length)
+                .trimStart('?', '!', ':', '-', '–', '—', '\n', ' ')
+                .trim()
+            if (rest.length >= 2) {
+                val formattedSetup = if (looksLikeHebrewQuestion(cleanTitleNorm) && !cleanTitleNorm.endsWith("?")) "$cleanTitleNorm?" else cleanTitleNorm
+                if (isCleanHebrewJokePair(formattedSetup, rest)) {
+                    return formattedSetup to rest
+                }
+            }
+        }
+
+        val (s, p) = splitHebrewJoke(bodyNorm.ifBlank { title })
+        if (isCleanHebrewJokePair(s, p)) {
+            return s to p
+        }
+        return null
+    }
+
     private fun decodeHebrewResponseBytes(bytes: ByteArray, contentTypeHeader: String): String {
         val ctLow = contentTypeHeader.lowercase(Locale.ROOT)
         if (ctLow.contains("1255") || ctLow.contains("iso-8859-8")) {
@@ -1074,10 +1305,10 @@ object ComedyLiveJokeEngine {
                         val jokeObj = root.optJSONObject("joke") ?: root
                         val title = stripHtmlToText(jokeObj.optString("title"))
                         val content = stripHtmlToText(jokeObj.optString("content").ifBlank { jokeObj.optString("text") })
-                        if (!isCleanHebrewJoke(content) || blockedHeTerms.any { title.contains(it) }) return@use null
-                        val (setup, punch) = splitHebrewJoke(content)
+                        if (blockedHeTerms.any { title.contains(it) || content.contains(it) }) return@use null
+                        val (setup, punch) = composeHebrewTitleAndBody(title, content) ?: return@use null
                         ComedyLiveJoke(
-                            id = "bdj_${kotlin.math.abs(content.hashCode())}",
+                            id = "bdj_${kotlin.math.abs("$setup|$punch".hashCode())}",
                             setup = setup,
                             punchline = punch,
                             sourceName = "אתר הבדיחות",
@@ -1107,18 +1338,18 @@ object ComedyLiveJokeEngine {
                     itemRegex.findAll(xml).forEach { m ->
                         if (out.size >= maxItems) return@forEach
                         val itemXml = m.groupValues[1]
-                        val title = extractXmlTag(itemXml, "title")
+                        val title = stripHtmlToText(extractXmlTag(itemXml, "title"))
                         val contentEncoded = extractXmlTag(itemXml, "content:encoded")
                         val desc = extractXmlTag(itemXml, "description")
                         val rawBody = stripHtmlToText(contentEncoded.ifBlank { desc })
                             .replace(Regex("הפוסט .*? הופיע לראשונה ב-.*"), "")
                             .replace(Regex("המשך לקרוא.*"), "")
                             .trim()
-                        if (!isCleanHebrewJoke(rawBody) || blockedHeTerms.any { title.contains(it) }) return@forEach
-                        val (setup, punch) = splitHebrewJoke(rawBody)
+                        if (blockedHeTerms.any { title.contains(it) || rawBody.contains(it) }) return@forEach
+                        val (setup, punch) = composeHebrewTitleAndBody(title, rawBody) ?: return@forEach
                         out.add(
                             ComedyLiveJoke(
-                                id = "bdrss_${kotlin.math.abs(rawBody.hashCode())}",
+                                id = "bdrss_${kotlin.math.abs("$setup|$punch".hashCode())}",
                                 setup = setup,
                                 punchline = punch,
                                 sourceName = "אתר הבדיחות",
@@ -1153,7 +1384,6 @@ object ComedyLiveJokeEngine {
                     if (html.length < 250) return@use
 
                     val extracted = mutableListOf<String>()
-                    // Match common Yo-Yoo joke containers (cards / paragraphs / table cells)
                     val blockRegexes = listOf(
                         Regex("<div[^>]*class=[\"'][^\"']*(?:joke|bdiha|content|box|text)[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
                         Regex("<p[^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
@@ -1176,11 +1406,13 @@ object ComedyLiveJokeEngine {
                         if (extracted.size >= maxCount) break
                     }
 
-                    extracted.distinct().shuffled(rng).take(maxCount - out.size).forEach { raw ->
+                    extracted.distinct().shuffled(rng).forEach { raw ->
+                        if (out.size >= maxCount) return@forEach
                         val (setup, punch) = splitHebrewJoke(raw)
+                        if (!isCleanHebrewJokePair(setup, punch)) return@forEach
                         out.add(
                             ComedyLiveJoke(
-                                id = "yoyoo_${kotlin.math.abs(raw.hashCode())}",
+                                id = "yoyoo_${kotlin.math.abs("$setup|$punch".hashCode())}",
                                 setup = setup,
                                 punchline = punch,
                                 sourceName = "יויו בדיחות",
@@ -1220,16 +1452,17 @@ object ComedyLiveJokeEngine {
                     }
                     if (found.size >= maxCount) break
                 }
-                found.distinct().shuffled(rng).take(maxCount).map { raw ->
+                found.distinct().shuffled(rng).mapNotNull { raw ->
                     val (setup, punch) = splitHebrewJoke(raw)
-                    ComedyLiveJoke(
-                        id = "baba_${kotlin.math.abs(raw.hashCode())}",
+                    if (!isCleanHebrewJokePair(setup, punch)) null
+                    else ComedyLiveJoke(
+                        id = "baba_${kotlin.math.abs("$setup|$punch".hashCode())}",
                         setup = setup,
                         punchline = punch,
                         sourceName = "בא-במייל",
                         categoryLabel = "בדיחות"
                     )
-                }
+                }.take(maxCount)
             }
         }.getOrDefault(emptyList())
     }
@@ -1336,15 +1569,53 @@ object ComedyLiveJokeEngine {
         return pat.find(xml)?.groupValues?.get(1)?.trim().orEmpty()
     }
 
-    // Splits Q&A jokes cleanly into Setup + Punchline (short story jokes stay intact so nothing gets cut off!)
+    // Splits Q&A, explicit answer-marker, dash-separated, and multi-line Hebrew jokes cleanly into Setup + Punchline!
     private fun splitHebrewJoke(text: String): Pair<String, String> {
         val clean = cleanJokeText(text)
-        val qIdx = clean.indexOf('?')
-        if (qIdx in 6..(clean.length - 4)) {
-            val left = clean.substring(0, qIdx + 1).trim()
-            val right = clean.substring(qIdx + 1).trim().removePrefix("-").removePrefix("–").removePrefix(":").trim()
-            if (right.length >= 2 && left.length <= 130) return left to right
+
+        val ansMatch = Regex("(?:^|\\s|\\n)(?:ה?תשובה|פאנץ['׳]?)\\s*[:\\-–]\\s*", RegexOption.IGNORE_CASE).find(clean)
+        if (ansMatch != null && ansMatch.range.first >= 5) {
+            val left = clean.substring(0, ansMatch.range.first).trim()
+            val right = clean.substring(ansMatch.range.last + 1).trim()
+            if (left.length >= 5 && right.length >= 2) return left to right
         }
+
+        val qIdx = clean.indexOf('?')
+        if (qIdx in 5..(clean.length - 3)) {
+            val left = clean.substring(0, qIdx + 1).trim()
+            val right = clean.substring(qIdx + 1).trim()
+                .removePrefix("-").removePrefix("–").removePrefix("—").removePrefix(":").trim()
+            if (right.length >= 2 && left.length <= 165) return left to right
+        }
+
+        val nonEmptyLines = clean.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (nonEmptyLines.size == 2 && nonEmptyLines[0].length <= 165 && nonEmptyLines[1].length >= 2) {
+            val l0 = nonEmptyLines[0]
+            val l1 = nonEmptyLines[1].removePrefix("-").removePrefix("–").removePrefix("—").trim()
+            if (l1.length >= 2) return l0 to l1
+        }
+        if (nonEmptyLines.size in 3..5 && nonEmptyLines.last().length in 2..150) {
+            val setupPart = nonEmptyLines.dropLast(1).joinToString("\n")
+            val punchPart = nonEmptyLines.last().removePrefix("-").removePrefix("–").trim()
+            if (setupPart.length <= 240 && punchPart.length >= 2) {
+                return setupPart to punchPart
+            }
+        }
+
+        if (hebrewQuestionStarters.any { clean.startsWith(it) }) {
+            for (sep in listOf(" - ", " – ", " — ", ": ")) {
+                val idx = clean.indexOf(sep)
+                if (idx in 6..(clean.length - sep.length - 2)) {
+                    val left = clean.substring(0, idx).trim()
+                    val right = clean.substring(idx + sep.length).trim()
+                    if (left.length <= 135 && right.length >= 2) {
+                        val setupQ = if (left.endsWith("?")) left else "$left?"
+                        return setupQ to right
+                    }
+                }
+            }
+        }
+
         return clean to ""
     }
 
