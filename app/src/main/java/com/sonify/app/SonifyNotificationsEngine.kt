@@ -549,7 +549,7 @@ object SonifyNotificationsEngine {
             return
         }
 
-        val activeList = buildList {
+        val activeList = buildList<String> {
             if (s.notifyNewReleases) add(if (isEn) "New Releases" else "שחרורים חדשים")
             if (s.notifyConcerts) add(if (isEn) "Concerts" else "הופעות קרובות")
             if (s.notifyPodcasts) add(if (isEn) "Podcasts" else "פרקי פודקאסט")
@@ -708,7 +708,7 @@ object SonifyNotificationsEngine {
         nowMs: Long
     ): Int {
         val isEn = st.strings.isEn
-        val targetArtists = buildList {
+        val targetArtists = buildList<String> {
             st.followedArtists
                 .map { it.trim() }
                 .filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) }
@@ -1152,7 +1152,7 @@ object SonifyNotificationsEngine {
         nowMs: Long
     ): Int {
         val isEn = st.strings.isEn
-        val targetArtists = buildList {
+        val targetArtists = buildList<String> {
             addAll(st.followedArtists.filter { it.isNotBlank() })
             st.stats.artistPlayCounts.entries
                 .sortedByDescending { it.value }
