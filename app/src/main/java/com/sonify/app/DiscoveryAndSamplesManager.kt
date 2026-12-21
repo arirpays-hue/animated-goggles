@@ -161,8 +161,16 @@ fun AppViewModel.openCategoryHub(category: BrowseCategory) {
             openedLiveEvent = null,
             openedCategoryHub = cached ?: CategoryHubState(
                 category = category,
-                layout = if (SonifyEducationalHub.isEducationalCategory(category)) CategoryHubLayout.GRID_SHOWS else spec.layout,
-                subFilters = if (SonifyEducationalHub.isEducationalCategory(category)) SonifyEducationalHub.buildEducationalSubFilters(category) else spec.subFilters,
+                layout = when {
+                    SonifyEducationalHub.isEducationalCategory(category) -> CategoryHubLayout.GRID_SHOWS
+                    SonifyWorkoutHub.isWorkoutCategory(category) -> CategoryHubLayout.STANDARD_SHELVES
+                    else -> spec.layout
+                },
+                subFilters = when {
+                    SonifyEducationalHub.isEducationalCategory(category) -> SonifyEducationalHub.buildEducationalSubFilters(category)
+                    SonifyWorkoutHub.isWorkoutCategory(category) -> SonifyWorkoutHub.buildWorkoutSubFilters(category)
+                    else -> spec.subFilters
+                },
                 selectedSubFilterIndex = -1,
                 isLoading = !isSelfManagedHub
             )
