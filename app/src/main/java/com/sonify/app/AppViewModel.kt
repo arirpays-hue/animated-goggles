@@ -504,6 +504,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyUnlimitedPlaylistRelay.attachAppContext(getApplication())
         ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
+        WorkoutPlayerController.attachViewModel(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         val startupTab = SonifyUsabilityStore.resolveStartupTab(getApplication())
@@ -1777,7 +1778,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowSettings(show: Boolean) {
-        if (show) StreamedPodcastPlayerController.close()
+        if (show) {
+            StreamedPodcastPlayerController.close()
+            WorkoutPlayerController.close()
+        }
         _uiState.update {
             it.copy(showSettings = show, settingsSection = SettingsSection.ROOT, showNowPlaying = if (show) false else it.showNowPlaying)
         }
@@ -1786,6 +1790,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setSettingsSection(section: SettingsSection) = _uiState.update { it.copy(settingsSection = section) }
     fun openAiApiSettings() {
         StreamedPodcastPlayerController.close()
+        WorkoutPlayerController.close()
         _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
     }
     fun setShowNowPlaying(show: Boolean) {
@@ -1795,7 +1800,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(showNowPlaying = false) }
             return
         }
-        if (!show) StreamedPodcastPlayerController.close()
+        if (show && cur != null && WorkoutPlayerController.shouldHandleNowPlaying(cur)) {
+            WorkoutPlayerController.open()
+            _uiState.update { it.copy(showNowPlaying = false) }
+            return
+        }
+        if (!show) {
+            StreamedPodcastPlayerController.close()
+            WorkoutPlayerController.close()
+        }
         _uiState.update { it.copy(showNowPlaying = show) }
     }
     fun setShowCreateSheet(show: Boolean) = _uiState.update { it.copy(showCreateSheet = show) }
@@ -1955,6 +1968,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             savePodcastProgress(cur.id, st.positionMs, forceDisk = true)
         }
         StreamedPodcastPlayerController.close()
+        WorkoutPlayerController.clearSession()
         audioEngine.stopImmediately()
         MediaPillBridge.stop(getApplication())
         AbLoopManager.clear()
