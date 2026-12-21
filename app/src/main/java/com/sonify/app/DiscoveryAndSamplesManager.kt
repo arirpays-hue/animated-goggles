@@ -1058,25 +1058,35 @@ fun AppViewModel.refreshHomeContent(forceRefresh: Boolean = false) {
             }
         }
 
-        if (!isPod && !isBook && s.notifyNewReleases && stNow.followedArtists.isNotEmpty()) {
-            val matchRel = list5.firstOrNull { trk -> stNow.followedArtists.any { fa -> trk.artist.contains(fa, true) } }
-            if (matchRel != null) {
-                SonifyNotificationHelper.postUpdateIfAllowed(
-                    context = getApplication(),
-                    title = if (isEn) "New Release • ${matchRel.artist}" else "שחרור חדש • ${matchRel.artist}",
-                    body = matchRel.title,
-                    deepLinkUri = SonifyShareLinks.trackUrl(matchRel)
-                )
+        // Note: Real new-release notifications for followed artists are handled exclusively by
+        // SonifyNotificationsEngine & NewReleasesAutoChecker (no duplicate/fake YouTube search alerts here).
+        if (isPod && s.notifyPodcasts && list1.isNotEmpty()) {
+            val nowMs = System.currentTimeMillis()
+            val lastPodNotifMs = prefs.getLong("last_podcast_rec_notif_ms", 0L)
+            if ((nowMs - lastPodNotifMs) >= 6L * 3_600_000L) {
+                val notifiedEpIds = (prefs.getStringSet("notified_podcast_ep_ids", emptySet()) ?: emptySet()).toSet()
+                val playedEpIds = PlayedEpisodesStore.playedIds.value
+                val ep = list1.firstOrNull { cand ->
+                    cand.id !in notifiedEpIds &&
+                        cand.id !in playedEpIds &&
+                        cand.id !in stNow.hiddenTrackIds &&
+                        cand.id !in stNow.snoozedTracks
+                }
+                if (ep != null) {
+                    val nextNotified = HashSet((notifiedEpIds + ep.id).toList().takeLast(60))
+                    prefs.edit()
+                        .putLong("last_podcast_rec_notif_ms", nowMs)
+                        .putStringSet("notified_podcast_ep_ids", nextNotified)
+                        .apply()
+                    SonifyNotificationHelper.postUpdateIfAllowed(
+                        context = getApplication(),
+                        title = if (isEn) "New Podcast Episode" else "פרק פודקאסט מומלץ",
+                        body = "${ep.title} • ${ep.artist}",
+                        deepLinkUri = SonifyShareLinks.trackUrl(ep),
+                        notificationId = 22002
+                    )
+                }
             }
-        } else if (isPod && s.notifyPodcasts && list1.isNotEmpty()) {
-            val ep = list1.first()
-            SonifyNotificationHelper.postUpdateIfAllowed(
-                context = getApplication(),
-                title = if (isEn) "New Podcast Episode" else "פרק פודקאסט מומלץ",
-                body = "${ep.title} • ${ep.artist}",
-                deepLinkUri = SonifyShareLinks.trackUrl(ep),
-                notificationId = 22002
-            )
         }
     }
 }
@@ -1225,7 +1235,8 @@ fun AppViewModel.openWhatsNewAlbum(item: WhatsNewItem, autoPlayFirst: Boolean = 
         creator = item.artist,
         description = listOf(item.genreHint, item.releaseDateIso, item.sourceLabel).filter { it.isNotBlank() }.joinToString(" • "),
         coverUrl = item.artworkUrl,
-        isRemote = true
+        isRemote = true,
+        aiStyleTag = "ALBUM"
     )
     _uiState.update {
         it.copy(
@@ -1253,7 +1264,8 @@ fun AppViewModel.openWhatsNewAlbum(item: WhatsNewItem, autoPlayFirst: Boolean = 
         _uiState.update { state ->
             val cur = state.openedPlaylist
             if (cur != null && cur.id == albumPlId) {
-                val updated = cur.copy(tracks = tracks)
+                val resolvedCover = cur.coverUrl.ifBlank { tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty() }
+                val updated = cur.copy(coverUrl = resolvedCover, tracks = tracks)
                 loadedPlaylist = updated
                 state.copy(isLoadingPlaylist = false, openedPlaylist = updated)
             } else {
@@ -1267,17 +1279,27 @@ fun AppViewModel.openWhatsNewAlbum(item: WhatsNewItem, autoPlayFirst: Boolean = 
 }
 
 fun AppViewModel.toggleFollowArtist(artistName: String) {
-    if (artistName.isBlank() || artistName.contains("unknown", true) || artistName == "אמן לא ידוע") return
+    val cleanName = artistName.trim()
+    if (cleanName.isBlank() || cleanName.contains("unknown", true) || cleanName == "אמן לא ידוע") return
     val cur = _uiState.value.followedArtists
-    val updated = if (artistName in cur) cur - artistName else cur + artistName
-    prefs.edit().putStringSet("followed_artists", updated).apply()
+    val existingMatch = cur.firstOrNull { it.equals(cleanName, ignoreCase = true) }
+    val isNowFollowing = existingMatch == null
+    val updated = if (existingMatch != null) {
+        cur.filterNot { it.equals(cleanName, ignoreCase = true) }.toSet()
+    } else {
+        cur + cleanName
+    }
+    prefs.edit().putStringSet("followed_artists", HashSet(updated)).apply()
     val s = _uiState.value.strings
     _uiState.update {
         it.copy(
             followedArtists = updated,
-            statusMessage = if (artistName in updated) s.t("עוקב אחרי $artistName", "Following $artistName")
-            else s.t("הפסקת לעקוב אחרי $artistName", "Unfollowed $artistName")
+            statusMessage = if (isNowFollowing) s.t("עוקב אחרי $cleanName", "Following $cleanName")
+            else s.t("הפסקת לעקוב אחרי $cleanName", "Unfollowed $cleanName")
         )
+    }
+    if (isNowFollowing) {
+        triggerNewReleasesCheckIfEligible(forceNow = false)
     }
 }
 
