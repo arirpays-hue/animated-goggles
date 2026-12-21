@@ -1095,7 +1095,8 @@ object ComedyLiveJokeEngine {
     private val blockedHeTerms = listOf(
         "( מיני )", "(מיני)", "מיני", "זונה", "שואה", "פיגוע", "אונס", "גסות",
         "סקס", "זין", "כוס ", "תחתונים", "בגידה", "הירשמו", "דירוג:", "תגובות",
-        "שלח בדיחה", "עמוד הבא", "הבא >", "כל הזכויות", "מדיניות פרטיות", "תקנון"
+        "שלח בדיחה", "עמוד הבא", "הבא >", "כל הזכויות", "מדיניות פרטיות", "תקנון",
+        "קטגוריות בדיחות", "בדיחות נוספות", "עוד בדיחות באתר", "תגיות:"
     )
 
     // Yo-Yoo mobile categories encoded in Windows-1255 (the site's native charset!)
@@ -1213,6 +1214,55 @@ object ComedyLiveJokeEngine {
         return t.length <= 75 && hebrewQuestionStarters.any { t.startsWith(it) }
     }
 
+    private val nonJokeClassKeywords = listOf(
+        "tag", "cat", "menu", "nav", "link", "list", "sidebar", "footer", "header",
+        "related", "share", "pager", "paging", "breadcrumb", "meta", "info", "label",
+        "chip", "pill", "cloud", "topic", "subject", "search", "filter", "button", "btn",
+        "title", "author", "date", "rating", "comment", "social", "ad_", "banner"
+    )
+
+    private val nonJokeHtmlMarkers = listOf(
+        "<ul", "<ol", "<li", "<nav", "<select", "<option", "<form", "<input",
+        "<button", "<table", "<script", "<style", "<iframe"
+    )
+
+    private val sentencePunctuationChars = setOf('.', '?', '!', ',', ':', '"', '\'', '״', '׳', '–', '—', '-')
+
+    private fun isHtmlNavigationOrTagCloud(classAttr: String, rawFragment: String): Boolean {
+        val clsLow = classAttr.lowercase(Locale.ROOT)
+        if (clsLow.isNotBlank() && nonJokeClassKeywords.any { clsLow.contains(it) }) return true
+        val fragLow = rawFragment.lowercase(Locale.ROOT)
+        if (nonJokeHtmlMarkers.any { fragLow.contains(it) }) return true
+        // Category/tag clouds contain multiple hyperlinks; real joke text has 0 (or at most 1) link
+        val anchorCount = Regex("<a\\b", RegexOption.IGNORE_CASE).findAll(rawFragment).count()
+        if (anchorCount >= 2) return true
+        return false
+    }
+
+    private fun looksLikeTagOrCategoryList(text: String): Boolean {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (lines.size < 3) return false
+
+        val punctCount = text.count { it in sentencePunctuationChars }
+        val totalWords = lines.sumOf { ln -> ln.split(Regex("\\s+")).count { it.isNotBlank() } }
+        val avgWordsPerLine = totalWords.toDouble() / lines.size.toDouble()
+
+        val tagLikeLines = lines.count { ln ->
+            val words = ln.split(Regex("\\s+")).count { it.isNotBlank() }
+            val hasPunct = ln.any { it in sentencePunctuationChars }
+            words <= 2 && ln.length <= 24 && !hasPunct
+        }
+
+        // Classic vertical tag/category cloud (like "בדיחה קצרה\nפסיכולוג\nלימודים\nמקצועות...")
+        if (lines.size >= 4 && tagLikeLines.toDouble() / lines.size.toDouble() >= 0.55) return true
+        if (lines.size >= 4 && avgWordsPerLine <= 2.25 && punctCount <= 1) return true
+        if (lines.size >= 3 && punctCount == 0 && avgWordsPerLine < 2.6) return true
+        if (lines.firstOrNull() in setOf("בדיחה קצרה", "בדיחות קצרות", "בדיחות קרש", "בדיחות אבא", "תגיות", "קטגוריות") && punctCount == 0) {
+            return true
+        }
+        return false
+    }
+
     private fun isCleanHebrewJoke(text: String): Boolean {
         val clean = text.trim()
         if (clean.length !in 14..420) return false
@@ -1220,6 +1270,7 @@ object ComedyLiveJokeEngine {
         if (heChars < 8) return false
         val low = clean.lowercase(Locale.ROOT)
         if (blockedHeTerms.any { low.contains(it) }) return false
+        if (looksLikeTagOrCategoryList(clean)) return false
         return true
     }
 
@@ -1385,14 +1436,15 @@ object ComedyLiveJokeEngine {
 
                     val extracted = mutableListOf<String>()
                     val blockRegexes = listOf(
-                        Regex("<div[^>]*class=[\"'][^\"']*(?:joke|bdiha|content|box|text)[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
-                        Regex("<p[^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
-                        Regex("<td[^>]*>(.*?)</td>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                        Regex("<div[^>]*class=[\"']([^\"']*(?:joke|bdiha|content|box|text)[^\"']*)[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+                        Regex("<p(?:[^>]*class=[\"']([^\"']*)[\"'])?[^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+                        Regex("<td(?:[^>]*class=[\"']([^\"']*)[\"'])?[^>]*>(.*?)</td>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
                     )
                     for (pat in blockRegexes) {
                         pat.findAll(html).forEach { m ->
-                            val rawFragment = m.groupValues[1]
-                            if (rawFragment.contains("<table", true) || rawFragment.contains("<script", true)) return@forEach
+                            val classAttr = m.groupValues[1]
+                            val rawFragment = m.groupValues[2]
+                            if (isHtmlNavigationOrTagCloud(classAttr, rawFragment)) return@forEach
                             val txt = stripHtmlToText(rawFragment)
                             if (isCleanHebrewJoke(txt) &&
                                 !txt.contains("תפריט:") &&
@@ -1440,12 +1492,16 @@ object ComedyLiveJokeEngine {
                 val html = decodeHebrewResponseBytes(bytes, resp.header("Content-Type").orEmpty())
                 val found = mutableListOf<String>()
                 val patterns = listOf(
-                    Regex("<div[^>]*class=[\"'][^\"']*(?:joke|item_content|joke_content|content_text)[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
-                    Regex("<p[^>]*class=[\"'][^\"']*(?:joke|text)[^\"']*[\"'][^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                    Regex("<div[^>]*class=[\"']([^\"']*(?:joke_content|joke_text|joke_body|item_content|content_text)[^\"']*)[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+                    Regex("<p[^>]*class=[\"']([^\"']*(?:joke_text|joke_body|joke_content|joke)[^\"']*)[\"'][^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
                 )
                 for (pat in patterns) {
                     pat.findAll(html).forEach { m ->
-                        val txt = stripHtmlToText(m.groupValues[1])
+                        val classAttr = m.groupValues[1]
+                        val rawFragment = m.groupValues[2]
+                        if (rawFragment.contains("<div", ignoreCase = true)) return@forEach
+                        if (isHtmlNavigationOrTagCloud(classAttr, rawFragment)) return@forEach
+                        val txt = stripHtmlToText(rawFragment)
                         if (isCleanHebrewJoke(txt) && !txt.contains("באתר תמצאו בדיחות")) {
                             found.add(txt)
                         }
