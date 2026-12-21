@@ -1130,16 +1130,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Periodic Wi-Fi New-Releases check for followed artists (zero background battery drain)
+        // Periodic Wi-Fi New-Releases check for followed artists (respects notifyNewReleases + Wi-Fi + crash-safe)
         viewModelScope.launch {
             delay(9_000L)
-            val app = getApplication<Application>()
-            val ux = SonifySmartPrefsStore.ensureLoaded(app)
-            val st = _uiState.value
-            val legacyNet = NetworkUsageModeStore.isLegacyEnabled(app)
-            if (ux.autoCheckNewReleasesWifi && st.followedArtists.isNotEmpty() && !st.settings.offlineMode && (legacyNet || !st.settings.dataSaver)) {
-                NewReleasesAutoChecker.checkIfDueOnWifi(app, st.followedArtists, st.settings, repo, forceNow = false)
-            }
+            triggerNewReleasesCheckIfEligible(forceNow = false)
         }
 
         connectActiveChatFriendIfRoom()
@@ -1174,7 +1168,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val deleted = AppStatePersistence.decodeDeletedPlaylists(prefs.getString("deleted_playlists", "[]") ?: "[]")
         val folders = AppStatePersistence.decodeFolders(prefs.getString("folders", "[]") ?: "[]")
         val hidden = prefs.getStringSet("hidden_tracks", emptySet()) ?: emptySet()
-        val followedArtists = prefs.getStringSet("followed_artists", emptySet()) ?: emptySet()
+        val followedArtists = (prefs.getStringSet("followed_artists", emptySet()) ?: emptySet()).map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val excluded = prefs.getStringSet("excluded_artists", emptySet()) ?: emptySet()
         val savedEvents = prefs.getStringSet("saved_live_events", emptySet()) ?: emptySet()
         val searchHist = AppStatePersistence.decodeStringList(prefs.getString("search_history", "[]") ?: "[]")
@@ -1568,6 +1562,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.onAppForegrounded()
         AppAutoUpdaterEngine.onAppForegrounded(getApplication())
         SonifyNotificationsEngine.onAppForegrounded(getApplication(), this)
+        triggerNewReleasesCheckIfEligible(forceNow = false)
         checkPrivateSessionAutoExpiry()
         checkAutoRefreshHomeIfDue()
         connectActiveChatFriendIfRoom()
@@ -1576,6 +1571,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val trk = st.currentTrack
         if (trk != null && st.samplesFeed == null && st.settings.enableTopMediaPill) {
             syncTopMediaPill(trk, playing, force = true)
+        }
+    }
+
+    internal fun triggerNewReleasesCheckIfEligible(forceNow: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val app = getApplication<Application>()
+                val ux = SonifySmartPrefsStore.ensureLoaded(app)
+                val st = _uiState.value
+                val legacyNet = NetworkUsageModeStore.isLegacyEnabled(app)
+                if (!st.settings.notifyNewReleases) return@runCatching
+                if (st.followedArtists.isEmpty() || st.settings.offlineMode) return@runCatching
+                if (!legacyNet && st.settings.dataSaver) return@runCatching
+                if (!forceNow && (!ux.autoCheckNewReleasesWifi || !repo.isOnWifi())) return@runCatching
+                NewReleasesAutoChecker.checkIfDueOnWifi(app, st.followedArtists, st.settings, repo, forceNow = forceNow)
+            }
         }
     }
 
@@ -2251,6 +2262,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             SonifyAppShortcuts.publishDynamicShortcuts(getApplication(), _uiState.value)
         }
         SonifyNotificationsEngine.onSettingsChanged(getApplication(), this, prev, newSettings)
+        if (newSettings.notifyNewReleases && !prev.notifyNewReleases) {
+            triggerNewReleasesCheckIfEligible(forceNow = false)
+        }
         if (sourceChanged) {
             categoryHubCache.clear()
             liveEventsCache.clear()
