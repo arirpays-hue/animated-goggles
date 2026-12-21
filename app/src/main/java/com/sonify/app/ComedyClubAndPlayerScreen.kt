@@ -1236,7 +1236,7 @@ fun ComedyClubHubScreen(
                                     ) {
                                         CircularProgressIndicator(color = stageGold, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                                         Text(
-                                            text = if (isEn) "Streaming fresh jokes from JokeAPI & DadJokes..." else "מזרים בדיחות טריות מ-JokeAPI, icanhazdadjoke ויויו...",
+                                            text = if (isEn) "Streaming fresh jokes from JokeAPI & DadJokes..." else "מזרים בדיחות בעברית מאתר הבדיחות, יויו ובא-במייל...",
                                             color = Color.White.copy(alpha = 0.72f),
                                             fontSize = 12.sp
                                         )
