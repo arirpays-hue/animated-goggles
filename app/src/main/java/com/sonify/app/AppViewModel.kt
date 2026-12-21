@@ -505,6 +505,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ensureSocialClientId()
         SonifyCarRuntimeBridge.attach(this)
         WorkoutPlayerController.attachViewModel(this)
+        ComedyClubController.attachViewModel(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         val startupTab = SonifyUsabilityStore.resolveStartupTab(getApplication())
@@ -1781,6 +1782,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (show) {
             StreamedPodcastPlayerController.close()
             WorkoutPlayerController.close()
+            ComedyClubController.closeAllOverlays()
         }
         _uiState.update {
             it.copy(showSettings = show, settingsSection = SettingsSection.ROOT, showNowPlaying = if (show) false else it.showNowPlaying)
@@ -1791,6 +1793,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun openAiApiSettings() {
         StreamedPodcastPlayerController.close()
         WorkoutPlayerController.close()
+        ComedyClubController.closeAllOverlays()
         _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
     }
     fun setShowNowPlaying(show: Boolean) {
@@ -1805,9 +1808,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(showNowPlaying = false) }
             return
         }
+        if (show && cur != null && ComedyClubController.shouldHandleNowPlaying(cur)) {
+            ComedyClubController.openPlayer()
+            _uiState.update { it.copy(showNowPlaying = false) }
+            return
+        }
         if (!show) {
             StreamedPodcastPlayerController.close()
             WorkoutPlayerController.close()
+            ComedyClubController.closeAllOverlays()
         }
         _uiState.update { it.copy(showNowPlaying = show) }
     }
@@ -1969,6 +1978,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         StreamedPodcastPlayerController.close()
         WorkoutPlayerController.clearSession()
+        ComedyClubController.clearSession()
         audioEngine.stopImmediately()
         MediaPillBridge.stop(getApplication())
         AbLoopManager.clear()
