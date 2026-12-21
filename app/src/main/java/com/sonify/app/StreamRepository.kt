@@ -231,7 +231,7 @@ class StreamRepository(private val context: Context) {
     }
 
     suspend fun precacheTrackAudio(track: Track, settings: AppSettings): Boolean {
-        if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE || SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track)) return false
+        if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE || SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track) || SonifyComedyHub.isDirectComedyTrack(track)) return false
         if (getOfflineFile(track.id).let { it.exists() && it.length() > 4096L }) return true
         val targetFile = getPrecachedAudioFile(track.id)
         if (targetFile.exists() && targetFile.length() > 48_000L) {
@@ -324,6 +324,11 @@ class StreamRepository(private val context: Context) {
             val wrkDl = SonifyWorkoutHub.downloadDirectWorkoutAudio(track, targetFile, onProgress)
             if (wrkDl.first) launchArtworkNonBlocking()
             return@coroutineScope wrkDl
+        }
+        if (SonifyComedyHub.isDirectComedyTrack(track)) {
+            val cmdDl = SonifyComedyHub.downloadDirectComedyAudio(track, targetFile, onProgress)
+            if (cmdDl.first) launchArtworkNonBlocking()
+            return@coroutineScope cmdDl
         }
 
         // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (with 2nd-client retry before ever touching yt-dlp!)
@@ -2807,6 +2812,14 @@ class StreamRepository(private val context: Context) {
                 ytSearchTrack = { q, lim -> searchYouTubeWeb(q, isPodcast = false, isAudiobook = false, maxLimit = lim) }
             )
         }
+        if (SonifyComedyHub.isComedyPlaylistId(playlistId)) {
+            return@withContext SonifyComedyHub.fetchComedyPlaylistTracks(
+                playlistId = playlistId,
+                fallbackCoverUrl = fallbackCoverUrl,
+                fallbackArtist = fallbackArtist,
+                ytSearchTrack = { q, lim -> searchYouTubeWeb(q, isPodcast = false, isAudiobook = false, maxLimit = lim) }
+            )
+        }
         if (playlistId.startsWith("VL_") && playlistId.length == 14) {
             val single = fetchTrackMetadataById(playlistId.removePrefix("VL_"))
             return@withContext listOf(single)
@@ -3484,6 +3497,21 @@ class StreamRepository(private val context: Context) {
                 }
             )
             if (resolvedWrk != null) return@withContext resolvedWrk
+        }
+        if (SonifyComedyHub.isDirectComedyTrack(track)) {
+            val qualityForFallback = effectiveQuality(settings, forDownload)
+            val resolvedCmd = SonifyComedyHub.resolveDirectComedyStreamSuspend(
+                track = track,
+                attemptIndex = attemptIndex,
+                ytAudioFallback = { q ->
+                    val hit = runCatching { searchYouTubeWeb(q, isPodcast = false, isAudiobook = false, maxLimit = 4) }
+                        .getOrDefault(emptyList())
+                        .firstOrNull { it.id.length == 11 }
+                    if (hit != null) resolveYouTubeNonWrapping(hit.id, qualityForFallback, 0, strictAudioOnly = true)
+                    else null
+                }
+            )
+            if (resolvedCmd != null) return@withContext resolvedCmd
         }
 
         val quality = effectiveQuality(settings, forDownload)
