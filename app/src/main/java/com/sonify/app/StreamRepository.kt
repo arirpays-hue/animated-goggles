@@ -231,7 +231,7 @@ class StreamRepository(private val context: Context) {
     }
 
     suspend fun precacheTrackAudio(track: Track, settings: AppSettings): Boolean {
-        if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE || SonifyEducationalHub.isDirectEducationalTrack(track)) return false
+        if (settings.offlineMode || settings.dataSaver || track.source != StreamSource.YOUTUBE || SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track)) return false
         if (getOfflineFile(track.id).let { it.exists() && it.length() > 4096L }) return true
         val targetFile = getPrecachedAudioFile(track.id)
         if (targetFile.exists() && targetFile.length() > 48_000L) {
@@ -319,6 +319,11 @@ class StreamRepository(private val context: Context) {
             val eduDl = SonifyEducationalHub.downloadDirectEducationalAudio(track, targetFile, onProgress)
             if (eduDl.first) launchArtworkNonBlocking()
             return@coroutineScope eduDl
+        }
+        if (SonifyWorkoutHub.isDirectWorkoutTrack(track)) {
+            val wrkDl = SonifyWorkoutHub.downloadDirectWorkoutAudio(track, targetFile, onProgress)
+            if (wrkDl.first) launchArtworkNonBlocking()
+            return@coroutineScope wrkDl
         }
 
         // Fast Path: InnerTube Turbo Multi-Range Parallel Downloader (with 2nd-client retry before ever touching yt-dlp!)
@@ -708,6 +713,15 @@ class StreamRepository(private val context: Context) {
                 subFilterIndex = subFilterIndex,
                 settings = settings,
                 ytSearchFallback = { q, lim -> searchYouTubeWeb(q, isPodcast = true, isAudiobook = false, maxLimit = lim) }
+            )
+        }
+        if (SonifyWorkoutHub.isWorkoutCategory(category)) {
+            return@withContext SonifyWorkoutHub.loadWorkoutHub(
+                category = category,
+                subFilterIndex = subFilterIndex,
+                settings = settings,
+                ytSearchPlaylists = { q -> searchPlaylists(q) },
+                ytSearchSongs = { q, lim -> searchTracks(q, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = lim) }
             )
         }
         val isEn = settings.language == AppLanguage.ENGLISH
@@ -2785,6 +2799,14 @@ class StreamRepository(private val context: Context) {
                 ytSearchFallback = { q, lim -> searchYouTubeWeb(q, isPodcast = true, isAudiobook = false, maxLimit = lim) }
             )
         }
+        if (SonifyWorkoutHub.isWorkoutPlaylistId(playlistId)) {
+            return@withContext SonifyWorkoutHub.fetchWorkoutPlaylistTracks(
+                playlistId = playlistId,
+                fallbackCoverUrl = fallbackCoverUrl,
+                fallbackArtist = fallbackArtist,
+                ytSearchTrack = { q, lim -> searchYouTubeWeb(q, isPodcast = false, isAudiobook = false, maxLimit = lim) }
+            )
+        }
         if (playlistId.startsWith("VL_") && playlistId.length == 14) {
             val single = fetchTrackMetadataById(playlistId.removePrefix("VL_"))
             return@withContext listOf(single)
@@ -2821,7 +2843,12 @@ class StreamRepository(private val context: Context) {
             }
             emptyList()
         }.getOrDefault(emptyList())
-        if (ytMusicTracks.isNotEmpty()) return@withContext ytMusicTracks
+        if (ytMusicTracks.isNotEmpty()) {
+            if (SonifyWorkoutHub.isRegisteredWorkoutPlaylist(playlistId)) {
+                ytMusicTracks.forEach { SonifyWorkoutHub.registerWorkoutTrack(it, sourceBadge = "YouTube Workout") }
+            }
+            return@withContext ytMusicTracks
+        }
 
         // Secondary direct YouTube WEB playlist/album browse fallback (works even when Piped is down!)
         if (!rawId.startsWith("MPRE_wn_")) {
@@ -2852,7 +2879,12 @@ class StreamRepository(private val context: Context) {
                     out.distinctBy { it.id }
                 }
             }.getOrDefault(emptyList())
-            if (webPlTracks.isNotEmpty()) return@withContext webPlTracks
+            if (webPlTracks.isNotEmpty()) {
+                if (SonifyWorkoutHub.isRegisteredWorkoutPlaylist(playlistId)) {
+                    webPlTracks.forEach { SonifyWorkoutHub.registerWorkoutTrack(it, sourceBadge = "YouTube Workout") }
+                }
+                return@withContext webPlTracks
+            }
         }
 
         for (base in pipedInstances) {
@@ -3437,6 +3469,21 @@ class StreamRepository(private val context: Context) {
                 }
             )
             if (resolvedEdu != null) return@withContext resolvedEdu
+        }
+        if (SonifyWorkoutHub.isDirectWorkoutTrack(track)) {
+            val qualityForFallback = effectiveQuality(settings, forDownload)
+            val resolvedWrk = SonifyWorkoutHub.resolveDirectWorkoutStreamSuspend(
+                track = track,
+                attemptIndex = attemptIndex,
+                ytAudioFallback = { q ->
+                    val hit = runCatching { searchYouTubeWeb(q, isPodcast = false, isAudiobook = false, maxLimit = 4) }
+                        .getOrDefault(emptyList())
+                        .firstOrNull { it.id.length == 11 }
+                    if (hit != null) resolveYouTubeNonWrapping(hit.id, qualityForFallback, 0, strictAudioOnly = true)
+                    else null
+                }
+            )
+            if (resolvedWrk != null) return@withContext resolvedWrk
         }
 
         val quality = effectiveQuality(settings, forDownload)
