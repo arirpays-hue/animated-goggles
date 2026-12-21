@@ -942,7 +942,30 @@ fun AppViewModel.playTrack(
     }
 
 
-    val isEduDirectTrack = SonifyEducationalHub.isDirectEducationalTrack(track)
+    val isWorkoutDirectTrack = SonifyWorkoutHub.isDirectWorkoutTrack(track)
+    val isEduDirectTrack = SonifyEducationalHub.isDirectEducationalTrack(track) || isWorkoutDirectTrack
+
+    if (!isSamplePreview) {
+        val openedFromWorkoutHub = state.openedCategoryHub?.let { SonifyWorkoutHub.isWorkoutCategory(it.category) } == true
+        val openedFromWorkoutPlaylist = sourcePlaylist?.let { SonifyWorkoutHub.isRegisteredWorkoutPlaylist(it.id) } == true ||
+            state.openedPlaylist?.let { SonifyWorkoutHub.isRegisteredWorkoutPlaylist(it.id) } == true
+        val stayingInWorkoutQueue = WorkoutPlayerController.isActiveWorkoutSession.value &&
+            (track.id in WorkoutPlayerController.sessionTrackIds)
+        val activateWorkoutMode = openedFromWorkoutHub || openedFromWorkoutPlaylist || isWorkoutDirectTrack || stayingInWorkoutQueue
+        if (activateWorkoutMode) {
+            finalQueue.forEach { t ->
+                if (!SonifyWorkoutHub.isWorkoutTrack(t.id)) {
+                    SonifyWorkoutHub.registerWorkoutTrack(t)
+                }
+            }
+            WorkoutPlayerController.activateSession(finalQueue.map { it.id })
+            if (autoPlay && (openedFromWorkoutHub || openedFromWorkoutPlaylist || isWorkoutDirectTrack)) {
+                WorkoutPlayerController.open()
+            }
+        } else {
+            WorkoutPlayerController.clearSession()
+        }
+    }
     val useWebDirect = track.source == StreamSource.YOUTUBE &&
         !isEduDirectTrack &&
         cachedStream == null &&
@@ -1184,7 +1207,7 @@ internal fun AppViewModel.activateWebFallback(
 ) {
     if (_uiState.value.settings.offlineMode) return
     val targetVideoId = videoIdOverride?.takeIf { it.length == 11 } ?: track.id
-    if (SonifyEducationalHub.isDirectEducationalTrack(track) || targetVideoId.length != 11) {
+    if (SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track) || targetVideoId.length != 11) {
         _uiState.update {
             it.copy(
                 isUsingWebEngine = false,
@@ -1267,9 +1290,9 @@ internal fun AppViewModel.resolveAndStartTrack(
             )
         }
 
-        // Startup Stall Watchdog: 10s for external RSS/Archive podcast servers, 3s for YouTube music streams
+        // Startup Stall Watchdog: 10s for external RSS/Archive podcast/workout servers, 3s for YouTube music streams
         activeStartupStallWatchdogJob?.cancel()
-        val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track)
+        val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track)
         if (autoPlay && track.source == StreamSource.YOUTUBE && !resolved.isOffline && !settings.offlineMode && !allowVideo) {
             val expectedPos = startAtMs
             activeStartupStallWatchdogJob = viewModelScope.launch {
@@ -1287,7 +1310,8 @@ internal fun AppViewModel.resolveAndStartTrack(
                     InnerTubeTurboStreamEngine.markStreamSlowAndEvict(track.id, resolved.codecLabel)
                     resolvedStreamCache.remove(track.id)
                     if (isEduDirect) {
-                        SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+                        if (SonifyEducationalHub.isDirectEducationalTrack(track)) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+                        if (SonifyWorkoutHub.isDirectWorkoutTrack(track)) SonifyWorkoutHub.clearCachedStreamForTrack(track.id)
                         if (attempt < 2) {
                             handleStreamStutterRecovery()
                         } else {
@@ -1372,8 +1396,9 @@ internal fun AppViewModel.handlePlaybackError(code: String) {
         val isNetworkErr = code.contains("NETWORK", true) || code.contains("TIMEOUT", true) || code.contains("IO_", true)
         if (isNetworkErr) hadNetworkPlaybackFailure = true
         // In Video Mode, if native ExoPlayer clip stream fails after 2 tries, immediately hand off BOTH video+audio to WebView clip!
-        val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track)
-        if (isEduDirect) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+        val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track)
+        if (SonifyEducationalHub.isDirectEducationalTrack(track)) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+        if (SonifyWorkoutHub.isDirectWorkoutTrack(track)) SonifyWorkoutHub.clearCachedStreamForTrack(track.id)
         val maxRetries = when {
             isEduDirect -> 2
             state.isVideoMode -> 2
@@ -1639,7 +1664,7 @@ fun AppViewModel.setPlayingExplicit(willPlay: Boolean) {
         onNeedRetry = {
             if (current != null) {
                 val clipId = if (state.isVideoMode) (state.activeVideoClipId ?: current.id) else null
-                if (current.source == StreamSource.YOUTUBE && !SonifyEducationalHub.isDirectEducationalTrack(current) && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
+                if (current.source == StreamSource.YOUTUBE && !SonifyEducationalHub.isDirectEducationalTrack(current) && !SonifyWorkoutHub.isDirectWorkoutTrack(current) && !state.settings.offlineMode && state.settings.ytEngineMode != YouTubeEngineMode.EXOPLAYER_ONLY) {
                     activateWebFallback(current, startAtMs = state.positionMs, autoPlay = true, videoIdOverride = clipId)
                 } else {
                     retryAttemptForCurrent = 0
@@ -1974,11 +1999,12 @@ fun AppViewModel.forceReloadCurrentStreamAtPosition(silent: Boolean = false) {
     val st = _uiState.value
     val track = st.currentTrack ?: return
     val pos = st.positionMs.coerceAtLeast(0L)
-    val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track)
+    val isEduDirect = SonifyEducationalHub.isDirectEducationalTrack(track) || SonifyWorkoutHub.isDirectWorkoutTrack(track)
     val eduStuckOnRss = isEduDirect && (!st.isPlaying || st.isPlayerBuffering) &&
         !(st.resolvedStreams?.codecLabel.orEmpty().contains("YouTube", ignoreCase = true))
     val targetAttempt = if (eduStuckOnRss) 1 else 0
-    if (isEduDirect) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+    if (SonifyEducationalHub.isDirectEducationalTrack(track)) SonifyEducationalHub.clearCachedStreamForTrack(track.id)
+    if (SonifyWorkoutHub.isDirectWorkoutTrack(track)) SonifyWorkoutHub.clearCachedStreamForTrack(track.id)
     resolvedStreamCache.remove(track.id)
     resolvedVideoCache.remove(track.id)
     st.activeVideoClipId?.let { resolvedVideoCache.remove(it) }
