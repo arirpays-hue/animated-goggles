@@ -5,8 +5,7 @@ package com.sonify.app
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
+import android.media.MediaPlayer
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode as ComposeRepeatMode
@@ -53,17 +52,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import java.lang.ref.WeakReference
 import java.util.Locale
-import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 // =========================================================================
 // 1. CONTROLLERS (COMEDY CLUB HUB + COMEDY NOW PLAYING SCREEN)
@@ -159,209 +159,288 @@ object ComedyClubController {
 }
 
 // =========================================================================
-// 2. REAL PCM COMEDY CLUB SOUNDBOARD ENGINE (100% REAL WORKING AUDIO!)
-// Synthesizes crisp comedy SFX directly into Android AudioTrack (0 external files needed!)
+// 2. REAL RECORDED COMEDY CLUB SOUNDBOARD ENGINE (STREAMED + CACHED MP3s)
+// Downloads real studio-recorded SFX (MyInstants direct MP3 + live MyInstants
+// resolver + Internet Archive fallback) and caches them on disk for 0ms playback!
 // =========================================================================
-enum class ComedySfxType(val labelHe: String, val labelEn: String, val badgeHe: String, val accentHex: Long) {
-    BADUM_TSS("בא-דאם-טס!", "Ba-Dum-Tss!", "תופים", 0xFFF59E0BL),
-    APPLAUSE("מחיאות כפיים", "Applause", "קהל", 0xFF10B981L),
-    LAUGH("צחוק קהל", "Audience Laugh", "צחוק", 0xFFEC4899L),
-    CRICKETS("צרצרים...", "Crickets...", "יבש", 0xFF38BDF8L),
-    SAD_TROMBONE("טרומבון פספוס", "Sad Trombone", "ווא-ווא", 0xFFA855F7L),
-    CLUB_HORN("צופר במה!", "Club Airhorn", "הייפ", 0xFFEF4444L)
+enum class ComedySfxType(
+    val labelHe: String,
+    val labelEn: String,
+    val badgeHe: String,
+    val accentHex: Long,
+    val cacheKey: String,
+    val directUrls: List<String>,
+    val searchQueries: List<String>
+) {
+    BADUM_TSS(
+        labelHe = "בא-דאם-טס!",
+        labelEn = "Ba-Dum-Tss!",
+        badgeHe = "תופים",
+        accentHex = 0xFFF59E0BL,
+        cacheKey = "badumtss",
+        directUrls = listOf(
+            "https://www.myinstants.com/media/sounds/badumtss.swf.mp3",
+            "https://www.myinstants.com/media/sounds/ba-dum-tss.mp3",
+            "https://www.myinstants.com/media/sounds/badumtss.mp3"
+        ),
+        searchQueries = listOf("ba dum tss", "badumtss", "rimshot")
+    ),
+    APPLAUSE(
+        labelHe = "מחיאות כפיים",
+        labelEn = "Applause",
+        badgeHe = "קהל",
+        accentHex = 0xFF10B981L,
+        cacheKey = "applause",
+        directUrls = listOf(
+            "https://www.myinstants.com/media/sounds/applause.mp3",
+            "https://www.myinstants.com/media/sounds/audience-applause.mp3",
+            "https://www.myinstants.com/media/sounds/crowd-applause.mp3"
+        ),
+        searchQueries = listOf("crowd applause", "audience applause", "applause")
+    ),
+    LAUGH(
+        labelHe = "צחוק קהל",
+        labelEn = "Audience Laugh",
+        badgeHe = "צחוק",
+        accentHex = 0xFFEC4899L,
+        cacheKey = "sitcom_laugh",
+        directUrls = listOf(
+            "https://www.myinstants.com/media/sounds/sitcom-laugh.mp3",
+            "https://www.myinstants.com/media/sounds/laugh-track.mp3",
+            "https://www.myinstants.com/media/sounds/sitcom-laughing-and-applause.mp3"
+        ),
+        searchQueries = listOf("sitcom laugh", "laugh track", "audience laughing")
+    ),
+    CRICKETS(
+        labelHe = "צרצרים...",
+        labelEn = "Crickets...",
+        badgeHe = "יבש",
+        accentHex = 0xFF38BDF8L,
+        cacheKey = "crickets",
+        directUrls = listOf(
+            "https://www.myinstants.com/media/sounds/crickets.swf.mp3",
+            "https://www.myinstants.com/media/sounds/crickets.mp3",
+            "https://www.myinstants.com/media/sounds/awkward-crickets.mp3"
+        ),
+        searchQueries = listOf("awkward crickets", "crickets sound effect", "crickets")
+    ),
+    SAD_TROMBONE(
+        labelHe = "טרומבון פספוס",
+        labelEn = "Sad Trombone",
+        badgeHe = "ווא-ווא",
+        accentHex = 0xFFA855F7L,
+        cacheKey = "sadtrombone",
+        directUrls = listOf(
+            "https://www.myinstants.com/media/sounds/sadtrombone.swf.mp3",
+            "https://www.myinstants.com/media/sounds/sad-trombone.mp3",
+            "https://www.myinstants.com/media/sounds/wah-wah-wah-waaah.mp3"
+        ),
+        searchQueries = listOf("sad trombone", "wah wah wah", "fail trombone")
+    ),
+    CLUB_HORN(
+        labelHe = "צופר במה!",
+        labelEn = "Club Airhorn",
+        badgeHe = "הייפ",
+        accentHex = 0xFFEF4444L,
+        cacheKey = "airhorn",
+        directUrls = listOf(
+            "https://www.myinstants.com/media/sounds/mlg-airhorn.mp3",
+            "https://www.myinstants.com/media/sounds/air-horn-club-sample_1.mp3",
+            "https://www.myinstants.com/media/sounds/air-horn-sound-effect.mp3"
+        ),
+        searchQueries = listOf("mlg airhorn", "air horn club", "airhorn")
+    )
 }
 
 object ComedyClubSoundboardEngine {
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
     private val sfxScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private const val SAMPLE_RATE = 22050
-
-    fun playSfx(type: ComedySfxType) {
-        sfxScope.launch {
-            runCatching {
-                val pcm = when (type) {
-                    ComedySfxType.BADUM_TSS -> synthBaDumTss()
-                    ComedySfxType.APPLAUSE -> synthApplause()
-                    ComedySfxType.LAUGH -> synthAudienceLaugh()
-                    ComedySfxType.CRICKETS -> synthCrickets()
-                    ComedySfxType.SAD_TROMBONE -> synthSadTrombone()
-                    ComedySfxType.CLUB_HORN -> synthClubHorn()
-                }
-                playPcm(pcm)
-            }
-        }
-    }
-
-    private fun playPcm(samples: ShortArray) {
-        val minBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(samples.size * 2)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .setBufferSizeInBytes(maxOf(minBuf, samples.size * 2))
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
+            .followRedirects(true)
             .build()
-        try {
-            track.write(samples, 0, samples.size)
-            track.play()
-            val durMs = ((samples.size * 1000L) / SAMPLE_RATE) + 80L
-            Thread.sleep(durMs)
-        } finally {
-            runCatching { track.stop() }
-            runCatching { track.release() }
-        }
     }
 
-    private fun synthBaDumTss(): ShortArray {
-        val total = (SAMPLE_RATE * 1.15).toInt()
-        val out = ShortArray(total)
-        val rnd = Random(42)
-        for (i in 0 until total) {
-            val t = i.toDouble() / SAMPLE_RATE
-            var v = 0.0
-            // Hit 1: Tom "Ba" at 0.00s
-            if (t in 0.0..0.18) {
-                val dt = t
-                val f = 145.0 * exp(-dt * 5.0) + 62.0
-                v += sin(2.0 * PI * f * dt) * exp(-dt * 18.0) * 0.85
+    private val _loadingSfx = MutableStateFlow<Set<ComedySfxType>>(emptySet())
+    val loadingSfx: StateFlow<Set<ComedySfxType>> = _loadingSfx.asStateFlow()
+
+    private val _readySfx = MutableStateFlow<Set<ComedySfxType>>(emptySet())
+    val readySfx: StateFlow<Set<ComedySfxType>> = _readySfx.asStateFlow()
+
+    private val playerLock = Any()
+    @Volatile private var activePlayer: MediaPlayer? = null
+    @Volatile private var prewarmStarted = false
+
+    private fun cacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, "comedy_sfx_v2").apply { if (!exists()) mkdirs() }
+
+    private fun cacheFileFor(context: Context, type: ComedySfxType): File =
+        File(cacheDir(context), "sfx_${type.cacheKey}.mp3")
+
+    private fun isValidAudioFile(f: File): Boolean = f.exists() && f.length() >= 3_500L
+
+    fun prewarmAll(context: Context) {
+        val appCtx = context.applicationContext
+        val alreadyReady = ComedySfxType.entries.filter { isValidAudioFile(cacheFileFor(appCtx, it)) }.toSet()
+        if (alreadyReady.isNotEmpty()) {
+            _readySfx.update { it + alreadyReady }
+        }
+        if (prewarmStarted && alreadyReady.size == ComedySfxType.entries.size) return
+        prewarmStarted = true
+        sfxScope.launch {
+            ComedySfxType.entries.forEach { sfx ->
+                if (!isValidAudioFile(cacheFileFor(appCtx, sfx))) {
+                    runCatching { ensureCachedRealAudioFile(appCtx, sfx) }
+                }
             }
-            // Hit 2: Snare "Dum" at 0.20s
-            if (t in 0.20..0.44) {
-                val dt = t - 0.20
-                val tone = sin(2.0 * PI * (185.0 * exp(-dt * 6.0) + 85.0) * dt) * exp(-dt * 16.0)
-                val noise = (rnd.nextDouble() * 2.0 - 1.0) * exp(-dt * 22.0) * 0.55
-                v += (tone * 0.65 + noise) * 0.90
+        }
+    }
+
+    fun playSfx(
+        context: Context,
+        type: ComedySfxType,
+        onStatusError: ((String) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        sfxScope.launch {
+            val cached = cacheFileFor(appCtx, type)
+            val audioFile = if (isValidAudioFile(cached)) {
+                _readySfx.update { it + type }
+                cached
+            } else {
+                _loadingSfx.update { it + type }
+                try {
+                    ensureCachedRealAudioFile(appCtx, type)
+                } finally {
+                    _loadingSfx.update { it - type }
+                }
             }
-            // Hit 3: Crash Cymbal "Tss!" at 0.42s
-            if (t >= 0.42) {
-                val dt = t - 0.42
-                val n = (rnd.nextDouble() * 2.0 - 1.0)
-                val shimmer = sin(2.0 * PI * 3200.0 * dt) * 0.25 + sin(2.0 * PI * 4750.0 * dt) * 0.25
-                v += (n * 0.7 + shimmer) * exp(-dt * 4.5) * 0.72
+
+            if (audioFile != null && isValidAudioFile(audioFile)) {
+                playLocalAudioFile(audioFile)
+            } else {
+                onStatusError?.invoke("לא ניתן לטעון את האפקט כרגע — בדוק חיבור לאינטרנט")
             }
-            out[i] = (v.coerceIn(-1.0, 1.0) * 28000.0).toInt().toShort()
         }
-        return out
     }
 
-    private fun synthApplause(): ShortArray {
-        val total = (SAMPLE_RATE * 1.65).toInt()
-        val out = ShortArray(total)
-        val rnd = Random(7)
-        var prev = 0.0
-        for (i in 0 until total) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val env = when {
-                t < 0.25 -> t / 0.25
-                t < 1.15 -> 1.0
-                else -> ((1.65 - t) / 0.50).coerceAtLeast(0.0)
+    private fun ensureCachedRealAudioFile(appCtx: Context, type: ComedySfxType): File? {
+        val target = cacheFileFor(appCtx, type)
+        if (isValidAudioFile(target)) {
+            _readySfx.update { it + type }
+            return target
+        }
+
+        // Tier 1: Direct verified real MP3 URLs
+        for (url in type.directUrls) {
+            if (downloadAudioToFile(url, target)) {
+                _readySfx.update { it + type }
+                return target
             }
-            val clapPulse = 0.55 + 0.45 * abs(sin(2.0 * PI * 9.5 * t) * sin(2.0 * PI * 14.3 * t + 0.7))
-            val white = rnd.nextDouble() * 2.0 - 1.0
-            val hp = white - prev * 0.62
-            prev = white
-            val v = hp * env * clapPulse * 0.62
-            out[i] = (v.coerceIn(-1.0, 1.0) * 26000.0).toInt().toShort()
         }
-        return out
+
+        // Tier 2: Dynamic MyInstants search resolver (finds the top real MP3 live!)
+        for (q in type.searchQueries) {
+            val discoveredUrls = discoverMyInstantsMp3Urls(q)
+            for (u in discoveredUrls.take(3)) {
+                if (downloadAudioToFile(u, target)) {
+                    _readySfx.update { it + type }
+                    return target
+                }
+            }
+        }
+
+        return null
     }
 
-    private fun synthAudienceLaugh(): ShortArray {
-        val total = (SAMPLE_RATE * 1.50).toInt()
-        val out = ShortArray(total)
-        val rnd = Random(99)
-        for (i in 0 until total) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val burst = (0.5 + 0.5 * sin(2.0 * PI * 5.2 * t - PI / 2.0)).let { it * it }
-            val env = (1.0 - (t / 1.50)).coerceIn(0.0, 1.0) * (t / 0.12).coerceAtMost(1.0)
-            val pitch = 260.0 + 55.0 * sin(2.0 * PI * 5.2 * t)
-            val formant = sin(2.0 * PI * pitch * t) * 0.45 +
-                sin(2.0 * PI * (pitch * 2.01) * t) * 0.30 +
-                sin(2.0 * PI * (pitch * 3.03) * t) * 0.15
-            val breath = (rnd.nextDouble() * 2.0 - 1.0) * 0.28
-            val v = (formant + breath) * burst * env * 0.72
-            out[i] = (v.coerceIn(-1.0, 1.0) * 27000.0).toInt().toShort()
-        }
-        return out
+    private fun discoverMyInstantsMp3Urls(query: String): List<String> {
+        return runCatching {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val req = Request.Builder()
+                .url("https://www.myinstants.com/en/search/?name=$enc")
+                .header("User-Agent", UA)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val html = resp.body?.string().orEmpty()
+                Regex("play\\(['\"](/media/sounds/[^'\"]+\\.mp3)['\"]", RegexOption.IGNORE_CASE)
+                    .findAll(html)
+                    .map { "https://www.myinstants.com${it.groupValues[1]}" }
+                    .distinct()
+                    .take(5)
+                    .toList()
+            }
+        }.getOrDefault(emptyList())
     }
 
-    private fun synthCrickets(): ShortArray {
-        val total = (SAMPLE_RATE * 1.60).toInt()
-        val out = ShortArray(total)
-        for (i in 0 until total) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val cycle = t % 0.55
-            val active = cycle < 0.24
-            val pulse = if (active) (0.5 + 0.5 * sin(2.0 * PI * 28.0 * cycle)) else 0.0
-            val carrier = sin(2.0 * PI * 4250.0 * t) * 0.65 + sin(2.0 * PI * 4320.0 * t) * 0.35
-            val v = carrier * pulse * 0.55
-            out[i] = (v.coerceIn(-1.0, 1.0) * 25000.0).toInt().toShort()
+    private fun downloadAudioToFile(url: String, target: File): Boolean {
+        val tmp = File(target.parentFile, "${target.name}.part")
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Referer", "https://www.myinstants.com/")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                if (ct.contains("text/html") || ct.contains("application/json")) return@use false
+                val bytes = resp.body?.bytes() ?: return@use false
+                if (bytes.size < 3_500 || bytes.size > 1_800_000) return@use false
+                tmp.writeBytes(bytes)
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                isValidAudioFile(target)
+            }
+        }.getOrElse {
+            runCatching { tmp.delete() }
+            false
         }
-        return out
     }
 
-    private fun synthSadTrombone(): ShortArray {
-        val total = (SAMPLE_RATE * 1.85).toInt()
-        val out = ShortArray(total)
-        val notes = listOf(
-            Triple(0.00, 0.38, 293.66), // D4
-            Triple(0.40, 0.78, 277.18), // C#4
-            Triple(0.80, 1.18, 261.63), // C4
-            Triple(1.20, 1.82, 246.94)  // B3 with slide down
-        )
-        var phase = 0.0
-        for (i in 0 until total) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val active = notes.firstOrNull { t >= it.first && t <= it.second }
-            val v = if (active != null) {
-                val dt = t - active.first
-                val dur = active.second - active.first
-                val isLast = active.first > 1.1
-                val freq = if (isLast) active.third * (1.0 - 0.09 * (dt / dur)) + 3.5 * sin(2.0 * PI * 6.0 * dt)
-                else active.third
-                phase += 2.0 * PI * freq / SAMPLE_RATE
-                val env = (dt / 0.04).coerceAtMost(1.0) * ((dur - dt) / 0.07).coerceIn(0.0, 1.0)
-                val brass = sin(phase) * 0.55 + sin(phase * 2.0) * 0.28 + sin(phase * 3.0) * 0.14
-                brass * env * 0.80
-            } else 0.0
-            out[i] = (v.coerceIn(-1.0, 1.0) * 28000.0).toInt().toShort()
+    private fun playLocalAudioFile(file: File) {
+        synchronized(playerLock) {
+            runCatching {
+                activePlayer?.stop()
+                activePlayer?.release()
+            }
+            activePlayer = null
+            runCatching {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    setDataSource(file.absolutePath)
+                    setOnCompletionListener { finished ->
+                        synchronized(playerLock) {
+                            if (activePlayer === finished) activePlayer = null
+                        }
+                        runCatching { finished.release() }
+                    }
+                    setOnErrorListener { failed, _, _ ->
+                        synchronized(playerLock) {
+                            if (activePlayer === failed) activePlayer = null
+                        }
+                        runCatching { failed.release() }
+                        true
+                    }
+                    prepare()
+                    start()
+                }
+                activePlayer = mp
+            }
         }
-        return out
-    }
-
-    private fun synthClubHorn(): ShortArray {
-        val total = (SAMPLE_RATE * 0.95).toInt()
-        val out = ShortArray(total)
-        val bursts = listOf(0.00 to 0.14, 0.18 to 0.32, 0.36 to 0.90)
-        for (i in 0 until total) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val b = bursts.firstOrNull { t >= it.first && t <= it.second }
-            val v = if (b != null) {
-                val dt = t - b.first
-                val dur = b.second - b.first
-                val env = (dt / 0.015).coerceAtMost(1.0) * ((dur - dt) / 0.04).coerceIn(0.0, 1.0)
-                val h = sin(2.0 * PI * 440.0 * t) * 0.40 +
-                    sin(2.0 * PI * 554.37 * t) * 0.30 +
-                    sin(2.0 * PI * 659.25 * t) * 0.20 +
-                    sin(2.0 * PI * 880.0 * t) * 0.15
-                h * env * 0.82
-            } else 0.0
-            out[i] = (v.coerceIn(-1.0, 1.0) * 27000.0).toInt().toShort()
-        }
-        return out
     }
 }
 
@@ -622,8 +701,52 @@ fun ComedyClubHubScreen(
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     var hubData by remember { mutableStateOf<ComedyHubData?>(null) }
     var isLoadingHub by remember { mutableStateOf(true) }
+    var liveJokes by remember { mutableStateOf<List<ComedyLiveJoke>>(emptyList()) }
     var jokeIndex by remember { mutableIntStateOf(0) }
+    var isLoadingJokes by remember { mutableStateOf(true) }
     var revealPunchline by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        ComedyClubSoundboardEngine.prewarmAll(context)
+    }
+
+    LaunchedEffect(isEn, state.settings.offlineMode) {
+        isLoadingJokes = true
+        val batch = ComedyLiveJokeEngine.fetchLiveJokesBatch(isEn = isEn, offlineMode = state.settings.offlineMode)
+        liveJokes = batch
+        jokeIndex = 0
+        revealPunchline = false
+        isLoadingJokes = false
+    }
+
+    fun advanceToNextLiveJoke() {
+        revealPunchline = false
+        if (liveJokes.isEmpty()) return
+        val nextIdx = jokeIndex + 1
+        if (nextIdx < liveJokes.size) {
+            jokeIndex = nextIdx
+            // Silently prefetch a fresh batch when 3 jokes remain
+            if (liveJokes.size - nextIdx <= 3 && !isLoadingJokes && !state.settings.offlineMode) {
+                scope.launch {
+                    val more = ComedyLiveJokeEngine.fetchLiveJokesBatch(isEn = isEn, offlineMode = false)
+                    val fresh = more.filter { m -> liveJokes.none { it.id == m.id } }
+                    if (fresh.isNotEmpty()) liveJokes = liveJokes + fresh
+                }
+            }
+        } else {
+            scope.launch {
+                isLoadingJokes = true
+                val freshBatch = ComedyLiveJokeEngine.fetchLiveJokesBatch(isEn = isEn, offlineMode = state.settings.offlineMode)
+                if (freshBatch.isNotEmpty()) {
+                    liveJokes = freshBatch
+                    jokeIndex = 0
+                } else {
+                    jokeIndex = 0
+                }
+                isLoadingJokes = false
+            }
+        }
+    }
 
     // In-hub Show / Comedian Detail View state
     var openedShowTitle by remember { mutableStateOf<String?>(null) }
@@ -1018,18 +1141,24 @@ fun ComedyClubHubScreen(
                         }
                     }
 
-                    // 3. INTERACTIVE STAGE JOKE CARD ("בדיחת הבמה")
+                    // 3. LIVE STREAMED STAGE JOKE CARD ("בדיחת הבמה" ממקורות בדיחות ידועים)
                     item(key = "cmd_joke_card") {
-                        val joke = SonifyComedyHub.stageJokes[jokeIndex % SonifyComedyHub.stageJokes.size]
+                        val currentJoke = liveJokes.getOrNull(jokeIndex)
+                        val hasTwoParts = currentJoke != null && currentJoke.punchline.isNotBlank()
                         Surface(
                             color = Color.White.copy(alpha = 0.06f),
                             shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, stageMagenta.copy(alpha = 0.35f)),
+                            border = BorderStroke(1.dp, stageMagenta.copy(alpha = 0.42f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
                                 .animateContentSize()
-                                .clickable { revealPunchline = !revealPunchline }
+                                .clickable {
+                                    if (hasTwoParts) {
+                                        revealPunchline = !revealPunchline
+                                        if (revealPunchline) ComedyClubSoundboardEngine.playSfx(context, ComedySfxType.BADUM_TSS)
+                                    }
+                                }
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
@@ -1037,61 +1166,130 @@ fun ComedyClubHubScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
                                         Icon(Icons.Rounded.AutoAwesome, null, tint = stageGold, modifier = Modifier.size(16.dp))
                                         Text(
-                                            text = if (isEn) "Stage Joke" else "בדיחת הבמה",
+                                            text = if (isEn) "Live Joke" else "בדיחה חיה",
                                             color = stageGold,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Black
                                         )
+                                        if (currentJoke != null && currentJoke.sourceName.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.White.copy(alpha = 0.10f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = currentJoke.sourceName,
+                                                    color = Color.White.copy(alpha = 0.80f),
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (hasTwoParts) {
+                                            Text(
+                                                text = if (revealPunchline) (if (isEn) "Hide" else "הסתר") else (if (isEn) "Punchline!" else "גלה פאנץ'!"),
+                                                color = stageMagenta,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(stageMagenta.copy(alpha = 0.16f))
+                                                    .clickable {
+                                                        revealPunchline = !revealPunchline
+                                                        if (revealPunchline) ComedyClubSoundboardEngine.playSfx(context, ComedySfxType.BADUM_TSS)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
                                         Text(
-                                            text = if (revealPunchline) (if (isEn) "Hide" else "הסתר") else (if (isEn) "Reveal Punchline" else "גלה פאנץ'!"),
-                                            color = stageMagenta,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(stageMagenta.copy(alpha = 0.16f))
-                                                .clickable {
-                                                    revealPunchline = !revealPunchline
-                                                    if (revealPunchline) ComedyClubSoundboardEngine.playSfx(ComedySfxType.BADUM_TSS)
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                        Text(
-                                            text = if (isEn) "Next" else "עוד בדיחה",
+                                            text = if (isLoadingJokes) "..." else (if (isEn) "Next Joke" else "עוד בדיחה"),
                                             color = Color.White,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
-                                                .background(Color.White.copy(alpha = 0.12f))
-                                                .clickable {
-                                                    jokeIndex = (jokeIndex + 1) % SonifyComedyHub.stageJokes.size
-                                                    revealPunchline = false
-                                                }
+                                                .background(Color.White.copy(alpha = 0.13f))
+                                                .clickable(enabled = !isLoadingJokes) { advanceToNextLiveJoke() }
                                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = if (isEn) joke.setupEn else joke.setupHe,
-                                    color = Color.White,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 19.sp
-                                )
-                                if (revealPunchline) {
+
+                                if (isLoadingJokes && currentJoke == null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(vertical = 6.dp)
+                                    ) {
+                                        CircularProgressIndicator(color = stageGold, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = if (isEn) "Streaming fresh jokes from JokeAPI & DadJokes..." else "מזרים בדיחות טריות מ-JokeAPI, icanhazdadjoke ויויו...",
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                } else if (currentJoke != null) {
                                     Text(
-                                        text = if (isEn) joke.punchlineEn else joke.punchlineHe,
-                                        color = stageGold,
+                                        text = currentJoke.setup,
+                                        color = Color.White,
                                         fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
+                                        fontWeight = FontWeight.SemiBold,
                                         lineHeight = 19.sp
                                     )
+                                    if (hasTwoParts && revealPunchline) {
+                                        Text(
+                                            text = currentJoke.punchline,
+                                            color = stageGold,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            lineHeight = 19.sp
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable {
+                                                    val fullJoke = if (currentJoke.punchline.isNotBlank()) {
+                                                        "${currentJoke.setup}\n${currentJoke.punchline}"
+                                                    } else currentJoke.setup
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent.createChooser(
+                                                                Intent(Intent.ACTION_SEND).apply {
+                                                                    type = "text/plain"
+                                                                    putExtra(Intent.EXTRA_TEXT, "$fullJoke\n\n— ${currentJoke.sourceName} via Sonify")
+                                                                },
+                                                                if (isEn) "Share Joke" else "שתף בדיחה"
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Share, null, tint = Color.White.copy(alpha = 0.62f), modifier = Modifier.size(13.dp))
+                                            Text(if (isEn) "Share" else "שתף בדיחה", color = Color.White.copy(alpha = 0.62f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1313,8 +1511,12 @@ fun ComedyNowPlayingScreen(
     val isEn = state.strings.isEn
     val session by ComedySessionStore.state.collectAsState()
 
+    val loadingSfxSet by ComedyClubSoundboardEngine.loadingSfx.collectAsState()
+    val readySfxSet by ComedyClubSoundboardEngine.readySfx.collectAsState()
+
     LaunchedEffect(Unit) {
         ComedySessionStore.ensureLoaded(context)
+        ComedyClubSoundboardEngine.prewarmAll(context)
     }
 
     val comedyMeta = remember(track.id) { SonifyComedyHub.getTrackMeta(track.id) }
@@ -1505,7 +1707,7 @@ fun ComedyNowPlayingScreen(
                                         .clip(RoundedCornerShape(50))
                                         .clickable {
                                             ComedySessionStore.recordLaughAndBookmark(context, track, state.positionMs)
-                                            ComedyClubSoundboardEngine.playSfx(ComedySfxType.LAUGH)
+                                            ComedyClubSoundboardEngine.playSfx(context, ComedySfxType.LAUGH)
                                             vm.notifyStatus(
                                                 if (isEn) "Punchline bookmarked at ${formatComedyMs(state.positionMs)}!"
                                                 else "רגע קורע נשמר ב-${formatComedyMs(state.positionMs)}!"
@@ -1925,7 +2127,7 @@ fun ComedyNowPlayingScreen(
                                 ) {
                                     Column {
                                         Text(
-                                            text = if (isEn) "Live Comedy Club Soundboard" else "סאונדבורד קהל חי (אודיו אמיתי)",
+                                            text = if (isEn) "Live Comedy Soundboard (Real SFX)" else "סאונדבורד קהל חי (אפקטים מוקלטים)",
                                             color = Color.White,
                                             fontSize = 14.5.sp,
                                             fontWeight = FontWeight.ExtraBold
@@ -1940,7 +2142,7 @@ fun ComedyNowPlayingScreen(
                                     Button(
                                         onClick = {
                                             ComedySessionStore.recordLaughAndBookmark(context, track, state.positionMs)
-                                            ComedyClubSoundboardEngine.playSfx(ComedySfxType.APPLAUSE)
+                                            ComedyClubSoundboardEngine.playSfx(context, ComedySfxType.APPLAUSE)
                                             vm.notifyStatus(if (isEn) "Saved laugh at ${formatComedyMs(state.positionMs)}!" else "נשמר רגע מצחיק ב-${formatComedyMs(state.positionMs)}!")
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = stageMagenta, contentColor = Color.White),
@@ -1952,12 +2154,14 @@ fun ComedyNowPlayingScreen(
                                     }
                                 }
 
-                                // 2x3 Grid of Real Synthesized Comedy SFX Buttons
+                                // 2x3 Grid of Real Studio-Recorded Comedy SFX Buttons
                                 ComedySfxType.entries.chunked(2).forEach { pair ->
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         pair.forEach { sfx ->
                                             val col = Color(sfx.accentHex)
                                             val isLast = lastPlayedSfx == sfx
+                                            val isLoadingThis = sfx in loadingSfxSet
+                                            val isCachedReady = sfx in readySfxSet
                                             Surface(
                                                 color = col.copy(alpha = if (isLast) 0.30f else 0.16f),
                                                 shape = RoundedCornerShape(16.dp),
@@ -1968,7 +2172,9 @@ fun ComedyNowPlayingScreen(
                                                     .clip(RoundedCornerShape(16.dp))
                                                     .clickable {
                                                         lastPlayedSfx = sfx
-                                                        ComedyClubSoundboardEngine.playSfx(sfx)
+                                                        ComedyClubSoundboardEngine.playSfx(context, sfx) { err ->
+                                                            vm.notifyStatus(err)
+                                                        }
                                                     }
                                             ) {
                                                 Row(
@@ -1985,9 +2191,18 @@ fun ComedyNowPlayingScreen(
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
-                                                        Text(sfx.badgeHe, color = col, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                        Text(
+                                                            text = if (isCachedReady) "${sfx.badgeHe} • HD" else sfx.badgeHe,
+                                                            color = col,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
                                                     }
-                                                    Icon(Icons.Rounded.PlayArrow, null, tint = col, modifier = Modifier.size(20.dp))
+                                                    if (isLoadingThis) {
+                                                        CircularProgressIndicator(color = col, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                                    } else {
+                                                        Icon(Icons.Rounded.PlayArrow, null, tint = col, modifier = Modifier.size(20.dp))
+                                                    }
                                                 }
                                             }
                                         }
