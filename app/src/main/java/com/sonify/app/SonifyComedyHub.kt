@@ -7,10 +7,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -59,6 +61,14 @@ data class ComedyStageJoke(
     val punchlineHe: String,
     val setupEn: String,
     val punchlineEn: String
+)
+
+data class ComedyLiveJoke(
+    val id: String,
+    val setup: String,
+    val punchline: String,
+    val sourceName: String,
+    val categoryLabel: String = ""
 )
 
 /**
@@ -878,4 +888,323 @@ object SonifyComedyHub {
             false to (ex.message?.take(60) ?: "שגיאה בהורדה")
         }
     }
+}
+
+
+/**
+ * Streams live jokes dynamically from well-known public joke sources:
+ * 1) JokeAPI v2 (v2.jokeapi.dev)
+ * 2) Official Joke API (official-joke-api.appspot.com)
+ * 3) icanhazdadjoke (icanhazdadjoke.com)
+ * 4) Yo-Yoo Israeli Jokes (yo-yoo.co.il/jokes — native Hebrew jokes!)
+ * Automatically translates English API jokes into natural Hebrew when UI is in Hebrew.
+ */
+object ComedyLiveJokeEngine {
+    private const val UA =
+        "SonifyAndroidApp/12.5 (Comedy Club Live Jokes; https://github.com/arirpays-hue/animated-goggles)"
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val seenIds = ConcurrentHashMap.newKeySet<String>()
+    private val rng = Random()
+
+    fun clearSeen() {
+        seenIds.clear()
+    }
+
+    suspend fun fetchLiveJokesBatch(
+        isEn: Boolean,
+        offlineMode: Boolean
+    ): List<ComedyLiveJoke> = withContext(Dispatchers.IO) {
+        if (offlineMode) {
+            return@withContext fallbackLocalJokes(isEn)
+        }
+
+        val (heNative, officialList, jokeApiList, dadList) = coroutineScope {
+            val heJob = async {
+                if (!isEn) runCatching { fetchYoYooHebrewJokes(maxCount = 8) }.getOrDefault(emptyList())
+                else emptyList()
+            }
+            val offJob = async {
+                runCatching { fetchOfficialJokeApiBatch() }.getOrDefault(emptyList())
+            }
+            val jApiJob = async {
+                runCatching { fetchJokeApiV2Batch() }.getOrDefault(emptyList())
+            }
+            val dadJob = async {
+                runCatching { fetchIcanHazDadJokesBatch() }.getOrDefault(emptyList())
+            }
+            QuadJokes(heJob.await(), offJob.await(), jApiJob.await(), dadJob.await())
+        }
+
+        val globalPool = buildList<ComedyLiveJoke> {
+            val maxLen = maxOf(officialList.size, jokeApiList.size, dadList.size)
+            for (i in 0 until maxLen) {
+                officialList.getOrNull(i)?.let(::add)
+                jokeApiList.getOrNull(i)?.let(::add)
+                dadList.getOrNull(i)?.let(::add)
+            }
+        }
+            .filter { it.id !in seenIds }
+            .distinctBy { it.setup.lowercase(Locale.ROOT).take(40) }
+            .take(if (isEn) 16 else 10)
+
+        val localizedGlobal = if (isEn) {
+            globalPool
+        } else {
+            coroutineScope {
+                globalPool.map { jk ->
+                    async {
+                        val trSetup = translateEnToHe(jk.setup)
+                        val trPunch = if (jk.punchline.isNotBlank()) translateEnToHe(jk.punchline) else ""
+                        if (trSetup.isNotBlank() && (jk.punchline.isBlank() || trPunch.isNotBlank())) {
+                            jk.copy(setup = trSetup, punchline = trPunch)
+                        } else {
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+
+        val freshHe = heNative.filter { it.id !in seenIds }
+        val combined = buildList<ComedyLiveJoke> {
+            val maxMix = maxOf(freshHe.size, localizedGlobal.size)
+            for (i in 0 until maxMix) {
+                freshHe.getOrNull(i)?.let(::add)
+                localizedGlobal.getOrNull(i)?.let(::add)
+            }
+        }.distinctBy { it.id }
+
+        if (combined.isNotEmpty()) {
+            combined.forEach { seenIds.add(it.id) }
+            if (seenIds.size > 400) seenIds.clear()
+            combined
+        } else {
+            val rawFallback = (heNative + officialList + jokeApiList + dadList).distinctBy { it.id }
+            if (rawFallback.isNotEmpty()) rawFallback.shuffled().take(12)
+            else fallbackLocalJokes(isEn)
+        }
+    }
+
+    private data class QuadJokes(
+        val a: List<ComedyLiveJoke>,
+        val b: List<ComedyLiveJoke>,
+        val c: List<ComedyLiveJoke>,
+        val d: List<ComedyLiveJoke>
+    )
+
+    private fun fallbackLocalJokes(isEn: Boolean): List<ComedyLiveJoke> =
+        SonifyComedyHub.stageJokes.mapIndexed { idx, j ->
+            ComedyLiveJoke(
+                id = "local_$idx",
+                setup = if (isEn) j.setupEn else j.setupHe,
+                punchline = if (isEn) j.punchlineEn else j.punchlineHe,
+                sourceName = if (isEn) "Offline Stage" else "מאגר אופליין",
+                categoryLabel = if (isEn) "Stand-Up" else "במה"
+            )
+        }
+
+    // Source 1: Official Joke API (https://official-joke-api.appspot.com/jokes/ten)
+    private fun fetchOfficialJokeApiBatch(): List<ComedyLiveJoke> {
+        val req = Request.Builder()
+            .url("https://official-joke-api.appspot.com/jokes/ten")
+            .header("User-Agent", UA)
+            .header("Accept", "application/json")
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val arr = JSONArray(resp.body?.string() ?: return emptyList())
+            buildList<ComedyLiveJoke> {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optInt("id", i)
+                    val setup = cleanJokeText(o.optString("setup"))
+                    val punch = cleanJokeText(o.optString("punchline"))
+                    val type = o.optString("type").trim()
+                    if (setup.length >= 6 && punch.length >= 2) {
+                        add(
+                            ComedyLiveJoke(
+                                id = "ojapi_$id",
+                                setup = setup,
+                                punchline = punch,
+                                sourceName = "Official Joke API",
+                                categoryLabel = type.replaceFirstChar { it.uppercase() }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Source 2: JokeAPI v2 (https://v2.jokeapi.dev/joke/Any)
+    private fun fetchJokeApiV2Batch(): List<ComedyLiveJoke> {
+        val url = "https://v2.jokeapi.dev/joke/Any?blacklistFlags=nsfw,religious,political,racist,sexist,explicit&amount=10"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Accept", "application/json")
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val root = JSONObject(resp.body?.string() ?: return emptyList())
+            val arr = root.optJSONArray("jokes") ?: return emptyList()
+            buildList<ComedyLiveJoke> {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optInt("id", i)
+                    val cat = o.optString("category").trim()
+                    val type = o.optString("type").trim()
+                    if (type == "twopart") {
+                        val setup = cleanJokeText(o.optString("setup"))
+                        val deliv = cleanJokeText(o.optString("delivery"))
+                        if (setup.length >= 6 && deliv.length >= 2) {
+                            add(ComedyLiveJoke("japi_$id", setup, deliv, "JokeAPI", cat))
+                        }
+                    } else {
+                        val single = cleanJokeText(o.optString("joke"))
+                        if (single.length >= 10) {
+                            val (s, p) = splitQuestionJoke(single)
+                            add(ComedyLiveJoke("japi_$id", s, p, "JokeAPI", cat))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Source 3: icanhazdadjoke.com (https://icanhazdadjoke.com/search)
+    private fun fetchIcanHazDadJokesBatch(): List<ComedyLiveJoke> {
+        val page = 1 + rng.nextInt(25)
+        val req = Request.Builder()
+            .url("https://icanhazdadjoke.com/search?limit=12&page=$page")
+            .header("User-Agent", UA)
+            .header("Accept", "application/json")
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val arr = JSONObject(resp.body?.string() ?: return emptyList()).optJSONArray("results") ?: return emptyList()
+            buildList<ComedyLiveJoke> {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    val raw = cleanJokeText(o.optString("joke"))
+                    if (id.isNotBlank() && raw.length >= 10) {
+                        val (s, p) = splitQuestionJoke(raw)
+                        add(ComedyLiveJoke("dad_$id", s, p, "icanhazdadjoke", "Dad Joke"))
+                    }
+                }
+            }
+        }
+    }
+
+    // Source 4: Yo-Yoo Israeli Jokes (https://www.yo-yoo.co.il/jokes/)
+    private fun fetchYoYooHebrewJokes(maxCount: Int): List<ComedyLiveJoke> {
+        val pageNum = 1 + rng.nextInt(14)
+        val url = if (pageNum == 1) "https://www.yo-yoo.co.il/jokes/" else "https://www.yo-yoo.co.il/jokes/index.php?page=$pageNum"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val html = resp.body?.string().orEmpty()
+            if (html.length < 200) return emptyList()
+
+            val candidates = mutableListOf<String>()
+            val patterns = listOf(
+                Regex("<div[^>]*class=[\"'][^\"']*joke[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+                Regex("<p[^>]*class=[\"'][^\"']*joke[^\"']*[\"'][^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+                Regex("<td[^>]*class=[\"'][^\"']*joke[^\"']*[\"'][^>]*>(.*?)</td>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            )
+            for (pat in patterns) {
+                pat.findAll(html).forEach { m ->
+                    val txt = stripHtmlToHebrewText(m.groupValues[1])
+                    if (txt.length in 24..340 && txt.any { it in '\u0590'..'\u05FF' } &&
+                        !txt.contains("דירוג:") && !txt.contains("תגובות") && !txt.contains("שלח בדיחה")
+                    ) {
+                        candidates.add(txt)
+                    }
+                }
+                if (candidates.size >= maxCount) break
+            }
+
+            candidates.distinct().shuffled().take(maxCount).map { raw ->
+                val (s, p) = splitQuestionJoke(raw)
+                ComedyLiveJoke(
+                    id = "yoyoo_${kotlin.math.abs(raw.hashCode())}",
+                    setup = s,
+                    punchline = p,
+                    sourceName = "יויו בדיחות",
+                    categoryLabel = "עברית"
+                )
+            }
+        }
+    }
+
+    private fun translateEnToHe(englishText: String): String {
+        val clean = englishText.trim()
+        if (clean.isBlank()) return ""
+        return runCatching {
+            val enc = URLEncoder.encode(clean, "UTF-8")
+            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=iw&dt=t&q=$enc"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val root = JSONArray(resp.body?.string() ?: return@use "")
+                val segs = root.optJSONArray(0) ?: return@use ""
+                buildString {
+                    for (i in 0 until segs.length()) {
+                        val part = segs.optJSONArray(i)?.optString(0).orEmpty()
+                        append(part)
+                    }
+                }.trim()
+            }
+        }.getOrDefault("")
+    }
+
+    private fun splitQuestionJoke(text: String): Pair<String, String> {
+        val qIdx = text.indexOf('?')
+        if (qIdx in 6..(text.length - 4)) {
+            val left = text.substring(0, qIdx + 1).trim()
+            val right = text.substring(qIdx + 1).trim().removePrefix("-").removePrefix("–").trim()
+            if (right.length >= 2) return left to right
+        }
+        val nlIdx = text.indexOf('\n')
+        if (nlIdx in 6..(text.length - 4)) {
+            val left = text.substring(0, nlIdx).trim()
+            val right = text.substring(nlIdx + 1).trim()
+            if (right.length >= 2) return left to right
+        }
+        return text to ""
+    }
+
+    private fun cleanJokeText(raw: String): String = raw
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .replace(Regex("[ \\t]+"), " ")
+        .trim()
+
+    private fun stripHtmlToHebrewText(rawHtml: String): String = rawHtml
+        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("<[^>]+>"), " ")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+        .replace("&nbsp;", " ")
+        .replace(Regex("[ \\t]+"), " ")
+        .replace(Regex("\\n\\s+"), "\n")
+        .trim()
 }
