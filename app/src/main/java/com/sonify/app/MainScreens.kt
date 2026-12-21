@@ -146,6 +146,7 @@ fun ArtworkImage(
     targetSizePx: Int = 280
 ) {
     WorkoutPlayerGlobalAutoHost()
+    ComedyClubGlobalAutoHost()
     val context = LocalContext.current
     val offlineArtVer by OfflineArtworkStore.version.collectAsState()
     val turboPolicy by LowEndDeviceTurboBooster.policy.collectAsState()
@@ -1613,6 +1614,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "home")
     WorkoutPlayerHost(vm = vm, state = state, hostTag = "home")
+    ComedyClubHost(vm = vm, state = state, hostTag = "home")
     SonifyCoolLabHost(vm = vm, state = state, hostTag = "home")
 }
 
@@ -2415,6 +2417,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "search")
     WorkoutPlayerHost(vm = vm, state = state, hostTag = "search")
+    ComedyClubHost(vm = vm, state = state, hostTag = "search")
     SonifyCoolLabHost(vm = vm, state = state, hostTag = "search")
 }
 
@@ -2940,6 +2943,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "artist")
     WorkoutPlayerHost(vm = vm, state = state, hostTag = "artist")
+    ComedyClubHost(vm = vm, state = state, hostTag = "artist")
     SonifyCoolLabHost(vm = vm, state = state, hostTag = "artist")
 }
 
@@ -4617,6 +4621,7 @@ fun PlaylistDetailScreen(playlist: Playlist, state: UiState, vm: AppViewModel) {
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "playlist")
     WorkoutPlayerHost(vm = vm, state = state, hostTag = "playlist")
+    ComedyClubHost(vm = vm, state = state, hostTag = "playlist")
     SonifyCoolLabHost(vm = vm, state = state, hostTag = "playlist")
 }
 
@@ -5540,6 +5545,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
 
     StreamedPodcastPlayerHost(vm = vm, state = state, hostTag = "library")
     WorkoutPlayerHost(vm = vm, state = state, hostTag = "library")
+    ComedyClubHost(vm = vm, state = state, hostTag = "library")
     SonifyCoolLabHost(vm = vm, state = state, hostTag = "library")
     LovedPodcastsLibraryHost(vm = vm, state = state)
 }
