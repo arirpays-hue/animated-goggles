@@ -24,6 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -34,8 +37,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -695,8 +702,38 @@ fun ComedyClubHubScreen(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val isEn = state.strings.isEn
     val scope = rememberCoroutineScope()
+
+    // Dedicated Comedy Search state
+    var searchQuery by remember { mutableStateOf("") }
+    var activeSearchQuery by remember { mutableStateOf("") }
+    var searchResult by remember { mutableStateOf<ComedySearchResult?>(null) }
+    var isSearchingComedy by remember { mutableStateOf(false) }
+    var searchFilterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Clips, 2=Shows & Podcasts
+
+    fun runComedySearch(rawQ: String) {
+        val clean = rawQ.trim()
+        searchQuery = clean
+        if (clean.isBlank()) {
+            activeSearchQuery = ""
+            searchResult = null
+            isSearchingComedy = false
+            return
+        }
+        focusManager.clearFocus()
+        activeSearchQuery = clean
+        isSearchingComedy = true
+        searchFilterTab = 0
+        scope.launch {
+            val res = SonifyComedyHub.searchComedyContent(clean, state.settings, vm.repo)
+            if (activeSearchQuery == clean) {
+                searchResult = res
+                isSearchingComedy = false
+            }
+        }
+    }
 
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     var hubData by remember { mutableStateOf<ComedyHubData?>(null) }
@@ -829,11 +866,15 @@ fun ComedyClubHubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            IconButton(
-                                onClick = { openedShowTitle = null },
-                                modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.11f))
+                                    .clickable { openedShowTitle = null },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, null, tint = Color.White)
+                                Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, null, tint = Color.White, modifier = Modifier.size(21.dp))
                             }
                             Text(
                                 text = if (isEn) "COMEDY SHOW" else "מופע קומדיה",
@@ -967,11 +1008,20 @@ fun ComedyClubHubScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                IconButton(
-                                    onClick = onDismiss,
-                                    modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.11f))
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.11f))
+                                        .clickable { onDismiss() },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward, null, tint = Color.White)
+                                    Icon(
+                                        if (isEn) Icons.Rounded.ArrowBack else Icons.Rounded.ArrowForward,
+                                        null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
 
                                 Surface(
@@ -980,52 +1030,72 @@ fun ComedyClubHubScreen(
                                     border = BorderStroke(1.dp, stageGold.copy(alpha = 0.7f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         Icon(Icons.Rounded.Mic, null, tint = stageGold, modifier = Modifier.size(15.dp))
                                         Text(
-                                            text = if (isEn) "SONIFY COMEDY CLUB" else "מועדון הקומדיה • לייב",
+                                            text = if (isEn) "COMEDY CLUB" else "מועדון הקומדיה • לייב",
                                             color = Color.White,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Black,
-                                            letterSpacing = 0.7.sp
+                                            letterSpacing = 0.5.sp,
+                                            maxLines = 1
                                         )
                                     }
                                 }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    IconButton(
-                                        onClick = {
-                                            SonifyComedyHub.clearHubCache()
-                                            scope.launch {
-                                                isLoadingHub = true
-                                                val eff = if (selectedTabIndex == 0) -1 else selectedTabIndex
-                                                hubData = SonifyComedyHub.loadComedyClubHub(eff, state.settings, vm.repo, forceRefresh = true)
-                                                isLoadingHub = false
-                                            }
-                                        },
-                                        modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.11f))
+                                            .clickable {
+                                                SonifyComedyHub.clearHubCache()
+                                                ComedyLiveJokeEngine.clearSeen()
+                                                scope.launch {
+                                                    isLoadingHub = true
+                                                    val eff = if (selectedTabIndex == 0) -1 else selectedTabIndex
+                                                    hubData = SonifyComedyHub.loadComedyClubHub(eff, state.settings, vm.repo, forceRefresh = true)
+                                                    isLoadingHub = false
+                                                }
+                                                scope.launch {
+                                                    isLoadingJokes = true
+                                                    liveJokes = ComedyLiveJokeEngine.fetchLiveJokesBatch(isEn = isEn, offlineMode = state.settings.offlineMode)
+                                                    jokeIndex = 0
+                                                    revealPunchline = false
+                                                    isLoadingJokes = false
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(20.dp))
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            val shareUrl = "sonify://category/Comedy"
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent.createChooser(
-                                                        Intent(Intent.ACTION_SEND).apply {
-                                                            type = "text/plain"
-                                                            putExtra(Intent.EXTRA_TEXT, "Sonify Comedy Club: $shareUrl")
-                                                        },
-                                                        if (isEn) "Share Comedy Club" else "שתף מועדון קומדיה"
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.11f))
+                                            .clickable {
+                                                val shareUrl = "sonify://category/Comedy"
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent.createChooser(
+                                                            Intent(Intent.ACTION_SEND).apply {
+                                                                type = "text/plain"
+                                                                putExtra(Intent.EXTRA_TEXT, "Sonify Comedy Club: $shareUrl")
+                                                            },
+                                                            if (isEn) "Share Comedy Club" else "שתף מועדון קומדיה"
+                                                        )
                                                     )
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.Rounded.Share, null, tint = Color.White, modifier = Modifier.size(19.dp))
                                     }
@@ -1071,7 +1141,11 @@ fun ComedyClubHubScreen(
                                             lineHeight = 17.sp
                                         )
                                         Spacer(Modifier.height(2.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Button(
                                                 onClick = {
                                                     val clips = data?.featuredClips.orEmpty()
@@ -1084,14 +1158,16 @@ fun ComedyClubHubScreen(
                                                 },
                                                 colors = ButtonDefaults.buttonColors(containerColor = stageGold, contentColor = Color.Black),
                                                 shape = RoundedCornerShape(50),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                                 modifier = Modifier.height(42.dp)
                                             ) {
                                                 Icon(Icons.Rounded.Casino, null, modifier = Modifier.size(18.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (isEn) "Surprise Laugh!" else "הפתע אותי בקטע מצחיק!",
+                                                    text = if (isEn) "Surprise Laugh!" else "הפתע אותי!",
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.5.sp
+                                                    fontSize = 12.5.sp,
+                                                    maxLines = 1
                                                 )
                                             }
                                             if (state.currentTrack != null && ComedyClubController.isActiveComedySession.value) {
@@ -1099,11 +1175,18 @@ fun ComedyClubHubScreen(
                                                     onClick = { ComedyClubController.openPlayer() },
                                                     border = BorderStroke(1.dp, stageGold),
                                                     shape = RoundedCornerShape(50),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                                     modifier = Modifier.height(42.dp)
                                                 ) {
                                                     Icon(Icons.Rounded.GraphicEq, null, tint = stageGold, modifier = Modifier.size(17.dp))
                                                     Spacer(Modifier.width(5.dp))
-                                                    Text(if (isEn) "Stage Player" else "לנגן הבמה", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    Text(
+                                                        text = if (isEn) "Stage Player" else "נגן הבמה",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 12.sp,
+                                                        maxLines = 1
+                                                    )
                                                 }
                                             }
                                         }
@@ -1113,6 +1196,291 @@ fun ComedyClubHubScreen(
                         }
                     }
 
+                    // 1B. DEDICATED COMEDY SEARCH BAR (SEARCHES STAND-UP, SKETCHES, PODCASTS & CLUBS)
+                    item(key = "cmd_search_bar") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.09f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (activeSearchQuery.isNotBlank() || searchQuery.isNotBlank()) stageGold.copy(alpha = 0.8f)
+                                        else Color.White.copy(alpha = 0.16f)
+                                    ),
+                                    modifier = Modifier.weight(1f).height(46.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Search, null, tint = stageGold, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                            if (searchQuery.isEmpty()) {
+                                                Text(
+                                                    text = if (isEn) "Search stand-up, comedian or podcast..." else "חפש סטנדאפיסט, מערכון או פודקאסט קומדיה...",
+                                                    color = Color.White.copy(alpha = 0.55f),
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = searchQuery,
+                                                onValueChange = { next ->
+                                                    searchQuery = next
+                                                    if (next.isBlank()) {
+                                                        activeSearchQuery = ""
+                                                        searchResult = null
+                                                        isSearchingComedy = false
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                                cursorBrush = SolidColor(stageGold),
+                                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                                keyboardActions = KeyboardActions(onSearch = { runComedySearch(searchQuery) }),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        if (searchQuery.isNotEmpty() || activeSearchQuery.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.14f))
+                                                    .clickable { runComedySearch("") },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.Close, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (searchQuery.isNotBlank()) stageGold else Color.White.copy(alpha = 0.12f))
+                                        .clickable(enabled = searchQuery.isNotBlank()) { runComedySearch(searchQuery) }
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Search" else "חפש",
+                                        color = if (searchQuery.isNotBlank()) Color.Black else Color.White.copy(alpha = 0.6f),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+
+                            // Quick 1-tap Comedy Search Suggestions
+                            val quickChips = if (isEn) SonifyComedyHub.quickSearchChipsEn else SonifyComedyHub.quickSearchChipsHe
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                items(quickChips, key = { "qchip_$it" }) { chip ->
+                                    val isCurrentQ = activeSearchQuery.equals(chip, ignoreCase = true)
+                                    Surface(
+                                        color = if (isCurrentQ) stageMagenta.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.07f),
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.dp, if (isCurrentQ) stageMagenta else Color.White.copy(alpha = 0.11f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { runComedySearch(chip) }
+                                    ) {
+                                        Text(
+                                            text = chip,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ACTIVE COMEDY SEARCH RESULTS VIEW
+                    if (activeSearchQuery.isNotBlank()) {
+                        item(key = "cmd_search_hdr") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isEn) "Comedy results: \"$activeSearchQuery\"" else "תוצאות קומדיה: \"$activeSearchQuery\"",
+                                        color = Color.White,
+                                        fontSize = 16.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (isEn) "Back to Club" else "חזרה למועדון",
+                                        color = stageGold,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(stageGold.copy(alpha = 0.15f))
+                                            .clickable { runComedySearch("") }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+
+                                val res = searchResult
+                                val tabs = listOf(
+                                    0 to (if (isEn) "All" else "הכל"),
+                                    1 to (if (isEn) "Clips (${res?.clips?.size ?: 0})" else "קטעי סטנדאפ (${res?.clips?.size ?: 0})"),
+                                    2 to (if (isEn) "Shows (${res?.shows?.size ?: 0})" else "מופעים ופודקאסטים (${res?.shows?.size ?: 0})")
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(tabs) { (tIdx, tLbl) ->
+                                        val sel = searchFilterTab == tIdx
+                                        Surface(
+                                            color = if (sel) stageGold else Color.White.copy(alpha = 0.09f),
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { searchFilterTab = tIdx }
+                                        ) {
+                                            Text(
+                                                text = tLbl,
+                                                color = if (sel) Color.Black else Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isSearchingComedy) {
+                            item(key = "cmd_search_loading") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(color = stageGold)
+                                    Text(
+                                        text = if (isEn) "Searching stand-up, podcasts & clubs..." else "מחפש סטנדאפ, מערכונים ופודקאסטים...",
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            val res = searchResult
+                            val matchedComedians = res?.matchingComedians.orEmpty()
+                            val matchedShows = res?.shows.orEmpty()
+                            val matchedClips = res?.clips.orEmpty()
+
+                            if (matchedComedians.isEmpty() && matchedShows.isEmpty() && matchedClips.isEmpty()) {
+                                item(key = "cmd_search_empty") {
+                                    Text(
+                                        text = if (isEn) "No comedy matches found for \"$activeSearchQuery\"." else "לא נמצאו קטעי קומדיה עבור \"$activeSearchQuery\".",
+                                        color = Color.White.copy(alpha = 0.65f),
+                                        fontSize = 13.5.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(28.dp)
+                                    )
+                                }
+                            } else {
+                                if (searchFilterTab == 0 && matchedComedians.isNotEmpty()) {
+                                    item(key = "cmd_search_comedians") {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            items(matchedComedians, key = { "scom_${it.id}" }) { com ->
+                                                val comName = if (isEn) com.nameEn else com.nameHe
+                                                val comTag = if (isEn) com.tagEn else com.tagHe
+                                                Column(
+                                                    modifier = Modifier
+                                                        .width(86.dp)
+                                                        .clickable {
+                                                            val plId = SonifyComedyHub.getComedianPlaylistId(com)
+                                                            openComedyShow(plId, comName, comTag, com.avatarUrl)
+                                                        },
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(72.dp)
+                                                            .clip(CircleShape)
+                                                            .border(2.dp, Color(com.accentHex), CircleShape)
+                                                    ) {
+                                                        ArtistPortraitCircle(comName, com.avatarUrl, size = 72.dp, targetSizePx = 160)
+                                                    }
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(comName, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if ((searchFilterTab == 0 || searchFilterTab == 2) && matchedShows.isNotEmpty()) {
+                                    item(key = "cmd_search_shows") {
+                                        ComedyShowShelf(
+                                            title = if (isEn) "Comedy Podcasts & Shows" else "מופעים ופודקאסטים תואמים",
+                                            shows = matchedShows,
+                                            accent = stageMagenta,
+                                            onOpenShow = { card -> openComedyShow(card.playlistId, card.title, card.subtitle, card.artworkUrl) }
+                                        )
+                                    }
+                                }
+
+                                if ((searchFilterTab == 0 || searchFilterTab == 1) && matchedClips.isNotEmpty()) {
+                                    item(key = "cmd_search_clips_hdr") {
+                                        Text(
+                                            text = if (isEn) "Stand-Up & Sketch Clips" else "קטעי סטנדאפ ומערכונים",
+                                            color = Color.White,
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
+                                    }
+                                    itemsIndexed(matchedClips, key = { idx, t -> "sc_${idx}_${t.id}" }) { _, trk ->
+                                        Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                                            TrackRowItem(
+                                                track = trk,
+                                                isOffline = trk.id in state.offlineTrackIds,
+                                                isDownloading = trk.id in state.downloadingIds,
+                                                downloadPct = state.downloadProgress[trk.id],
+                                                isPlayingCurrent = state.currentTrack?.id == trk.id,
+                                                isAudioPlaying = state.isPlaying,
+                                                onClick = { playComedyTrackAndOpenStage(trk, matchedClips, activeSearchQuery) },
+                                                onDownloadClick = { vm.downloadOffline(trk) },
+                                                onMoreClick = { vm.openTrackOptions(trk) },
+                                                isLiked = state.likedTracks.any { it.id == trk.id },
+                                                onLikeClick = { vm.toggleLike(trk) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     // 2. SUB-CATEGORY FILTER PILLS
                     item(key = "cmd_sub_tabs") {
                         LazyRow(
@@ -1435,6 +1803,7 @@ fun ComedyClubHubScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
