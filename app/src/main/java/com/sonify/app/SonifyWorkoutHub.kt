@@ -340,12 +340,13 @@ object SonifyWorkoutHub {
         ytSearchSongs: suspend (String, Int) -> List<Track>
     ): CategoryHubState = withContext(Dispatchers.IO) {
         val isEn = settings.language == AppLanguage.ENGLISH
+        val baseLayout = CategoryHubBlueprints.specFor(category).layout
         val filters = buildWorkoutSubFilters(category)
 
         if (settings.offlineMode) {
             return@withContext CategoryHubState(
                 category = category,
-                layout = CategoryHubLayout.STANDARD_SHELVES,
+                layout = baseLayout,
                 subFilters = filters,
                 selectedSubFilterIndex = subFilterIndex,
                 isLoading = false
@@ -496,7 +497,7 @@ object SonifyWorkoutHub {
 
         CategoryHubState(
             category = category,
-            layout = CategoryHubLayout.STANDARD_SHELVES,
+            layout = baseLayout,
             subFilters = filters,
             selectedSubFilterIndex = subFilterIndex,
             heroArtworkUrl = heroArt,
