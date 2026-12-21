@@ -8,6 +8,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -51,16 +52,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 data class SonifyNotificationPrefs(
     val wifiOnlyChecks: Boolean = false,
     val checkIntervalHours: Int = 4,
-    val quietHoursEnabled: Boolean = false
+    val quietHoursEnabled: Boolean = false,
+    val maxReleaseAgeDays: Int = 14
 )
 
 data class SonifyNotificationsUiState(
@@ -81,15 +91,12 @@ data class SonifyNotificationsUiState(
 
 /**
  * Central Notifications & Notification-Permissions Engine for Sonify:
- * - Manages Android 13+ POST_NOTIFICATIONS runtime permission checks, requests & OS settings fallback.
- * - Creates & maintains dedicated Android 8+ NotificationChannels for:
- *     1) New Releases from followed/top artists (s.notifyNewReleases)
- *     2) Upcoming Concerts & Live Events (s.notifyConcerts)
- *     3) New Podcast Episodes (s.notifyPodcasts)
- *     4) App Updates (shared with AppAutoUpdaterEngine)
- *     5) General / Test Alerts
- * - Actually runs periodic & on-demand checks for the selected options, deduplicates seen items,
- *   attaches artwork thumbnails, and opens the exact track/concert/app screen when tapped.
+ * - Single source of truth for New Release, Concert, Podcast, and App Update alerts.
+ * - Strict release-date verification (iTunes official releaseDate + YouTube player publishDate):
+ *   NEVER notifies on tracks older than the configured recency window (default 14 days) or without a verified date.
+ * - Strict already-heard & library exclusion (recentTracks, likedTracks, playlists, playCounts, offline, hidden, snoozed, currentTrack)
+ *   matched by BOTH track ID and canonical normalized (artist + title) signature.
+ * - Atomic concurrency lock + timestamped persistent seen-history prevents double notifications completely.
  */
 object SonifyNotificationsEngine {
     private const val PREF_NAME = "sonify_notifications_engine_v1"
@@ -109,9 +116,14 @@ object SonifyNotificationsEngine {
     private const val NOTIF_ID_UPDATE_PROGRESS = 11100
     private const val NOTIF_ID_UPDATE_READY = 11101
 
+    private const val KEY_SEEN_RELEASES_V2 = "seen_release_history_v2"
+    private const val KEY_SEEN_PODCASTS_V2 = "seen_podcast_history_v2"
+    private const val KEY_SEEN_CONCERTS_V2 = "seen_concert_history_v2"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
     private var activeCheckJob: Job? = null
+    private val checkInFlight = AtomicBoolean(false)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -126,6 +138,28 @@ object SonifyNotificationsEngine {
     val state: StateFlow<SonifyNotificationsUiState> = _state.asStateFlow()
 
     @Volatile private var loaded = false
+
+    private val junkReleaseTerms = listOf(
+        "karaoke", "tribute", "ringtone", "8d audio", "slowed", "reverb",
+        "sped up", "speed up", "nightcore", "bass boosted", "reaction",
+        "tutorial", "piano cover", "guitar cover", "drum cover", "cover by",
+        "fan made", "teaser", "trailer", "snippet", "leaked", "type beat",
+        "קריוקי", "קאבר", "תגובה", "טריילר", "הצצה", "פלייבק"
+    )
+
+    private data class VerifiedReleaseCandidate(
+        val track: Track,
+        val displayArtist: String,
+        val displayTitle: String,
+        val releaseEpochMs: Long,
+        val canonicalSig: String
+    )
+
+    private data class UserKnownTrackIndex(
+        val ids: Set<String>,
+        val sigs: Set<String>,
+        val playedEpisodeIds: Set<String>
+    )
 
     fun hasRuntimePermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -259,15 +293,18 @@ object SonifyNotificationsEngine {
             val prefs = SonifyNotificationPrefs(
                 wifiOnlyChecks = sp.getBoolean("wifi_only_checks", false),
                 checkIntervalHours = sp.getInt("check_interval_hours", 4).coerceIn(1, 24),
-                quietHoursEnabled = sp.getBoolean("quiet_hours_enabled", false)
+                quietHoursEnabled = sp.getBoolean("quiet_hours_enabled", false),
+                maxReleaseAgeDays = sp.getInt("max_release_age_days", 14).coerceIn(3, 30)
             )
             val lastCheck = sp.getLong("last_check_ms", 0L)
-            _state.update { curState -> curState.copy(
-                prefs = prefs,
-                hasRuntimePermission = hasRuntimePermission(appCtx),
-                areSystemNotificationsEnabled = areSystemNotificationsEnabled(appCtx),
-                lastCheckAtMs = lastCheck
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    prefs = prefs,
+                    hasRuntimePermission = hasRuntimePermission(appCtx),
+                    areSystemNotificationsEnabled = areSystemNotificationsEnabled(appCtx),
+                    lastCheckAtMs = lastCheck
+                )
+            }
             loaded = true
             return prefs
         }
@@ -277,10 +314,12 @@ object SonifyNotificationsEngine {
         val appCtx = context.applicationContext
         val runtimeOk = hasRuntimePermission(appCtx)
         val systemOk = areSystemNotificationsEnabled(appCtx)
-        _state.update { curState -> curState.copy(
-            hasRuntimePermission = runtimeOk,
-            areSystemNotificationsEnabled = systemOk
-        ) }
+        _state.update { curState ->
+            curState.copy(
+                hasRuntimePermission = runtimeOk,
+                areSystemNotificationsEnabled = systemOk
+            )
+        }
         return runtimeOk && systemOk
     }
 
@@ -288,12 +327,16 @@ object SonifyNotificationsEngine {
         val appCtx = context.applicationContext
         val cur = ensureLoaded(appCtx)
         val next = transform(cur).let {
-            it.copy(checkIntervalHours = it.checkIntervalHours.coerceIn(1, 24))
+            it.copy(
+                checkIntervalHours = it.checkIntervalHours.coerceIn(1, 24),
+                maxReleaseAgeDays = it.maxReleaseAgeDays.coerceIn(3, 30)
+            )
         }
         appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("wifi_only_checks", next.wifiOnlyChecks)
             .putInt("check_interval_hours", next.checkIntervalHours)
             .putBoolean("quiet_hours_enabled", next.quietHoursEnabled)
+            .putInt("max_release_age_days", next.maxReleaseAgeDays)
             .apply()
         _state.update { curState -> curState.copy(prefs = next) }
         return next
@@ -326,6 +369,7 @@ object SonifyNotificationsEngine {
         monitorJob?.cancel()
         monitorJob = null
         activeCheckJob?.cancel()
+        checkInFlight.set(false)
     }
 
     fun onAppForegrounded(context: Context, vm: AppViewModel) {
@@ -351,10 +395,12 @@ object SonifyNotificationsEngine {
             (next.notifyPodcasts && !prev.notifyPodcasts)
         if (!turnedOnSomething) return
         if (!canPostNotifications(appCtx)) {
-            _state.update { curState -> curState.copy(
-                statusHe = "כדי לקבל התראות בפועל יש לאשר הרשאת התראות במכשיר",
-                statusEn = "Grant notification permission so alerts can be delivered"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    statusHe = "כדי לקבל התראות בפועל יש לאשר הרשאת התראות במכשיר",
+                    statusEn = "Grant notification permission so alerts can be delivered"
+                )
+            }
             return
         }
         if (!next.offlineMode) {
@@ -370,11 +416,13 @@ object SonifyNotificationsEngine {
         val isEn = st.strings.isEn
 
         if (!refreshPermissionStatus(appCtx)) {
-            _state.update { curState -> curState.copy(
-                isCheckingNow = false,
-                statusHe = "חסרה הרשאת התראות — לחץ על 'אשר הרשאת התראות' למעלה",
-                statusEn = "Notification permission missing — tap 'Grant Notification Permission' above"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    isCheckingNow = false,
+                    statusHe = "חסרה הרשאת התראות — לחץ על 'אשר הרשאת התראות' למעלה",
+                    statusEn = "Notification permission missing — tap 'Grant Notification Permission' above"
+                )
+            }
             if (manualTrigger) {
                 vm.notifyStatus(
                     if (isEn) "Please grant notification permission first"
@@ -386,11 +434,13 @@ object SonifyNotificationsEngine {
 
         val anyEnabled = s.notifyNewReleases || s.notifyConcerts || s.notifyPodcasts
         if (!anyEnabled) {
-            _state.update { curState -> curState.copy(
-                isCheckingNow = false,
-                statusHe = "לא נבחרה אף אפשרות התראה — הפעל לפחות מתג אחד",
-                statusEn = "No alert categories enabled — enable at least one toggle"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    isCheckingNow = false,
+                    statusHe = "לא נבחרה אף אפשרות התראה — הפעל לפחות מתג אחד",
+                    statusEn = "No alert categories enabled — enable at least one toggle"
+                )
+            }
             if (manualTrigger) {
                 vm.notifyStatus(
                     if (isEn) "Turn on at least one notification option first"
@@ -401,11 +451,13 @@ object SonifyNotificationsEngine {
         }
 
         if (s.offlineMode) {
-            _state.update { curState -> curState.copy(
-                isCheckingNow = false,
-                statusHe = "מצב אופליין פעיל — בדיקת התראות רשת מושהית",
-                statusEn = "Offline Mode active — network alert checks paused"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    isCheckingNow = false,
+                    statusHe = "מצב אופליין פעיל — בדיקת התראות רשת מושהית",
+                    statusEn = "Offline Mode active — network alert checks paused"
+                )
+            }
             if (manualTrigger) {
                 vm.notifyStatus(if (isEn) "Disable Offline Mode to check alerts" else "כבה מצב אופליין כדי לבדוק התראות חדשות")
             }
@@ -414,55 +466,67 @@ object SonifyNotificationsEngine {
 
         if (!manualTrigger && cfg.wifiOnlyChecks && !vm.repo.isOnWifi()) return
         if (!manualTrigger && isInQuietHours(cfg)) return
-        if (_state.value.isCheckingNow) return
+
+        // Atomic single-flight lock: prevents concurrent periodic + foreground + settings checks from double-posting!
+        if (!checkInFlight.compareAndSet(false, true)) return
 
         activeCheckJob?.cancel()
         activeCheckJob = scope.launch {
-            _state.update { curState -> curState.copy(
-                isCheckingNow = true,
-                statusHe = "בודק שחרורים, הופעות ופודקאסטים לפי הבחירה שלך...",
-                statusEn = "Checking your selected alert categories..."
-            ) }
-            val nowMs = System.currentTimeMillis()
-            val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            sp.edit().putLong("last_check_ms", nowMs).apply()
+            try {
+                _state.update { curState ->
+                    curState.copy(
+                        isCheckingNow = true,
+                        statusHe = "בודק שחרורים אמיתיים (${cfg.maxReleaseAgeDays} ימים אחרונים), הופעות ופודקאסטים...",
+                        statusEn = "Checking verified releases (last ${cfg.maxReleaseAgeDays}d), concerts & podcasts..."
+                    )
+                }
+                val nowMs = System.currentTimeMillis()
+                val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                sp.edit().putLong("last_check_ms", nowMs).apply()
 
-            var dispatched = 0
-            if (s.notifyNewReleases && isChannelEnabled(appCtx, CH_NEW_RELEASES)) {
-                dispatched += runCatching {
-                    checkNewReleasesAndNotify(appCtx, vm, st, sp, manualTrigger)
-                }.getOrDefault(0)
-            }
-            if (s.notifyConcerts && isChannelEnabled(appCtx, CH_CONCERTS)) {
-                dispatched += runCatching {
-                    checkConcertsAndNotify(appCtx, st, sp, manualTrigger)
-                }.getOrDefault(0)
-            }
-            if (s.notifyPodcasts && isChannelEnabled(appCtx, CH_PODCASTS)) {
-                dispatched += runCatching {
-                    checkPodcastsAndNotify(appCtx, vm, st, sp, manualTrigger)
-                }.getOrDefault(0)
-            }
+                val knownIndex = buildUserKnownTrackIndex(appCtx, st)
+                var dispatched = 0
+                if (s.notifyNewReleases && isChannelEnabled(appCtx, CH_NEW_RELEASES)) {
+                    dispatched += runCatching {
+                        checkNewReleasesAndNotify(appCtx, vm, st, sp, cfg, knownIndex, nowMs)
+                    }.getOrDefault(0)
+                }
+                if (s.notifyConcerts && isChannelEnabled(appCtx, CH_CONCERTS)) {
+                    dispatched += runCatching {
+                        checkConcertsAndNotify(appCtx, st, sp, manualTrigger, nowMs)
+                    }.getOrDefault(0)
+                }
+                if (s.notifyPodcasts && isChannelEnabled(appCtx, CH_PODCASTS)) {
+                    dispatched += runCatching {
+                        checkPodcastsAndNotify(appCtx, vm, st, sp, cfg, knownIndex, nowMs)
+                    }.getOrDefault(0)
+                }
 
-            val noteHe = if (dispatched > 0) {
-                "נשלחו $dispatched התראות חדשות למכשיר"
-            } else {
-                "הבדיקה הושלמה • לא נמצאו פריטים חדשים שטרם דווחו"
-            }
-            val noteEn = if (dispatched > 0) {
-                "Sent $dispatched new notifications to your device"
-            } else {
-                "Check complete • No unreported new items found"
-            }
-            _state.update { curState -> curState.copy(
-                isCheckingNow = false,
-                lastCheckAtMs = nowMs,
-                lastDispatchedCount = dispatched,
-                statusHe = noteHe,
-                statusEn = noteEn
-            ) }
-            if (manualTrigger) {
-                vm.notifyStatus(if (isEn) noteEn else noteHe)
+                val noteHe = if (dispatched > 0) {
+                    "נשלחו $dispatched התראות חדשות למכשיר"
+                } else {
+                    "הבדיקה הושלמה • אין שחרורים חדשים שטרם שמעת"
+                }
+                val noteEn = if (dispatched > 0) {
+                    "Sent $dispatched new notifications to your device"
+                } else {
+                    "Check complete • No unheard new releases found"
+                }
+                _state.update { curState ->
+                    curState.copy(
+                        isCheckingNow = false,
+                        lastCheckAtMs = nowMs,
+                        lastDispatchedCount = dispatched,
+                        statusHe = noteHe,
+                        statusEn = noteEn
+                    )
+                }
+                if (manualTrigger) {
+                    vm.notifyStatus(if (isEn) noteEn else noteHe)
+                }
+            } finally {
+                checkInFlight.set(false)
+                _state.update { it.copy(isCheckingNow = false) }
             }
         }
     }
@@ -475,10 +539,12 @@ object SonifyNotificationsEngine {
         ensureChannels(appCtx)
 
         if (!refreshPermissionStatus(appCtx)) {
-            _state.update { curState -> curState.copy(
-                statusHe = "ההתראה נחסמה כי אין הרשאת התראות — אשר הרשאה למעלה",
-                statusEn = "Blocked because notification permission is not granted"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    statusHe = "ההתראה נחסמה כי אין הרשאת התראות — אשר הרשאה למעלה",
+                    statusEn = "Blocked because notification permission is not granted"
+                )
+            }
             vm.notifyStatus(if (isEn) "Notification permission is not granted yet" else "עדיין לא אושרה הרשאת התראות במכשיר")
             return
         }
@@ -512,16 +578,20 @@ object SonifyNotificationsEngine {
         )
 
         if (posted) {
-            _state.update { curState -> curState.copy(
-                statusHe = "נשלחה התראת בדיקה בהצלחה!",
-                statusEn = "Test notification delivered successfully!"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    statusHe = "נשלחה התראת בדיקה בהצלחה!",
+                    statusEn = "Test notification delivered successfully!"
+                )
+            }
             vm.notifyStatus(if (isEn) "Test notification sent!" else "נשלחה התראת בדיקה לווילון ההתראות!")
         } else {
-            _state.update { curState -> curState.copy(
-                statusHe = "לא ניתן היה לשלוח התראה — בדוק את הגדרות ההתראות במערכת",
-                statusEn = "Could not deliver notification — check Android notification settings"
-            ) }
+            _state.update { curState ->
+                curState.copy(
+                    statusHe = "לא ניתן היה לשלוח התראה — בדוק את הגדרות ההתראות במערכת",
+                    statusEn = "Could not deliver notification — check Android notification settings"
+                )
+            }
             vm.notifyStatus(if (isEn) "Could not post notification" else "שליחת ההתראה נחסמה ע״י המערכת")
         }
     }
@@ -621,84 +691,465 @@ object SonifyNotificationsEngine {
         )
     }
 
+    // =========================================================================
+    // STRICT VERIFIED NEW RELEASES CHECKER
+    // - Verifies REAL release/publish dates via iTunes API + YouTube Player microformat
+    // - Rejects any track older than `cfg.maxReleaseAgeDays` (default 14 days) or without a verified date
+    // - Skips any song the user already listened to / liked / saved / downloaded / queued / playing
+    // - Deduplicates by BOTH videoId AND normalized (artist::title) signature in ordered persistent history
+    // =========================================================================
     private suspend fun checkNewReleasesAndNotify(
         appCtx: Context,
         vm: AppViewModel,
         st: UiState,
-        sp: android.content.SharedPreferences,
-        manualTrigger: Boolean
+        sp: SharedPreferences,
+        cfg: SonifyNotificationPrefs,
+        knownIndex: UserKnownTrackIndex,
+        nowMs: Long
     ): Int {
         val isEn = st.strings.isEn
         val targetArtists = buildList {
-            addAll(st.followedArtists.filter { it.isNotBlank() })
+            st.followedArtists
+                .map { it.trim() }
+                .filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) }
+                .filterNot { a -> st.excludedArtistsFromTaste.any { ex -> a.equals(ex, true) } || BlockedArtistsStore.isArtistBlocked(a) }
+                .forEach { a -> if (none { it.equals(a, true) }) add(a) }
             if (isEmpty()) {
-                val topPlayed = st.stats.artistPlayCounts.entries
+                st.stats.artistPlayCounts.entries
                     .sortedByDescending { it.value }
-                    .map { it.key }
-                    .filter { it.isNotBlank() && !it.equals("YouTube", true) && !it.contains("unknown", true) }
+                    .map { it.key.trim() }
+                    .filter { it.length >= 2 && !it.equals("YouTube", true) && !it.contains("unknown", true) }
+                    .filterNot { a -> st.excludedArtistsFromTaste.any { ex -> a.equals(ex, true) } || BlockedArtistsStore.isArtistBlocked(a) }
                     .take(4)
-                addAll(topPlayed)
+                    .forEach { a -> if (none { it.equals(a, true) }) add(a) }
             }
-        }.distinct().take(5)
+        }.take(6)
         if (targetArtists.isEmpty()) return 0
 
-        val seen = sp.getStringSet("seen_release_ids", emptySet()).orEmpty().toMutableSet()
-        val isFirstBaseline = seen.isEmpty()
+        val maxAgeMs = cfg.maxReleaseAgeDays.coerceIn(3, 30).toLong() * 86_400_000L
+        val seenHistory = loadSeenHistoryMap(sp, KEY_SEEN_RELEASES_V2, legacySetKey = "seen_release_ids", nowMs = nowMs)
+        val sentSignaturesThisRun = HashSet<String>()
         var sentCount = 0
 
         for (artist in targetArtists) {
             if (sentCount >= 2) break
-            val results = runCatching {
+
+            val candidate = findVerifiedFreshReleaseForArtist(
+                vm = vm,
+                st = st,
+                artist = artist,
+                maxAgeMs = maxAgeMs,
+                nowMs = nowMs,
+                knownIndex = knownIndex,
+                seenHistory = seenHistory,
+                sentSignaturesThisRun = sentSignaturesThisRun
+            ) ?: continue
+
+            val trk = candidate.track
+            val idKey = "id:${trk.id}"
+            val sigKey = "sig:${candidate.canonicalSig}"
+
+            // Double-check before posting + record in persistent history BEFORE calling nm.notify
+            if (seenHistory.containsKey(idKey) || seenHistory.containsKey(sigKey)) continue
+            if (!sentSignaturesThisRun.add(candidate.canonicalSig)) continue
+
+            seenHistory[idKey] = nowMs
+            seenHistory[sigKey] = nowMs
+            saveSeenHistoryMap(sp, KEY_SEEN_RELEASES_V2, seenHistory, nowMs)
+
+            val artBmp = fetchThumbnailBitmap(trk.artworkUrl)
+            val ageBadge = formatReleaseAgeBadge(candidate.releaseEpochMs, nowMs, isEn)
+            val title = if (isEn) "New Release • ${candidate.displayArtist}" else "שחרור חדש • ${candidate.displayArtist}"
+            val body = if (isEn) {
+                "${candidate.displayTitle} ($ageBadge) — tap to listen"
+            } else {
+                "${candidate.displayTitle} ($ageBadge) — לחץ להאזנה ב-Sonify"
+            }
+            // Deterministic notification ID derived from canonical (artist::title) so Android NEVER stacks duplicates!
+            val nid = NOTIF_ID_RELEASE_BASE + (abs(candidate.canonicalSig.hashCode()) % 90)
+            val deepLink = runCatching { SonifyShareLinks.trackUrl(trk, 0L) }.getOrNull()
+            val ok = postNotificationInternal(
+                appCtx = appCtx,
+                channelId = CH_NEW_RELEASES,
+                notificationId = nid,
+                smallIconRes = android.R.drawable.stat_sys_headset,
+                title = title,
+                body = body,
+                pendingIntent = buildOpenAppPendingIntent(appCtx, nid, deepLink),
+                largeIcon = artBmp
+            )
+            if (ok) sentCount++
+        }
+
+        saveSeenHistoryMap(sp, KEY_SEEN_RELEASES_V2, seenHistory, nowMs)
+        return sentCount
+    }
+
+    private suspend fun findVerifiedFreshReleaseForArtist(
+        vm: AppViewModel,
+        st: UiState,
+        artist: String,
+        maxAgeMs: Long,
+        nowMs: Long,
+        knownIndex: UserKnownTrackIndex,
+        seenHistory: MutableMap<String, Long>,
+        sentSignaturesThisRun: Set<String>
+    ): VerifiedReleaseCandidate? = withContext(Dispatchers.IO) {
+        val futureAllowanceMs = 36L * 3_600_000L
+
+        fun isAlreadyKnownOrSeen(trackId: String?, sig: String): Boolean {
+            if (sig.isBlank()) return true
+            if (sig in sentSignaturesThisRun || sig in knownIndex.sigs) return true
+            if (seenHistory.containsKey("sig:$sig")) return true
+            if (!trackId.isNullOrBlank()) {
+                if (trackId in knownIndex.ids || seenHistory.containsKey("id:$trackId")) return true
+            }
+            return false
+        }
+
+        // Source 1 (Most Accurate): Official iTunes Music Catalog with exact ISO-8601 releaseDate
+        val itunesFresh = fetchFreshItunesReleasesForArtist(artist, maxAgeMs, nowMs, futureAllowanceMs)
+        for (item in itunesFresh) {
+            val sig = buildCanonicalTrackSignature(artist, item.trackName)
+            if (isAlreadyKnownOrSeen(null, sig)) continue
+            if (!st.settings.allowExplicit && item.isExplicit) continue
+
+            // Resolve playable track on YouTube Music & double-check it hasn't been heard or seen
+            val resolved = runCatching {
                 vm.repo.searchTracks(
-                    query = "$artist new song",
+                    query = "$artist ${item.trackName}",
                     settings = st.settings,
                     podcastsOnly = false,
                     audiobooksOnly = false,
                     maxResults = 4
                 )
             }.getOrDefault(emptyList())
+                .firstOrNull { cand ->
+                    cand.id.isNotBlank() &&
+                        !cand.isPodcastOrAudiobook &&
+                        (st.settings.allowExplicit || !cand.isExplicit) &&
+                        !BlockedArtistsStore.isTrackBlocked(cand) &&
+                        !isJunkReleaseTitle(cand.title) &&
+                        matchesTargetTrackAndArtist(cand, artist, item.trackName)
+                } ?: continue
 
-            val matched = results.filter { trk ->
-                trk.id.isNotBlank() && (
-                    trk.artist.contains(artist, ignoreCase = true) ||
-                        trk.title.contains(artist, ignoreCase = true)
-                    )
-            }.ifEmpty { results.take(1) }
-
-            val newestUnseen = matched.firstOrNull { it.id !in seen }
-            matched.forEach { seen.add(it.id) }
-
-            // On first silent sync, establish baseline without spamming old tracks;
-            // on manual check or subsequent runs, notify immediately!
-            if (newestUnseen != null && (!isFirstBaseline || manualTrigger)) {
-                val artBmp = fetchThumbnailBitmap(newestUnseen.artworkUrl)
-                val title = if (isEn) "New Release • ${newestUnseen.artist}" else "שחרור חדש • ${newestUnseen.artist}"
-                val body = if (isEn) "${newestUnseen.title} — tap to listen in Sonify" else "${newestUnseen.title} — לחץ להאזנה ב-Sonify"
-                val nid = NOTIF_ID_RELEASE_BASE + (abs(newestUnseen.id.hashCode()) % 90)
-                val deepLink = runCatching { SonifyShareLinks.trackUrl(newestUnseen, 0L) }.getOrNull()
-                val ok = postNotificationInternal(
-                    appCtx = appCtx,
-                    channelId = CH_NEW_RELEASES,
-                    notificationId = nid,
-                    smallIconRes = android.R.drawable.stat_sys_headset,
-                    title = title,
-                    body = body,
-                    pendingIntent = buildOpenAppPendingIntent(appCtx, nid, deepLink),
-                    largeIcon = artBmp
-                )
-                if (ok) sentCount++
+            val resolvedSig = buildCanonicalTrackSignature(resolved.artist, resolved.title)
+            if (isAlreadyKnownOrSeen(resolved.id, sig) || isAlreadyKnownOrSeen(resolved.id, resolvedSig)) {
+                continue
             }
+
+            return@withContext VerifiedReleaseCandidate(
+                track = resolved.copy(artworkUrl = resolved.artworkUrl.ifBlank { item.artworkUrl }),
+                displayArtist = artist,
+                displayTitle = item.trackName,
+                releaseEpochMs = item.releaseEpochMs,
+                canonicalSig = sig
+            )
         }
 
-        sp.edit().putStringSet("seen_release_ids", seen.toList().takeLast(250).toSet()).apply()
-        return sentCount
+        // Source 2 (Fallback for indie/YouTube-first artists): Search + STRICT YouTube Player publishDate verification!
+        val yearNow = Calendar.getInstance().get(Calendar.YEAR)
+        val hasHeb = artist.any { it in '\u0590'..'\u05FF' }
+        val q = if (hasHeb) "$artist שיר חדש $yearNow" else "$artist new song $yearNow"
+        val ytResults = runCatching {
+            vm.repo.searchTracks(
+                query = q,
+                settings = st.settings,
+                podcastsOnly = false,
+                audiobooksOnly = false,
+                maxResults = 6
+            )
+        }.getOrDefault(emptyList())
+
+        for (cand in ytResults) {
+            if (cand.id.length != 11 || cand.isPodcastOrAudiobook) continue
+            if (!st.settings.allowExplicit && cand.isExplicit) continue
+            if (BlockedArtistsStore.isTrackBlocked(cand)) continue
+            if (isJunkReleaseTitle(cand.title)) continue
+            if (!artistMatchesStrictly(cand.artist, cand.title, artist)) continue
+
+            val sig = buildCanonicalTrackSignature(artist, cand.title)
+            val rawSig = buildCanonicalTrackSignature(cand.artist, cand.title)
+            if (isAlreadyKnownOrSeen(cand.id, sig) || isAlreadyKnownOrSeen(cand.id, rawSig)) continue
+
+            // MANDATORY: Verify exact YouTube upload/publish date! Never notify if unknown or older than window!
+            val pubMs = fetchYouTubeExactPublishEpochMs(cand.id) ?: continue
+            val ageMs = nowMs - pubMs
+            if (pubMs > nowMs + futureAllowanceMs || ageMs > maxAgeMs) {
+                continue
+            }
+
+            return@withContext VerifiedReleaseCandidate(
+                track = cand,
+                displayArtist = cand.artist.ifBlank { artist },
+                displayTitle = cleanTrackTitleForDisplay(cand.title),
+                releaseEpochMs = pubMs,
+                canonicalSig = sig
+            )
+        }
+
+        null
+    }
+
+    private data class ItunesFreshItem(
+        val trackName: String,
+        val artistName: String,
+        val releaseEpochMs: Long,
+        val artworkUrl: String,
+        val isExplicit: Boolean
+    )
+
+    private fun fetchFreshItunesReleasesForArtist(
+        artist: String,
+        maxAgeMs: Long,
+        nowMs: Long,
+        futureAllowanceMs: Long
+    ): List<ItunesFreshItem> {
+        val hasHebrew = artist.any { it in '\u0590'..'\u05FF' }
+        val countries = if (hasHebrew) listOf("IL") else listOf("US", "IL")
+        val collected = mutableListOf<ItunesFreshItem>()
+
+        for (country in countries) {
+            runCatching {
+                val enc = URLEncoder.encode(artist, "UTF-8")
+                val url = "https://itunes.apple.com/search?term=$enc&media=music&entity=song&country=$country&limit=25"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val arr = JSONObject(resp.body?.string() ?: return@use).optJSONArray("results") ?: return@use
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val tName = o.optString("trackName").trim()
+                        val aName = o.optString("artistName").trim()
+                        val relIso = o.optString("releaseDate").trim()
+                        if (tName.isBlank() || aName.isBlank() || relIso.isBlank()) continue
+                        if (!artistMatchesStrictly(aName, tName, artist)) continue
+                        if (isJunkReleaseTitle(tName)) continue
+
+                        val relMs = parseIsoDateEpochMs(relIso) ?: continue
+                        if (relMs > nowMs + futureAllowanceMs) continue
+                        if ((nowMs - relMs) > maxAgeMs) continue
+
+                        val art = o.optString("artworkUrl100").replace("100x100bb", "600x600bb")
+                        val explicit = o.optString("trackExplicitness").equals("explicit", ignoreCase = true)
+                        collected.add(ItunesFreshItem(tName, aName, relMs, art, explicit))
+                    }
+                }
+            }
+            if (collected.isNotEmpty()) break
+        }
+
+        return collected
+            .sortedByDescending { it.releaseEpochMs }
+            .distinctBy { buildCanonicalTrackSignature(artist, it.trackName) }
+            .take(5)
+    }
+
+    private fun fetchYouTubeExactPublishEpochMs(videoId: String): Long? {
+        if (videoId.length != 11) return null
+        return runCatching {
+            val bodyJson = JSONObject().apply {
+                put("videoId", videoId)
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20260401.01.00")
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                })
+            }
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val root = JSONObject(resp.body?.string() ?: return@use null)
+                val mf = root.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer") ?: return@use null
+                val rawDate = mf.optString("publishDate").trim()
+                    .ifBlank { mf.optString("uploadDate").trim() }
+                if (rawDate.isBlank()) return@use null
+                parseIsoDateEpochMs(rawDate)
+            }
+        }.getOrNull()
+    }
+
+    private fun parseIsoDateEpochMs(raw: String): Long? {
+        val clean = raw.trim()
+        if (clean.length < 10) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd"
+        )
+        for (pat in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pat, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                    isLenient = false
+                }.parse(clean.take(if (pat == "yyyy-MM-dd") 10 else clean.length))?.time
+            }.getOrNull()
+            if (parsed != null && parsed > 946_684_800_000L) return parsed
+        }
+        return null
+    }
+
+    private fun buildUserKnownTrackIndex(appCtx: Context, st: UiState): UserKnownTrackIndex {
+        val playedEps = PlayedEpisodesStore.ensureLoaded(appCtx)
+        val ids = HashSet<String>()
+        val sigs = HashSet<String>()
+
+        fun ingest(track: Track?) {
+            if (track == null) return
+            if (track.id.isNotBlank()) ids.add(track.id)
+            val sig = buildCanonicalTrackSignature(track.artist, track.title)
+            if (sig.isNotBlank()) sigs.add(sig)
+        }
+
+        ingest(st.currentTrack)
+        st.recentTracks.forEach(::ingest)
+        st.likedTracks.forEach(::ingest)
+        st.playlists.forEach { pl -> pl.tracks.forEach(::ingest) }
+        st.localAudioTracks.forEach(::ingest)
+        st.queue.forEach(::ingest)
+
+        ids.addAll(st.offlineTrackIds)
+        ids.addAll(st.hiddenTrackIds)
+        ids.addAll(st.snoozedTracks.keys)
+        ids.addAll(playedEps)
+        st.stats.trackPlayCounts.forEach { (id, count) ->
+            if (count > 0 && id.isNotBlank()) ids.add(id)
+        }
+        st.podcastProgressMap.forEach { (id, posMs) ->
+            if (posMs > 0L && id.isNotBlank()) ids.add(id)
+        }
+
+        return UserKnownTrackIndex(ids = ids, sigs = sigs, playedEpisodeIds = playedEps)
+    }
+
+    private fun cleanTrackTitleForDisplay(raw: String): String {
+        return raw
+            .replace(Regex("\\s*[\\(\\[](?:official|lyrics?|audio|music\\s*video|video|visualizer|hd|4k|קליפ\\s*רשמי|מילים|רשמי)[^)\\]]*[\\)\\]]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { raw.trim() }
+    }
+
+    private fun normalizeAlphaNum(raw: String): String {
+        return raw.lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}]"), "")
+    }
+
+    private fun buildCanonicalTrackSignature(artist: String, title: String): String {
+        val cleanedTitle = cleanTrackTitleForDisplay(title)
+            .replace(Regex("\\s*[\\(\\[](?:feat\\.?|ft\\.?|with|prod\\.?)[^)\\]]*[\\)\\]]", RegexOption.IGNORE_CASE), "")
+            .substringAfter(" - ", missingDelimiterValue = cleanTrackTitleForDisplay(title))
+            .trim()
+        val primaryArtist = artist
+            .replace(Regex("\\s*-\\s*Topic$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*VEVO$", RegexOption.IGNORE_CASE), "")
+            .split(",", "&", "feat.", "ft.", " x ", ignoreCase = true)
+            .firstOrNull()
+            .orEmpty()
+            .trim()
+
+        val normTitle = normalizeAlphaNum(cleanedTitle).take(30)
+        val normArtist = normalizeAlphaNum(primaryArtist).take(18)
+        if (normTitle.length < 2) return ""
+        return if (normArtist.length >= 2) "${normArtist}::$normTitle" else normTitle
+    }
+
+    private fun artistMatchesStrictly(candidateArtist: String, candidateTitle: String, targetArtist: String): Boolean {
+        val targetNorm = normalizeAlphaNum(targetArtist)
+        if (targetNorm.length < 2) return false
+        val candArtNorm = normalizeAlphaNum(
+            candidateArtist
+                .replace(Regex("\\s*-\\s*Topic$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s*VEVO$", RegexOption.IGNORE_CASE), "")
+        )
+        if (candArtNorm == targetNorm || candArtNorm.contains(targetNorm) || targetNorm.contains(candArtNorm.takeIf { it.length >= 3 } ?: "___")) {
+            return true
+        }
+        val candTitleNorm = normalizeAlphaNum(candidateTitle)
+        return candTitleNorm.contains(targetNorm)
+    }
+
+    private fun matchesTargetTrackAndArtist(cand: Track, targetArtist: String, targetTitle: String): Boolean {
+        if (!artistMatchesStrictly(cand.artist, cand.title, targetArtist)) return false
+        val wantTitleNorm = normalizeAlphaNum(cleanTrackTitleForDisplay(targetTitle))
+        if (wantTitleNorm.length < 2) return true
+        val candTitleNorm = normalizeAlphaNum(cleanTrackTitleForDisplay(cand.title))
+        return candTitleNorm.contains(wantTitleNorm) || wantTitleNorm.contains(candTitleNorm.takeIf { it.length >= 3 } ?: "___")
+    }
+
+    private fun isJunkReleaseTitle(title: String): Boolean {
+        val low = title.lowercase(Locale.ROOT)
+        return junkReleaseTerms.any { low.contains(it) }
+    }
+
+    private fun formatReleaseAgeBadge(releaseMs: Long, nowMs: Long, isEn: Boolean): String {
+        val days = ((nowMs - releaseMs).coerceAtLeast(0L) / 86_400_000L).toInt()
+        return when {
+            days <= 0 -> if (isEn) "Today" else "היום"
+            days == 1 -> if (isEn) "Yesterday" else "אתמול"
+            else -> if (isEn) "${days}d ago" else "לפני $days ימים"
+        }
+    }
+
+    private fun loadSeenHistoryMap(
+        sp: SharedPreferences,
+        v2Key: String,
+        legacySetKey: String,
+        nowMs: Long
+    ): MutableMap<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        sp.getStringSet(legacySetKey, emptySet())?.forEach { legacyId ->
+            if (legacyId.isNotBlank()) {
+                val prefixed = if (legacyId.startsWith("id:") || legacyId.startsWith("sig:")) legacyId else "id:$legacyId"
+                out[prefixed] = nowMs - 86_400_000L
+            }
+        }
+        val rawJson = sp.getString(v2Key, "{}") ?: "{}"
+        runCatching {
+            val obj = JSONObject(rawJson)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ts = obj.optLong(k, 0L)
+                if (k.isNotBlank() && ts > 0L) out[k] = ts
+            }
+        }
+        return out
+    }
+
+    private fun saveSeenHistoryMap(
+        sp: SharedPreferences,
+        v2Key: String,
+        map: Map<String, Long>,
+        nowMs: Long
+    ) {
+        val cutoffMs = nowMs - 180L * 86_400_000L
+        val pruned = map.entries
+            .filter { it.value >= cutoffMs }
+            .sortedByDescending { it.value }
+            .take(500)
+        val obj = JSONObject()
+        pruned.forEach { (k, v) -> obj.put(k, v) }
+        sp.edit().putString(v2Key, obj.toString()).apply()
     }
 
     private suspend fun checkConcertsAndNotify(
         appCtx: Context,
         st: UiState,
-        sp: android.content.SharedPreferences,
-        manualTrigger: Boolean
+        sp: SharedPreferences,
+        manualTrigger: Boolean,
+        nowMs: Long
     ): Int {
         val isEn = st.strings.isEn
         val targetArtists = buildList {
@@ -711,18 +1162,19 @@ object SonifyNotificationsEngine {
         }.take(3)
         if (targetArtists.isEmpty()) return 0
 
-        val seen = sp.getStringSet("seen_concert_keys", emptySet()).orEmpty().toMutableSet()
-        val isFirstBaseline = seen.isEmpty()
+        val seenHistory = loadSeenHistoryMap(sp, KEY_SEEN_CONCERTS_V2, legacySetKey = "seen_concert_keys", nowMs = nowMs)
+        val isFirstBaseline = seenHistory.isEmpty()
         var sentCount = 0
 
         for (artist in targetArtists) {
             if (sentCount >= 1) break
             val eventHit = fetchUpcomingConcertHeadline(artist, isEn) ?: continue
-            val key = "${artist.lowercase()}|${eventHit.first.take(60).lowercase()}"
-            val isNew = key !in seen
-            seen.add(key)
+            val key = "sig:${artist.lowercase(Locale.ROOT)}|${eventHit.first.take(60).lowercase(Locale.ROOT)}"
+            val isNew = !seenHistory.containsKey(key)
+            seenHistory[key] = nowMs
 
             if (isNew && (!isFirstBaseline || manualTrigger)) {
+                saveSeenHistoryMap(sp, KEY_SEEN_CONCERTS_V2, seenHistory, nowMs)
                 val nid = NOTIF_ID_CONCERT_BASE + (abs(key.hashCode()) % 90)
                 val title = if (isEn) "Live Concert Alert • $artist" else "התראת הופעה • $artist"
                 val pi = buildOpenExternalOrAppPendingIntent(appCtx, nid, eventHit.second)
@@ -740,7 +1192,7 @@ object SonifyNotificationsEngine {
             }
         }
 
-        sp.edit().putStringSet("seen_concert_keys", seen.toList().takeLast(150).toSet()).apply()
+        saveSeenHistoryMap(sp, KEY_SEEN_CONCERTS_V2, seenHistory, nowMs)
         return sentCount
     }
 
@@ -748,8 +1200,10 @@ object SonifyNotificationsEngine {
         appCtx: Context,
         vm: AppViewModel,
         st: UiState,
-        sp: android.content.SharedPreferences,
-        manualTrigger: Boolean
+        sp: SharedPreferences,
+        cfg: SonifyNotificationPrefs,
+        knownIndex: UserKnownTrackIndex,
+        nowMs: Long
     ): Int {
         val isEn = st.strings.isEn
         val shows = (st.recentTracks + st.likedTracks)
@@ -757,12 +1211,10 @@ object SonifyNotificationsEngine {
             .map { it.artist.trim() }
             .distinct()
             .take(3)
-            .ifEmpty {
-                listOf(if (isEn) "top podcast new episode" else "פודקאסט ישראלי פרק חדש")
-            }
+        if (shows.isEmpty()) return 0
 
-        val seen = sp.getStringSet("seen_podcast_ids", emptySet()).orEmpty().toMutableSet()
-        val isFirstBaseline = seen.isEmpty()
+        val maxAgeMs = cfg.maxReleaseAgeDays.coerceIn(3, 30).toLong() * 86_400_000L
+        val seenHistory = loadSeenHistoryMap(sp, KEY_SEEN_PODCASTS_V2, legacySetKey = "seen_podcast_ids", nowMs = nowMs)
         var sentCount = 0
 
         for (show in shows) {
@@ -773,33 +1225,48 @@ object SonifyNotificationsEngine {
                     settings = st.settings,
                     podcastsOnly = true,
                     audiobooksOnly = false,
-                    maxResults = 4
+                    maxResults = 5
                 )
             }.getOrDefault(emptyList())
 
-            val newestUnseen = eps.firstOrNull { it.id.isNotBlank() && it.id !in seen }
-            eps.forEach { if (it.id.isNotBlank()) seen.add(it.id) }
+            for (ep in eps) {
+                if (ep.id.length != 11) continue
+                val epSig = buildCanonicalTrackSignature(ep.artist, ep.title)
+                if (ep.id in knownIndex.ids || ep.id in knownIndex.playedEpisodeIds) continue
+                if (epSig.isNotBlank() && epSig in knownIndex.sigs) continue
+                if (seenHistory.containsKey("id:${ep.id}") || (epSig.isNotBlank() && seenHistory.containsKey("sig:$epSig"))) continue
 
-            if (newestUnseen != null && (!isFirstBaseline || manualTrigger)) {
-                val artBmp = fetchThumbnailBitmap(newestUnseen.artworkUrl)
-                val title = if (isEn) "New Podcast Episode • ${newestUnseen.artist}" else "פרק פודקאסט חדש • ${newestUnseen.artist}"
-                val nid = NOTIF_ID_PODCAST_BASE + (abs(newestUnseen.id.hashCode()) % 90)
-                val deepLink = runCatching { SonifyShareLinks.trackUrl(newestUnseen, 0L) }.getOrNull()
+                // Verify episode was genuinely published recently!
+                val pubMs = fetchYouTubeExactPublishEpochMs(ep.id) ?: continue
+                if ((nowMs - pubMs) > maxAgeMs) continue
+
+                seenHistory["id:${ep.id}"] = nowMs
+                if (epSig.isNotBlank()) seenHistory["sig:$epSig"] = nowMs
+                saveSeenHistoryMap(sp, KEY_SEEN_PODCASTS_V2, seenHistory, nowMs)
+
+                val artBmp = fetchThumbnailBitmap(ep.artworkUrl)
+                val ageBadge = formatReleaseAgeBadge(pubMs, nowMs, isEn)
+                val title = if (isEn) "New Podcast Episode • ${ep.artist}" else "פרק פודקאסט חדש • ${ep.artist}"
+                val nid = NOTIF_ID_PODCAST_BASE + (abs((epSig.ifBlank { ep.id }).hashCode()) % 90)
+                val deepLink = runCatching { SonifyShareLinks.trackUrl(ep, 0L) }.getOrNull()
                 val ok = postNotificationInternal(
                     appCtx = appCtx,
                     channelId = CH_PODCASTS,
                     notificationId = nid,
                     smallIconRes = android.R.drawable.stat_sys_headset,
                     title = title,
-                    body = newestUnseen.title,
+                    body = "${ep.title} ($ageBadge)",
                     pendingIntent = buildOpenAppPendingIntent(appCtx, nid, deepLink),
                     largeIcon = artBmp
                 )
-                if (ok) sentCount++
+                if (ok) {
+                    sentCount++
+                    break
+                }
             }
         }
 
-        sp.edit().putStringSet("seen_podcast_ids", seen.toList().takeLast(200).toSet()).apply()
+        saveSeenHistoryMap(sp, KEY_SEEN_PODCASTS_V2, seenHistory, nowMs)
         return sentCount
     }
 
@@ -854,8 +1321,8 @@ object SonifyNotificationsEngine {
 
     private fun isInQuietHours(prefs: SonifyNotificationPrefs): Boolean {
         if (!prefs.quietHoursEnabled) return false
-        val cal = java.util.Calendar.getInstance()
-        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val cal = Calendar.getInstance()
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
         return hour >= 23 || hour < 8
     }
 
@@ -976,8 +1443,8 @@ fun rememberSonifyNotificationPermissionRequester(
  * Full Notifications & Permissions Settings Card:
  * - Shows live Android notification permission status + one-tap Grant Permission button.
  * - Automatically requests POST_NOTIFICATIONS permission when the user turns ON any alert toggle.
- * - Controls New Releases, Concerts, Podcasts, Quiet Hours, Wi-Fi-only checks, Check Interval,
- *   Check Now, Send Test Notification, and Android Channel Settings.
+ * - Controls New Releases (with verified release-date window), Concerts, Podcasts, Quiet Hours,
+ *   Wi-Fi-only checks, Check Interval, Check Now, Send Test Notification, and Android Channel Settings.
  */
 @Composable
 fun SonifyNotificationsSettingsCard(
@@ -1088,7 +1555,10 @@ fun SonifyNotificationsSettingsCard(
 
             NotifSwitchRow(
                 title = str.t("שחרורים חדשים מאמנים נעקבים", "New Releases from Followed Artists"),
-                subtitle = str.t("שולח התראה אמיתית כשמופיע שיר חדש מאמן שאתה עוקב אחריו", "Sends a real alert when a followed artist drops a new track"),
+                subtitle = str.t(
+                    "מתריע רק על שירים חדשים באמת (לפי תאריך יציאה מאומת) שעדיין לא שמעת",
+                    "Alerts only on genuinely recent releases (verified date) you haven't heard yet"
+                ),
                 checked = s.notifyNewReleases,
                 onCheckedChange = { enabled ->
                     handleOptionToggle(enabled) { vm.updateSettings(s.copy(notifyNewReleases = enabled)) }
@@ -1131,6 +1601,36 @@ fun SonifyNotificationsSettingsCard(
             )
 
             Spacer(Modifier.height(6.dp))
+            Text(
+                str.t("חלון טריות שחרורים (סינון שירים ישנים):", "New release recency window (blocks old tracks):"),
+                color = SpotifySubtle,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(listOf(3, 7, 14, 30)) { days ->
+                    val sel = prefs.maxReleaseAgeDays == days
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (lg.isActive) Modifier.liquidGlassPill(selected = sel)
+                                else Modifier.clip(RoundedCornerShape(50)).background(if (sel) SpotifyGreen else SpotifyCard)
+                            )
+                            .clickable { SonifyNotificationsEngine.updatePrefs(context) { it.copy(maxReleaseAgeDays = days) } }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (isEn) "Last ${days}d" else "עד $days ימים",
+                            color = if (sel) (if (lg.isActive) Color.White else lgOnAccent()) else SpotifyWhite,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
             Text(
                 str.t("תדירות בדיקת התראות אוטומטית:", "Automatic check interval:"),
                 color = SpotifySubtle,
