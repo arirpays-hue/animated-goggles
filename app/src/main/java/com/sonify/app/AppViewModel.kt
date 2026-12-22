@@ -446,6 +446,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         BrowseCategory("ריליסים שצפויים בקרוב", "Upcoming Releases", "new music releases 2026", 0xFF1E5E4B, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("מצעדים", "Charts", "top charts global hits", 0xFF8C67AC, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("קומדיה", "Comedy", "פודקאסט קומדיה ישראלי", 0xFFA6268B, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
+        BrowseCategory("ממים", "Memes", "memes soundboard", 0xFFFF5722, "תוכן וגילוי", "Content & Discovery"),
         BrowseCategory("דוקומנטרי", "Documentary", "פודקאסט ישראלי דוקומנטרי פשע אמיתי", 0xFF7D4B32, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
         BrowseCategory("לימודי", "Educational", "פודקאסט ישראלי מדע היסטוריה ידע", 0xFF3E7B8C, "תוכן וגילוי", "Content & Discovery", SearchMode.PODCASTS),
         BrowseCategory("מוזיקה ישראלית", "Israeli", "מוזיקה ישראלית חדשה", 0xFF0D73EC, "תוכן וגילוי", "Content & Discovery"),
@@ -506,6 +507,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SonifyCarRuntimeBridge.attach(this)
         WorkoutPlayerController.attachViewModel(this)
         ComedyClubController.attachViewModel(this)
+        MemesHubController.attachViewModel(this)
         OfflineDownloadCoordinator.bindRepository(repo)
         loadSavedState()
         val startupTab = SonifyUsabilityStore.resolveStartupTab(getApplication())
@@ -1783,6 +1785,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             StreamedPodcastPlayerController.close()
             WorkoutPlayerController.close()
             ComedyClubController.closeAllOverlays()
+            MemesHubController.closeHub()
         }
         _uiState.update {
             it.copy(showSettings = show, settingsSection = SettingsSection.ROOT, showNowPlaying = if (show) false else it.showNowPlaying)
@@ -1794,6 +1797,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         StreamedPodcastPlayerController.close()
         WorkoutPlayerController.close()
         ComedyClubController.closeAllOverlays()
+        MemesHubController.closeHub()
         _uiState.update { it.copy(showNowPlaying = false, showSettings = true, settingsSection = SettingsSection.AI_NOTIFICATIONS) }
     }
     fun setShowNowPlaying(show: Boolean) {
@@ -1817,6 +1821,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             StreamedPodcastPlayerController.close()
             WorkoutPlayerController.close()
             ComedyClubController.closeAllOverlays()
+            MemesHubController.closeHub()
         }
         _uiState.update { it.copy(showNowPlaying = show) }
     }
