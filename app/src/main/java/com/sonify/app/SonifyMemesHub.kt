@@ -292,7 +292,7 @@ object SonifyMemesHub {
             val rawHref = (linkMatch?.groupValues?.get(1)?.ifBlank { linkMatch.groupValues[3] }).orEmpty().trim()
             val rawTitleHtml = (linkMatch?.groupValues?.get(2)?.ifBlank { linkMatch.groupValues[4] }).orEmpty()
 
-            val decodedTitle = ComedyLiveJokeEngine.decodeHtmlEntities(
+            val decodedTitle = decodeMemeHtmlEntities(
                 rawTitleHtml.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
             ).ifBlank {
                 rawPath.substringAfterLast('/')
@@ -361,7 +361,7 @@ object SonifyMemesHub {
             buildList {
                 for (i in 0 until itemsArr.length()) {
                     val o = itemsArr.optJSONObject(i) ?: continue
-                    val name = ComedyLiveJokeEngine.decodeHtmlEntities(
+                    val name = decodeMemeHtmlEntities(
                         o.optString("name").ifBlank { o.optString("title") }.trim()
                     )
                     val audioUrl = o.optString("oggPath").ifBlank { o.optString("mp3Path") }
@@ -385,6 +385,62 @@ object SonifyMemesHub {
                 }
             }
         }
+    }
+
+    private val memeNamedEntities = mapOf(
+        "quot" to "\"",
+        "apos" to "'",
+        "amp" to "&",
+        "lt" to "<",
+        "gt" to ">",
+        "nbsp" to " ",
+        "ndash" to "–",
+        "mdash" to "—",
+        "hellip" to "...",
+        "lsquo" to "'",
+        "rsquo" to "'",
+        "ldquo" to "\"",
+        "rdquo" to "\"",
+        "laquo" to "\"",
+        "raquo" to "\"",
+        "middot" to "·",
+        "bull" to "•"
+    )
+    private val memeNamedEntityRegex = Regex("&([a-zA-Z]{2,12});")
+    private val memeDecEntityRegex = Regex("&#(\\d{1,7});?")
+    private val memeHexEntityRegex = Regex("&#[xX]([0-9a-fA-F]{1,6});?")
+
+    private fun decodeMemeHtmlEntities(input: String): String {
+        if (!input.contains('&')) return input
+        var text = input
+        repeat(2) {
+            val prev = text
+            text = memeNamedEntityRegex.replace(text) { m ->
+                memeNamedEntities[m.groupValues[1].lowercase(Locale.ROOT)] ?: m.value
+            }
+            text = memeDecEntityRegex.replace(text) { m ->
+                val cp = m.groupValues[1].toIntOrNull() ?: return@replace ""
+                codePointToMemeChar(cp)
+            }
+            text = memeHexEntityRegex.replace(text) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16) ?: return@replace ""
+                codePointToMemeChar(cp)
+            }
+            if (text == prev) return@repeat
+        }
+        return text
+    }
+
+    private fun codePointToMemeChar(cp: Int): String = when (cp) {
+        0x00A0, 0x2002, 0x2003, 0x2009 -> " "
+        0x2026 -> "..."
+        0x2018, 0x2019, 0x201A -> "'"
+        0x201C, 0x201D, 0x201E -> "\""
+        0x2013 -> "–"
+        0x2014 -> "—"
+        0x00AD, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF -> ""
+        in 32..0x10FFFF -> runCatching { String(Character.toChars(cp)) }.getOrDefault("")
+        else -> ""
     }
 }
 
