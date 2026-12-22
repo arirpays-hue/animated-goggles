@@ -5,6 +5,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -161,14 +162,19 @@ object SonifyMemesHub {
             )
         }
 
+        // Avoid querying literal "meme" on Voicemod Tuna (which returns spammy uploads literally titled "Meme"!)
         val tunaQuery: String? = when (filter) {
-            MemeFilterTab.TOP_MEMES -> "meme"
-            MemeFilterTab.TRENDING -> "viral meme"
-            MemeFilterTab.RECENT -> "funny"
+            MemeFilterTab.TOP_MEMES -> when (page % 3) {
+                1 -> "vine boom"
+                2 -> "bruh"
+                else -> "emotional damage"
+            }
+            MemeFilterTab.TRENDING -> if (page % 2 == 1) "rizz" else "metal pipe"
+            MemeFilterTab.RECENT -> if (page % 2 == 1) "cartoon" else "scream"
             MemeFilterTab.ISRAELI -> null
-            MemeFilterTab.REACTIONS -> "reaction"
-            MemeFilterTab.GAMING_ANIME -> "gaming"
-            MemeFilterTab.VIRAL -> "tiktok"
+            MemeFilterTab.REACTIONS -> if (page % 2 == 1) "applause" else "bruh"
+            MemeFilterTab.GAMING_ANIME -> if (page % 2 == 1) "gta" else "anime"
+            MemeFilterTab.VIRAL -> if (page % 2 == 1) "sigma" else "oh no"
         }
 
         val (miItems, tunaItems) = coroutineScope {
@@ -182,9 +188,10 @@ object SonifyMemesHub {
                 out
             }
             val tunaJob = async {
-                if (tunaQuery != null && page <= 3) {
-                    runCatching { fetchTunaMemeSounds(tunaQuery, page = page, limit = 10, tag = filter.labelEn) }
+                if (tunaQuery != null && page <= 4) {
+                    runCatching { fetchTunaMemeSounds(tunaQuery, page = page, limit = 20, tag = filter.labelEn) }
                         .getOrDefault(emptyList())
+                        .take(10)
                 } else emptyList()
             }
             miJob.await() to tunaJob.await()
@@ -198,7 +205,9 @@ object SonifyMemesHub {
                 if (i % 3 == 2) tunaItems.getOrNull(i / 3)?.let(::add)
             }
             if (miItems.isEmpty()) addAll(tunaItems)
-        }.distinctBy { it.audioUrl.lowercase(Locale.ROOT) }
+        }
+            .distinctBy { it.audioUrl.lowercase(Locale.ROOT) }
+            .distinctBy { it.title.lowercase(Locale.ROOT).trim() }
 
         val finalResult = if (merged.isNotEmpty()) {
             merged
@@ -292,14 +301,19 @@ object SonifyMemesHub {
             val rawHref = (linkMatch?.groupValues?.get(1)?.ifBlank { linkMatch.groupValues[3] }).orEmpty().trim()
             val rawTitleHtml = (linkMatch?.groupValues?.get(2)?.ifBlank { linkMatch.groupValues[4] }).orEmpty()
 
-            val decodedTitle = decodeMemeHtmlEntities(
+            val linkTitle = decodeMemeHtmlEntities(
                 rawTitleHtml.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-            ).ifBlank {
-                rawPath.substringAfterLast('/')
-                    .substringBeforeLast('.')
-                    .replace('-', ' ')
-                    .replace('_', ' ')
-                    .trim()
+            )
+            val slugFallback = rawPath.substringAfterLast('/')
+                .substringBeforeLast('.')
+                .replace('-', ' ')
+                .replace('_', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val decodedTitle = when {
+                linkTitle.isNotBlank() && !isGenericPlaceholderMemeTitle(linkTitle) -> linkTitle
+                slugFallback.isNotBlank() && !isGenericPlaceholderMemeTitle(slugFallback) -> slugFallback
+                else -> ""
             }
             if (decodedTitle.isBlank()) continue
 
@@ -361,9 +375,15 @@ object SonifyMemesHub {
             buildList {
                 for (i in 0 until itemsArr.length()) {
                     val o = itemsArr.optJSONObject(i) ?: continue
-                    val name = decodeMemeHtmlEntities(
+                    val rawName = decodeMemeHtmlEntities(
                         o.optString("name").ifBlank { o.optString("title") }.trim()
                     )
+                    val rawDesc = decodeMemeHtmlEntities(o.optString("description").trim())
+                    val name = when {
+                        rawName.isNotBlank() && !isGenericPlaceholderMemeTitle(rawName) -> rawName
+                        rawDesc.length in 3..42 && !isGenericPlaceholderMemeTitle(rawDesc) -> rawDesc
+                        else -> ""
+                    }
                     val audioUrl = o.optString("oggPath").ifBlank { o.optString("mp3Path") }
                         .ifBlank { o.optString("path") }
                         .ifBlank { o.optString("audioUrl") }
@@ -385,6 +405,23 @@ object SonifyMemesHub {
                 }
             }
         }
+    }
+
+    private val genericMemeTitles = setOf(
+        "meme", "memes", "mame", "mames", "mem", "mems",
+        "sound", "sounds", "audio", "sfx", "effect", "effects",
+        "funny", "funnysound", "funnymeme", "funnymemes", "viral", "viralmeme",
+        "new", "test", "untitled", "clip", "button", "instant",
+        "memebutton", "memesound", "memesoundeffect", "soundeffect",
+        "מם", "ממים", "סאונד", "אפקט", "מצחיק"
+    )
+
+    internal fun isGenericPlaceholderMemeTitle(title: String): Boolean {
+        val norm = title.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z\\u0590-\\u05FF]"), "")
+            .trim()
+        if (norm.length < 2) return true
+        return norm in genericMemeTitles
     }
 
     private val memeNamedEntities = mapOf(
@@ -561,6 +598,9 @@ object MemesAudioAndDownloadManager {
     private val _downloadedIds = MutableStateFlow<Set<String>>(emptySet())
     val downloadedIds: StateFlow<Set<String>> = _downloadedIds.asStateFlow()
 
+    // Maps meme.id -> saved MediaStore content:// URI (Android 10+) or absolute file path (Android 9-)
+    private val downloadedLocations = ConcurrentHashMap<String, String>()
+
     private val playerLock = Any()
     @Volatile private var activePlayer: MediaPlayer? = null
     @Volatile private var activeRequestToken: Long = 0L
@@ -568,13 +608,30 @@ object MemesAudioAndDownloadManager {
 
     fun ensureDownloadsLoaded(context: Context) {
         if (loadedDownloads) return
-        val saved = context.applicationContext
-            .getSharedPreferences(PREF_DOWNLOADS, Context.MODE_PRIVATE)
-            .getStringSet("downloaded_ids", emptySet())
-            ?.toSet()
-            .orEmpty()
+        val sp = context.applicationContext.getSharedPreferences(PREF_DOWNLOADS, Context.MODE_PRIVATE)
+        val saved = sp.getStringSet("downloaded_ids", emptySet())?.toSet().orEmpty()
+        val locRaw = sp.getString("downloaded_locations_json", "{}") ?: "{}"
+        runCatching {
+            val obj = JSONObject(locRaw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k).trim()
+                if (k.isNotBlank() && v.isNotBlank()) downloadedLocations[k] = v
+            }
+        }
         _downloadedIds.value = saved
         loadedDownloads = true
+    }
+
+    private fun persistDownloadState(appCtx: Context, ids: Set<String>) {
+        val locObj = JSONObject()
+        downloadedLocations.forEach { (k, v) -> if (k in ids) locObj.put(k, v) }
+        appCtx.getSharedPreferences(PREF_DOWNLOADS, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet("downloaded_ids", ids)
+            .putString("downloaded_locations_json", locObj.toString())
+            .apply()
     }
 
     private fun cacheDir(context: Context): File =
@@ -730,6 +787,111 @@ object MemesAudioAndDownloadManager {
         }
     }
 
+    private fun safeBaseFileNameFor(item: MemeSoundItem): String = item.title
+        .replace(Regex("[\\\\/:*?\"<>|]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(55)
+        .ifBlank { "meme_${item.id}" }
+
+    /**
+     * Toggles download state on tap:
+     * - First tap: saves meme audio to `Downloads/Sonify Memes/`.
+     * - Second tap (when already downloaded): deletes the saved file from device Downloads and clears badge!
+     */
+    fun toggleDownloadOrDelete(
+        context: Context,
+        item: MemeSoundItem,
+        isEn: Boolean,
+        onFinished: (Boolean, String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        ensureDownloadsLoaded(appCtx)
+        if (item.id in _downloadingIds.value) return
+        if (item.id in _downloadedIds.value) {
+            deleteMemeFromDownloads(appCtx, item, isEn, onFinished)
+        } else {
+            downloadMemeToDevice(appCtx, item, isEn, onFinished)
+        }
+    }
+
+    fun deleteMemeFromDownloads(
+        context: Context,
+        item: MemeSoundItem,
+        isEn: Boolean,
+        onFinished: (Boolean, String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        ensureDownloadsLoaded(appCtx)
+        if (item.id in _downloadingIds.value) return
+        _downloadingIds.update { it + item.id }
+
+        scope.launch {
+            runCatching {
+                val storedLoc = downloadedLocations.remove(item.id)
+                var deletedFile = false
+
+                if (!storedLoc.isNullOrBlank()) {
+                    if (storedLoc.startsWith("content://", ignoreCase = true)) {
+                        val rows = runCatching {
+                            appCtx.contentResolver.delete(Uri.parse(storedLoc), null, null)
+                        }.getOrDefault(0)
+                        deletedFile = rows > 0
+                    } else {
+                        val f = File(storedLoc)
+                        if (f.exists()) deletedFile = f.delete()
+                    }
+                }
+
+                // Fallback lookup by filename inside Downloads/Sonify Memes (covers files downloaded before URI tracking!)
+                if (!deletedFile) {
+                    val safeBase = safeBaseFileNameFor(item)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+                        val args = arrayOf("$safeBase%", "%Sonify Memes%")
+                        runCatching {
+                            appCtx.contentResolver.query(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                arrayOf(MediaStore.Downloads._ID),
+                                selection,
+                                args,
+                                null
+                            )?.use { cur ->
+                                val idCol = cur.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                                while (cur.moveToNext()) {
+                                    val rowId = cur.getLong(idCol)
+                                    val rowUri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, rowId.toString())
+                                    appCtx.contentResolver.delete(rowUri, null, null)
+                                }
+                            }
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val pubDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "Sonify Memes"
+                        )
+                        listOf("mp3", "ogg", "wav", "m4a").forEach { ext ->
+                            val candidate = File(pubDir, "$safeBase.$ext")
+                            if (candidate.exists()) runCatching { candidate.delete() }
+                        }
+                    }
+                }
+
+                val updated = _downloadedIds.value - item.id
+                _downloadedIds.value = updated
+                persistDownloadState(appCtx, updated)
+            }
+            _downloadingIds.update { it - item.id }
+            withContext(Dispatchers.Main) {
+                onFinished(
+                    true,
+                    if (isEn) "Deleted meme from Downloads" else "המם נמחק מההורדות"
+                )
+            }
+        }
+    }
+
     /**
      * Downloads the meme audio directly to the user's device storage (`Downloads/Sonify Memes/`)
      * via MediaStore (Android 10+) or public Downloads directory (Android 9 and below).
@@ -758,13 +920,8 @@ object MemesAudioAndDownloadManager {
                         "m4a" -> "audio/mp4"
                         else -> "audio/mpeg"
                     }
-                    val safeName = item.title
-                        .replace(Regex("[\\\\/:*?\"<>|]"), " ")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                        .take(55)
-                        .ifBlank { "meme_${item.id}" }
-                    val fileName = "$safeName.$ext"
+                    val fileName = "${safeBaseFileNameFor(item)}.$ext"
+                    var savedLocation: String? = null
 
                     val savedOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val values = ContentValues().apply {
@@ -780,6 +937,7 @@ object MemesAudioAndDownloadManager {
                             }
                             val doneVals = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                             appCtx.contentResolver.update(uri, doneVals, null, null)
+                            savedLocation = uri.toString()
                             true
                         } else {
                             false
@@ -793,17 +951,22 @@ object MemesAudioAndDownloadManager {
                         val dest = File(pubDir, fileName)
                         cachedFile.copyTo(dest, overwrite = true)
                         MediaScannerConnection.scanFile(appCtx, arrayOf(dest.absolutePath), arrayOf(mime), null)
-                        dest.exists() && dest.length() > 500L
+                        if (dest.exists() && dest.length() > 500L) {
+                            savedLocation = dest.absolutePath
+                            true
+                        } else {
+                            false
+                        }
                     }
 
                     if (savedOk) {
+                        if (!savedLocation.isNullOrBlank()) {
+                            downloadedLocations[item.id] = savedLocation!!
+                        }
                         val updated = _downloadedIds.value + item.id
                         _downloadedIds.value = updated
-                        appCtx.getSharedPreferences(PREF_DOWNLOADS, Context.MODE_PRIVATE)
-                            .edit()
-                            .putStringSet("downloaded_ids", updated)
-                            .apply()
-                        true to (if (isEn) "Saved to Downloads/Sonify Memes/$fileName" else "המם נשמר ב-Downloads/Sonify Memes")
+                        persistDownloadState(appCtx, updated)
+                        true to (if (isEn) "Saved to Downloads/Sonify Memes" else "נשמר בהורדות (Sonify Memes)")
                     } else {
                         false to (if (isEn) "Failed to save to device Downloads" else "שגיאה בשמירת המם למכשיר")
                     }
