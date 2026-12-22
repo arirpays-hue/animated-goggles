@@ -6,7 +6,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -247,13 +249,63 @@ object SonifyComedyHub {
         )
     )
 
-    // Strictly blocks irrelevant junk visible in generic YouTube comedy searches!
+    // Strictly blocks irrelevant music, kids, religious/advice lectures, and meme-song junk!
     private val blockedJunkTerms = listOf(
         "יידיש", "yiddish", "סיפורי ילדים", "סיפורי הילדים", "לילדים", "שירים לילדים",
         "קווין רובין", "מתיחות", "נקמו בי", "טראנס", "רמיקס", "remix", "trance",
         "אלכס חולה אהבה טראנס", "ילדים שרים", "גן ילדים", "הפעלה לילדים",
         "prank", "pranks", "slime", "fortnite", "roblox", "minecraft", "asmr",
-        "kids songs", "nursery", "baby shark", "lullaby", "karaoke", "קריוקי"
+        "kids songs", "nursery", "baby shark", "lullaby", "karaoke", "קריוקי",
+        "instrumental", "אינסטרומנטלי", "official music video", "official audio",
+        "lyric video", "lyrics", "קליפ רשמי", "שיר רשמי", "אודיו רשמי", "מילים לשיר",
+        "type beat", "slowed", "reverb", "nightcore", "8d audio", "bass boosted",
+        "chicken song", "ילד פח", "שלום בית", "הרב ", "פרשת השבוע", "שיעור תורה",
+        "שיעורי תורה", "קבלה", "מדיטציה", "העצמה אישית", "נדל\"ן", "שיווק דיגיטלי",
+        "השקעות", "פיננסים", "מתכונים", "איפור", "כדורגל תקציר", "משחק מלא"
+    )
+
+    private val musicChannelMarkers = listOf(" - topic", "vevo", "records", "music official", "beats", "ncs", "trap nation")
+
+    private val musicPlaylistBlockTerms = listOf(
+        "שירים", "מוזיקה", "להיטים", "מחרוזת", "פלייליסט לרכב", "שירים לנהיגה", "שירים לאימון",
+        "שירים שקטים", "שירים שמחים", "מזרחית", "היפ הופ", "ראפ", "טכנו", "האוס",
+        "songs", "music", "hits", "playlist 202", "top 50", "top 100", "workout", "gym",
+        "chill", "lofi", "lo-fi", "study", "sleep", "party", "beats", "rap", "trap",
+        "pop", "rock", "edm", "dj mix", "nonstop", "non-stop", "megamix", "soundtrack", "ost"
+    )
+
+    private val comedySignalTerms = listOf(
+        "סטנדאפ", "סטנד אפ", "קומדיה", "קומדי", "מערכון", "מערכונים", "סאטירה", "הומור",
+        "מצחיק", "מצחיקים", "צחוק", "צחוקים", "בדיחות", "בדיחה", "אילתור", "מאלתר",
+        "ארץ נהדרת", "היהודים באים", "קופה ראשית", "הגשש החיוור", "זהו זה", "אסי וגורי",
+        "החמישייה הקאמרית", "שחר חסון", "אדיר מילר", "אורי חזקיה", "ישראל קטורזה",
+        "רשף לוי", "מתן פרץ", "תם אהרון", "ליטל שוורץ", "קובי מימון", "דניאל חן",
+        "גורי אלפי", "אסי כהן", "טל פרידמן", "אלי פיניש", "מריאנו", "יובל סמו",
+        "ערן זרחוביץ", "טייכר", "עדי אשכנזי", "שלום אסייג", "מני עוזרי", "גיא הוכמן",
+        "קומדי בר", "צוותא", "קאמל קומדי", "stand up", "stand-up", "standup", "comedy",
+        "comedian", "sketch", "skit", "improv", "roast", "crowd work", "funny", "hilarious",
+        "laugh", "jokes", "joke", "dry bar", "laugh factory", "comedy central",
+        "netflix is a joke", "just for laughs", "don't tell comedy", "conan", "seinfeld",
+        "chappelle", "kevin hart", "trevor noah", "mulaney", "gervais", "bargatze", "gaffigan"
+    )
+
+    private val trustedComedyChannels = listOf(
+        "כאן 11", "קשת 12", "רשת 13", "ארץ נהדרת", "קומדי בר", "comedy bar",
+        "שחר חסון", "אדיר מילר", "אורי חזקיה", "ישראל קטורזה", "מתן פרץ", "תם אהרון",
+        "רשף לוי", "דניאל חן", "ליטל שוורץ", "קובי מימון", "גיא הוכמן", "מני עוזרי",
+        "שלום אסייג", "עדי אשכנזי", "קאמל קומדי", "comedy central", "dry bar comedy",
+        "laugh factory", "don't tell comedy", "netflix is a joke", "just for laughs",
+        "team coco", "conan", "stand-up", "standup", "the tonight show", "late night", "snl", "saturday night live"
+    )
+
+    private val broadComedyQueries = setOf(
+        "מצחיק", "מצחיקים", "מצחיקה", "קומדיה", "קומדיות", "צחוק", "צחוקים",
+        "בדיחה", "בדיחות", "סטנדאפ", "סטנד אפ", "מערכון", "מערכונים", "הומור", "סאטירה",
+        "funny", "comedy", "stand up", "stand-up", "standup", "jokes", "joke", "hilarious", "laugh", "sketches"
+    )
+
+    private val validAppleComedyPrimaryGenres = setOf(
+        "comedy", "stand-up", "improv", "comedy interviews", "comedy fiction"
     )
 
     private data class RssComedyShow(
@@ -442,10 +494,14 @@ object SonifyComedyHub {
                 }
                 val fetched = clipQueries.map { q ->
                     async {
-                        runCatching {
+                        val webVids = runCatching { searchYouTubeComedyVideos(q, hasHebrew = q.any { it in '\u0590'..'\u05FF' }, maxLimit = 8) }
+                            .getOrDefault(emptyList())
+                            .filter { isGenuineComedyClip(it, requiredTokens = emptyList(), requireExplicitComedySignal = false) }
+                        if (webVids.isNotEmpty()) webVids
+                        else runCatching {
                             repo.searchTracks(q, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = 6)
                         }.getOrDefault(emptyList())
-                            .filter { isCleanComedyContent(it.title, it.artist) }
+                            .filter { isGenuineComedyClip(it, requiredTokens = emptyList(), requireExplicitComedySignal = true) }
                     }
                 }.awaitAll().flatten().distinctBy { it.id }.take(16)
 
@@ -526,7 +582,8 @@ object SonifyComedyHub {
         seeds: List<String>,
         country: String,
         isIsraeli: Boolean,
-        maxShows: Int
+        maxShows: Int,
+        requiredQueryTokens: List<String> = emptyList()
     ): List<ComedyShowCard> {
         val out = mutableListOf<ComedyShowCard>()
         val seenFeeds = HashSet<String>()
@@ -536,7 +593,7 @@ object SonifyComedyHub {
             runCatching {
                 val enc = URLEncoder.encode(seed, "UTF-8")
                 // genreId=1303 is Apple's official Comedy podcast genre!
-                val url = "https://itunes.apple.com/search?term=$enc&media=podcast&entity=podcast&genreId=1303&country=$country&limit=6"
+                val url = "https://itunes.apple.com/search?term=$enc&media=podcast&entity=podcast&genreId=1303&country=$country&limit=10"
                 val req = Request.Builder().url(url).header("User-Agent", CHROME_UA).build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
@@ -547,10 +604,21 @@ object SonifyComedyHub {
                         val feedUrl = o.optString("feedUrl").trim()
                         val name = o.optString("collectionName").trim()
                         val artist = o.optString("artistName").trim().ifBlank { "Comedy Podcast" }
+                        val primaryGenre = o.optString("primaryGenreName").trim().lowercase(Locale.ROOT)
+                        val trackCount = o.optInt("trackCount", 0)
                         val art = o.optString("artworkUrl600").ifBlank { o.optString("artworkUrl100").replace("100x100bb", "600x600bb") }
                         if (feedUrl.isBlank() || name.isBlank() || art.isBlank()) continue
+                        if (trackCount in 1..2) continue
+                        // STRICT: primary genre MUST genuinely be Comedy (blocks Religion/Self-Help/Marriage lectures tagged with Comedy!)
+                        if (primaryGenre.isNotBlank() && primaryGenre !in validAppleComedyPrimaryGenres) continue
                         if (!isCleanComedyContent(name, artist)) continue
                         if (isIsraeli && !name.any { it in '\u0590'..'\u05FF' } && !artist.any { it in '\u0590'..'\u05FF' }) continue
+                        if (requiredQueryTokens.isNotEmpty()) {
+                            val hay = "$name $artist".lowercase(Locale.ROOT)
+                            val matched = requiredQueryTokens.count { tok -> hay.contains(tok) }
+                            val minNeeded = if (requiredQueryTokens.size >= 2) 1 else 1
+                            if (matched < minNeeded) continue
+                        }
                         if (!seenFeeds.add(feedUrl)) continue
 
                         val plId = "$PREFIX_RSS_PL${kotlin.math.abs(feedUrl.hashCode())}"
@@ -641,9 +709,14 @@ object SonifyComedyHub {
                 val com = comedianPlaylistQueries[playlistId]
                     ?: defaultComedians.firstOrNull { "$PREFIX_COMEDIAN_PL${it.id}" == playlistId }
                     ?: return@withContext emptyList()
-                val raw = runCatching { ytSearchTrack(com.searchQuery, 16) }.getOrDefault(emptyList())
+                val webRaw = runCatching {
+                    searchYouTubeComedyVideos(com.searchQuery, hasHebrew = com.searchQuery.any { it in '\u0590'..'\u05FF' }, maxLimit = 18)
+                }.getOrDefault(emptyList())
+                    .filter { isGenuineComedyClip(it, requiredTokens = emptyList(), requireExplicitComedySignal = false) }
+                val raw = (if (webRaw.size >= 4) webRaw else webRaw + runCatching { ytSearchTrack(com.searchQuery, 14) }.getOrDefault(emptyList()))
                     .filter { isCleanComedyContent(it.title, it.artist) }
                     .distinctBy { it.id }
+                    .take(18)
                 raw.forEach { trk ->
                     registerComedyTrack(
                         track = trk,
@@ -661,9 +734,13 @@ object SonifyComedyHub {
                 val resolved = coroutineScope {
                     def.queries.map { q ->
                         async {
-                            runCatching { ytSearchTrack(q, 3) }.getOrDefault(emptyList())
+                            val webHits = runCatching {
+                                searchYouTubeComedyVideos(q, hasHebrew = q.any { it in '\u0590'..'\u05FF' }, maxLimit = 4)
+                            }.getOrDefault(emptyList())
+                                .filter { isGenuineComedyClip(it, requiredTokens = emptyList(), requireExplicitComedySignal = false) }
+                            val hits = if (webHits.isNotEmpty()) webHits else runCatching { ytSearchTrack(q, 3) }.getOrDefault(emptyList())
                                 .filter { isCleanComedyContent(it.title, it.artist) }
-                                .take(2)
+                            hits.take(2)
                         }
                     }.awaitAll().flatten().distinctBy { it.id }.take(18)
                 }
@@ -802,10 +879,308 @@ object SonifyComedyHub {
         "Dry Bar Comedy", "Jerry Seinfeld", "Trevor Noah", "John Mulaney"
     )
 
+    private fun extractMeaningfulTokens(query: String): List<String> {
+        val stopWords = setOf(
+            "של", "עם", "את", "על", "זה", "הוא", "היא", "או", "גם", "כל", "הכי", "מאוד",
+            "the", "and", "for", "with", "best", "top", "very", "most", "show", "video"
+        )
+        return query.lowercase(Locale.ROOT)
+            .split(Regex("[^\\p{L}\\p{N}']+"))
+            .map { it.trim('\'') }
+            .filter { it.length >= 2 && it !in stopWords }
+            .distinct()
+    }
+
+    private fun hasComedySignal(title: String, author: String): Boolean {
+        val hay = "$title $author".lowercase(Locale.ROOT)
+        return comedySignalTerms.any { hay.contains(it) } || trustedComedyChannels.any { hay.contains(it) }
+    }
+
+    private fun isGenuineComedyClip(
+        track: Track,
+        requiredTokens: List<String>,
+        requireExplicitComedySignal: Boolean
+    ): Boolean {
+        val title = track.title.trim()
+        val artist = track.artist.trim()
+        if (title.isBlank()) return false
+        if (!isCleanComedyContent(title, artist)) return false
+
+        val artistLow = artist.lowercase(Locale.ROOT)
+        val titleLow = title.lowercase(Locale.ROOT)
+        val hay = "$titleLow $artistLow"
+
+        // Hard-block auto-generated music channels ("- Topic", VEVO, record labels)
+        if (musicChannelMarkers.any { artistLow.contains(it) }) return false
+
+        // Hard-block pure music / song / audio tracks unless clearly comedy parody/sketch
+        val isTrustedComedy = trustedComedyChannels.any { artistLow.contains(it) }
+        val hasComedyWord = comedySignalTerms.any { hay.contains(it) }
+        if (!isTrustedComedy && !hasComedyWord) {
+            if (listOf("song", "שיר ", "קליפ", "פלייליסט", "מיקס", "mix", "album", "אלבום", "cover", "קאבר", "music", "מוזיקה")
+                    .any { titleLow.contains(it) }
+            ) {
+                return false
+            }
+        }
+
+        // Duration guard: drop tiny meme clips (< 40s) and huge 2h+ random livestreams
+        if (track.durationMs in 1L..39_999L) return false
+        if (track.durationMs > 2L * 3_600_000L) return false
+
+        if (requireExplicitComedySignal && !hasComedySignal(title, artist)) return false
+
+        // If the user searched a specific comedian/show/topic, at least one meaningful query token MUST match!
+        if (requiredTokens.isNotEmpty()) {
+            val matched = requiredTokens.count { tok -> hay.contains(tok) }
+            if (matched == 0) return false
+            // For multi-word specific searches (e.g., "שחר חסון", "אדיר מילר"), prefer at least 1 strong token (or 2 if 3+ words)
+            if (requiredTokens.size >= 3 && matched < 2 && !hasComedyWord) return false
+        }
+
+        return true
+    }
+
+    private fun scoreComedyClip(track: Track, rawQuery: String, requiredTokens: List<String>): Int {
+        val hay = "${track.title} ${track.artist}".lowercase(Locale.ROOT)
+        val qLow = rawQuery.trim().lowercase(Locale.ROOT)
+        var score = 0
+        if (qLow.length >= 2 && hay.contains(qLow)) score += 60
+        for (tok in requiredTokens) {
+            if (hay.contains(tok)) score += 28
+        }
+        if (trustedComedyChannels.any { track.artist.lowercase(Locale.ROOT).contains(it) }) score += 40
+        if (comedySignalTerms.any { hay.contains(it) }) score += 35
+        // Sweet spot for stand-up clips / sketches / full specials: 1.5 min to 45 min
+        if (track.durationMs in 90_000L..2_700_000L) score += 18
+        return score
+    }
+
+    private fun isGenuineComedyPlaylist(
+        title: String,
+        subtitle: String,
+        requiredTokens: List<String>
+    ): Boolean {
+        if (title.isBlank()) return false
+        if (!isCleanComedyContent(title, subtitle)) return false
+        val hay = "$title $subtitle".lowercase(Locale.ROOT)
+        // Block generic music playlists immediately!
+        if (musicPlaylistBlockTerms.any { hay.contains(it) }) return false
+        // Must have a real comedy/stand-up/sketch/comedian signal
+        if (!hasComedySignal(title, subtitle)) return false
+        // Must match the user's specific query tokens if not a broad query
+        if (requiredTokens.isNotEmpty() && requiredTokens.none { hay.contains(it) }) return false
+        return true
+    }
+
     /**
-     * Multi-Source Comedy Search:
-     * Searches Apple Comedy Podcasts (genreId=1303, Direct RSS), YouTube Stand-Up & Sketches,
-     * YouTube Comedy Playlists, Archive.org Comedy Classics, and Headliners in parallel.
+     * Direct YouTube Web Video search (`www.youtube.com/youtubei/v1/search`, Videos only) —
+     * NEVER hits YouTube Music Songs so stand-up clips and sketches actually show up!
+     */
+    private fun searchYouTubeComedyVideos(
+        query: String,
+        hasHebrew: Boolean,
+        maxLimit: Int = 20
+    ): List<Track> {
+        val bodyJson = JSONObject().apply {
+            put("query", query)
+            put("params", "EgIQAQ==") // Filter: Videos only (no channels/playlists/music albums)
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB")
+                    put("clientVersion", "2.20260401.01.00")
+                    put("hl", if (hasHebrew) "he" else "en")
+                    put("gl", if (hasHebrew) "IL" else "US")
+                })
+            })
+        }
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+            .header("User-Agent", CHROME_UA)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .build()
+
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val root = JSONObject(resp.body?.string() ?: return emptyList())
+            val out = mutableListOf<Track>()
+            extractYtWebVideos(root, out, maxLimit)
+            out.distinctBy { it.id }
+        }
+    }
+
+    private fun extractYtWebVideos(node: Any?, out: MutableList<Track>, maxLimit: Int) {
+        if (node == null || out.size >= maxLimit) return
+        when (node) {
+            is JSONObject -> {
+                val vr = node.optJSONObject("videoRenderer")
+                if (vr != null) {
+                    val vid = vr.optString("videoId").trim()
+                    if (vid.length == 11) {
+                        val title = readYtRunsText(vr.optJSONObject("title"))
+                        val author = readYtRunsText(vr.optJSONObject("ownerText"))
+                            .ifBlank { readYtRunsText(vr.optJSONObject("longBylineText")) }
+                            .ifBlank { "YouTube Comedy" }
+                        val lenText = vr.optJSONObject("lengthText")?.optString("simpleText").orEmpty()
+                            .ifBlank { readYtRunsText(vr.optJSONObject("lengthText")) }
+                        val durMs = parseDurationMs(lenText)
+                        val isLive = lenText.isBlank() && vr.toString().contains("\"LIVE\"", ignoreCase = true)
+                        if (title.isNotBlank() && !isLive) {
+                            val thumb = extractBestYtThumb(vr.optJSONObject("thumbnail"))
+                                .ifBlank { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
+                            out.add(
+                                Track(
+                                    id = vid,
+                                    title = title,
+                                    artist = author,
+                                    album = "Comedy",
+                                    durationMs = durMs,
+                                    artworkUrl = thumb,
+                                    source = StreamSource.YOUTUBE
+                                )
+                            )
+                        }
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < maxLimit) {
+                    extractYtWebVideos(node.opt(keys.next()), out, maxLimit)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= maxLimit) break
+                    extractYtWebVideos(node.opt(i), out, maxLimit)
+                }
+            }
+        }
+    }
+
+    /**
+     * Direct YouTube Web Playlist search (`www.youtube.com/youtubei/v1/search`, Playlists only) —
+     * Strictly filters out music playlists & mixes so ONLY genuine stand-up/comedy collections appear!
+     */
+    private fun searchYouTubeComedyPlaylists(
+        query: String,
+        hasHebrew: Boolean,
+        requiredTokens: List<String>,
+        maxLimit: Int = 6
+    ): List<ComedyShowCard> {
+        val bodyJson = JSONObject().apply {
+            put("query", query)
+            put("params", "EgIQAw==") // Filter: Playlists only on YouTube Web
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB")
+                    put("clientVersion", "2.20260401.01.00")
+                    put("hl", if (hasHebrew) "he" else "en")
+                    put("gl", if (hasHebrew) "IL" else "US")
+                })
+            })
+        }
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+            .header("User-Agent", CHROME_UA)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .build()
+
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val root = JSONObject(resp.body?.string() ?: return@use emptyList())
+                val out = mutableListOf<ComedyShowCard>()
+                extractYtWebPlaylists(root, out, requiredTokens, maxLimit)
+                out.distinctBy { it.playlistId }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractYtWebPlaylists(
+        node: Any?,
+        out: MutableList<ComedyShowCard>,
+        requiredTokens: List<String>,
+        maxLimit: Int
+    ) {
+        if (node == null || out.size >= maxLimit) return
+        when (node) {
+            is JSONObject -> {
+                val pr = node.optJSONObject("playlistRenderer")
+                if (pr != null) {
+                    val rawId = pr.optString("playlistId").trim()
+                    if (rawId.isNotBlank() && !rawId.startsWith("RD")) {
+                        val title = pr.optJSONObject("title")?.optString("simpleText").orEmpty()
+                            .ifBlank { readYtRunsText(pr.optJSONObject("title")) }
+                        val author = readYtRunsText(pr.optJSONObject("shortBylineText"))
+                            .ifBlank { readYtRunsText(pr.optJSONObject("longBylineText")) }
+                            .ifBlank { "YouTube Comedy" }
+                        val videoCount = pr.optString("videoCount").toIntOrNull() ?: 5
+                        val thumb = pr.optJSONArray("thumbnails")?.optJSONObject(0)
+                            ?.let { extractBestYtThumb(it) }.orEmpty()
+                        if (videoCount >= 3 && thumb.isNotBlank() && isGenuineComedyPlaylist(title, author, requiredTokens)) {
+                            val plId = if (rawId.startsWith("VL")) rawId else "VL$rawId"
+                            markPlaylistAsComedy(plId)
+                            out.add(
+                                ComedyShowCard(
+                                    playlistId = plId,
+                                    title = title,
+                                    subtitle = "$author • $videoCount קטעים",
+                                    artworkUrl = thumb,
+                                    sourceTag = "אוסף סטנדאפ",
+                                    isDirectRss = false
+                                )
+                            )
+                        }
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext() && out.size < maxLimit) {
+                    extractYtWebPlaylists(node.opt(keys.next()), out, requiredTokens, maxLimit)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    if (out.size >= maxLimit) break
+                    extractYtWebPlaylists(node.opt(i), out, requiredTokens, maxLimit)
+                }
+            }
+        }
+    }
+
+    private fun readYtRunsText(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val simple = obj.optString("simpleText").trim()
+        if (simple.isNotBlank()) return simple
+        val runs = obj.optJSONArray("runs") ?: return ""
+        return buildString {
+            for (i in 0 until runs.length()) {
+                append(runs.optJSONObject(i)?.optString("text").orEmpty())
+            }
+        }.trim()
+    }
+
+    private fun extractBestYtThumb(thumbObj: JSONObject?): String {
+        val arr = thumbObj?.optJSONArray("thumbnails") ?: return ""
+        var best = ""
+        for (i in 0 until arr.length()) {
+            val u = arr.optJSONObject(i)?.optString("url").orEmpty().trim()
+            if (u.startsWith("http")) best = u
+            else if (u.startsWith("//")) best = "https:$u"
+        }
+        return best
+    }
+
+    /**
+     * Strict Multi-Source Comedy Search (Zero random music songs / Zero unrelated playlists!):
+     * - Searches YouTube Web Videos directly (`www.youtube.com/youtubei/v1/search`) with smart comedy query expansion.
+     * - Searches Apple Podcasts ONLY where `primaryGenreName` is genuinely Comedy (`genreId=1303`).
+     * - Searches YouTube Web Comedy Playlists ONLY when they match query + pass anti-music & comedy-signal guards.
+     * - Matches curated Comedy Club shows & Headliners.
      */
     suspend fun searchComedyContent(
         rawQuery: String,
@@ -820,24 +1195,58 @@ object SonifyComedyHub {
 
         val hasHeb = q.any { it in '\u0590'..'\u05FF' }
         val qLow = q.lowercase(Locale.ROOT)
-        val hasComedyKeyword = listOf("סטנדאפ", "קומדיה", "מערכון", "מצחיק", "פודקאסט", "stand up", "standup", "comedy", "funny", "sketch", "roast")
-            .any { qLow.contains(it) }
-        val ytClipQuery = when {
-            hasComedyKeyword -> q
-            hasHeb -> "$q סטנדאפ מערכון"
-            else -> "$q stand up comedy"
+        val isBroadQuery = qLow in broadComedyQueries
+        val specificTokens = if (isBroadQuery) emptyList() else extractMeaningfulTokens(q)
+
+        val clipQueries: List<String> = when {
+            isBroadQuery && hasHeb -> listOf(
+                "סטנדאפ ישראלי מצחיק",
+                "מערכון מצחיק ארץ נהדרת היהודים באים",
+                "אדיר מילר שחר חסון אורי חזקיה סטנדאפ"
+            )
+            isBroadQuery && !hasHeb -> listOf(
+                "stand up comedy funny set",
+                "Comedy Central stand up funny",
+                "Dry Bar Comedy stand up"
+            )
+            hasHeb -> {
+                val hasStandupWord = listOf("סטנדאפ", "מערכון", "קומדיה", "קומדי", "סאטירה").any { qLow.contains(it) }
+                if (hasStandupWord) listOf(q)
+                else listOf("$q סטנדאפ", "$q מערכון מצחיק")
+            }
+            else -> {
+                val hasStandupWord = listOf("stand up", "standup", "stand-up", "comedy", "sketch").any { qLow.contains(it) }
+                if (hasStandupWord) listOf(q)
+                else listOf("$q stand up comedy", "$q funny comedy")
+            }
         }
-        val ytPlQuery = when {
-            hasComedyKeyword -> q
-            hasHeb -> "$q סטנדאפ קומדיה"
+
+        val ytPlaylistQuery = when {
+            isBroadQuery && hasHeb -> "סטנדאפ ישראלי מערכונים מצחיקים"
+            isBroadQuery && !hasHeb -> "stand up comedy specials"
+            hasHeb -> "$q סטנדאפ מערכונים"
             else -> "$q stand up comedy"
         }
 
         val matchingComedians = defaultComedians.filter { c ->
-            c.nameHe.contains(q, ignoreCase = true) ||
-                c.nameEn.contains(q, ignoreCase = true) ||
-                c.tagHe.contains(q, ignoreCase = true) ||
-                c.tagEn.contains(q, ignoreCase = true)
+            if (isBroadQuery) {
+                if (hasHeb) c.id in setOf("shahar", "adir", "uri", "katorza", "eretz", "yehudim")
+                else c.id in setOf("khart", "chappelle", "conan")
+            } else {
+                c.nameHe.contains(q, ignoreCase = true) ||
+                    c.nameEn.contains(q, ignoreCase = true) ||
+                    c.tagHe.contains(q, ignoreCase = true) ||
+                    c.tagEn.contains(q, ignoreCase = true)
+            }
+        }
+
+        val matchingCuratedDefs = (israeliCuratedDefs + globalClubDefs).filter { def ->
+            val hay = "${def.titleHe} ${def.titleEn} ${def.subtitleHe} ${def.subtitleEn} ${def.sourceTag}".lowercase(Locale.ROOT)
+            if (isBroadQuery) {
+                if (hasHeb) def in israeliCuratedDefs else def in globalClubDefs
+            } else {
+                specificTokens.any { hay.contains(it) }
+            }
         }
 
         coroutineScope {
@@ -852,38 +1261,49 @@ object SonifyComedyHub {
                 }.awaitAll()
             }
 
+            val curatedShowsJob = async {
+                if (matchingCuratedDefs.isNotEmpty()) buildCuratedShowCards(matchingCuratedDefs, isEn, repo)
+                else emptyList()
+            }
+
             val rssPodsJob = async {
-                val il = if (hasHeb || !isEn) {
-                    fetchItunesComedyPodcasts(listOf(q), country = "IL", isIsraeli = hasHeb, maxShows = 6)
+                val il = if (hasHeb || (!isEn && isBroadQuery)) {
+                    val seeds = if (isBroadQuery) listOf("טייכר וזרחוביץ", "סטנדאפ", "קומדיה") else listOf(q)
+                    fetchItunesComedyPodcasts(
+                        seeds = seeds,
+                        country = "IL",
+                        isIsraeli = hasHeb,
+                        maxShows = 5,
+                        requiredQueryTokens = specificTokens
+                    )
                 } else emptyList()
                 val us = if (!hasHeb) {
-                    fetchItunesComedyPodcasts(listOf(q), country = "US", isIsraeli = false, maxShows = 6)
+                    val seeds = if (isBroadQuery) listOf("Conan O'Brien Needs A Friend", "SmartLess", "Bad Friends", "Comedy Bang Bang") else listOf(q)
+                    fetchItunesComedyPodcasts(
+                        seeds = seeds,
+                        country = "US",
+                        isIsraeli = false,
+                        maxShows = 5,
+                        requiredQueryTokens = specificTokens
+                    )
                 } else emptyList()
                 (il + us).distinctBy { it.playlistId }
             }
 
             val ytPlsJob = async {
-                runCatching { repo.searchPlaylists(ytPlQuery) }
-                    .getOrDefault(emptyList())
-                    .filter { it.artworkUrl.isNotBlank() && isCleanComedyContent(it.title, it.subtitle) }
-                    .take(8)
-                    .map { rp ->
-                        markPlaylistAsComedy(rp.id)
-                        ComedyShowCard(
-                            playlistId = rp.id,
-                            title = rp.title,
-                            subtitle = rp.subtitle.ifBlank { if (isEn) "Comedy Playlist" else "מופע / פלייליסט קומדיה" },
-                            artworkUrl = rp.artworkUrl,
-                            sourceTag = "YouTube Comedy",
-                            isDirectRss = false
-                        )
-                    }
+                searchYouTubeComedyPlaylists(
+                    query = ytPlaylistQuery,
+                    hasHebrew = hasHeb,
+                    requiredTokens = specificTokens,
+                    maxLimit = 5
+                )
             }
 
             val archiveJob = async {
                 if (!hasHeb) {
                     runCatching {
-                        val aq = URLEncoder.encode("mediatype:audio AND (subject:comedy OR subject:\"stand-up\") AND ($q)", "UTF-8")
+                        val term = if (isBroadQuery) "stand-up OR comedy" else q
+                        val aq = URLEncoder.encode("mediatype:audio AND (subject:comedy OR subject:\"stand-up\") AND ($term)", "UTF-8")
                         val url = "https://archive.org/advancedsearch.php?q=$aq&fl[]=identifier&fl[]=title&fl[]=creator&sort[]=downloads+desc&rows=5&output=json"
                         val req = Request.Builder().url(url).header("User-Agent", CHROME_UA).build()
                         httpClient.newCall(req).execute().use { resp ->
@@ -897,6 +1317,7 @@ object SonifyComedyHub {
                                     val title = d.optString("title").trim()
                                     val creator = d.optString("creator").trim().ifBlank { "Archive.org Comedy" }
                                     if (id.isBlank() || title.isBlank() || !isCleanComedyContent(title, creator)) continue
+                                    if (specificTokens.isNotEmpty() && specificTokens.none { "$title $creator".lowercase(Locale.ROOT).contains(it) }) continue
                                     val plId = "$PREFIX_ARCHIVE_PL$id"
                                     val thumb = "https://archive.org/services/img/$id"
                                     archiveRegistry[plId] = ArchiveComedyCollection(plId, id, title, creator, thumb)
@@ -919,32 +1340,47 @@ object SonifyComedyHub {
             }
 
             val clipsJob = async {
-                val primary = runCatching {
-                    repo.searchTracks(ytClipQuery, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = 16)
-                }.getOrDefault(emptyList())
-                val secondary = if (primary.size < 8 && ytClipQuery != q) {
-                    runCatching {
-                        repo.searchTracks(q, settings, podcastsOnly = false, audiobooksOnly = false, maxResults = 10)
-                    }.getOrDefault(emptyList())
-                } else emptyList()
+                val rawAll = clipQueries.map { cq ->
+                    async {
+                        runCatching { searchYouTubeComedyVideos(cq, hasHebrew = hasHeb, maxLimit = 14) }
+                            .getOrDefault(emptyList())
+                    }
+                }.awaitAll().flatten().distinctBy { it.id }
 
-                val clean = (primary + secondary)
-                    .filter { isCleanComedyContent(it.title, it.artist) }
-                    .distinctBy { it.id }
+                val strict = rawAll.filter { trk ->
+                    isGenuineComedyClip(
+                        track = trk,
+                        requiredTokens = specificTokens,
+                        requireExplicitComedySignal = isBroadQuery
+                    )
+                }
+
+                // Relaxed fallback only if strict returned < 3 clips for a very niche specific comedian name
+                val chosen = if (strict.size >= 3 || isBroadQuery) {
+                    strict
+                } else {
+                    (strict + rawAll.filter { trk ->
+                        isGenuineComedyClip(trk, requiredTokens = specificTokens, requireExplicitComedySignal = false)
+                    }).distinctBy { it.id }
+                }
+                    .sortedByDescending { scoreComedyClip(it, q, specificTokens) }
                     .take(20)
 
-                clean.forEach { t ->
+                chosen.forEach { t ->
                     registerComedyTrack(
                         track = t,
                         sourceBadge = if (hasHeb) "קומדיה • $q".take(22) else "Comedy • $q".take(22),
-                        comedyStyleHe = "חיפוש קומדיה",
-                        comedyStyleEn = "Comedy Search"
+                        comedyStyleHe = "סטנדאפ וקומדיה",
+                        comedyStyleEn = "Stand-Up & Comedy"
                     )
                 }
-                clean
+                chosen
             }
 
-            val allShows = (rssPodsJob.await() + ytPlsJob.await() + archiveJob.await()).distinctBy { it.playlistId }
+            val allShows = (curatedShowsJob.await() + rssPodsJob.await() + ytPlsJob.await() + archiveJob.await())
+                .distinctBy { it.playlistId }
+                .take(12)
+
             ComedySearchResult(
                 query = q,
                 matchingComedians = comediansWithPhotosJob.await(),
