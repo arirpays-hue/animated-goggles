@@ -894,7 +894,7 @@ fun MemesSoundboardScreen(
                                         )
                                     },
                                     onDownload = {
-                                        MemesAudioAndDownloadManager.downloadMemeToDevice(context, meme, isEn) { _, msg ->
+                                        MemesAudioAndDownloadManager.toggleDownloadOrDelete(context, meme, isEn) { _, msg ->
                                             showToast(msg)
                                         }
                                     }
@@ -929,7 +929,7 @@ fun MemesSoundboardScreen(
                                     )
                                 },
                                 onDownload = {
-                                    MemesAudioAndDownloadManager.downloadMemeToDevice(context, meme, isEn) { _, msg ->
+                                    MemesAudioAndDownloadManager.toggleDownloadOrDelete(context, meme, isEn) { _, msg ->
                                         showToast(msg)
                                     }
                                 }
@@ -976,35 +976,45 @@ fun MemesSoundboardScreen(
                 }
             }
 
-            // IN-SCREEN FLOATING TOAST (VISIBLE ABOVE DIALOG!)
+            // IN-SCREEN FLOATING TOAST (SAFELY LIFTED ABOVE NAV BAR — NEVER CLIPS!)
             AnimatedVisibility(
                 visible = inScreenToast != null,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(start = 18.dp, end = 18.dp, bottom = 56.dp)
             ) {
+                val toastText = inScreenToast.orEmpty()
+                val isDeleteToast = toastText.contains("נמחק") || toastText.contains("הוסר") || toastText.contains("Deleted", ignoreCase = true) || toastText.contains("Removed", ignoreCase = true)
+                val toastBorder = if (isDeleteToast) neonPink else neonGreen
                 Surface(
                     color = Color(0xFF1A1432),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, neonGreen.copy(alpha = 0.85f)),
-                    shadowElevation = 10.dp
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.2.dp, toastBorder.copy(alpha = 0.88f)),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier.widthIn(max = 360.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, null, tint = neonGreen, modifier = Modifier.size(17.dp))
+                        Icon(
+                            if (isDeleteToast) Icons.Rounded.DeleteOutline else Icons.Rounded.CheckCircle,
+                            null,
+                            tint = toastBorder,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
-                            text = inScreenToast.orEmpty(),
+                            text = toastText,
                             color = Color.White,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
