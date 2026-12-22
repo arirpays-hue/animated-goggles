@@ -159,6 +159,20 @@ fun AppViewModel.openCategoryHub(category: BrowseCategory) {
         ComedyClubController.openHub()
         return
     }
+    if (SonifyMemesHub.isMemesCategory(category)) {
+        _uiState.update {
+            it.copy(
+                showSettings = false,
+                openedPlaylist = null,
+                openedArtist = null,
+                openedArtistProfile = null,
+                openedLiveEvent = null,
+                openedCategoryHub = null
+            )
+        }
+        MemesHubController.openHub()
+        return
+    }
     val spec = CategoryHubBlueprints.specFor(category)
     val isSelfManagedHub = spec.layout == CategoryHubLayout.MADE_FOR_YOU ||
         spec.layout == CategoryHubLayout.PODCASTS_HUB ||
