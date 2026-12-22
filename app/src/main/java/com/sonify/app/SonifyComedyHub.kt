@@ -1108,10 +1108,11 @@ object ComedyLiveJokeEngine {
         "%E1%E9%FA+%F1%F4%F8" to "בית ספר"
     )
 
+    // Only use bdihot.co.il feeds/endpoints that return FULL joke content (NEVER <description> summaries!)
     private val bdihotRssFeeds = listOf(
+        "https://www.bdihot.co.il/webmasters-rss/" to "אתר הבדיחות",
         "https://www.bdihot.co.il/topic/%D7%91%D7%93%D7%99%D7%97%D7%95%D7%AA-%D7%A7%D7%A8%D7%A9/feed/" to "בדיחות קרש",
-        "https://www.bdihot.co.il/channel/jokes/feed/" to "אתר הבדיחות",
-        "https://www.bdihot.co.il/webmasters-rss/" to "בדיחה אקראית"
+        "https://www.bdihot.co.il/channel/jokes/feed/" to "אתר הבדיחות"
     )
 
     fun clearSeen() {
@@ -1127,21 +1128,25 @@ object ComedyLiveJokeEngine {
         }
 
         if (!isEn) {
-            // 100% NATIVE HEBREW SOURCES ONLY (NEVER TRANSLATE ENGLISH JOKES!)
-            val (bdihotJson, bdihotRss, yoYooList, babaList) = coroutineScope {
-                val j1 = async { runCatching { fetchBdihotRandomJsonBatch(calls = 4) }.getOrDefault(emptyList()) }
-                val j2 = async { runCatching { fetchBdihotRssBatch(maxItems = 12) }.getOrDefault(emptyList()) }
+            // 100% NATIVE HEBREW SOURCES — FULL UNTRUNCATED JOKES ONLY!
+            val (bdihotJson, bdihotWpApi, yoYooList, babaList) = coroutineScope {
+                val j1 = async { runCatching { fetchBdihotRandomJsonBatch(calls = 6) }.getOrDefault(emptyList()) }
+                val j2 = async {
+                    val wp = runCatching { fetchBdihotWpApiFullBatch(maxItems = 12) }.getOrDefault(emptyList())
+                    if (wp.size >= 4) wp
+                    else (wp + runCatching { fetchBdihotRssFullBatch(maxItems = 10) }.getOrDefault(emptyList())).distinctBy { it.id }
+                }
                 val j3 = async { runCatching { fetchYoYooHebrewJokes(maxCount = 12) }.getOrDefault(emptyList()) }
                 val j4 = async { runCatching { fetchBabaMailHebrewJokes(maxCount = 8) }.getOrDefault(emptyList()) }
                 QuadJokes(j1.await(), j2.await(), j3.await(), j4.await())
             }
 
             val interleaved = buildList<ComedyLiveJoke> {
-                val maxLen = maxOf(bdihotJson.size, yoYooList.size, bdihotRss.size, babaList.size)
+                val maxLen = maxOf(bdihotJson.size, bdihotWpApi.size, yoYooList.size, babaList.size)
                 for (i in 0 until maxLen) {
                     bdihotJson.getOrNull(i)?.let(::add)
                     yoYooList.getOrNull(i)?.let(::add)
-                    bdihotRss.getOrNull(i)?.let(::add)
+                    bdihotWpApi.getOrNull(i)?.let(::add)
                     babaList.getOrNull(i)?.let(::add)
                 }
             }
@@ -1200,10 +1205,46 @@ object ComedyLiveJokeEngine {
         "מתי ", "למה ", "איך ", "מה ", "מי ", "איפה ", "כמה ", "מדוע ", "איזה ", "לאן ", "האם ", "כיצד "
     )
 
+    // 3rd-person story/teaser openings that are NEVER a short riddle answer!
+    private val storyOpenerPrefixes = listOf(
+        "הבעל ", "בעל ", "איש ", "אישה ", "גבר ", "זוג ", "שני ", "שתי ", "פעם ",
+        "בוקר ", "יום ", "ילד ", "ילדה ", "רופא ", "מורה ", "שוטר ", "חייל ", "בלונדינית ",
+        "על שתי ", "על שני ", "על איש ", "על בעל ", "על זוג ", "על גבר ", "על אישה ",
+        "שאלות מיותרות ", "תהליך ", "ממציא ", "שועל ", "פורטוגלי "
+    )
+
+    private val truncationMarkers = listOf(
+        "[...]", "[…]", "[&#8230;]", "המשך לקרוא", "קרא עוד", "לקריאת הבדיחה",
+        "לצפייה בבדיחה", "לחץ כאן להמשך", "להמשך הבדיחה", "הפוסט ", "הופיע לראשונה"
+    )
+
     private fun looksLikeHebrewQuestion(text: String): Boolean {
         val t = text.trim()
         if (t.isBlank()) return false
         return t.endsWith("?") || hebrewQuestionStarters.any { t.startsWith(it) }
+    }
+
+    private fun looksLikeStoryOpenerOrTeaser(text: String): Boolean {
+        val t = text.trim()
+        if (storyOpenerPrefixes.any { t.startsWith(it) }) return true
+        // Editorial summary/teaser pattern: "הבעל שואל את אשתו..." / "בעלה שסיפר לכולם..." with no dialogue/answer
+        val hasTeaserVerb = listOf("שואל את", "שואלת את", "שואלים את", "שניסו להסביר", "שסיפר לכולם", "החלה להרהר")
+            .any { t.contains(it) }
+        val hasDialogueOrMultipleSentences = t.contains('"') || t.contains('״') || t.contains('\n') ||
+            t.count { it == '.' || it == '?' || it == '!' } >= 2
+        if (hasTeaserVerb && !hasDialogueOrMultipleSentences && t.length <= 130) return true
+        return false
+    }
+
+    private fun looksTruncatedRawHtmlOrText(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isBlank()) return true
+        val low = t.lowercase(Locale.ROOT)
+        if (truncationMarkers.any { low.contains(it) }) return true
+        if (t.endsWith("[...]") || t.endsWith("[…]") || t.endsWith("&#8230;")) return true
+        // Trailing ellipsis on a short single-paragraph snippet is almost always a cut-off preview
+        if ((t.endsWith("...") || t.endsWith("…")) && t.length < 110 && !t.contains('\n')) return true
+        return false
     }
 
     private fun isUnansweredQuestionOnly(setup: String, punchline: String): Boolean {
@@ -1211,14 +1252,19 @@ object ComedyLiveJokeEngine {
         val t = setup.trim()
         if (t.contains('\n')) return false
         if (t.endsWith("?")) return true
-        return t.length <= 75 && hebrewQuestionStarters.any { t.startsWith(it) }
+        if (t.length <= 80 && hebrewQuestionStarters.any { t.startsWith(it) }) return true
+        // Single-sentence 3rd-person summary teaser (like "הבעל שואל את אישתו מה היא הכינה לאכול היום")
+        if (looksLikeStoryOpenerOrTeaser(t) && t.length <= 125 && !t.contains('\n') && !t.contains('"') && !t.contains('״')) {
+            return true
+        }
+        return false
     }
 
     private val nonJokeClassKeywords = listOf(
         "tag", "cat", "menu", "nav", "link", "list", "sidebar", "footer", "header",
         "related", "share", "pager", "paging", "breadcrumb", "meta", "info", "label",
         "chip", "pill", "cloud", "topic", "subject", "search", "filter", "button", "btn",
-        "title", "author", "date", "rating", "comment", "social", "ad_", "banner"
+        "title", "author", "date", "rating", "comment", "social", "ad_", "banner", "excerpt", "summary"
     )
 
     private val nonJokeHtmlMarkers = listOf(
@@ -1265,11 +1311,13 @@ object ComedyLiveJokeEngine {
 
     private fun isCleanHebrewJoke(text: String): Boolean {
         val clean = text.trim()
-        if (clean.length !in 14..420) return false
+        // Allow complete story jokes up to 1,600 chars so full jokes are never dropped!
+        if (clean.length !in 14..1600) return false
         val heChars = clean.count { it in '\u0590'..'\u05FF' }
         if (heChars < 8) return false
         val low = clean.lowercase(Locale.ROOT)
         if (blockedHeTerms.any { low.contains(it) }) return false
+        if (looksTruncatedRawHtmlOrText(clean)) return false
         if (looksLikeTagOrCategoryList(clean)) return false
         return true
     }
@@ -1281,16 +1329,31 @@ object ComedyLiveJokeEngine {
         return setup.length >= 6
     }
 
+    /**
+     * Combines `title` and FULL `body` without ever turning a story headline + story opener into a fake Q&A!
+     * - Treats `title` as Setup ONLY when `body` is a genuine short direct answer (not a 3rd-person story or dialogue).
+     * - For story jokes (e.g. title="מה הכנת לאכול", body="\"מותק\", פונה הבעל..."), uses the FULL `body` directly!
+     */
     private fun composeHebrewTitleAndBody(rawTitle: String, rawBody: String): Pair<String, String>? {
+        if (looksTruncatedRawHtmlOrText(rawBody)) return null
         val title = cleanJokeText(rawTitle)
         val body = cleanJokeText(rawBody)
-        if (body.isBlank() && title.isBlank()) return null
+        if (body.isBlank()) return null
 
         val cleanTitleNorm = title.trimEnd('?', '!', '.', ':', '-', ' ').trim()
         val bodyNorm = body.trim()
 
-        if (cleanTitleNorm.length in 6..140 && bodyNorm.length >= 3 &&
+        // Case 1: Genuine riddle/keresh where title is the question AND body is a SHORT direct answer (not a story!)
+        val bodyIsDirectShortAnswer = bodyNorm.length in 3..115 &&
+            !bodyNorm.contains('\n') &&
+            !bodyNorm.contains('"') &&
+            !bodyNorm.contains('״') &&
+            !looksLikeStoryOpenerOrTeaser(bodyNorm) &&
+            !looksLikeHebrewQuestion(bodyNorm)
+
+        if (cleanTitleNorm.length in 6..135 &&
             looksLikeHebrewQuestion(title) &&
+            bodyIsDirectShortAnswer &&
             !bodyNorm.startsWith(cleanTitleNorm, ignoreCase = true) &&
             !bodyNorm.equals(title, ignoreCase = true)
         ) {
@@ -1300,19 +1363,24 @@ object ComedyLiveJokeEngine {
             }
         }
 
-        if (cleanTitleNorm.length in 6..140 && bodyNorm.startsWith(cleanTitleNorm, ignoreCase = true)) {
+        // Case 2: Body repeats the riddle question at the start, followed by the answer
+        if (cleanTitleNorm.length in 6..135 &&
+            looksLikeHebrewQuestion(title) &&
+            bodyNorm.startsWith(cleanTitleNorm, ignoreCase = true)
+        ) {
             val rest = bodyNorm.substring(cleanTitleNorm.length)
                 .trimStart('?', '!', ':', '-', '–', '—', '\n', ' ')
                 .trim()
-            if (rest.length >= 2) {
-                val formattedSetup = if (looksLikeHebrewQuestion(cleanTitleNorm) && !cleanTitleNorm.endsWith("?")) "$cleanTitleNorm?" else cleanTitleNorm
+            if (rest.length >= 2 && !looksLikeStoryOpenerOrTeaser(rest)) {
+                val formattedSetup = if (cleanTitleNorm.endsWith("?")) cleanTitleNorm else "$cleanTitleNorm?"
                 if (isCleanHebrewJokePair(formattedSetup, rest)) {
                     return formattedSetup to rest
                 }
             }
         }
 
-        val (s, p) = splitHebrewJoke(bodyNorm.ifBlank { title })
+        // Case 3: Full joke body (riddle or full story) — split cleanly if it has a natural punchline!
+        val (s, p) = splitHebrewJoke(bodyNorm)
         if (isCleanHebrewJokePair(s, p)) {
             return s to p
         }
@@ -1338,6 +1406,7 @@ object ComedyLiveJokeEngine {
 
     // =========================================================================
     // HEBREW SOURCE 1A: אתר הבדיחות Official JSON API (bdihot.co.il/webmasters-json/)
+    // Returns FULL untruncated joke content in `joke.content`!
     // =========================================================================
     private suspend fun fetchBdihotRandomJsonBatch(calls: Int): List<ComedyLiveJoke> = coroutineScope {
         (0 until calls).map { idx ->
@@ -1355,7 +1424,9 @@ object ComedyLiveJokeEngine {
                         val root = JSONObject(rawJson)
                         val jokeObj = root.optJSONObject("joke") ?: root
                         val title = stripHtmlToText(jokeObj.optString("title"))
-                        val content = stripHtmlToText(jokeObj.optString("content").ifBlank { jokeObj.optString("text") })
+                        val rawContentHtml = jokeObj.optString("content").ifBlank { jokeObj.optString("text") }
+                        if (looksTruncatedRawHtmlOrText(rawContentHtml)) return@use null
+                        val content = stripHtmlToText(rawContentHtml)
                         if (blockedHeTerms.any { title.contains(it) || content.contains(it) }) return@use null
                         val (setup, punch) = composeHebrewTitleAndBody(title, content) ?: return@use null
                         ComedyLiveJoke(
@@ -1372,11 +1443,56 @@ object ComedyLiveJokeEngine {
     }
 
     // =========================================================================
-    // HEBREW SOURCE 1B: אתר הבדיחות Official WordPress RSS Feeds
+    // HEBREW SOURCE 1B: אתר הבדיחות WordPress REST API (FULL `content.rendered`, NEVER excerpts!)
     // =========================================================================
-    private fun fetchBdihotRssBatch(maxItems: Int): List<ComedyLiveJoke> {
+    private fun fetchBdihotWpApiFullBatch(maxItems: Int): List<ComedyLiveJoke> {
+        return runCatching {
+            val page = 1 + rng.nextInt(18)
+            val url = "https://www.bdihot.co.il/wp-json/wp/v2/posts?per_page=15&page=$page&_fields=id,title,content"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", CHROME_UA)
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val bytes = resp.body?.bytes() ?: return@use emptyList()
+                val raw = decodeHebrewResponseBytes(bytes, resp.header("Content-Type").orEmpty())
+                val arr = JSONArray(raw)
+                buildList<ComedyLiveJoke> {
+                    for (i in 0 until arr.length()) {
+                        if (size >= maxItems) break
+                        val o = arr.optJSONObject(i) ?: continue
+                        val postId = o.optInt("id", i)
+                        val title = stripHtmlToText(o.optJSONObject("title")?.optString("rendered").orEmpty())
+                        val renderedHtml = o.optJSONObject("content")?.optString("rendered").orEmpty()
+                        if (renderedHtml.isBlank() || looksTruncatedRawHtmlOrText(renderedHtml)) continue
+                        val cleanBody = stripHtmlToText(renderedHtml)
+                        if (blockedHeTerms.any { title.contains(it) || cleanBody.contains(it) }) continue
+                        val (setup, punch) = composeHebrewTitleAndBody(title, cleanBody) ?: continue
+                        add(
+                            ComedyLiveJoke(
+                                id = "bdwp_$postId",
+                                setup = setup,
+                                punchline = punch,
+                                sourceName = "אתר הבדיחות",
+                                categoryLabel = title.take(24)
+                            )
+                        )
+                    }
+                }.shuffled(rng)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    // =========================================================================
+    // HEBREW SOURCE 1C: אתר הבדיחות RSS (STRICTLY `<content:encoded>` or full post page — NEVER `<description>` teaser!)
+    // =========================================================================
+    private suspend fun fetchBdihotRssFullBatch(maxItems: Int): List<ComedyLiveJoke> = coroutineScope {
         val out = mutableListOf<ComedyLiveJoke>()
+        val linksToFetch = mutableListOf<Pair<String, String>>() // (title, postUrl)
         val pickedFeeds = bdihotRssFeeds.shuffled(rng).take(2)
+
         for ((feedUrl, catLabel) in pickedFeeds) {
             if (out.size >= maxItems) break
             runCatching {
@@ -1387,31 +1503,74 @@ object ComedyLiveJokeEngine {
                     val xml = decodeHebrewResponseBytes(bytes, resp.header("Content-Type").orEmpty())
                     val itemRegex = Regex("<item\\b[^>]*>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
                     itemRegex.findAll(xml).forEach { m ->
-                        if (out.size >= maxItems) return@forEach
                         val itemXml = m.groupValues[1]
                         val title = stripHtmlToText(extractXmlTag(itemXml, "title"))
                         val contentEncoded = extractXmlTag(itemXml, "content:encoded")
-                        val desc = extractXmlTag(itemXml, "description")
-                        val rawBody = stripHtmlToText(contentEncoded.ifBlank { desc })
-                            .replace(Regex("הפוסט .*? הופיע לראשונה ב-.*"), "")
-                            .replace(Regex("המשך לקרוא.*"), "")
-                            .trim()
-                        if (blockedHeTerms.any { title.contains(it) || rawBody.contains(it) }) return@forEach
-                        val (setup, punch) = composeHebrewTitleAndBody(title, rawBody) ?: return@forEach
-                        out.add(
-                            ComedyLiveJoke(
-                                id = "bdrss_${kotlin.math.abs("$setup|$punch".hashCode())}",
-                                setup = setup,
-                                punchline = punch,
-                                sourceName = "אתר הבדיחות",
-                                categoryLabel = catLabel
-                            )
-                        )
+                        val link = extractXmlTag(itemXml, "link").trim()
+
+                        if (contentEncoded.isNotBlank() && !looksTruncatedRawHtmlOrText(contentEncoded)) {
+                            val rawBody = stripHtmlToText(contentEncoded)
+                            if (!blockedHeTerms.any { title.contains(it) || rawBody.contains(it) }) {
+                                composeHebrewTitleAndBody(title, rawBody)?.let { (setup, punch) ->
+                                    out.add(
+                                        ComedyLiveJoke(
+                                            id = "bdrss_${kotlin.math.abs("$setup|$punch".hashCode())}",
+                                            setup = setup,
+                                            punchline = punch,
+                                            sourceName = "אתר הבדיחות",
+                                            categoryLabel = catLabel
+                                        )
+                                    )
+                                }
+                            }
+                        } else if (link.startsWith("http") && !blockedHeTerms.any { title.contains(it) }) {
+                            // Never use RSS <description> (it's only a 1-line summary teaser on bdihot.co.il)!
+                            // Queue the actual post URL to fetch the real full joke body.
+                            linksToFetch.add(title to link)
+                        }
                     }
                 }
             }
         }
-        return out.distinctBy { it.id }.shuffled(rng)
+
+        if (out.size < maxItems && linksToFetch.isNotEmpty()) {
+            val fetchedFull = linksToFetch.shuffled(rng).take(5).map { (title, postUrl) ->
+                async {
+                    runCatching { fetchBdihotFullPostPage(title, postUrl) }.getOrNull()
+                }
+            }.awaitAll().filterNotNull()
+            out.addAll(fetchedFull)
+        }
+
+        out.distinctBy { it.id }.shuffled(rng).take(maxItems)
+    }
+
+    private fun fetchBdihotFullPostPage(title: String, postUrl: String): ComedyLiveJoke? {
+        val req = Request.Builder().url(postUrl).header("User-Agent", CHROME_UA).build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val bytes = resp.body?.bytes() ?: return null
+            val html = decodeHebrewResponseBytes(bytes, resp.header("Content-Type").orEmpty())
+            val bodyPatterns = listOf(
+                Regex("<div[^>]*class=[\"'][^\"']*entry-content[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+                Regex("<div[^>]*class=[\"'][^\"']*post-content[^\"']*[\"'][^>]*>(.*?)</div>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            )
+            for (pat in bodyPatterns) {
+                val m = pat.find(html) ?: continue
+                val frag = m.groupValues[1]
+                val cleanBody = stripHtmlToText(frag)
+                if (blockedHeTerms.any { title.contains(it) || cleanBody.contains(it) }) return null
+                val (setup, punch) = composeHebrewTitleAndBody(title, cleanBody) ?: continue
+                return ComedyLiveJoke(
+                    id = "bdp_${kotlin.math.abs("$setup|$punch".hashCode())}",
+                    setup = setup,
+                    punchline = punch,
+                    sourceName = "אתר הבדיחות",
+                    categoryLabel = title.take(24)
+                )
+            }
+            null
+        }
     }
 
     // =========================================================================
@@ -1445,6 +1604,7 @@ object ComedyLiveJokeEngine {
                             val classAttr = m.groupValues[1]
                             val rawFragment = m.groupValues[2]
                             if (isHtmlNavigationOrTagCloud(classAttr, rawFragment)) return@forEach
+                            if (looksTruncatedRawHtmlOrText(rawFragment)) return@forEach
                             val txt = stripHtmlToText(rawFragment)
                             if (isCleanHebrewJoke(txt) &&
                                 !txt.contains("תפריט:") &&
@@ -1483,8 +1643,8 @@ object ComedyLiveJokeEngine {
     // =========================================================================
     private fun fetchBabaMailHebrewJokes(maxCount: Int): List<ComedyLiveJoke> {
         return runCatching {
-            val page = 1 + rng.nextInt(12)
-            val url = if (page == 1) "https://www.baba-mail.co.il/jokes/" else "https://www.baba-mail.co.il/jokes/?page=$page"
+            val skip = rng.nextInt(8) * 30
+            val url = if (skip == 0) "https://www.baba-mail.co.il/jokes/" else "https://www.baba-mail.co.il/jokes/default.aspx?skip=$skip"
             val req = Request.Builder().url(url).header("User-Agent", CHROME_UA).build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
@@ -1501,6 +1661,7 @@ object ComedyLiveJokeEngine {
                         val rawFragment = m.groupValues[2]
                         if (rawFragment.contains("<div", ignoreCase = true)) return@forEach
                         if (isHtmlNavigationOrTagCloud(classAttr, rawFragment)) return@forEach
+                        if (looksTruncatedRawHtmlOrText(rawFragment)) return@forEach
                         val txt = stripHtmlToText(rawFragment)
                         if (isCleanHebrewJoke(txt) && !txt.contains("באתר תמצאו בדיחות")) {
                             found.add(txt)
