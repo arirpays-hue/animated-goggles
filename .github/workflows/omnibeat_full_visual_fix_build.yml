@@ -15,6 +15,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore any files affected by previous Canvas replacement before clean re-scan
+        run: |
+          git grep -l "drawOmniBeatVectorMark(size.width" -- app/src/main/java || true
+          for f in $(git grep -l "drawOmniBeatVectorMark(size.width" -- app/src/main/java || true); do
+            FIRST_BAD=$(git log --reverse -S "drawOmniBeatVectorMark(size.width" --format=%H -- "$f" | head -n 1)
+            if [ -n "$FIRST_BAD" ] && git rev-parse --verify "${FIRST_BAD}~1" >/dev/null 2>&1; then
+              echo "[RESTORE] Restoring $f from ${FIRST_BAD}~1"
+              git checkout "${FIRST_BAD}~1" -- "$f"
+            fi
+          done
 
       - name: Replace all legacy logos with OmniBeat Vector & convert green colors in Liquid Glass mode
         run: |
@@ -344,6 +357,14 @@ jobs:
               )
           }
 
+          fun DrawScope.drawOmniBeatVectorMark() {
+              drawOmniBeatVectorMark(
+                  cx = this.size.width / 2f,
+                  cy = this.size.height / 2f,
+                  radius = minOf(this.size.width, this.size.height) / 2f
+              )
+          }
+
           fun DrawScope.drawOmniBeatVectorMark(cx: Float, cy: Float, radius: Float) {
               val r = radius.coerceAtLeast(1f)
               drawCircle(
@@ -642,21 +663,26 @@ jobs:
                   if close_brace < 0:
                       break
                   body = text[j+1:close_brace]
-                  wave_ops = body.count("cubicTo") + body.count("quadraticBezierTo") + body.count("drawArc")
+                  wave_ops = body.count("cubicTo") + body.count("quadraticBezierTo")
                   is_old_logo = (
                       "drawCircle" in body
                       and wave_ops >= 2
-                      and len(body) < 2800
+                      and len(body) < 2400
                       and "drawOmniBeatVectorMark" not in body
                       and "JewishHolidayType" not in body
                       and (
                           any(g in body for g in ("SpotifyGreen", "0xFF1DB954", "0xFF1ED760", "HolidayBrandGreen", "Color.White", "0xFFFFFFFF", "lgAccent"))
                           or "wave" in body.lower()
                       )
-                      and not any(k in body for k in ("drawRoundRect", "Slider", "SeekBar", "Progress", "waveform", "Waveform", "Spectrum", "Equalizer", "AudioBar"))
+                      and not any(k in body.lower() for k in (
+                          "drawroundrect", "slider", "seekbar", "progress", "waveform",
+                          "spectrum", "equalizer", "audiobar", "vinyl", "jog", "turntable",
+                          "knob", "fader", "clock", "compass", "needle", "angle", "rotation",
+                          "sweepangle", "platter", "bpm", "deck", "snake", "game"
+                      ))
                   )
                   if is_old_logo:
-                      repl_body = "\n    drawOmniBeatVectorMark(size.width / 2f, size.height / 2f, minOf(size.width, size.height) / 2f)\n"
+                      repl_body = "\n    drawOmniBeatVectorMark()\n"
                       text = text[:j+1] + repl_body + text[close_brace:]
                       offset = j + 1 + len(repl_body) + 1
                       hits += 1
@@ -682,7 +708,7 @@ jobs:
                   sig = m.group(1)
                   params = m.group(2)
                   if "DrawScope." in sig:
-                      repl = "\n    drawOmniBeatVectorMark(size.width / 2f, size.height / 2f, minOf(size.width, size.height) / 2f)\n"
+                      repl = "\n    drawOmniBeatVectorMark()\n"
                       text = text[:open_brace+1] + repl + text[close_brace:]
                       hits += 1
                   elif "Canvas" in params:
@@ -751,7 +777,11 @@ jobs:
                       file_hits += 1
 
                   # B. Compose & Native wave-logo Canvas blocks/functions
-                  if fn != "OmniBeatSplashOverlay.kt":
+                  skip_canvas_logo_scan = any(
+                      k in fn.lower()
+                      for k in ("splashoverlay", "prodj", "djcontroller", "equalizer", "visualizer", "clock", "compass", "snake", "game")
+                  )
+                  if not skip_canvas_logo_scan:
                       text, h1 = replace_compose_wave_logo_canvases(text)
                       text, h2 = replace_native_wave_logo_functions(text)
                       file_hits += h1 + h2
@@ -929,18 +959,6 @@ jobs:
                   print("  -", h)
           PY
 
-      - name: Commit fixes to repository (prevents separate workflows from overwriting)
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add app/src/main/res app/src/main/java
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-          else
-            git commit -m "OmniBeat: vector logos + Liquid Glass blue-pink colors [skip ci]"
-            git push
-          fi
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -959,6 +977,18 @@ jobs:
             ./gradlew assembleRelease
           else
             gradle assembleRelease
+          fi
+
+      - name: Commit fixes to repository (prevents separate workflows from overwriting)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/res app/src/main/java
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "OmniBeat: vector logos + Liquid Glass blue-pink colors [skip ci]"
+            git push
           fi
 
       - name: Upload OmniBeat Release APK
