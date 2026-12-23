@@ -796,7 +796,7 @@ object MemesAudioAndDownloadManager {
 
     /**
      * Toggles download state on tap:
-     * - First tap: saves meme audio to `Downloads/Sonify Memes/`.
+     * - First tap: saves meme audio to `Downloads/OmniBeat Memes/`.
      * - Second tap (when already downloaded): deletes the saved file from device Downloads and clears badge!
      */
     fun toggleDownloadOrDelete(
@@ -843,12 +843,12 @@ object MemesAudioAndDownloadManager {
                     }
                 }
 
-                // Fallback lookup by filename inside Downloads/Sonify Memes (covers files downloaded before URI tracking!)
+                // Fallback lookup by filename inside Downloads/OmniBeat Memes (covers files downloaded before URI tracking!)
                 if (!deletedFile) {
                     val safeBase = safeBaseFileNameFor(item)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
-                        val args = arrayOf("$safeBase%", "%Sonify Memes%")
+                        val args = arrayOf("$safeBase%", "%OmniBeat Memes%")
                         runCatching {
                             appCtx.contentResolver.query(
                                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -869,7 +869,7 @@ object MemesAudioAndDownloadManager {
                         @Suppress("DEPRECATION")
                         val pubDir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                            "Sonify Memes"
+                            "OmniBeat Memes"
                         )
                         listOf("mp3", "ogg", "wav", "m4a").forEach { ext ->
                             val candidate = File(pubDir, "$safeBase.$ext")
@@ -893,7 +893,7 @@ object MemesAudioAndDownloadManager {
     }
 
     /**
-     * Downloads the meme audio directly to the user's device storage (`Downloads/Sonify Memes/`)
+     * Downloads the meme audio directly to the user's device storage (`Downloads/OmniBeat Memes/`)
      * via MediaStore (Android 10+) or public Downloads directory (Android 9 and below).
      */
     fun downloadMemeToDevice(
@@ -927,7 +927,7 @@ object MemesAudioAndDownloadManager {
                         val values = ContentValues().apply {
                             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                             put(MediaStore.Downloads.MIME_TYPE, mime)
-                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Sonify Memes")
+                            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/OmniBeat Memes")
                             put(MediaStore.Downloads.IS_PENDING, 1)
                         }
                         val uri = appCtx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -946,7 +946,7 @@ object MemesAudioAndDownloadManager {
                         @Suppress("DEPRECATION")
                         val pubDir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                            "Sonify Memes"
+                            "OmniBeat Memes"
                         ).apply { if (!exists()) mkdirs() }
                         val dest = File(pubDir, fileName)
                         cachedFile.copyTo(dest, overwrite = true)
@@ -966,7 +966,7 @@ object MemesAudioAndDownloadManager {
                         val updated = _downloadedIds.value + item.id
                         _downloadedIds.value = updated
                         persistDownloadState(appCtx, updated)
-                        true to (if (isEn) "Saved to Downloads/Sonify Memes" else "נשמר בהורדות (Sonify Memes)")
+                        true to (if (isEn) "Saved to Downloads/OmniBeat Memes" else "נשמר בהורדות (OmniBeat Memes)")
                     } else {
                         false to (if (isEn) "Failed to save to device Downloads" else "שגיאה בשמירת המם למכשיר")
                     }
@@ -983,3 +983,5 @@ object MemesAudioAndDownloadManager {
         }
     }
 }
+
+// OmniBeat — Every Sound. One Place.
