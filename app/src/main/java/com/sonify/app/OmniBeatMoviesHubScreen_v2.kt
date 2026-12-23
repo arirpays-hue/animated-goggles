@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -188,6 +189,11 @@ fun OmniBeatMoviesHubScreen(
     var isSearching by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
+    var showSourceLoginDialog by remember { mutableStateOf(false) }
+    var sourceLoginRefreshTick by remember { mutableIntStateOf(0) }
+    val isLoggedIntoActiveSource = remember(activeSource.id, sourceLoginRefreshTick) {
+        DooPlayMoviesRepository.isLoggedIntoSource(activeSource)
+    }
 
     var previewMovie by remember { mutableStateOf<MovieItem?>(null) }
     var previewDetail by remember { mutableStateOf<MovieDetailData?>(null) }
@@ -310,6 +316,11 @@ fun OmniBeatMoviesHubScreen(
             initialServerIndex = activePlayerServerIdx,
             initialResumeSec = activePlayerResumeSec,
             isEn = isEn,
+            onRequestSourceLogin = {
+                activePlayerData = null
+                previewMovie = playingDetail.movie
+                showSourceLoginDialog = true
+            },
             onClose = { activePlayerData = null }
         )
         return
@@ -386,6 +397,13 @@ fun OmniBeatMoviesHubScreen(
                             if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = "Search",
                             tint = if (showSearchBar) accent else SpotifyWhite
+                        )
+                    }
+                    IconButton(onClick = { showSourceLoginDialog = true }) {
+                        Icon(
+                            if (isLoggedIntoActiveSource) Icons.Rounded.VerifiedUser else Icons.Rounded.PersonOutline,
+                            contentDescription = "Login",
+                            tint = if (isLoggedIntoActiveSource) accent else SpotifyWhite
                         )
                     }
                     IconButton(onClick = { showSourcesDialog = true }) {
@@ -906,6 +924,7 @@ fun OmniBeatMoviesHubScreen(
             onDismiss = { previewMovie = null },
             onToggleLike = { OmniBeatMoviesStore.toggleLikedMovie(context, currentMovie) },
             onToggleSave = { OmniBeatMoviesStore.toggleWatchlist(context, currentMovie) },
+            onRequestSourceLogin = { showSourceLoginDialog = true },
             onSelectRelated = { rel -> openMovieDetails(rel) },
             onPlayOffline = { if (dlRecord != null) launchOfflinePlayer(dlRecord) },
             onDownloadClick = { srvIdx ->
@@ -1023,6 +1042,20 @@ fun OmniBeatMoviesHubScreen(
             onRemove = { id ->
                 OmniBeatMoviesStore.removeCustomSource(context, id)
             }
+        )
+    }
+
+    if (showSourceLoginDialog) {
+        MovieSourceLoginDialog(
+            source = activeSource,
+            isEn = isEn,
+            onLoginFinished = {
+                showSourceLoginDialog = false
+                sourceLoginRefreshTick++
+                transientBanner = if (isEn) "Connected to ${activeSource.name}" else "החיבור אל ${activeSource.name} נשמר!"
+                previewMovie?.let { openMovieDetails(it) }
+            },
+            onDismiss = { showSourceLoginDialog = false }
         )
     }
 }
@@ -1564,6 +1597,7 @@ private fun MovieDetailBottomSheet(
     onDismiss: () -> Unit,
     onToggleLike: () -> Unit,
     onToggleSave: () -> Unit,
+    onRequestSourceLogin: () -> Unit,
     onSelectRelated: (MovieItem) -> Unit,
     onPlayOffline: () -> Unit,
     onDownloadClick: (Int) -> Unit,
@@ -1721,6 +1755,41 @@ private fun MovieDetailBottomSheet(
                     )
                     TextButton(onClick = { onPlayServer(selectedServerIdx) }) {
                         Text(if (isEn) "Stream Online" else "הזרם אונליין", color = SpotifySubtle, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (detail != null && detail.requiresSourceLogin) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (detail.isFallbackWebPageOnly) {
+                            if (isEn) "Source requires login to watch." else "במקור DooPlay נדרשת התחברות לצפייה."
+                        } else {
+                            if (isEn) "Direct servers ready! Or sign in to DooPlay for Hebrew servers."
+                            else "שרתים ישירים מוכנים! או התחבר ל-DooPlay לשרתים בעברית."
+                        },
+                        color = SpotifyWhite,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Button(
+                        onClick = onRequestSourceLogin,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(if (isEn) "Sign In" else "התחבר", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }
@@ -1923,6 +1992,7 @@ fun OmniBeatMovieCinemaPlayer(
     initialServerIndex: Int = 0,
     initialResumeSec: Long = 0L,
     isEn: Boolean = false,
+    onRequestSourceLogin: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1949,6 +2019,7 @@ fun OmniBeatMovieCinemaPlayer(
     var currentPosSec by remember { mutableLongStateOf(initialResumeSec) }
     var durationSec by remember { mutableLongStateOf(0L) }
     var hasNativeVideoTag by remember { mutableStateOf(false) }
+    var loginWallHit by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var aspectMode by remember { mutableStateOf(CinemaAspectMode.FIT) }
     var isLandscape by remember { mutableStateOf(true) }
@@ -2028,6 +2099,8 @@ fun OmniBeatMovieCinemaPlayer(
     LaunchedEffect(serverIdx) {
         isResolvingServer = true
         isPageLoading = true
+        hasNativeVideoTag = false
+        loginWallHit = false
         val srv = detail.servers.getOrNull(serverIdx)
         activeEmbedUrl = if (srv != null) {
             DooPlayMoviesRepository.resolveServerOptionUrl(source, srv, detail.movie.pageUrl)
@@ -2183,12 +2256,34 @@ fun OmniBeatMovieCinemaPlayer(
                     if (v) { v.style.objectFit = fit; v.style.width = '100%'; v.style.height = '100%'; }
                 }
             };
+            var escapedIframe = false;
+            var reportedLoginWall = false;
             function scanMedia() {
                 var tracks = document.querySelectorAll('track[src]');
                 for (var t = 0; t < tracks.length; t++) {
                     var src = tracks[t].src || tracks[t].getAttribute('src');
                     if (src && window.OmniCinemaBridge) {
                         window.OmniCinemaBridge.onSubtitleUrl(src);
+                    }
+                }
+                // Auto-escape DooPlay website wrapper straight into the real player iframe!
+                if (!escapedIframe && window.OmniCinemaBridge) {
+                    var pFrame = document.querySelector('#dooplay_player_response iframe, iframe.metaframe, .pframe iframe, .playex iframe');
+                    if (pFrame) {
+                        var fSrc = pFrame.src || pFrame.getAttribute('data-src') || pFrame.getAttribute('data-lazy-src') || '';
+                        if (fSrc && fSrc.indexOf('http') === 0 && fSrc.indexOf('youtube.com/embed') === -1) {
+                            escapedIframe = true;
+                            window.OmniCinemaBridge.onPlayerIframeFound(fSrc);
+                            return;
+                        }
+                    }
+                    // Detect DooPlay login wall so we never stay silently stuck on the movie webpage
+                    if (!reportedLoginWall) {
+                        var bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                        if (bodyTxt.indexOf('לצפייה בסרט יש להתחבר') !== -1 || bodyTxt.indexOf('יש להתחבר כדי לצפות') !== -1) {
+                            reportedLoginWall = true;
+                            window.OmniCinemaBridge.onLoginWallDetected();
+                        }
                     }
                 }
             }
@@ -2251,6 +2346,11 @@ fun OmniBeatMovieCinemaPlayer(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         setBackgroundColor(android.graphics.Color.BLACK)
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+                        }
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -2267,6 +2367,7 @@ fun OmniBeatMovieCinemaPlayer(
                             fun onVideoState(playing: Boolean, posSec: Long, durSec: Long, cueText: String) {
                                 post {
                                     hasNativeVideoTag = true
+                                    loginWallHit = false
                                     isPlaying = playing
                                     currentPosSec = posSec
                                     if (durSec > 0L) durationSec = durSec
@@ -2285,6 +2386,23 @@ fun OmniBeatMovieCinemaPlayer(
                                     OmniBeatDetectedStreamCache.recordStream(detail.movie.pageUrl, url, activeEmbedUrl.ifBlank { detail.movie.pageUrl })
                                 }
                             }
+
+                            @JavascriptInterface
+                            fun onPlayerIframeFound(iframeUrl: String) {
+                                post {
+                                    val clean = iframeUrl.trim()
+                                    if (clean.startsWith("http", true) && !clean.equals(activeEmbedUrl, true)) {
+                                        activeEmbedUrl = clean
+                                    }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onLoginWallDetected() {
+                                post {
+                                    loginWallHit = true
+                                }
+                            }
                         }, "OmniCinemaBridge")
 
                         webChromeClient = object : WebChromeClient() {}
@@ -2292,17 +2410,9 @@ fun OmniBeatMovieCinemaPlayer(
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString().orEmpty()
                                 if (u.isBlank()) return false
+                                // Block non-HTTP app/ad schemes (intent://, market://, etc.) and known ad networks
+                                if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return true
                                 if (isBlockedAdUrl(u)) return true
-                                val targetHost = runCatching { Uri.parse(u).host.orEmpty() }.getOrDefault("")
-                                val baseHost = runCatching { Uri.parse(activeEmbedUrl).host.orEmpty() }.getOrDefault("")
-                                val srcHost = runCatching { Uri.parse(source.baseUrl).host.orEmpty() }.getOrDefault("")
-                                if (request?.isForMainFrame == true && targetHost.isNotBlank() &&
-                                    !targetHost.endsWith(baseHost, true) &&
-                                    !targetHost.endsWith(srcHost, true) &&
-                                    !u.contains("embed", true) && !u.contains("player", true)
-                                ) {
-                                    return true
-                                }
                                 return false
                             }
 
@@ -2362,7 +2472,7 @@ fun OmniBeatMovieCinemaPlayer(
             Box(modifier = Modifier.fillMaxSize().background(Color(0x28FF8A2B)))
         }
 
-        if (!interactiveSourceMode) {
+        if (hasNativeVideoTag && !interactiveSourceMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2477,42 +2587,144 @@ fun OmniBeatMovieCinemaPlayer(
             }
         }
 
-        if (interactiveSourceMode) {
+        // Non-blocking compact floating bar when interacting directly with the embed (or before <video> starts)
+        if (!hasNativeVideoTag || interactiveSourceMode) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .border(1.dp, accent, RoundedCornerShape(50))
-                        .clickable { interactiveSourceMode = false; controlsVisible = true }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Icon(Icons.Rounded.Tune, null, tint = accent, modifier = Modifier.size(16.dp))
-                        Text(if (isEn) "Cinema HUD" else "כלי נגן", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.78f))
+                        .background(Color.Black.copy(alpha = 0.72f))
                         .clickable(onClick = onClose),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Close, "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (detail.servers.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.74f))
+                                .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                                .clickable { showServersSheet = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.Dns, null, tint = accent, modifier = Modifier.size(15.dp))
+                                Text(if (isEn) "Servers" else "שרתים", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.74f))
+                            .border(1.dp, accent.copy(alpha = 0.8f), RoundedCornerShape(50))
+                            .clickable {
+                                when {
+                                    downloadedRec != null -> showDeleteDownloadDialog = true
+                                    activeDlProg != null -> OmniBeatMovieDownloadManager.cancelDownload(detail.movie.id)
+                                    else -> showDownloadChoiceDialog = true
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(
+                                if (downloadedRec != null) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                null,
+                                tint = accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(if (isEn) "Download" else "הורדה", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (hasNativeVideoTag) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(1.dp, accent, RoundedCornerShape(50))
+                                .clickable { interactiveSourceMode = false; controlsVisible = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Rounded.Tune, null, tint = accent, modifier = Modifier.size(15.dp))
+                                Text(if (isEn) "HUD" else "כלי נגן", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.74f))
+                            .clickable { isLandscape = !isLandscape },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.ScreenRotation, "Rotate", tint = Color.White, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+        }
+
+        // Login Wall Recovery Overlay (if DooPlay asks for login inside WebView)
+        if (loginWallHit) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(16.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xF0151822))
+                    .border(1.dp, accent, RoundedCornerShape(18.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = if (isEn) "This source requires signing in to watch." else "באתר DooPlay נדרשת התחברות כדי לצפות בשרת זה.",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onRequestSourceLogin,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Icon(Icons.Rounded.Login, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isEn) "Sign In to DooPlay" else "התחבר ל-DooPlay", fontWeight = FontWeight.ExtraBold)
+                    }
+                    if (detail.servers.size > 1) {
+                        OutlinedButton(
+                            onClick = { showServersSheet = true },
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
+                        ) {
+                            Text(if (isEn) "Switch Server" else "החלף שרת", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && !interactiveSourceMode,
+            visible = hasNativeVideoTag && controlsVisible && !interactiveSourceMode,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -3634,5 +3846,127 @@ private fun CinemaToolChip(
     ) {
         Icon(icon, null, tint = if (active) accent else Color.White, modifier = Modifier.size(16.dp))
         Text(label, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+
+// =====================================================================
+// 4. BUILT-IN SOURCE LOGIN DIALOG (Persists WordPress / DooPlay Cookies!)
+// =====================================================================
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun MovieSourceLoginDialog(
+    source: MovieSourceSite,
+    isEn: Boolean,
+    onLoginFinished: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = lgAccent()
+    val onAccent = lgOnAccent()
+    val loginUrl = remember(source.baseUrl) { "${source.baseUrl.trimEnd('/')}/?action=login" }
+    var isLoading by remember { mutableStateOf(true) }
+    var loginDetected by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (!loginDetected) {
+            delay(1_200L)
+            if (DooPlayMoviesRepository.isLoggedIntoSource(source)) {
+                runCatching { CookieManager.getInstance().flush() }
+                loginDetected = true
+                onLoginFinished()
+                break
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SpotifyBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SpotifyCard)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, "Close", tint = SpotifyWhite)
+                    }
+                    Column {
+                        Text(
+                            if (isEn) "Sign In to ${source.name}" else "התחברות אל ${source.name}",
+                            color = SpotifyWhite,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            if (isEn) "Cookies sync automatically with the player" else "ההתחברות נשמרת אוטומטית עבור כל הסרטים",
+                            color = SpotifySubtle,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        runCatching { CookieManager.getInstance().flush() }
+                        onLoginFinished()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text(if (isEn) "Done" else "סיימתי", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                }
+            }
+
+            if (isLoading) {
+                LinearProgressIndicator(
+                    color = accent,
+                    trackColor = SpotifyCard,
+                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                )
+            }
+
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+                        }
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            userAgentString = DooPlayMoviesRepository.MOBILE_UA
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                isLoading = false
+                                runCatching { CookieManager.getInstance().flush() }
+                            }
+                        }
+                        loadUrl(loginUrl)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
+        }
     }
 }
