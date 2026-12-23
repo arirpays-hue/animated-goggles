@@ -813,7 +813,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "S",
+                        state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "O",
                         color = if (lg.isActive) Color.White else onUiAccent, fontWeight = FontWeight.Black, fontSize = 15.sp
                     )
                 }
@@ -938,7 +938,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     else -> if (isEn) "Good night" else "לילה טוב"
                 }
                 val cleanName = state.settings.jamUserDisplayName.trim()
-                if (cleanName.isNotBlank() && !cleanName.equals("Sonify", ignoreCase = true) && !cleanName.equals("User", ignoreCase = true)) {
+                if (cleanName.isNotBlank() && !cleanName.equals("OmniBeat", ignoreCase = true) && !cleanName.equals("User", ignoreCase = true)) {
                     "$base, $cleanName"
                 } else base
             }
@@ -958,7 +958,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     HomeQuickTileData(
                         title = str.likedSongs,
                         artworkUrl = state.likedTracks.firstOrNull()?.artworkUrl ?: "",
-                        playlistObj = Playlist("virtual_liked", str.likedSongs, "Sonify", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"),
+                        playlistObj = Playlist("virtual_liked", str.likedSongs, "OmniBeat", customCoverBgHex = 0xFF503750, aiStyleTag = "LIKED"),
                         onTap = { vm.openLikedSongsPlaylist() }
                     )
                 )
@@ -1024,7 +1024,7 @@ fun HomeScreen(state: UiState, vm: AppViewModel) {
                     add(
                         HomeQuickTileData(
                             title = str.offlineDownloads,
-                            playlistObj = Playlist("virtual_offline", str.offlineDownloads, "Sonify", customCoverBgHex = 0xFF007A5E, aiStyleTag = "OFFLINE"),
+                            playlistObj = Playlist("virtual_offline", str.offlineDownloads, "OmniBeat", customCoverBgHex = 0xFF007A5E, aiStyleTag = "OFFLINE"),
                             onTap = { vm.openOfflineDownloadsPlaylist() }
                         )
                     )
@@ -1779,7 +1779,7 @@ fun SearchScreen(state: UiState, vm: AppViewModel) {
             ) {
                 Text(str.search, color = SpotifyWhite, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(onClick = { vm.setShowCodeFor(str.t("סריקת קוד Sonify", "Scan Sonify Code") to "") }, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = { vm.setShowCodeFor(str.t("סריקת קוד OmniBeat", "Scan OmniBeat Code") to "") }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.QrCodeScanner, "Scan QR", tint = SpotifyWhite, modifier = Modifier.size(22.dp))
                     }
                     Box(
@@ -2576,7 +2576,7 @@ fun ArtistPageScreen(artist: ArtistPageState, state: UiState, vm: AppViewModel) 
                     }
                     IconButton(
                         onClick = {
-                            val shareText = "$displayName • Sonify\nsonify://artist/${Uri.encode(displayName)}"
+                            val shareText = "$displayName • OmniBeat\nsonify://artist/${Uri.encode(displayName)}"
                             runCatching {
                                 context.startActivity(
                                     Intent.createChooser(
@@ -4833,7 +4833,7 @@ fun LibraryScreen(state: UiState, vm: AppViewModel) {
                                 .lgPress(cornerRadius = 50.dp) { vm.setShowStatsSheet(true) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "S", color = if (lg.isActive) Color.White else Color.Black, fontWeight = FontWeight.Black)
+                            Text(state.settings.jamUserDisplayName.firstOrNull()?.uppercase() ?: "O", color = if (lg.isActive) Color.White else Color.Black, fontWeight = FontWeight.Black)
                         }
                         Spacer(Modifier.width(10.dp))
                         Text(str.yourLibrary, color = SpotifyWhite, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
@@ -6188,7 +6188,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                     val isPastedCode = friendCodeOrName.trim().contains("sonify:blend:", true) || friendCodeOrName.trim().contains("/blend/", true)
                     Text(str.t("Blend עם חבר (ללא חשבון ענן)", "Friend Blend (Zero Cloud Accounts)"), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = lgAccent())
                     Spacer(Modifier.height(6.dp))
-                    Text(str.t("שלח קישור Blend לחבר — לחיצה עליו תפתח אצלו מיד את Sonify ותמזג את הטעם שלכם.", "Send your Blend link — tapping it launches Sonify directly and merges your tastes."), color = SpotifySubtle, fontSize = 12.sp)
+                    Text(str.t("שלח קישור Blend לחבר — לחיצה עליו תפתח אצלו מיד את OmniBeat ותמזג את הטעם שלכם.", "Send your Blend link — tapping it launches OmniBeat directly and merges your tastes."), color = SpotifySubtle, fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
                     Card(colors = CardDefaults.cardColors(containerColor = lgCardBg()), shape = RoundedCornerShape(12.dp)) {
                         Column(modifier = Modifier.padding(12.dp)) {
@@ -6201,7 +6201,7 @@ fun CreateHubSheet(state: UiState, vm: AppViewModel) {
                                 OutlinedButton(onClick = {
                                     context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "בוא ניצור Blend ב-Sonify! לחץ על הקישור:\n$myBlendLink")
+                                        putExtra(Intent.EXTRA_TEXT, "בוא ניצור Blend ב-OmniBeat! לחץ על הקישור:\n$myBlendLink")
                                     }, "Blend"))
                                 }, modifier = Modifier.weight(1f)) {
                                     Icon(Icons.Rounded.Share, null, tint = lgAccent(), modifier = Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text(str.t("שתף", "Share"), color = SpotifyWhite, fontSize = 12.sp)
@@ -6852,3 +6852,5 @@ private fun OptionSheetRow(icon: ImageVector, label: String, tint: Color = Spoti
         Text(label, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
+
+// OmniBeat — Every Sound. One Place.
