@@ -779,10 +779,11 @@ object SonifyComedyHub {
                             .find(body)?.groupValues?.get(1)?.replace("&amp;", "&")?.trim().orEmpty()
                         if (audioUrl.isBlank()) continue
 
-                        val rawTitle = Regex("<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?<\\/title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-                            .find(body)?.groupValues?.get(1)?.trim().orEmpty()
-                            .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
-                            .replace(Regex("<[^>]+>"), "").trim()
+                        val rawTitle = ComedyLiveJokeEngine.decodeHtmlEntities(
+                            Regex("<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?<\\/title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                                .find(body)?.groupValues?.get(1)?.trim().orEmpty()
+                                .replace(Regex("<[^>]+>"), "")
+                        ).trim()
                         if (rawTitle.isBlank()) continue
 
                         val durRaw = Regex("<itunes:duration>(.*?)</itunes:duration>", RegexOption.IGNORE_CASE)
@@ -1512,7 +1513,7 @@ object ComedyLiveJokeEngine {
     private const val CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     private const val API_UA =
-        "SonifyAndroidApp/12.5 (Comedy Club Live Jokes; https://github.com/arirpays-hue/animated-goggles)"
+        "OmniBeatAndroidApp/12.5 (Comedy Club Live Jokes; https://github.com/arirpays-hue/animated-goggles)"
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -2272,32 +2273,97 @@ object ComedyLiveJokeEngine {
         return clean to ""
     }
 
-    private fun cleanJokeText(raw: String): String = raw
+    private val namedHtmlEntities = mapOf(
+        "quot" to "\"",
+        "apos" to "'",
+        "amp" to "&",
+        "lt" to "<",
+        "gt" to ">",
+        "nbsp" to " ",
+        "ensp" to " ",
+        "emsp" to " ",
+        "thinsp" to " ",
+        "ndash" to "–",
+        "mdash" to "—",
+        "hellip" to "...",
+        "lsquo" to "'",
+        "rsquo" to "'",
+        "sbquo" to "'",
+        "ldquo" to "\"",
+        "rdquo" to "\"",
+        "bdquo" to "\"",
+        "laquo" to "\"",
+        "raquo" to "\"",
+        "middot" to "·",
+        "bull" to "•",
+        "rlm" to "",
+        "lrm" to "",
+        "zwj" to "",
+        "zwnj" to "",
+        "shy" to ""
+    )
+
+    private val numericDecEntityRegex = Regex("&#(\\d{1,7});?")
+    private val numericHexEntityRegex = Regex("&#[xX]([0-9a-fA-F]{1,6});?")
+    private val namedEntityRegex = Regex("&([a-zA-Z]{2,12});")
+
+    fun decodeHtmlEntities(input: String): String {
+        if (!input.contains('&')) return input
+        var text = input
+        // Up to 2 passes handles double-encoded HTML entities like "&amp;#8230;" -> "&#8230;" -> "..."
+        repeat(2) {
+            val prev = text
+            text = namedEntityRegex.replace(text) { m ->
+                val key = m.groupValues[1].lowercase(Locale.ROOT)
+                namedHtmlEntities[key] ?: m.value
+            }
+            text = numericDecEntityRegex.replace(text) { m ->
+                val cp = m.groupValues[1].toIntOrNull() ?: return@replace ""
+                codePointToDisplayString(cp)
+            }
+            text = numericHexEntityRegex.replace(text) { m ->
+                val cp = m.groupValues[1].toIntOrNull(16) ?: return@replace ""
+                codePointToDisplayString(cp)
+            }
+            if (text == prev) return@repeat
+        }
+        return text
+    }
+
+    private fun codePointToDisplayString(cp: Int): String = when (cp) {
+        0x00A0, 0x2002, 0x2003, 0x2009 -> " "
+        0x2026 -> "..." // &#8230; horizontal ellipsis
+        0x2018, 0x2019, 0x201A -> "'"
+        0x201C, 0x201D, 0x201E -> "\""
+        0x2013 -> "–"
+        0x2014 -> "—"
+        0x00AD, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF -> ""
+        in 32..0x10FFFF -> runCatching { String(Character.toChars(cp)) }.getOrDefault("")
+        else -> ""
+    }
+
+    private fun cleanJokeText(raw: String): String = decodeHtmlEntities(raw)
+        .replace("\u00A0", " ")
+        .replace(Regex("[\u200B\u200C\u200D\uFEFF]"), "")
         .replace("\r\n", "\n")
         .replace("\r", "\n")
         .replace(Regex("[ \\t]+"), " ")
         .replace(Regex("\\n{3,}"), "\n\n")
         .trim()
 
-    private fun stripHtmlToText(rawHtml: String): String = rawHtml
-        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), " ")
-        .replace("&quot;", "\"")
-        .replace("&#34;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#039;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-        .replace("&nbsp;", " ")
-        .replace("&ndash;", "–")
-        .replace("&mdash;", "—")
-        .replace("&hellip;", "...")
-        .replace("&#8211;", "–")
-        .replace("&#8217;", "'")
-        .replace("&#8220;", "\"")
-        .replace("&#8221;", "\"")
-        .replace(Regex("[ \\t]+"), " ")
-        .replace(Regex("\\n\\s+"), "\n")
-        .trim()
+    private fun stripHtmlToText(rawHtml: String): String {
+        val noTags = rawHtml
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("<[^>]+>"), " ")
+        return decodeHtmlEntities(noTags)
+            .replace("\u00A0", " ")
+            .replace(Regex("[\u200B\u200C\u200D\uFEFF]"), "")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n\\s+"), "\n")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
 }
+
+// OmniBeat — Every Sound. One Place.
