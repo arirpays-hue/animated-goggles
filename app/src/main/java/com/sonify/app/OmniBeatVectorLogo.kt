@@ -35,6 +35,14 @@ fun OmniBeatVectorLogo(
     )
 }
 
+fun DrawScope.drawOmniBeatVectorMark() {
+    drawOmniBeatVectorMark(
+        cx = this.size.width / 2f,
+        cy = this.size.height / 2f,
+        radius = minOf(this.size.width, this.size.height) / 2f
+    )
+}
+
 fun DrawScope.drawOmniBeatVectorMark(cx: Float, cy: Float, radius: Float) {
     val r = radius.coerceAtLeast(1f)
     drawCircle(

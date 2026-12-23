@@ -3456,8 +3456,24 @@ private fun ProDjRotaryKnob(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-    drawOmniBeatVectorMark(size.width / 2f, size.height / 2f, minOf(size.width, size.height) / 2f)
-}
+                val strokeW = (if (compact) 2.5f else 3.2f).dp.toPx()
+                val arcSize = Size(this.size.width - strokeW, this.size.height - strokeW)
+                val tl = Offset(strokeW * 0.5f, strokeW * 0.5f)
+                drawArc(Color(0xFF253045), startAngle, sweepAngle, false, tl, arcSize, style = Stroke(strokeW, cap = StrokeCap.Round))
+                if (bipolar) drawArc(accent, 270f, value.coerceIn(-1f, 1f) * 135f, false, tl, arcSize, style = Stroke(strokeW, cap = StrokeCap.Round))
+                else drawArc(accent, startAngle, norm * sweepAngle, false, tl, arcSize, style = Stroke(strokeW, cap = StrokeCap.Round))
+                val capR = this.size.minDimension * 0.34f
+                val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+                drawCircle(Brush.radialGradient(listOf(Color(0xFF334155), Color(0xFF0F172A)), center, capR), capR, center)
+                val rad = pointerAngleDeg * PI / 180.0
+                drawLine(
+                    Color.White,
+                    Offset(center.x + cos(rad).toFloat() * (capR * 0.25f), center.y + sin(rad).toFloat() * (capR * 0.25f)),
+                    Offset(center.x + cos(rad).toFloat() * (capR * 0.90f), center.y + sin(rad).toFloat() * (capR * 0.90f)),
+                    (if (compact) 1.8f else 2.2f).dp.toPx(),
+                    StrokeCap.Round
+                )
+            }
         }
         Text(label, color = Color(0xFFAAB6C8), fontSize = if (compact) 7.5.sp else 8.5.sp, fontWeight = FontWeight.Bold)
     }
